@@ -5,6 +5,7 @@ qt_internal_add_test(tst_qpsdexporter_regression
     SOURCES
         tst_qpsdexporter_regression.cpp
     LIBRARIES
+        Qt::Gui
         Qt::PsdCore
         Qt::PsdGui
         Qt::PsdExporter

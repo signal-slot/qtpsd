@@ -48,7 +48,7 @@ Item {
                 color: "#ff000000"
                 font.pixelSize: 30
                 font.weight: 500
-                height: 44
+                height: 49
                 horizontalAlignment: Text.AlignHCenter
                 text: "Example1"
                 verticalAlignment: Text.AlignVCenter
