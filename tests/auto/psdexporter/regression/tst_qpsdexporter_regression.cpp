@@ -116,6 +116,13 @@ void tst_QPsdExporter_Regression::exporter_data() {
     QTest::addColumn<bool>("updateExpects");
     bool updateExpects = qEnvironmentVariable("UPDATE_EXPECTS", "0") == "1";
 
+    // Exports go to QTPSD_REGRESSION_OUTPUT_PATH if set, otherwise to
+    // "exports" under the current working directory (the build tree under ctest).
+    QString exportRootPath = qEnvironmentVariable("QTPSD_REGRESSION_OUTPUT_PATH");
+    if (exportRootPath.isEmpty())
+        exportRootPath = QDir::current().filePath("exports"_L1);
+    const QDir exportRootDir(QDir(exportRootPath).absolutePath());
+
     QDir dir;
     dir.cd(QFINDTESTDATA("data/"_L1));
     const auto subdirs = dir.entryList(QDir::Filter::AllDirs | QDir::Filter::NoDotAndDotDot);
@@ -129,7 +136,6 @@ void tst_QPsdExporter_Regression::exporter_data() {
                 QFileInfo psdInfo(subdir, filename);
                 QString psdBaseName = psdInfo.completeBaseName();
 
-                QDir exportRootDir(QDir::current().filePath("exports"_L1));
                 QDir exportDir(exportRootDir.filePath(psdBaseName + ".exports"_L1));
                 QDir exportPluginDir(exportDir.filePath(key));
 
