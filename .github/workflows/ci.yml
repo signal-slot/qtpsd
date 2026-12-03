@@ -34,7 +34,7 @@ jobs:
         run: git config --system core.longpaths true
 
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           submodules: 'recursive'
 
@@ -65,9 +65,11 @@ jobs:
         run: |
           cmake --install build
 
-      - name: Test(TBD)
+      # tst_psdexporter_similarity is excluded: it is not a check but a
+      # report generator that needs external capture tools.
+      - name: Test
         working-directory: build
         env:
           QT_QPA_PLATFORM: 'offscreen'
         run: |
-          echo "ctest --output-on-failure"
+          ctest --output-on-failure --timeout 1800 -E tst_psdexporter_similarity
