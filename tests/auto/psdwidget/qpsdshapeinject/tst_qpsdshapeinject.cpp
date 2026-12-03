@@ -1,5 +1,7 @@
 // Minimal test to exercise the shape injection + rendering pipeline
 // Tests QPsdWidgetTreeItemModel with manually-created records and injected shapes.
+// The rendered images are saved for inspection to the current directory (the
+// build tree under ctest).
 
 #include <QtTest/QtTest>
 #include <QtGui/QImage>
@@ -388,7 +390,7 @@ void tst_QPsdShapeInject::testRectangle()
     spec.pen = Qt::NoPen;
 
     QImage img = buildAndRender(QSize(200, 200), {spec});
-    img.save("/tmp/test_rectangle.png"_L1);
+    img.save("test_rectangle.png"_L1);
     QVERIFY2(hasNonWhitePixels(img), "Rectangle should render non-white pixels");
 }
 
@@ -408,7 +410,7 @@ void tst_QPsdShapeInject::testRoundedRectangle()
     spec.pen = Qt::NoPen;
 
     QImage img = buildAndRender(QSize(200, 200), {spec});
-    img.save("/tmp/test_rounded_rect.png"_L1);
+    img.save("test_rounded_rect.png"_L1);
     QVERIFY2(hasNonWhitePixels(img), "RoundedRectangle should render non-white pixels");
 }
 
@@ -430,7 +432,7 @@ void tst_QPsdShapeInject::testEllipse()
     spec.pen = Qt::NoPen;
 
     QImage img = buildAndRender(QSize(200, 200), {spec});
-    img.save("/tmp/test_ellipse.png"_L1);
+    img.save("test_ellipse.png"_L1);
     QVERIFY2(hasNonWhitePixels(img), "Ellipse (Path) should render non-white pixels");
 }
 
@@ -465,7 +467,7 @@ void tst_QPsdShapeInject::testAllShapes()
     }
 
     QImage img = buildAndRender(QSize(300, 100), specs);
-    img.save("/tmp/test_all_shapes.png"_L1);
+    img.save("test_all_shapes.png"_L1);
 
     // Check that each shape region has non-white pixels
     QImage rectRegion = img.copy(10, 10, 80, 80);
@@ -512,7 +514,7 @@ void tst_QPsdShapeInject::testFolderWrappedShapes()
     }
 
     QImage img = buildAndRenderWithFolders(QSize(300, 300), {artboard});
-    img.save("/tmp/test_folder_wrapped.png"_L1);
+    img.save("test_folder_wrapped.png"_L1);
 
     // Check regions
     QImage rectRegion = img.copy(50, 50, 80, 80);
@@ -571,16 +573,16 @@ void tst_QPsdShapeInject::testMultipleArtboards()
     }
 
     QImage img = buildAndRenderWithFolders(QSize(500, 150), artboards);
-    img.save("/tmp/test_multi_artboard.png"_L1);
+    img.save("test_multi_artboard.png"_L1);
 
     // Crop each artboard region (like the Figma test does)
     QImage ab1 = img.copy(0, 0, 150, 150);
     QImage ab2 = img.copy(170, 0, 150, 150);
     QImage ab3 = img.copy(340, 0, 150, 150);
 
-    ab1.save("/tmp/test_multi_ab1.png"_L1);
-    ab2.save("/tmp/test_multi_ab2.png"_L1);
-    ab3.save("/tmp/test_multi_ab3.png"_L1);
+    ab1.save("test_multi_ab1.png"_L1);
+    ab2.save("test_multi_ab2.png"_L1);
+    ab3.save("test_multi_ab3.png"_L1);
 
     QVERIFY2(hasNonWhitePixels(ab1), "Artboard 1 (rectangle) should render");
     QVERIFY2(hasNonWhitePixels(ab2), "Artboard 2 (rounded rect) should render");
