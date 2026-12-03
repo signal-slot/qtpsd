@@ -32,11 +32,19 @@ static QString testFontFile()
 // - Windows: the offscreen platform plugin uses Qt's FreeType font database,
 //   which only loads the fonts in QT_QPA_FONTDIR.
 // - macOS: Core Text always sees the host's fonts; see initTestCase().
+//   Its font engine also reports unrounded ascents and descents, where
+//   FreeType rounds them to whole pixels, so text geometry would differ by
+//   a pixel. The offscreen platform plugin always uses Core Text font
+//   engines on macOS; the minimal one can use FreeType's, so use that.
 // The Qt for MCU exporter is given the shipped font directly, so it does
 // not need fontconfig to find one. This has to happen before the
 // application object initializes the font database.
 static void pinFontEnvironment()
 {
+#ifdef Q_OS_DARWIN
+    qputenv("QT_QPA_PLATFORM", "minimal:enable_fonts,freetype");
+#endif
+
     const QString fontDir = testFontDir();
     qputenv("QT_QPA_FONTDIR", QFile::encodeName(fontDir));
     // Don't let the Qt for MCU exporter take a font chosen by the host.
