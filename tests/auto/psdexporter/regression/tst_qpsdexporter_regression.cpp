@@ -8,18 +8,50 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtGui/QFont>
+#include <QtGui/QFontDatabase>
 #include <QtGui/QImage>
 #include <QtTest/QtTest>
 
+static QString testFontDir()
+{
+    return QStringLiteral(QT_TESTCASE_SOURCEDIR "/fonts");
+}
+
+static QString testFontFile()
+{
+    return testFontDir() + "/LINESeedJP_A_OTF_Rg.otf"_L1;
+}
+
 // Text geometry depends on the metrics of the font a text layer resolves to,
 // and the Qt for MCU exporter bundles a font it picks through fontconfig.
-// To get the same result on every machine, hide the host's fonts: point
-// fontconfig (for Qt and for the fc-* tools the exporter runs) at a config
-// that only knows the fonts shipped in fonts/. This has to happen before the
+// To get the same result on every machine, hide the host's fonts so that
+// only the font shipped in fonts/ is known:
+// - Linux: point fontconfig (for Qt and for the fc-* tools the exporter
+//   runs) at a config that only knows fonts/.
+// - Windows: the offscreen platform plugin uses Qt's FreeType font database,
+//   which only loads the fonts in QT_QPA_FONTDIR.
+// - macOS: Core Text always sees the host's fonts; see initTestCase().
+//   Its font engine also reports unrounded ascents and descents, where
+//   FreeType rounds them to whole pixels, so text geometry would differ by
+//   a pixel. The offscreen platform plugin always uses Core Text font
+//   engines on macOS; the minimal one can use FreeType's, so use that.
+// The Qt for MCU exporter is given the shipped font directly, so it does
+// not need fontconfig to find one. This has to happen before the
 // application object initializes the font database.
 static void pinFontEnvironment()
 {
-    const QString fontDir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/fonts");
+#ifdef Q_OS_DARWIN
+    // Platform plugin parameters are separated by colons; without
+    // enable_fonts the minimal plugin has no fonts at all.
+    qputenv("QT_QPA_PLATFORM", "minimal:enable_fonts:freetype");
+#endif
+
+    const QString fontDir = testFontDir();
+    qputenv("QT_QPA_FONTDIR", QFile::encodeName(fontDir));
+    // Don't let the Qt for MCU exporter take a font chosen by the host.
+    qputenv("QTPSD_MCU_FONT_FILE", QFile::encodeName(testFontFile()));
+
 #ifdef QT_TESTCASE_BUILDDIR
     const QString configDir = QStringLiteral(QT_TESTCASE_BUILDDIR "/fontconfig");
 #else
@@ -44,8 +76,6 @@ static void pinFontEnvironment()
     qputenv("FONTCONFIG_FILE", QFile::encodeName(configPath));
     qunsetenv("FONTCONFIG_PATH");
     qunsetenv("FONTCONFIG_SYSROOT");
-    // Don't let the Qt for MCU exporter take a font chosen by the host.
-    qunsetenv("QTPSD_MCU_FONT_FILE");
 }
 Q_CONSTRUCTOR_FUNCTION(pinFontEnvironment)
 
@@ -188,18 +218,23 @@ void tst_QPsdExporter_Regression::compareFile(const QString &path1, const QStrin
         return;
     }
 
-    qint64 size1 = file1.size();
-    QCOMPARE(size1, file2.size());
-
-    QVERIFY(file1.open(QIODeviceBase::ReadOnly));
-    QVERIFY(file2.open(QIODeviceBase::ReadOnly));
-
-    int blockSize = 64 * 1024;
-    while (file1.bytesAvailable()) {
-        QByteArray bytes1 = file1.read(blockSize);
-        QByteArray bytes2 = file2.read(blockSize);
-
-        QCOMPARE(bytes1, bytes2);
+    // The other files are generated source code. Exporters write them in
+    // text mode, so they have CRLF line endings on Windows; compare them
+    // regardless of line endings.
+    QVERIFY2(file1.open(QIODeviceBase::ReadOnly), qPrintable(path1));
+    QVERIFY2(file2.open(QIODeviceBase::ReadOnly), qPrintable(path2));
+    const QByteArray bytes1 = file1.readAll().replace("\r\n", "\n");
+    const QByteArray bytes2 = file2.readAll().replace("\r\n", "\n");
+    if (bytes1 != bytes2) {
+        const QList<QByteArray> lines1 = bytes1.split('\n');
+        const QList<QByteArray> lines2 = bytes2.split('\n');
+        for (qsizetype i = 0; i < qMin(lines1.size(), lines2.size()); ++i) {
+            if (lines1.at(i) != lines2.at(i)) {
+                qWarning().noquote() << path1 << "line" << i + 1 << "differs from" << path2;
+                QCOMPARE(lines1.at(i), lines2.at(i));
+            }
+        }
+        QCOMPARE(lines1.size(), lines2.size());
     }
 }
 
@@ -260,6 +295,20 @@ void tst_QPsdExporter_Regression::createGitKeep(const QString &path) {
 
 void tst_QPsdExporter_Regression::initTestCase()
 {
+    // Where the host's fonts cannot be hidden (Core Text on macOS), the
+    // families used by the test data would fall back to some host font.
+    // Register the shipped font and let those families resolve to it, as
+    // they do on hosts where it is the only font. QPsdFontMapper keeps the
+    // family names of the PSD, so the output does not change. This has to
+    // happen before QPsdFontMapper takes its snapshot of the font database.
+    // A PSD added to data/ that uses another font needs its family here.
+    const int fontId = QFontDatabase::addApplicationFont(testFontFile());
+    QVERIFY2(fontId >= 0, qPrintable(testFontFile()));
+    const QStringList testFamilies = QFontDatabase::applicationFontFamilies(fontId);
+    QVERIFY(!testFamilies.isEmpty());
+    for (const auto &family : { "Source Han Sans"_L1, "Koz Go Pr6N"_L1 })
+        QFont::insertSubstitution(family, testFamilies.first());
+
     // Font mappings saved by a user in QSettings would change the output.
     auto *fontMapper = QPsdFontMapper::instance();
     const auto mappings = fontMapper->globalMappings();
