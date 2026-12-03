@@ -54,6 +54,7 @@ private:
     static QImage renderPsd(const QString &filePath);
     static QImage renderComposite(const QString &filePath);
     static double compareImages(const QImage &img1, const QImage &img2);
+    static QString outputPath();
 
     struct WriteResult {
         QString category;
@@ -90,6 +91,17 @@ private:
     };
     QList<PhotoshopResult> m_photoshopResults;
 };
+
+// Generated files (round-trip PSDs, reports) go to QTPSD_WRITER_OUTPUT_PATH
+// if set, otherwise to the current working directory (the build tree under
+// ctest), never into the source tree.
+QString tst_QPsdWriter::outputPath()
+{
+    const QString path = qEnvironmentVariable("QTPSD_WRITER_OUTPUT_PATH");
+    const QString absolutePath = QDir(path.isEmpty() ? QDir::currentPath() : path).absolutePath();
+    QDir().mkpath(absolutePath);
+    return absolutePath;
+}
 
 void tst_QPsdWriter::writeFileHeader()
 {
@@ -818,10 +830,10 @@ void tst_QPsdWriter::binaryRoundTrip()
     writer.setLayerAndMaskInformation(parser.layerAndMaskInformation());
     writer.setImageData(parser.imageData());
 
-    // Save to round-trip/ directory in repo, preserving category structure
+    // Save to round-trip/ under the output path, preserving category structure
     const QString zooPath = QFINDTESTDATA("../../3rdparty/psd-zoo/");
     const QString relativePath = QDir(zooPath).relativeFilePath(psd);
-    const QString roundTripDir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/round-trip");
+    const QString roundTripDir = outputPath() + u"/round-trip"_s;
     const QString outPath = roundTripDir + u'/' + relativePath;
     QDir().mkpath(QFileInfo(outPath).absolutePath());
 
@@ -1011,7 +1023,7 @@ void tst_QPsdWriter::cleanupTestCase()
 {
     // === Binary round-trip report ===
     if (!m_results.isEmpty()) {
-        const QString reportPath = QStringLiteral(QT_TESTCASE_SOURCEDIR "/../../../../docs/psd-zoo-write-report.md");
+        const QString reportPath = outputPath() + u"/psd-zoo-write-report.md"_s;
 
         QFile reportFile(reportPath);
         if (reportFile.open(QFile::WriteOnly | QFile::Truncate)) {
@@ -1106,7 +1118,7 @@ void tst_QPsdWriter::cleanupTestCase()
 
     // === Visual round-trip report ===
     if (!m_visualResults.isEmpty()) {
-        const QString visualReportPath = QStringLiteral(QT_TESTCASE_SOURCEDIR "/../../../../docs/psd-zoo-visual-report.md");
+        const QString visualReportPath = outputPath() + u"/psd-zoo-visual-report.md"_s;
 
         QFile visualFile(visualReportPath);
         if (visualFile.open(QFile::WriteOnly | QFile::Truncate)) {
@@ -1212,7 +1224,7 @@ void tst_QPsdWriter::cleanupTestCase()
 
     // === Photoshop similarity report ===
     if (!m_photoshopResults.isEmpty()) {
-        const QString photoshopReportPath = QStringLiteral(QT_TESTCASE_SOURCEDIR "/../../../../docs/psd-zoo-photoshop-report.md");
+        const QString photoshopReportPath = outputPath() + u"/psd-zoo-photoshop-report.md"_s;
 
         QFile photoshopFile(photoshopReportPath);
         if (photoshopFile.open(QFile::WriteOnly | QFile::Truncate)) {

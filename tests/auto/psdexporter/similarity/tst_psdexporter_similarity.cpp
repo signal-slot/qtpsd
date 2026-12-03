@@ -1024,7 +1024,9 @@ void tst_PsdExporterSimilarity::initTestCase()
 
     QString outputPath = qEnvironmentVariable("QTPSD_SIMILARITY_OUTPUT_PATH");
     if (outputPath.isEmpty()) {
-        outputPath = m_projectRoot + "/docs";
+        // Default to the build tree; scripts/update_similarity_report.sh sets
+        // QTPSD_SIMILARITY_OUTPUT_PATH to docs/ to refresh the committed report.
+        outputPath = QDir::currentPath();
     }
     if (QDir::isRelativePath(outputPath)) {
         m_outputBaseDir = QDir(m_projectRoot).absoluteFilePath(outputPath);
