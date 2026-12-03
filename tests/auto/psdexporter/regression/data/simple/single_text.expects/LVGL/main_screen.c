@@ -24,7 +24,7 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_1 = lv_label_create(root);
         lv_obj_set_pos(obj_1, 50, 71);
-        lv_obj_set_size(obj_1, 160, 44);
+        lv_obj_set_size(obj_1, 160, 49);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
         lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_30, 0);

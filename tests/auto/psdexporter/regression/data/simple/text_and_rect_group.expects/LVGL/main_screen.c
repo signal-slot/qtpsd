@@ -40,7 +40,7 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_3 = lv_label_create(root);
         lv_obj_set_pos(obj_3, 50, 71);
-        lv_obj_set_size(obj_3, 160, 44);
+        lv_obj_set_size(obj_3, 160, 49);
         lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_3, lv_color_hex(0x000000), 0);
         lv_obj_set_style_text_font(obj_3, &lv_font_montserrat_30, 0);

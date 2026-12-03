@@ -24,7 +24,7 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_1 = lv_label_create(root);
         lv_obj_set_pos(obj_1, 30, 16);
-        lv_obj_set_size(obj_1, 120, 72);
+        lv_obj_set_size(obj_1, 120, 81);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);
@@ -32,8 +32,8 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 150, 18);
-        lv_obj_set_size(obj_2, 478, 217);
+        lv_obj_set_pos(obj_2, 150, 19);
+        lv_obj_set_size(obj_2, 478, 242);
         lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_2, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_48, 0);

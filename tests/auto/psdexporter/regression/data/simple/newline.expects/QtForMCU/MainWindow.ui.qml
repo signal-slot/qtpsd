@@ -30,7 +30,7 @@ Item {
             color: "#ffeac3c3"
             font.pixelSize: 30
             font.weight: 500
-            height: 88
+            height: 98
             horizontalAlignment: Text.AlignHCenter
             text: "文字列中に\n改行"
             verticalAlignment: Text.AlignVCenter
@@ -39,7 +39,7 @@ Item {
             y: 1
         }
         Item {
-            height: 88
+            height: 98
             width: 144
             x: 169
             y: 1
@@ -99,7 +99,7 @@ Item {
         Text {
             color: "#ffeac3c3"
             font.pixelSize: 30
-            height: 88
+            height: 98
             horizontalAlignment: Text.AlignHCenter
             text: "Shift\n+改行"
             verticalAlignment: Text.AlignVCenter
