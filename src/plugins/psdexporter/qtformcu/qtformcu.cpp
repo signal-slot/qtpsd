@@ -14,6 +14,7 @@
 #include <QtCore/QStringList>
 #include <QtCore/QTextStream>
 #include <QtGui/QFont>
+#include <QtGui/QRawFont>
 
 QT_BEGIN_NAMESPACE
 
@@ -80,6 +81,10 @@ protected:
         fq.start("fc-query"_L1, { "--format=%{family[0]}\n"_L1, regularPath });
         if (fq.waitForFinished(5000) && fq.exitStatus() == QProcess::NormalExit)
             family = QString::fromLocal8Bit(fq.readAllStandardOutput()).trimmed();
+
+        // Without fontconfig (Windows, macOS), read the family from the file.
+        if (family.isEmpty())
+            family = QRawFont(regularPath, 12).familyName();
 
         if (family.isEmpty()) {
             qWarning() << "Qt for MCU exporter: failed to determine family for"
