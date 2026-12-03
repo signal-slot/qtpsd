@@ -1,2 +1,5 @@
 *.png diff=imagemagick
 
+# Test data is parsed or compared byte for byte; never convert its line
+# endings (core.autocrlf on Windows would).
+tests/auto/**/data/** -text

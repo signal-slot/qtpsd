@@ -97,6 +97,9 @@ protected:
 #ifdef Q_OS_WIN
                      QStringList() << "*.dll"_L1,
 #endif
+#ifdef Q_OS_DARWIN
+                     QStringList() << "*.dylib"_L1,
+#endif
                      QDir::Files)) {
                 QPluginLoader loader(pluginsDir.absoluteFilePath(fileName));
                 const auto json = loader.metaData();
@@ -123,6 +126,9 @@ protected:
 #endif
 #ifdef Q_OS_WIN
                      QStringList() << "*.dll"_L1,
+#endif
+#ifdef Q_OS_DARWIN
+                     QStringList() << "*.dylib"_L1,
 #endif
                      QDir::Files)) {
                 QPluginLoader loader(pluginsDir.absoluteFilePath(fileName));
