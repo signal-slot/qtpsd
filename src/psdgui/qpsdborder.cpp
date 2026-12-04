@@ -15,62 +15,59 @@ public:
 
         // Size
         const auto sz__ = descriptor.value("Sz  ").value<QPsdUnitFloat>();
-        Q_ASSERT(sz__.unit() == QPsdUnitFloat::Pixels);
+        if (sz__.unit() != QPsdUnitFloat::Pixels)
+            qWarning() << "QPsdBorder: stroke size is not in pixels, using its value as is";
         size = sz__.value();
 
         // Position
         const auto styl = descriptor.value("Styl").value<QPsdEnum>();
-        Q_ASSERT(styl.type() == "FStl");
-        if (styl.value() == "OutF")
+        if (styl.type() != "FStl")
+            qWarning() << "QPsdBorder: unexpected stroke style type" << styl.type();
+        if (styl.value() == "OutF") {
             position = Outer;
-        else if (styl.value() == "InsF")
+        } else if (styl.value() == "InsF") {
             position = Inner;
-        else if (styl.value() == "CtrF")
+        } else if (styl.value() == "CtrF") {
             position = Center;
-        else
-            Q_ASSERT(false);
+        } else {
+            qWarning() << "QPsdBorder: unknown stroke position" << styl.value() << ", using center";
+            position = Center;
+        }
 
         // Blend Mode
         const auto md__ = descriptor.value("Md  ").value<QPsdEnum>();
-        Q_ASSERT(md__.type() == "BlnM");
+        if (md__.type() != "BlnM")
+            qWarning() << "QPsdBorder: unexpected blend mode type" << md__.type();
         blendMode = QPsdBlend::from(md__.value());
 
         // Opacity
-        const auto opct = descriptor.value("Opct").value<QPsdUnitFloat>();
-        Q_ASSERT(opct.unit() == QPsdUnitFloat::Percent);
-        opacity = opct.value() / 100.0;
+        const auto opctVar = descriptor.value("Opct");
+        const auto opct = opctVar.value<QPsdUnitFloat>();
+        if (opctVar.isValid() && opct.unit() != QPsdUnitFloat::Percent)
+            qWarning() << "QPsdBorder: stroke opacity is not a percentage, using its value as is";
+        opacity = opctVar.isValid() ? opct.value() / 100.0 : 1.0;
 
         // Over Print
         overPrint = descriptor.value("overprint").toBool();
 
         // Fill Type
         const auto pntT = descriptor.value("PntT").value<QPsdEnum>();
-        Q_ASSERT(pntT.type() == "FrFl");
-        if (pntT.value() == "SClr") {
-            fillType = Solid;
-        } else if (pntT.value() == "GrFl") {
+        if (pntT.type() != "FrFl")
+            qWarning() << "QPsdBorder: unexpected fill type type" << pntT.type();
+        if (pntT.value() == "GrFl") {
             fillType = Gradient;
             const auto angl = descriptor.value("Angl").value<QPsdUnitFloat>();
-            Q_ASSERT(angl.unit() == QPsdUnitFloat::Angle);
-            qDebug() << "Gradient Fill" << angl.value();
+            if (angl.unit() != QPsdUnitFloat::Angle)
+                qWarning() << "QPsdBorder: gradient angle is not an angle";
             const auto type = descriptor.value("Type").value<QPsdEnum>();
-            Q_ASSERT(type.type() == "GrdT");
-            qDebug() << "Gradient Type" << type.value();
-            const auto grad = descriptor.value("Grad").value<QPsdDescriptor>().data();
-            qDebug() << grad;
-            const auto algn = grad.value("Algn").toBool();
-            qDebug() << "Align" << algn;
-            const auto ofst = grad.value("Ofst").value<QPsdDescriptor>().data();
-            qDebug() << "Offset" << ofst;
-            const auto rvrs = grad.value("Rvrs").toBool();
-            qDebug() << "Reverse" << rvrs;
-            const auto dthr = grad.value("Dthr").toBool();
-            qDebug() << "Dither" << dthr;
-            const auto scl_ = grad.value("Scl ").value<QPsdUnitFloat>();
-            qDebug() << "Scale" << scl_.value() << scl_.unit();
+            if (type.type() != "GrdT")
+                qWarning() << "QPsdBorder: unexpected gradient type type" << type.type();
+        } else if (pntT.value() == "SClr") {
+            fillType = Solid;
         } else {
-            qDebug() << descriptor;
-            // qFatal() << pntT.value();
+            if (pntT.value() != "Ptrn")
+                qWarning() << "QPsdBorder: unknown fill type" << pntT.value() << ", using solid color";
+            fillType = pntT.value() == "Ptrn" ? Pattern : Solid;
         }
         // Color
         const auto clr_ = descriptor.value("Clr ").value<QPsdDescriptor>().data();
@@ -81,13 +78,13 @@ public:
 
     }
 
-    bool enabled;
-    int size;
-    Position position;
-    QPsdBlend::Mode blendMode;
-    qreal opacity;
-    bool overPrint;
-    FillType fillType;
+    bool enabled = false;
+    int size = 0;
+    Position position = Center;
+    QPsdBlend::Mode blendMode = QPsdBlend::Normal;
+    qreal opacity = 1.0;
+    bool overPrint = false;
+    FillType fillType = Solid;
     QColor color;
 };
 
