@@ -29,3 +29,15 @@ qt_internal_add_test(tst_qpsdshape_inject
         Qt::PsdGui
         Qt::PsdWidget
 )
+
+qt_internal_add_test(tst_psdwidget_adjustments
+    SOURCES
+        adjustments/tst_adjustments.cpp
+    LIBRARIES
+        Qt::Test
+        Qt::Gui
+        Qt::Widgets
+        Qt::PsdCore
+        Qt::PsdGui
+        Qt::PsdWidget
+)
