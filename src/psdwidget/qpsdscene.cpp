@@ -236,7 +236,12 @@ void QPsdScene::reset()
                 item = new QPsdFolderItem(index, reinterpret_cast<const QPsdFolderLayerItem *>(layer), mask, groupMap, parent);
                 nextParent = item;
                 const auto blendMode = layer->record().blendMode();
-                if (blendMode != QPsdBlend::PassThrough && blendMode != QPsdBlend::Invalid
+                if (auto *effect = item->createLayerEffectsGraphicsEffect(blendMode, layer->opacity())) {
+                    // Group layer effects (drop shadow, glow, ...) around the
+                    // composited subtree, which is blended as a unit
+                    item->setGraphicsEffect(effect);
+                    nextGroupMode = QPainter::CompositionMode_SourceOver;
+                } else if (blendMode != QPsdBlend::PassThrough && blendMode != QPsdBlend::Invalid
                     && blendMode != QPsdBlend::Normal) {
                     // Isolated group compositing: render the subtree against
                     // transparency and blend the unit with the group's mode.
