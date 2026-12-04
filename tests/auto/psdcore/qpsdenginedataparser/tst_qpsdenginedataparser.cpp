@@ -12,6 +12,7 @@ class tst_QPsdEngineDataParser : public QObject
 private slots:
     void parse_data();
     void parse();
+    void nameValues();
 };
 
 void tst_QPsdEngineDataParser::parse_data()
@@ -51,6 +52,26 @@ void tst_QPsdEngineDataParser::parse()
 
     const auto json = QJsonDocument::fromJson(jsonData);
     QCOMPARE(cbor.toJsonObject(), json.object());
+}
+
+void tst_QPsdEngineDataParser::nameValues()
+{
+    const QByteArray data =
+        "<<\n/ListStyleSet [ << /Name /Bullet-1 /Kind /Numbered\n/Levels [ /A /B_2 ] /On true >> ]\n"
+        "/Last 5 /Text (hi) >>";
+    QPsdEngineDataParser::ParseError error;
+    const auto map = QPsdEngineDataParser::parseEngineData(data, &error);
+    QVERIFY(!error);
+    const auto style = map.value("ListStyleSet"_L1).toArray().at(0).toMap();
+    QCOMPARE(style.value("Name"_L1).toString(), "Bullet-1"_L1);
+    QCOMPARE(style.value("Kind"_L1).toString(), "Numbered"_L1);
+    const auto levels = style.value("Levels"_L1).toArray();
+    QCOMPARE(levels.size(), 2);
+    QCOMPARE(levels.at(0).toString(), "A"_L1);
+    QCOMPARE(levels.at(1).toString(), "B_2"_L1);
+    QVERIFY(style.value("On"_L1).isTrue());
+    QCOMPARE(map.value("Last"_L1).toInteger(), 5);
+    QCOMPARE(map.value("Text"_L1).toString(), "hi"_L1);
 }
 
 QTEST_MAIN(tst_QPsdEngineDataParser)

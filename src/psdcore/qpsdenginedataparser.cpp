@@ -221,6 +221,19 @@ private:
 
             *value = QCborValue(array);
             return success(); // 成功
+        } else if (ch == '/'_L1) { // 名前値 (例: /Key /SomeName)
+            getNextChar(); // '/'
+            QByteArray nameStr;
+            while (m_pos < m_length) {
+                const char c = peekNextChar();
+                if (QChar::fromLatin1(c).isSpace() || c == '/' || c == '<' || c == '>'
+                    || c == '[' || c == ']' || c == '(' || c == ')')
+                    break;
+                nameStr += getNextChar();
+            }
+            // 空の名前 ("/" のみ) は空文字列として扱う
+            *value = QCborValue(QString::fromUtf8(nameStr));
+            return success();
         } else if (ch == '('_L1) { // 文字列
             QString str;
             ParseError strError = parseString(&str);
