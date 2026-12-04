@@ -43,11 +43,23 @@ QString sourceSubPath(const QString &source)
     return {};
 }
 
+// Reference PNG name: relative path without extension. Output PNG name keeps
+// ".psb" so that foo.psd and foo.psb do not overwrite each other.
+QString stripExt(const QString &rel)
+{
+    return rel.left(rel.lastIndexOf('.'));
+}
+
+QString outName(const QString &rel)
+{
+    return rel.endsWith(".psb"_L1, Qt::CaseInsensitive) ? rel : stripExt(rel);
+}
+
 QString findRoot(const QString &explicitRoot)
 {
     auto isRoot = [](const QDir &d) { return d.exists(u"tests/auto/3rdparty"_s) && d.exists(u"docs"_s); };
     if (!explicitRoot.isEmpty())
-        return explicitRoot;
+        return QFileInfo(explicitRoot).absoluteFilePath();
     for (const QString &start : {QCoreApplication::applicationDirPath(), QDir::currentPath()}) {
         QDir d(start);
         do {
@@ -166,7 +178,7 @@ QString fmtSize(const QImage &i)
 int runSingleZoo(const QString &psd, const QString &root, const QString &outDir)
 {
     const QString base = QDir(root + '/' + sourceSubPath(u"psd-zoo"_s)).relativeFilePath(psd);
-    const QString relNoExt = base.left(base.lastIndexOf('.'));
+    const QString relNoExt = stripExt(base);
     const QString refPath = root + "/docs/images/imagedata/psd-zoo/" + relNoExt + ".png";
 
     const QImage view = renderPsdViewWithFallback(psd);
@@ -181,7 +193,7 @@ int runSingleZoo(const QString &psd, const QString &root, const QString &outDir)
             note = QStringLiteral("size ref=%1 view=%2").arg(fmtSize(ref), fmtSize(view));
     }
     if (!outDir.isEmpty()) {
-        const QString o = outDir + "/psd-zoo/" + relNoExt;
+        const QString o = outDir + "/psd-zoo/" + outName(base);
         QDir().mkpath(QFileInfo(o).absolutePath());
         if (!view.isNull())
             view.save(o + ".psdview.png");
@@ -197,7 +209,7 @@ int runSingle(const QString &psd, const QString &source, const QString &root, co
     if (source == "psd-zoo"_L1)
         return runSingleZoo(psd, root, outDir);
     const QString base = QDir(root + '/' + sourceSubPath(source)).relativeFilePath(psd);
-    const QString relNoExt = base.left(base.lastIndexOf('.'));
+    const QString relNoExt = stripExt(base);
     const QString refPath = root + "/docs/images/psd2png/" + source + '/' + relNoExt + ".png";
 
     const QImage view = renderPsdViewWithFallback(psd);
@@ -224,7 +236,7 @@ int runSingle(const QString &psd, const QString &source, const QString &root, co
     }
 
     if (!outDir.isEmpty()) {
-        const QString o = outDir + '/' + source + '/' + relNoExt;
+        const QString o = outDir + '/' + source + '/' + outName(base);
         QDir().mkpath(QFileInfo(o).absolutePath());
         if (!view.isNull())
             view.save(o + ".psdview.png");
@@ -293,6 +305,7 @@ int main(int argc, char **argv)
         return 3;
 
     QString source = u"ag-psd"_s, filter, outDir = QDir::currentPath(), single, rootArg;
+    bool includePsb = false;
     const QStringList args = app.arguments();
     for (int i = 1; i < args.size(); ++i) {
         const QString &a = args.at(i);
@@ -305,12 +318,15 @@ int main(int argc, char **argv)
             outDir = next();
         else if (a == "--single"_L1)
             single = next();
+        else if (a == "--include-psb"_L1)
+            includePsb = true;
         else if (a == "--root"_L1)
             rootArg = next();
         else {
             fprintf(stderr,
                     "Usage: psdview_similarity [--source ag-psd|psd-tools|psd-zoo] [--filter <substring>]\n"
-                    "                          [--out <dir>] [--root <repo>]\n");
+                    "                          [--out <dir>] [--root <repo>] [--include-psb]\n"
+                    "  .psb files are scanned for all sources except ag-psd, where --include-psb is needed.\n");
             return a == "--help"_L1 || a == "-h"_L1 ? 0 : 2;
         }
     }
@@ -329,7 +345,7 @@ int main(int argc, char **argv)
 
     QStringList files;
     QStringList patterns{u"*.psd"_s};
-    if (source == "psd-zoo"_L1)
+    if (source != "ag-psd"_L1 || includePsb)
         patterns << u"*.psb"_s;
     QDirIterator it(srcRoot, patterns, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext())
