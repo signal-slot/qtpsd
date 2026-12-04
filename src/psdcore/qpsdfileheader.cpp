@@ -9,6 +9,7 @@ class QPsdFileHeader::Private : public QSharedData
 {
 public:
     Private();
+    quint16 version;
     quint16 channels;
     quint32 height;
     quint32 width;
@@ -17,7 +18,8 @@ public:
 };
 
 QPsdFileHeader::Private::Private()
-    : channels(0)
+    : version(1)
+    , channels(0)
     , height(0)
     , width(0)
     , depth(0)
@@ -45,12 +47,14 @@ QPsdFileHeader::QPsdFileHeader(QIODevice *source)
 
     // Version: always equal to 1. Do not try to read the file if the version does not match this value. (**PSB** version is 2.)
     const auto version = readU16(source);
-    if (version != 1) {
+    if (version != 1 && version != 2) {
         qWarning() << version;
         source->close();
         setErrorString("Version error"_L1);
         return;
     }
+    d->version = version;
+    setFileVersion(source, version);
 
     // Reserved: must be zero.
     skip(source, 6);
@@ -87,6 +91,16 @@ QPsdFileHeader &QPsdFileHeader::operator=(const QPsdFileHeader &other)
 
 QPsdFileHeader::~QPsdFileHeader() = default;
 
+quint16 QPsdFileHeader::version() const
+{
+    return d->version;
+}
+
+bool QPsdFileHeader::isPsb() const
+{
+    return d->version == 2;
+}
+
 quint16 QPsdFileHeader::channels() const
 {
     return d->channels;
@@ -110,6 +124,11 @@ quint16 QPsdFileHeader::depth() const
 QPsdFileHeader::ColorMode QPsdFileHeader::colorMode() const
 {
     return d->colorMode;
+}
+
+void QPsdFileHeader::setVersion(quint16 version)
+{
+    d->version = version;
 }
 
 void QPsdFileHeader::setChannels(quint16 channels)

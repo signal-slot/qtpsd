@@ -31,7 +31,7 @@ QPsdLayerAndMaskInformation::QPsdLayerAndMaskInformation(QIODevice *source)
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_75067
 
     // Length of the layer and mask information section. (**PSB** length is 8 bytes.)
-    auto length = readU32(source);
+    const quint64 length = readLength(source);
     EnsureSeek es(source, length);
 
     if (length == 0) {

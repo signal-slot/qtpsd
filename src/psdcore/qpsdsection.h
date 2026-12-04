@@ -178,6 +178,36 @@ protected:
         if (source->pos() % count > 0)
             source->read(count - source->pos() % count);
     }
+
+    // PSB (large document format) support.
+    // QPsdFileHeader records the file version (1 = PSD, 2 = PSB) on the device it
+    // reads, so that the readers of the sections that follow, which only see the
+    // device, can tell the formats apart. Devices without the record are PSD.
+    static void setFileVersion(QIODevice *source, quint16 version) {
+        source->setProperty("_q_psdFileVersion", version);
+    }
+    static bool isPsb(QIODevice *source) {
+        return source->property("_q_psdFileVersion").toInt() == 2;
+    }
+    // Bounds an 8-byte length read from the file to the bytes left in the
+    // device, so that a crafted value (e.g. >= 2^63, which would turn negative
+    // as qint64) can never make EnsureSeek seek backwards or past the end.
+    static quint64 boundedLength(QIODevice *source, quint64 value) {
+        const qint64 remaining = source->isSequential()
+                ? source->bytesAvailable()
+                : source->size() - source->pos();
+        const quint64 limit = remaining > 0 ? quint64(remaining) : 0;
+        return value > limit ? limit : value;
+    }
+    // Reads an 8-byte length and bounds it with boundedLength().
+    static quint64 readBoundedU64(QIODevice *source, quint32 *length = nullptr) {
+        return boundedLength(source, readU64(source, length));
+    }
+    // A length field that is 4 bytes in PSD and 8 bytes in PSB.
+    // The 8-byte PSB length is bounded to the bytes left in the device.
+    static quint64 readLength(QIODevice *source, quint32 *length = nullptr) {
+        return isPsb(source) ? readBoundedU64(source, length) : readU32(source, length);
+    }
 protected:
     class EnsureSeek {
     public:

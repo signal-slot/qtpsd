@@ -34,7 +34,10 @@ QPsdImageData::QPsdImageData(const QPsdFileHeader &header, QIODevice *source)
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_89817
     quint32 length = source->bytesAvailable();
     auto cleanup = qScopeGuard([&] {
-        Q_ASSERT(length == 0);
+        // Image Data is the last section, but some writers leave bytes after it
+        // (e.g. PSB files embedded in smart objects, padded to a fixed size).
+        if (length != 0)
+            qWarning("QPsdImageData: %u bytes after the image data ignored", length);
     });
 
 #ifdef QT_PSD_RAW_ROUND_TRIP
