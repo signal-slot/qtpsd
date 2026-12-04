@@ -3,6 +3,7 @@
 
 #include "qpsdabstractimage.h"
 #include "qpsdfileheader.h"
+#include "qpsdchannelimagedata.h"
 
 #include <cmath>
 #include <QtEndian>
@@ -123,6 +124,48 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
     QByteArray ret;
     const auto size = width() * height();
     const auto bytesPerChannel = depth() / 8;
+
+    // The channel accessors return bare pointers without a length. Work out how
+    // many bytes really back each pointer and hand out zero-padded copies, so a
+    // short or missing channel never makes the loops below read past the end.
+    QList<QByteArray> padded;
+    bool warned = false;
+    const qsizetype wanted = qsizetype(width()) * height() * qMax<quint16>(bytesPerChannel, 1);
+    auto chan = [&](const unsigned char *p, bool optional = false) -> const unsigned char * {
+        if (!p && optional)
+            return nullptr;
+        const char *cp = reinterpret_cast<const char *>(p);
+        QByteArray backing;
+        qsizetype avail = 0;
+        if (!p) {
+            // missing channel: all zeros
+        } else if (auto *channels = dynamic_cast<const QPsdChannelImageData *>(this)) {
+            for (auto id : { QPsdChannelInfo::Red, QPsdChannelInfo::Green, QPsdChannelInfo::Blue,
+                             QPsdChannelInfo::Alpha, QPsdChannelInfo::TransparencyMask }) {
+                const QByteArray data = channels->channelData(id);
+                if (data.constData() == cp) {
+                    avail = data.size();
+                    break;
+                }
+            }
+        } else {
+            backing = imageData();
+            const char *base = backing.constData();
+            if (cp >= base && cp <= base + backing.size())
+                avail = base + backing.size() - cp;
+        }
+        QByteArray copy(wanted, '\0');
+        if (avail < wanted && !warned) {
+            warned = true;
+            qWarning() << "QPsdAbstractImage::toImage: channel buffer has" << avail
+                       << "bytes, expected" << wanted << "- padding with zeros";
+        }
+        if (avail > 0)
+            memcpy(copy.data(), cp, size_t(qMin(avail, wanted)));
+        padded.append(copy);
+        return reinterpret_cast<const unsigned char *>(padded.last().constData());
+    };
+
     switch (colorMode) {
     case QPsdFileHeader::Bitmap:
     case QPsdFileHeader::Grayscale:
@@ -133,10 +176,10 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
         ret = imageData();
         break;
     case QPsdFileHeader::RGB: {
-        auto pr = r();
-        auto pg = g();
-        auto pb = b();
-        auto pa = a();
+        auto pr = chan(r());
+        auto pg = chan(g());
+        auto pb = chan(b());
+        auto pa = chan(a(), true);
         double o = opacity();
 
         if (bytesPerChannel == 0 || bytesPerChannel == 1) {
@@ -195,11 +238,11 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
         break; }
     case QPsdFileHeader::CMYK: {
         if (bytesPerChannel == 1) {
-            auto pc = c();  // Channel 0 = Cyan
+            auto pc = chan(c(), true);  // Channel 0 = Cyan
             if (pc) {
-                auto pm = m();  // Channel 1 = Magenta
-                auto py = y();  // Channel 2 = Yellow
-                auto pk = k();  // Channel 3 = Black (K)
+                auto pm = chan(m());  // Channel 1 = Magenta
+                auto py = chan(y());  // Channel 2 = Yellow
+                auto pk = chan(k());  // Channel 3 = Black (K)
 
                 const auto size = width() * height();
                 for (quint32 i = 0; i < size; i++) {
@@ -223,10 +266,10 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
             }
         } else if (bytesPerChannel == 2) {
             // 16-bit CMYK - convert to 8-bit
-            auto pc = c();  // Channel 0 = Cyan
-            auto pm = m();  // Channel 1 = Magenta
-            auto py = y();  // Channel 2 = Yellow
-            auto pk = k();  // Channel 3 = Black (K)
+            auto pc = chan(c());  // Channel 0 = Cyan
+            auto pm = chan(m());  // Channel 1 = Magenta
+            auto py = chan(y());  // Channel 2 = Yellow
+            auto pk = chan(k());  // Channel 3 = Black (K)
 
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
@@ -255,9 +298,9 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
     case QPsdFileHeader::Lab: {
         if (bytesPerChannel == 1) {
             // 8-bit Lab
-            auto pL = b();  // Lightness channel
-            auto pa = r();     // a channel (green-red)
-            auto pb = g();     // b channel (blue-yellow)
+            auto pL = chan(b());  // Lightness channel
+            auto pa = chan(r());     // a channel (green-red)
+            auto pb = chan(g());     // b channel (blue-yellow)
 
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
@@ -314,9 +357,9 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
             }
         } else if (bytesPerChannel == 2) {
             // 16-bit Lab
-            auto pL = gray();  // Lightness channel
-            auto pa = r();     // a channel
-            auto pb = g();     // b channel
+            auto pL = chan(gray());  // Lightness channel
+            auto pa = chan(r());     // a channel
+            auto pb = chan(g());     // b channel
 
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
@@ -392,14 +435,14 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
         // This mode is typically used for spot colors in printing
         if (bytesPerChannel == 1) {
             // 8-bit multichannel
-            auto pChan0 = gray();  // Use first channel
+            auto pChan0 = chan(gray());  // Use first channel
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
                 ret.append(*pChan0++);
             }
         } else if (bytesPerChannel == 2) {
             // 16-bit multichannel - convert to 8-bit
-            auto pChan0 = gray();  // Use first channel
+            auto pChan0 = chan(gray());  // Use first channel
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
                 quint16 val16 = *reinterpret_cast<const quint16*>(pChan0);
@@ -415,14 +458,14 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
         // The actual duotone colors are stored in the color mode data section
         if (bytesPerChannel == 1) {
             // 8-bit duotone
-            auto pGray = gray();
+            auto pGray = chan(gray());
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
                 ret.append(*pGray++);
             }
         } else if (bytesPerChannel == 2) {
             // 16-bit duotone - convert to 8-bit
-            auto pGray = gray();
+            auto pGray = chan(gray());
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
                 quint16 val16 = *reinterpret_cast<const quint16*>(pGray);
