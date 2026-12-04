@@ -1,0 +1,172 @@
+# Baseline: scripts/measure_ag-psd.sh build/check  (offscreen, Debug, commit a72113e2)
+# Summary
+PS_vs_QPsdView average: 90.69%
+PS_vs_QPsdView passed: 134/145
+PS_vs_ImageData average: 85.41%
+PS_vs_ImageData passed: 120/145
+ImageData_vs_QPsdView average: 78.91%
+ImageData_vs_QPsdView passed: 125/162
+
+# Ranked list (worst first)
+read/fill-opacity/src.psd  PS_vs_QPsdView=0.00%  PS_vs_ImageData=84.67%  ImageData_vs_QPsdView=0.00%
+read/mesh-transform/Layer 1.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=0.00%  [no reference]
+read/placed-transform/Layer 1.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=0.00%  [no reference]
+write/group-blend/expected.psd  PS_vs_QPsdView=2.56%  PS_vs_ImageData=2.56%  ImageData_vs_QPsdView=100.00%
+read/smart-filter/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=5.74%  [no reference]
+read-write/blend-if/expected.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=10.87%  [no reference]
+read-write/blend-if/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=10.88%  [no reference]
+read/blend-if/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=10.88%  [no reference]
+read/32bits/src.psd  PS_vs_QPsdView=12.22%  PS_vs_ImageData=12.22%  ImageData_vs_QPsdView=100.00%
+read/linked-layers/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=12.38%  [no reference]
+read-write/adjustments/expected.psd  PS_vs_QPsdView=16.65%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=17.03%
+read/gradient-overlay/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=25.91%  [no reference]
+read-write/animation-timeline/expected.psd  PS_vs_QPsdView=28.63%  PS_vs_ImageData=25.83%  ImageData_vs_QPsdView=49.72%
+read-write/animation-timeline/src.psd  PS_vs_QPsdView=28.63%  PS_vs_ImageData=25.83%  ImageData_vs_QPsdView=49.72%
+read/animation-timeline/src.psd  PS_vs_QPsdView=28.63%  PS_vs_ImageData=25.83%  ImageData_vs_QPsdView=49.72%
+vector-test.psd  PS_vs_QPsdView=43.39%  PS_vs_ImageData=99.98%  ImageData_vs_QPsdView=43.56%
+read-write/artboards/expected.psd  PS_vs_QPsdView=47.60%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=47.60%
+read-write/artboards/src.psd  PS_vs_QPsdView=47.60%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=47.60%
+read/artboards/src.psd  PS_vs_QPsdView=47.60%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=47.60%
+multiple-strokes-test.psd  PS_vs_QPsdView=52.70%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=52.70%
+read/group-drop-shadows/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=57.85%  [no reference]
+read-write/strokes/expected.psd  PS_vs_QPsdView=59.79%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=59.79%
+read-write/strokes/src.psd  PS_vs_QPsdView=59.79%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=59.79%
+read/text-simple2/src.psd  PS_vs_QPsdView=68.34%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=70.84%
+read/alias/src.psd  PS_vs_QPsdView=70.56%  PS_vs_ImageData=98.74%  ImageData_vs_QPsdView=70.62%
+read-write/animation-effects/expected.psd  PS_vs_QPsdView=71.44%  PS_vs_ImageData=11.04%  ImageData_vs_QPsdView=26.29%
+read-write/animation-effects/src.psd  PS_vs_QPsdView=71.44%  PS_vs_ImageData=11.04%  ImageData_vs_QPsdView=26.29%
+read/animation-effects/src.psd  PS_vs_QPsdView=71.44%  PS_vs_ImageData=11.04%  ImageData_vs_QPsdView=26.29%
+read/effects/src.psd  PS_vs_QPsdView=73.40%  PS_vs_ImageData=99.86%  ImageData_vs_QPsdView=71.99%
+write/effects/expected.psd  PS_vs_QPsdView=73.43%  PS_vs_ImageData=99.43%  ImageData_vs_QPsdView=72.31%
+read-write/effects/expected.psd  PS_vs_QPsdView=74.98%  PS_vs_ImageData=99.87%  ImageData_vs_QPsdView=74.00%
+read-write/effects/src.psd  PS_vs_QPsdView=74.98%  PS_vs_ImageData=99.83%  ImageData_vs_QPsdView=73.87%
+read/text-simple/src.psd  PS_vs_QPsdView=75.61%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=76.67%
+read/gradient/src.psd  PS_vs_QPsdView=88.80%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=83.91%
+read-write/gradient/expected.psd  PS_vs_QPsdView=88.81%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=83.91%
+read-write/gradient/src.psd  PS_vs_QPsdView=88.81%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=83.91%
+read/text-path/src.psd  PS_vs_QPsdView=89.00%  PS_vs_ImageData=95.04%  ImageData_vs_QPsdView=87.93%
+read/blend-mode/src.psd  PS_vs_QPsdView=90.28%  PS_vs_ImageData=99.63%  ImageData_vs_QPsdView=95.44%
+read-write/text-box/expected.psd  PS_vs_QPsdView=90.34%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=90.34%
+read-write/text-box/src.psd  PS_vs_QPsdView=90.34%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=90.34%
+read-write/adjustments/src.psd  PS_vs_QPsdView=90.61%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=90.06%
+read/adjustment-layers/src.psd  PS_vs_QPsdView=90.61%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=90.06%
+write/vector/expected.psd  PS_vs_QPsdView=91.67%  PS_vs_ImageData=99.92%  ImageData_vs_QPsdView=91.72%
+read/vector-complex/src.psd  PS_vs_QPsdView=91.79%  PS_vs_ImageData=99.99%  ImageData_vs_QPsdView=91.82%
+write/vector/src.psd  PS_vs_QPsdView=91.79%  PS_vs_ImageData=99.99%  ImageData_vs_QPsdView=91.82%
+write/write-text2/expected.psd  PS_vs_QPsdView=92.11%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=92.99%
+read-write/stroke/expected.psd  PS_vs_QPsdView=95.78%  PS_vs_ImageData=19.11%  ImageData_vs_QPsdView=22.70%
+read-write/stroke/src.psd  PS_vs_QPsdView=95.78%  PS_vs_ImageData=19.11%  ImageData_vs_QPsdView=22.70%
+read-write/text/expected.psd  PS_vs_QPsdView=95.80%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=97.13%
+read-write/text/src.psd  PS_vs_QPsdView=95.80%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=97.13%
+read-write/float-color/expected.psd  PS_vs_QPsdView=98.15%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=98.15%
+read-write/float-color/src.psd  PS_vs_QPsdView=98.15%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=98.15%
+read/text-alternatives/src.psd  PS_vs_QPsdView=98.71%  PS_vs_ImageData=99.63%  ImageData_vs_QPsdView=96.01%
+read/text-carriage-return/src.psd  PS_vs_QPsdView=98.87%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=98.87%
+read-write/shapes/expected.psd  PS_vs_QPsdView=99.31%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.31%
+read-write/shapes/src.psd  PS_vs_QPsdView=99.31%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.31%
+text-test.psd  PS_vs_QPsdView=99.68%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.84%
+text-simple.psd  PS_vs_QPsdView=99.73%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.85%
+read-write/gradient-mode/expected.psd  PS_vs_QPsdView=99.77%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.77%
+read-write/gradient-mode/src.psd  PS_vs_QPsdView=99.77%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.77%
+write/write-text/expected.psd  PS_vs_QPsdView=99.81%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.82%
+read/text-layer/src.psd  PS_vs_QPsdView=99.87%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.87%
+read-write/round/expected.psd  PS_vs_QPsdView=99.91%  PS_vs_ImageData=99.94%  ImageData_vs_QPsdView=99.96%
+read-write/round/src.psd  PS_vs_QPsdView=99.91%  PS_vs_ImageData=99.94%  ImageData_vs_QPsdView=99.96%
+read/round/src.psd  PS_vs_QPsdView=99.91%  PS_vs_ImageData=99.94%  ImageData_vs_QPsdView=99.96%
+write/circle/expected.psd  PS_vs_QPsdView=99.91%  PS_vs_ImageData=99.89%  ImageData_vs_QPsdView=100.00%
+read-write/group-blend/expected.psd  PS_vs_QPsdView=99.93%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.94%
+read-write/group-blend/src.psd  PS_vs_QPsdView=99.93%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.93%
+read/16bits/src.psd  PS_vs_QPsdView=99.94%  PS_vs_ImageData=99.94%  ImageData_vs_QPsdView=100.00%
+read/winding-even-odd/src.psd  PS_vs_QPsdView=99.95%  PS_vs_ImageData=99.36%  ImageData_vs_QPsdView=98.66%
+read/pattern/src.psd  PS_vs_QPsdView=99.96%  PS_vs_ImageData=99.95%  ImageData_vs_QPsdView=99.98%
+read-write/winding-non-zero/expected.psd  PS_vs_QPsdView=99.97%  PS_vs_ImageData=99.62%  ImageData_vs_QPsdView=99.25%
+read-write/winding-non-zero/src.psd  PS_vs_QPsdView=99.97%  PS_vs_ImageData=99.62%  ImageData_vs_QPsdView=99.26%
+read/winding-non-zero/src.psd  PS_vs_QPsdView=99.97%  PS_vs_ImageData=99.62%  ImageData_vs_QPsdView=99.26%
+read/text-paragraph-align/src.psd  PS_vs_QPsdView=99.97%  PS_vs_ImageData=99.91%  ImageData_vs_QPsdView=99.99%
+read/key-origin-shape-bbox/src.psd  PS_vs_QPsdView=99.99%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=99.99%
+read/cmyk/src.psd  PS_vs_QPsdView=99.99%  PS_vs_ImageData=99.99%  ImageData_vs_QPsdView=100.00%
+read/groups/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/text-bug/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+layer-mask/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/animation-frame/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=85.08%  ImageData_vs_QPsdView=85.08%
+read-write/animation-frame/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=85.08%  ImageData_vs_QPsdView=85.08%
+read-write/animation-offset/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=35.29%  ImageData_vs_QPsdView=35.29%
+read-write/animation-offset/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=35.29%  ImageData_vs_QPsdView=35.29%
+read-write/annotations/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/annotations/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/boolean/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/boolean/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/cyllinder-warp/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/cyllinder-warp/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/layer-comps/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=16.49%  ImageData_vs_QPsdView=16.49%
+read-write/layer-comps/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=16.49%  ImageData_vs_QPsdView=16.49%
+read-write/masks/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/masks/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/smart-filters-2/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=35.68%  ImageData_vs_QPsdView=35.68%
+read-write/smart-filters-2/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=35.68%  ImageData_vs_QPsdView=35.68%
+read-write/smart-filters/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=7.13%  ImageData_vs_QPsdView=7.13%
+read-write/smart-filters/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=7.13%  ImageData_vs_QPsdView=7.13%
+read-write/smart-object-curves/expected.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read-write/smart-object-curves/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read-write/smart/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/smart/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/vector-and-mask/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/vector-and-mask/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/vectors/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/vectors/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read-write/werps/expected.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read-write/werps/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/alpha-composite/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=20.55%  ImageData_vs_QPsdView=20.55%
+read/animation-frame/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=85.08%  ImageData_vs_QPsdView=85.08%
+read/animation-offset/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=35.29%  ImageData_vs_QPsdView=35.29%
+read/background/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/bitmap-rle/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/bitmap/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/cat/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/count/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/cyllinder-warp/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/gradient-overlay-2/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read/grayscale-alpha/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/grayscale/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/guides/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/indexed/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read/just-bg/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/lantern/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=53.93%  ImageData_vs_QPsdView=53.93%
+read/layer-comps/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=16.49%  ImageData_vs_QPsdView=16.49%
+read/layer-larger-than-drawing/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/layer-mask/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/layer-offsets-read/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/layers/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/mesh-transform/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/nested/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/pass-through/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/placed-transform/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/rle-fail/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/sai/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/section-2/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/section/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/slices/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read/smart-filter-blur/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read/smart-object-curves/src.psd  PS_vs_QPsdView=n/a  PS_vs_ImageData=n/a  ImageData_vs_QPsdView=100.00%  [no reference]
+read/smart-object-png/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=27.44%  ImageData_vs_QPsdView=27.44%
+read/smart-object-png/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=27.44%  ImageData_vs_QPsdView=27.44%
+read/smart-object/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/text-complex/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+read/vector-layer/src.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+test.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+timeline.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/auto-lead/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/complex/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/empty/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/float-size/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=10.74%  ImageData_vs_QPsdView=10.74%
+write/groups/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/groups/original.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=10.03%  ImageData_vs_QPsdView=10.03%
+write/layer-color/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/layer-mask/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/layer-name/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/layer-offsets/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/long-name/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/no-background/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/simple-compress/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/simple/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%
+write/smart-object/expected.psd  PS_vs_QPsdView=100.00%  PS_vs_ImageData=100.00%  ImageData_vs_QPsdView=100.00%

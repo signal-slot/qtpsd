@@ -1,0 +1,357 @@
+// Copyright (C) 2026 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+
+// Headless similarity measurement of QPsdView / Image Data against the
+// committed Photoshop reference PNGs (docs/images/psd2png/<source>/...).
+// See README.md.
+
+#include "compare.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QDirIterator>
+#include <QtCore/QFileInfo>
+#include <QtCore/QProcess>
+#include <QtCore/QTextStream>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtPsdCore/QPsdParser>
+#include <QtPsdGui/qpsdguiglobal.h>
+#include <QtPsdWidget/QPsdView>
+#include <QtPsdWidget/QPsdWidgetTreeItemModel>
+#include <QtWidgets/QApplication>
+
+#include <algorithm>
+#include <cstdio>
+
+using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+constexpr double kNone = -1.0; // metric not available
+
+QString sourceSubPath(const QString &source)
+{
+    if (source == "ag-psd"_L1)
+        return u"tests/auto/3rdparty/ag-psd/test"_s;
+    if (source == "psd-zoo"_L1)
+        return u"tests/auto/3rdparty/psd-zoo"_s;
+    if (source == "psd-tools"_L1)
+        return u"tests/auto/3rdparty/psd-tools/tests/psd_files"_s;
+    return {};
+}
+
+QString findRoot(const QString &explicitRoot)
+{
+    auto isRoot = [](const QDir &d) { return d.exists(u"tests/auto/3rdparty"_s) && d.exists(u"docs"_s); };
+    if (!explicitRoot.isEmpty())
+        return explicitRoot;
+    for (const QString &start : {QCoreApplication::applicationDirPath(), QDir::currentPath()}) {
+        QDir d(start);
+        do {
+            if (isRoot(d))
+                return d.absolutePath();
+        } while (d.cdUp());
+    }
+    return {};
+}
+
+// Same rendering as tst_QPsdView::renderPsdView().
+QImage renderPsdView(const QString &filePath)
+{
+    QPsdParser parser;
+    parser.load(filePath);
+
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+
+    QPsdView view;
+    const QSize canvasSize = model.size();
+    if (canvasSize.isEmpty())
+        return QImage();
+
+    view.setAttribute(Qt::WA_TranslucentBackground);
+    view.resize(canvasSize.grownBy({1, 1, 1, 1}));
+    view.viewport()->resize(canvasSize);
+    view.setModel(&model);
+
+    QImage rendered(canvasSize, QImage::Format_ARGB32);
+    rendered.fill(Qt::transparent);
+
+    QPainter painter(&rendered);
+    view.render(&painter);
+
+    return rendered;
+}
+
+// Same as tst_QPsdView::generateImages() fallback.
+QImage renderPsdViewWithFallback(const QString &psd)
+{
+    QImage viewRendering = renderPsdView(psd);
+    if (viewRendering.isNull()) {
+        QPsdParser parser;
+        parser.load(psd);
+        const auto header = parser.fileHeader();
+        const QSize canvasSize(header.width(), header.height());
+        if (!canvasSize.isEmpty()) {
+            viewRendering = QImage(canvasSize, QImage::Format_ARGB32);
+            viewRendering.fill(Qt::transparent);
+        }
+    }
+    return viewRendering;
+}
+
+// Same as tst_ImageDataToImage::generateImages().
+QImage decodeImageData(const QString &psd)
+{
+    QPsdParser parser;
+    parser.load(psd);
+
+    const auto header = parser.fileHeader();
+    const auto colorModeData = parser.colorModeData();
+    const auto iccProfile = parser.iccProfile();
+    const auto imageData = parser.imageData();
+    const auto hasMergedAlpha = parser.layerAndMaskInformation().hasMergedAlpha();
+
+    QImage image;
+    if (imageData.width() > 0 && imageData.height() > 0) {
+        image = QtPsdGui::imageDataToImage(imageData, header, colorModeData, iccProfile);
+        if (!hasMergedAlpha)
+            image = image.convertToFormat(QImage::Format_RGB32);
+    }
+
+    if (image.isNull()) {
+        const QSize canvasSize(header.width(), header.height());
+        if (!canvasSize.isEmpty()) {
+            image = QImage(canvasSize, QImage::Format_ARGB32);
+            image.fill(Qt::transparent);
+        }
+    }
+
+    if (!image.isNull() && image.format() != QImage::Format_ARGB32
+        && image.format() != QImage::Format_RGBA8888
+        && image.format() != QImage::Format_RGBA64) {
+        image = image.convertToFormat(QImage::Format_ARGB32);
+    }
+    return image;
+}
+
+QString fmtSize(const QImage &i)
+{
+    return i.isNull() ? u"null"_s : QStringLiteral("%1x%2").arg(i.width()).arg(i.height());
+}
+
+int runSingle(const QString &psd, const QString &source, const QString &root, const QString &outDir)
+{
+    const QString base = QDir(root + '/' + sourceSubPath(source)).relativeFilePath(psd);
+    const QString relNoExt = base.left(base.lastIndexOf('.'));
+    const QString refPath = root + "/docs/images/psd2png/" + source + '/' + relNoExt + ".png";
+
+    const QImage view = renderPsdViewWithFallback(psd);
+    const QImage data = decodeImageData(psd);
+    const QImage ref(refPath);
+    const bool hasRef = !ref.isNull();
+
+    double psView = kNone, psData = kNone, dataView = kNone;
+    QStringList notes;
+    if (hasRef) {
+        psView = compareImages(ref, view);
+        psData = compareImages(ref, data);
+        if (ref.size() != view.size())
+            notes << QStringLiteral("size ref=%1 view=%2").arg(fmtSize(ref), fmtSize(view));
+        if (ref.size() != data.size())
+            notes << QStringLiteral("size ref=%1 imagedata=%2").arg(fmtSize(ref), fmtSize(data));
+    } else {
+        notes << u"no reference"_s;
+    }
+    if (!view.isNull() && !data.isNull()) {
+        dataView = compareImages(data, view);
+        if (data.size() != view.size())
+            notes << QStringLiteral("size imagedata=%1 view=%2").arg(fmtSize(data), fmtSize(view));
+    }
+
+    if (!outDir.isEmpty()) {
+        const QString o = outDir + '/' + source + '/' + relNoExt;
+        QDir().mkpath(QFileInfo(o).absolutePath());
+        if (!view.isNull())
+            view.save(o + ".psdview.png");
+        if (!data.isNull())
+            data.save(o + ".imagedata.png");
+        if (hasRef && !view.isNull())
+            createDiffImage(ref, view).save(o + ".diff.png");
+    }
+
+    QTextStream(stdout) << "RESULT\t" << psView << '\t' << psData << '\t' << dataView << '\t'
+                        << notes.join(u"; "_s) << '\n';
+    return 0;
+}
+
+struct Result
+{
+    QString rel;
+    double psView = kNone, psData = kNone, dataView = kNone;
+    QString note;
+    bool crash = false;
+};
+
+QString pct(double v)
+{
+    return v < 0 ? u"n/a"_s : QString::number(v, 'f', 2) + '%';
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+
+    QString source = u"ag-psd"_s, filter, outDir = QDir::currentPath(), single, rootArg;
+    const QStringList args = app.arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        const QString &a = args.at(i);
+        auto next = [&]() { return i + 1 < args.size() ? args.at(++i) : QString(); };
+        if (a == "--source"_L1)
+            source = next();
+        else if (a == "--filter"_L1)
+            filter = next();
+        else if (a == "--out"_L1)
+            outDir = next();
+        else if (a == "--single"_L1)
+            single = next();
+        else if (a == "--root"_L1)
+            rootArg = next();
+        else {
+            fprintf(stderr,
+                    "Usage: psdview_similarity [--source ag-psd|psd-tools|psd-zoo] [--filter <substring>]\n"
+                    "                          [--out <dir>] [--root <repo>]\n");
+            return a == "--help"_L1 || a == "-h"_L1 ? 0 : 2;
+        }
+    }
+
+    const QString root = findRoot(rootArg);
+    const QString srcRoot = root + '/' + sourceSubPath(source);
+    if (root.isEmpty() || sourceSubPath(source).isEmpty() || !QDir(srcRoot).exists()) {
+        fprintf(stderr, "Source '%s' not found (root '%s'); is the submodule initialised?\n",
+                qPrintable(source), qPrintable(root));
+        return 2;
+    }
+    outDir = QDir(outDir).absolutePath();
+
+    if (!single.isEmpty())
+        return runSingle(single, source, root, outDir);
+
+    QStringList files;
+    QDirIterator it(srcRoot, {u"*.psd"_s}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        files << it.next();
+    std::sort(files.begin(), files.end());
+    QDir().mkpath(outDir);
+
+    QList<Result> results;
+    for (const QString &file : std::as_const(files)) {
+        Result r;
+        r.rel = QDir(srcRoot).relativeFilePath(file);
+        if (!filter.isEmpty() && !r.rel.contains(filter))
+            continue;
+
+        QProcess p;
+        p.setProcessChannelMode(QProcess::SeparateChannels);
+        p.start(QCoreApplication::applicationFilePath(),
+                {u"--single"_s, file, u"--source"_s, source, u"--root"_s, root, u"--out"_s, outDir});
+        if (!p.waitForFinished(600000)) {
+            p.kill();
+            p.waitForFinished();
+            r.crash = true;
+            r.note = u"TIMEOUT"_s;
+        } else if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+            r.crash = true;
+            r.note = p.exitStatus() != QProcess::NormalExit ? u"CRASH"_s
+                                                            : QStringLiteral("CRASH (exit %1)").arg(p.exitCode());
+        } else {
+            const auto lines = QString::fromUtf8(p.readAllStandardOutput()).split('\n');
+            bool found = false;
+            for (const QString &l : lines) {
+                if (!l.startsWith("RESULT\t"_L1))
+                    continue;
+                const auto f = l.split('\t');
+                if (f.size() < 5)
+                    continue;
+                r.psView = f[1].toDouble();
+                r.psData = f[2].toDouble();
+                r.dataView = f[3].toDouble();
+                r.note = f[4];
+                found = true;
+            }
+            if (!found) {
+                r.crash = true;
+                r.note = u"CRASH (no result)"_s;
+            }
+        }
+        fprintf(stderr, "[%d] %s %s\n", int(results.size() + 1), qPrintable(r.rel),
+                r.crash ? qPrintable(r.note) : "ok");
+        results << r;
+    }
+
+    // Rank: crashes first, then ascending by the worst available metric
+    // (Photoshop-vs-QPsdView when a reference exists).
+    auto key = [](const Result &r) {
+        if (r.crash)
+            return -1.0;
+        return r.psView >= 0 ? r.psView : (r.dataView >= 0 ? r.dataView : 0.0);
+    };
+    std::stable_sort(results.begin(), results.end(),
+                     [&](const Result &a, const Result &b) { return key(a) < key(b); });
+
+    QTextStream out(stdout);
+    QFile csv(outDir + "/results.csv");
+    QTextStream csvOut;
+    if (csv.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        csvOut.setDevice(&csv);
+        csvOut << "file,ps_vs_qpsdview,ps_vs_imagedata,imagedata_vs_qpsdview,note\n";
+    }
+
+    struct Agg { double sum = 0; int n = 0, pass = 0; };
+    Agg aPV, aPD, aDV;
+    auto add = [](Agg &a, double v, bool crash, bool applicable) {
+        if (!applicable)
+            return;
+        const double x = crash ? 0.0 : v;
+        a.sum += x;
+        ++a.n;
+        if (x > 50.0)
+            ++a.pass;
+    };
+
+    for (const Result &r : std::as_const(results)) {
+        if (r.crash) {
+            out << r.rel << "  CRASH  " << r.note << '\n';
+        } else {
+            out << r.rel << "  PS_vs_QPsdView=" << pct(r.psView) << "  PS_vs_ImageData=" << pct(r.psData)
+                << "  ImageData_vs_QPsdView=" << pct(r.dataView);
+            if (!r.note.isEmpty())
+                out << "  [" << r.note << ']';
+            out << '\n';
+        }
+        if (csv.isOpen()) {
+            csvOut << '"' << r.rel << "\"," << (r.crash ? u"CRASH"_s : pct(r.psView)) << ','
+                   << (r.crash ? u"CRASH"_s : pct(r.psData)) << ',' << (r.crash ? u"CRASH"_s : pct(r.dataView))
+                   << ",\"" << r.note << "\"\n";
+        }
+        // A crashed file counts as 0 everywhere; files without a reference
+        // only take part in ImageData_vs_QPsdView.
+        add(aPV, r.psView, r.crash, r.crash || r.psView >= 0);
+        add(aPD, r.psData, r.crash, r.crash || r.psData >= 0);
+        add(aDV, r.dataView, r.crash, r.crash || r.dataView >= 0);
+    }
+
+    auto summary = [&](const char *name, const Agg &a) {
+        out << name << " average: " << QString::number(a.n ? a.sum / a.n : 0.0, 'f', 2) << "%\n"
+            << name << " passed: " << a.pass << '/' << a.n << '\n';
+    };
+    out << '\n';
+    summary("PS_vs_QPsdView", aPV);
+    summary("PS_vs_ImageData", aPD);
+    summary("ImageData_vs_QPsdView", aDV);
+    return 0;
+}

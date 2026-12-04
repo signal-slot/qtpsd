@@ -20,3 +20,8 @@ find_package(Qt6 ${PROJECT_VERSION} CONFIG OPTIONAL_COMPONENTS Widgets Network)
 qt_internal_project_setup()
 
 qt_build_repo()
+
+# Local measurement tools (not registered with ctest).
+if(QT_BUILD_TESTS AND TARGET Qt::PsdWidget)
+    add_subdirectory(tools/psdview_similarity)
+endif()
