@@ -5,9 +5,11 @@
 #include "qpsdborder.h"
 #include "qpsdpatternfill.h"
 #include "qpsdguiglobal.h"
+#include "qpsdgradientsampler.h"
 
 #include <QtCore/QCborArray>
 #include <QtCore/QCborMap>
+#include <QtCore/QtMath>
 
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
@@ -57,6 +59,18 @@ public:
     QString componentName;
     QString referencedComponent;
     QMap<QString, QString> variableBindings;
+
+    // Gradient overlay effect (lfx2 'GrFl'), sampled per pixel by
+    // gradientOverlayImage(); gradient above is the QGradient approximation.
+    struct GradientOverlay {
+        bool enabled = false;
+        QtPsdGui::GradientSpec spec;
+        QByteArray type = "Lnr ";
+        qreal angle = 90;        // degrees, counter-clockwise
+        qreal scale = 1.0;
+        QPointF offset;          // fraction of the reference box size
+        bool alignWithLayer = true;
+    } gradientOverlay;
 };
 
 QPsdAbstractLayerItem::QPsdAbstractLayerItem(int width, int height)
@@ -157,6 +171,31 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
         // debugDescriptor(lfx2, 0);
 
         auto fx = lfx2.data();
+
+        // Gradient overlay geometry and interpolation, for per-pixel sampling
+        if (fx.contains("GrFl")) {
+            const auto grfl = fx.value("GrFl").value<QPsdDescriptor>().data();
+            if (grfl.value("enab", false).toBool()) {
+                auto &overlay = d->gradientOverlay;
+                overlay.spec = QtPsdGui::gradientSpecFromDescriptor(
+                    grfl.value("Grad"),
+                    QString::fromLatin1(grfl.value("gs99").value<QPsdEnum>().value()),
+                    grfl.value("Rvrs").toBool());
+                overlay.enabled = !overlay.spec.colorStops.isEmpty();
+                const auto type = grfl.value("Type").value<QPsdEnum>().value();
+                if (!type.isEmpty())
+                    overlay.type = type;
+                if (grfl.contains("Angl"))
+                    overlay.angle = grfl.value("Angl").value<QPsdUnitFloat>().value();
+                const auto scale = grfl.value("Scl ").value<QPsdUnitFloat>().value();
+                if (scale > 0)
+                    overlay.scale = scale / 100.0;
+                const auto ofst = grfl.value("Ofst").value<QPsdDescriptor>().data();
+                overlay.offset = QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() / 100.0,
+                                         ofst.value("Vrtc").value<QPsdUnitFloat>().value() / 100.0);
+                overlay.alignWithLayer = grfl.value("Algn", true).toBool();
+            }
+        }
 
         // Gradient Fill
         if (fx.contains("GrFl")) {
@@ -807,18 +846,107 @@ QPsdAbstractLayerItem::PathInfo QPsdAbstractLayerItem::parseShape(const QPsdVect
     return ret;
 }
 
+bool QPsdAbstractLayerItem::hasGradientOverlay() const
+{
+    return d->gradientOverlay.enabled;
+}
+
+QImage QPsdAbstractLayerItem::gradientOverlayImage(const QSize &size) const
+{
+    const auto &overlay = d->gradientOverlay;
+    if (!overlay.enabled || size.isEmpty())
+        return QImage();
+
+    // The layer rect is mapped onto `size`; exporters may pass a scaled image.
+    const qreal sx = d->rect.width() > 0 ? size.width() / qreal(d->rect.width()) : 1.0;
+    const qreal sy = d->rect.height() > 0 ? size.height() / qreal(d->rect.height()) : 1.0;
+    QRectF box(QPointF(0, 0), QSizeF(size));
+    if (!overlay.alignWithLayer && !d->documentSize.isEmpty()) {
+        // Not aligned: the gradient spans the document canvas
+        box = QRectF(-d->rect.x() * sx, -d->rect.y() * sy,
+                     d->documentSize.width() * sx, d->documentSize.height() * sy);
+    }
+
+    const QPointF center = box.center() + QPointF(overlay.offset.x() * box.width(),
+                                                  overlay.offset.y() * box.height());
+    const qreal angle = qDegreesToRadians(overlay.angle);
+    // Unit vector of the gradient direction in y-down coordinates
+    const qreal dx = std::cos(angle);
+    const qreal dy = -std::sin(angle);
+    // Extent of the reference box along the gradient direction
+    const qreal length = qMax<qreal>(1e-6, (qAbs(box.width() * dx) + qAbs(box.height() * dy)) * overlay.scale);
+    const qreal radius = length / 2;
+
+    constexpr int LutSize = 1024;
+    const QList<QRgb> lut = QtPsdGui::sampleGradientLut(overlay.spec, LutSize, true);
+    const auto &type = overlay.type;
+    enum { Linear, Radial, Angle, Reflected, Diamond } kind = Linear;
+    if (type == "Rdl ")
+        kind = Radial;
+    else if (type == "Angl")
+        kind = Angle;
+    else if (type == "Rflc")
+        kind = Reflected;
+    else if (type == "Dmnd")
+        kind = Diamond;
+
+    QImage result(size, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < size.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(result.scanLine(y));
+        const qreal py = y + 0.5 - center.y();
+        for (int x = 0; x < size.width(); ++x) {
+            const qreal px = x + 0.5 - center.x();
+            // Coordinates along (u) and across (v) the gradient direction
+            const qreal u = px * dx + py * dy;
+            const qreal v = -px * dy + py * dx;
+            qreal t = 0;
+            switch (kind) {
+            case Linear:
+                t = u / length + 0.5;
+                break;
+            case Reflected:
+                t = qAbs(u) / radius;
+                break;
+            case Radial:
+                t = std::sqrt(px * px + py * py) / radius;
+                break;
+            case Diamond:
+                t = (qAbs(u) + qAbs(v)) / radius;
+                break;
+            case Angle: {
+                // Sweeps clockwise from the gradient angle
+                qreal turn = std::atan2(v, u) / (2 * M_PI);
+                if (turn < 0)
+                    turn += 1;
+                t = turn;
+                break;
+            }
+            }
+            const int index = qBound(0, qRound(qBound<qreal>(0, t, 1) * (LutSize - 1)), LutSize - 1);
+            line[x] = lut.at(index);
+        }
+    }
+    return result;
+}
+
 QImage QPsdAbstractLayerItem::applyGradient(const QImage &image) const
 {
     const auto *g = gradient();
-    if (!g || image.isNull())
+    if ((!g && !hasGradientOverlay()) || image.isNull())
         return image;
     QImage result = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    QImage gradientImage(result.size(), QImage::Format_ARGB32_Premultiplied);
-    gradientImage.fill(Qt::transparent);
+    QImage gradientImage;
+    if (hasGradientOverlay()) {
+        gradientImage = gradientOverlayImage(result.size());
+    } else {
+        gradientImage = QImage(result.size(), QImage::Format_ARGB32_Premultiplied);
+        gradientImage.fill(Qt::transparent);
+        QPainter fill(&gradientImage);
+        fill.setPen(Qt::NoPen);
+        fill.setBrush(QBrush(*g));
+        fill.drawRect(gradientImage.rect());
+    }
     QPainter gp(&gradientImage);
-    gp.setPen(Qt::NoPen);
-    gp.setBrush(QBrush(*g));
-    gp.drawRect(gradientImage.rect());
     if (result.hasAlphaChannel()) {
         gp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
         gp.drawImage(0, 0, result);

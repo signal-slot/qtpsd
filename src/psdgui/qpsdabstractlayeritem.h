@@ -131,6 +131,11 @@ public:
 
     QImage image() const;
     QImage applyGradient(const QImage &image) const;
+    // Gradient overlay effect sampled per pixel (interpolation method, type,
+    // angle, scale, offset, reverse, alignment and transparency stops) over
+    // the layer rect mapped onto `size`; null if the layer has none.
+    bool hasGradientOverlay() const;
+    QImage gradientOverlayImage(const QSize &size) const;
     QImage transparencyMask() const;
     QImage layerMask() const;
     QRect layerMaskRect() const;
