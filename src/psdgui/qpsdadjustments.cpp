@@ -77,6 +77,15 @@ Rgb hsl2rgb(const Hsl &hsl)
     return {hue2rgb(p, q, hsl.h + 1.0 / 3.0), hue2rgb(p, q, hsl.h), hue2rgb(p, q, hsl.h - 1.0 / 3.0)};
 }
 
+// The midtone is stored as gamma * 100 (Photoshop allows 0.10-9.99, i.e. raw
+// 10-999). Values below that (e.g. ag-psd writes 1 for "no change") are not
+// valid gammas and Photoshop treats them as neutral.
+qreal levelsMidtone(const QVariantMap &ch)
+{
+    const qreal raw = ch.value(u"midtoneInput"_s, 100).toDouble();
+    return raw < 10.0 ? 1.0 : raw / 100.0;
+}
+
 qreal applyLevels(qreal v, qreal sIn, qreal hIn, qreal sOut, qreal hOut, qreal mid)
 {
     qreal range = hIn - sIn;
@@ -334,7 +343,7 @@ bool applyAdjustmentToImage(QImage &image, const QPsdAdjustmentLayerItem *layer,
                      ch.value(u"highlightInput"_s).toDouble() / 255.0,
                      ch.value(u"shadowOutput"_s).toDouble() / 255.0,
                      ch.value(u"highlightOutput"_s).toDouble() / 255.0,
-                     ch.value(u"midtoneInput"_s, 100).toDouble() / 100.0 };
+                     levelsMidtone(ch) };
         };
         const Ch master = channel(u"rgb"_s);
         const Ch red = channel(u"red"_s);
@@ -547,6 +556,63 @@ bool applyAdjustmentToImage(QImage &image, const QPsdAdjustmentLayerItem *layer,
                 gray = qBound(0.0, avg + (mixFactor - 0.5) * hsl.s, 1.0);
             }
             return {gray, gray, gray};
+        };
+    } else if (key == "selc") {
+        // Selective color: each of the nine ranges contributes a CMYK delta
+        // weighted by how much of the pixel belongs to it. Chromatic ranges
+        // are weighted by the channel spread (primary: max-mid, secondary:
+        // mid-min), whites by min, blacks by 1-max, neutrals by closeness
+        // of max/min to mid grey.
+        const bool absolute = data.value(u"mode"_s).toString() == u"absolute"_s;
+        struct Range { qreal c = 0, m = 0, y = 0, k = 0; };
+        auto readRange = [&](const QString &name) {
+            const auto m = data.value(name).toMap();
+            return Range { m.value(u"c"_s).toDouble() / 100.0, m.value(u"m"_s).toDouble() / 100.0,
+                           m.value(u"y"_s).toDouble() / 100.0, m.value(u"k"_s).toDouble() / 100.0 };
+        };
+        const std::array<Range, 9> ranges = {
+            readRange(u"reds"_s), readRange(u"yellows"_s), readRange(u"greens"_s),
+            readRange(u"cyans"_s), readRange(u"blues"_s), readRange(u"magentas"_s),
+            readRange(u"whites"_s), readRange(u"neutrals"_s), readRange(u"blacks"_s)
+        };
+        transform = [=](const Rgb &in) -> Rgb {
+            const qreal ch[3] = { in.r, in.g, in.b };
+            int hi = 0, lo = 0;
+            for (int i = 1; i < 3; ++i) {
+                if (ch[i] > ch[hi]) hi = i;
+                if (ch[i] < ch[lo]) lo = i;
+            }
+            if (hi == lo) // grey: no chromatic component
+                hi = 0, lo = 2;
+            const int mid = 3 - hi - lo;
+            const qreal mx = ch[hi], mn = ch[lo], md = ch[mid];
+            // range indices: 0 R, 1 Y, 2 G, 3 C, 4 B, 5 M
+            static const int primary[3] = { 0, 2, 4 };
+            // secondary colour made of channels (i, j): RG=Y, GB=C, RB=M
+            auto secondary = [](int i, int j) {
+                const int a = qMin(i, j), b = qMax(i, j);
+                return a == 0 ? (b == 1 ? 1 : 5) : 3;
+            };
+            qreal weights[9] = {};
+            weights[primary[hi]] = mx - md;
+            weights[secondary(hi, mid)] = md - mn;
+            weights[6] = mn;
+            weights[7] = 1.0 - (qAbs(mx - 0.5) + qAbs(mn - 0.5));
+            weights[8] = 1.0 - mx;
+            qreal cmy[3] = { 1.0 - in.r, 1.0 - in.g, 1.0 - in.b };
+            qreal delta[3] = {};
+            for (int r = 0; r < 9; ++r) {
+                const qreal w = qMax(0.0, weights[r]);
+                if (w <= 0.0)
+                    continue;
+                const qreal adj[3] = { ranges[r].c + ranges[r].k, ranges[r].m + ranges[r].k,
+                                       ranges[r].y + ranges[r].k };
+                for (int i = 0; i < 3; ++i)
+                    delta[i] += w * adj[i] * (absolute ? 1.0 : cmy[i]);
+            }
+            return { qBound(0.0, 1.0 - (cmy[0] + delta[0]), 1.0),
+                     qBound(0.0, 1.0 - (cmy[1] + delta[1]), 1.0),
+                     qBound(0.0, 1.0 - (cmy[2] + delta[2]), 1.0) };
         };
     } else if (key == "grdm") {
         const QList<QRgb> rgbLut = gradientMapLut(data);
@@ -785,7 +851,7 @@ QPsdAdjustmentShaderParams adjustmentShaderParams(const QPsdAdjustmentLayerItem 
             set(prefix + u"_highlightIn"_s, ch.value(u"highlightInput"_s).toDouble() / 255.0);
             set(prefix + u"_shadowOut"_s, ch.value(u"shadowOutput"_s).toDouble() / 255.0);
             set(prefix + u"_highlightOut"_s, ch.value(u"highlightOutput"_s).toDouble() / 255.0);
-            set(prefix + u"_midtone"_s, ch.value(u"midtoneInput"_s, 100).toDouble() / 100.0);
+            set(prefix + u"_midtone"_s, levelsMidtone(ch));
         };
         setLevels(u"lvl"_s, data.value(u"rgb"_s).toMap());
         setLevels(u"lvlR"_s, data.value(u"red"_s).toMap());
