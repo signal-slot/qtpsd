@@ -119,6 +119,12 @@ QImage decodeImageData(const QString &psd)
             image = image.convertToFormat(QImage::Format_RGB32);
     }
 
+    if (header.depth() == 32 && (image.isNull() || QtPsdGui::isBlankImage(image))) {
+        const QImage flattened = QtPsdGui::layersToImage(parser);
+        if (!flattened.isNull())
+            image = flattened;
+    }
+
     if (image.isNull()) {
         const QSize canvasSize(header.width(), header.height());
         if (!canvasSize.isEmpty()) {
