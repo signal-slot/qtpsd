@@ -439,10 +439,13 @@ static inline void blendPixel(qreal sr, qreal sg, qreal sb,
         outB = (sb <= 0.5) ? colorBurnFormula(db, 2.0 * sb) : colorDodgeFormula(db, 2.0 * (sb - 0.5));
         break;
     case QPsdBlend::Mode::LinearLight:
-        // src<=0.5: LinearBurn(dst, 2*src); else LinearDodge(dst, 2*(src-0.5))
-        outR = (sr <= 0.5) ? qMax(dr + 2.0 * sr - 1.0, 0.0) : qMin(dr + 2.0 * (sr - 0.5), 1.0);
-        outG = (sg <= 0.5) ? qMax(dg + 2.0 * sg - 1.0, 0.0) : qMin(dg + 2.0 * (sg - 0.5), 1.0);
-        outB = (sb <= 0.5) ? qMax(db + 2.0 * sb - 1.0, 0.0) : qMin(db + 2.0 * (sb - 0.5), 1.0);
+        // dst + 2*src - 1. Photoshop does not clamp the blended colour
+        // before compositing it: over a partly transparent backdrop the
+        // out-of-range part still subtracts from the composite, which is
+        // clamped when the pixel is stored
+        outR = dr + 2.0 * sr - 1.0;
+        outG = dg + 2.0 * sg - 1.0;
+        outB = db + 2.0 * sb - 1.0;
         break;
     case QPsdBlend::Mode::PinLight:
         // src<=0.5: min(dst, 2*src); else max(dst, 2*(src-0.5))
@@ -653,20 +656,22 @@ void customBlend(QImage &dest, const QImage &src,
             outG = outG * dstCoverage + sg * (1.0 - dstCoverage);
             outB = outB * dstCoverage + sb * (1.0 - dstCoverage);
 
-            // Composite: result = blend(src,dst) * srcAlpha + dst * (1 - srcAlpha)
-            const qreal invSrcAlpha = 1.0 - srcAlpha;
-            const qreal rr = outR * srcAlpha + dr * invSrcAlpha;
-            const qreal rg = outG * srcAlpha + dg * invSrcAlpha;
-            const qreal rb = outB * srcAlpha + db * invSrcAlpha;
-
             // Result alpha: standard Porter-Duff over
             const qreal dstAlpha = da / 255.0;
+            const qreal invSrcAlpha = 1.0 - srcAlpha;
             const qreal ra = srcAlpha + dstAlpha * invSrcAlpha;
 
             if (ra < 1e-10) {
                 dstLine[x] = 0;
                 continue;
             }
+
+            // W3C compositing: the backdrop colour only contributes with its
+            // own coverage, so a partly transparent backdrop is not
+            // treated as opaque when it is mixed with the source
+            const qreal rr = (outR * srcAlpha + dr * dstAlpha * invSrcAlpha) / ra;
+            const qreal rg = (outG * srcAlpha + dg * dstAlpha * invSrcAlpha) / ra;
+            const qreal rb = (outB * srcAlpha + db * dstAlpha * invSrcAlpha) / ra;
 
             // Premultiply result
             const int finalR = qBound(0, qRound(rr * ra * 255.0), 255);
