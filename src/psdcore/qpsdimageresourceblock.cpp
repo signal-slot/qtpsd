@@ -29,6 +29,20 @@ QPsdImageResourceBlock::QPsdImageResourceBlock(QIODevice *source)
     // Image Resource Blocks
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_46269
 
+    // A block that is cut off by the end of the device cannot be read, and
+    // nothing can follow it. Closing the device is how sections tell their
+    // callers to stop (see QPsdImageResources and QPsdParser::load).
+    const auto truncated = [&]() {
+        source->close();
+        setErrorString("Image resource block truncated"_L1);
+    };
+
+    // Signature (4) + identifier (2) + name (at least 2) + length (4)
+    if (boundedLength(source, 12) < 12) {
+        truncated();
+        return;
+    }
+
     // Signature: '8BIM'
     const auto signature = source->read(4);
     if (signature != "8BIM") {
@@ -42,11 +56,22 @@ QPsdImageResourceBlock::QPsdImageResourceBlock(QIODevice *source)
     // Name: Pascal string, padded to make the size even (a null name consists of two bytes of 0)
     d->name = readPascalString(source, 2);
 
+    if (boundedLength(source, 4) < 4) {
+        truncated();
+        return;
+    }
+
     // Length of image resource section. The length may be zero.
-    // QByteArray size = source->read(4);
-    // d->size = qFromBigEndian<quint32>(size.constData());
-    auto length = readU32(source);
-    EnsureSeek es(source, even(length));
+    const quint32 length = readU32(source);
+    if (boundedLength(source, length) < length) {
+        qWarning("QPsdImageResourceBlock: resource %u claims %u bytes with only %llu left",
+                 uint(d->id), length, boundedLength(source, length));
+        truncated();
+        return;
+    }
+    // The data is padded to make the size even; the pad byte of the last
+    // block may be missing.
+    EnsureSeek es(source, boundedLength(source, quint64(length) + (length & 1)));
 
     // The resource data, described in the sections on the individual resource types. It is padded to make the size even.
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_34945

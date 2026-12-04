@@ -37,10 +37,20 @@ QPsdFileHeader::QPsdFileHeader(QIODevice *source)
     // File Header Section
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_19840
 
+    // The header has a fixed size of 26 bytes. Do not read any of it from a
+    // file that is shorter: the fields would be garbage.
+    constexpr quint64 headerSize = 26;
+    if (boundedLength(source, headerSize) < headerSize) {
+        source->close();
+        setErrorString("File header truncated"_L1);
+        return;
+    }
+
     // Signature: always equal to '8BPS' . Do not try to read the file if the signature does not match this value.
     const auto signature = source->read(4);
     if (signature != "8BPS") {
         qWarning() << signature;
+        source->close();
         setErrorString("Signature mismatch"_L1);
         return;
     }
@@ -53,26 +63,71 @@ QPsdFileHeader::QPsdFileHeader(QIODevice *source)
         setErrorString("Version error"_L1);
         return;
     }
-    d->version = version;
-    setFileVersion(source, version);
 
     // Reserved: must be zero.
     skip(source, 6);
 
     // The number of channels in the image, including any alpha channels. Supported range is 1 to 56.
-    d->channels = readU16(source);
+    const auto channels = readU16(source);
 
     // The height of the image in pixels. Supported range is 1 to 30,000.
-    d->height = readU32(source);
+    // (**PSB** max of 300,000.)
+    const auto height = readU32(source);
 
     // The width of the image in pixels. Supported range is 1 to 30,000
-    d->width = readU32(source);
+    // (**PSB** max of 300,000.)
+    const auto width = readU32(source);
 
     // Depth: the number of bits per channel. Supported values are 1, 8, 16 and 32.
-    d->depth = readU16(source);
+    const auto depth = readU16(source);
 
     // The color mode of the file. Supported values are: Bitmap = 0; Grayscale = 1; Indexed = 2; RGB = 3; CMYK = 4; Multichannel = 7; Duotone = 8; Lab = 9.
-    d->colorMode = static_cast<ColorMode>(readU16(source));
+    const auto colorMode = readU16(source);
+
+    // The values size every buffer that is allocated later on, so a header
+    // outside the supported ranges is refused instead of being trusted. The
+    // object keeps its defaults (an empty document) in that case.
+    const quint32 maxSize = version == 2 ? 300000 : 30000;
+    bool valid = true;
+    if (channels < 1 || channels > 56) {
+        qWarning("QPsdFileHeader: unsupported number of channels %u", uint(channels));
+        valid = false;
+    }
+    if (height < 1 || height > maxSize || width < 1 || width > maxSize) {
+        qWarning("QPsdFileHeader: unsupported image size %ux%u", width, height);
+        valid = false;
+    }
+    if (depth != 1 && depth != 8 && depth != 16 && depth != 32) {
+        qWarning("QPsdFileHeader: unsupported depth %u", uint(depth));
+        valid = false;
+    }
+    switch (colorMode) {
+    case Bitmap:
+    case Grayscale:
+    case Indexed:
+    case RGB:
+    case CMYK:
+    case Multichannel:
+    case Duotone:
+    case Lab:
+        break;
+    default:
+        qWarning("QPsdFileHeader: unsupported color mode %u", uint(colorMode));
+        valid = false;
+    }
+    if (!valid) {
+        source->close();
+        setErrorString("File header invalid"_L1);
+        return;
+    }
+
+    d->version = version;
+    setFileVersion(source, version);
+    d->channels = channels;
+    d->height = height;
+    d->width = width;
+    d->depth = depth;
+    d->colorMode = static_cast<ColorMode>(colorMode);
 }
 
 QPsdFileHeader::QPsdFileHeader(const QPsdFileHeader &other)
