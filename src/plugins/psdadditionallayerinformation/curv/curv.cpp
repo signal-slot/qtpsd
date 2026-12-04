@@ -15,14 +15,21 @@ public:
     // Curve
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length <= 3);
+            if (length > 3)
+                qWarning("curv: %u bytes remaining after parse", length);
         });
 
         const auto v1 = readU8(source, &length);
         const auto version = readU16(source, &length);
-        Q_ASSERT(version == 1);
+        if (!(version == 1)) {
+            qWarning("curv: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
         const auto channelsVersion = readU16(source, &length);
-        Q_ASSERT(channelsVersion == 1 || channelsVersion == 4 || channelsVersion == 0);
+        if (channelsVersion != 1 && channelsVersion != 4 && channelsVersion != 0) {
+            qWarning("curv: unsupported channels version %u, skipping block", unsigned(channelsVersion));
+            return QVariant();
+        }
         const auto channels = readU16(source, &length);
 
         QVariantMap result;
@@ -51,7 +58,10 @@ public:
         }
 
         const auto signature = readByteArray(source, 4, &length);
-        Q_ASSERT(signature == "Crv ");
+        if (signature != "Crv ") {
+            qWarning("curv: bad signature, skipping block");
+            return QVariant();
+        }
         const auto version2 = readU16(source, &length);
         const auto version3 = readU16(source, &length);
         result.insert(u"version2"_s, version2);
@@ -126,8 +136,12 @@ public:
     }
 
     QVariant readCurve(QIODevice *source, quint32 *length) const {
-        const auto count = readU16(source, length);
-        Q_ASSERT(count * 2 <= *length);
+        auto count = readU16(source, length);
+        // each point is 4 bytes; clamp to what the block still holds
+        if (quint32(count) * 4 > *length) {
+            qWarning("curv: curve point count %u exceeds block, clamping", unsigned(count));
+            count = quint16(*length / 4);
+        }
         QVariantList points;
         for (quint16 i = 0; i < count; i++) {
             // Curve points are stored output-first (same as .acv files)

@@ -8,9 +8,9 @@ class QPsdAdditionalLayerInformationTmplPlugin : public QPsdAdditionalLayerInfor
     Q_PLUGIN_METADATA(IID "org.qt-project.Qt.QPsdAdditionalLayerInformationFactoryInterface" FILE "tmpl.json")
 public:
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
+        // The block content is not interpreted; the caller skips it.
+        Q_UNUSED(source)
+        Q_UNUSED(length)
         return QVariant();
     }
 };

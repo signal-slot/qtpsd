@@ -15,7 +15,8 @@ public:
     // Layer ID
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
+            if (length != 0)
+                qWarning("u16: %u bytes remaining after parse", length);
         });
         const auto res = readU16(source, &length);
         // Padding

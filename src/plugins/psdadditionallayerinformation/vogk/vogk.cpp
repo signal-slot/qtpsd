@@ -19,11 +19,17 @@ public:
         });
         // Version ( = 1 for Photoshop CC)
         auto version = readU32(source, &length);
-        Q_ASSERT(version == 1);
+        if (version != 1) {
+            qWarning("vogk: unsupported version %u, skipping block", version);
+            return QVariant();
+        }
 
         // Version ( = 16 )
         version = readU32(source, &length);
-        Q_ASSERT(version == 16);
+        if (version != 16) {
+            qWarning("vogk: unsupported descriptor version %u, skipping block", version);
+            return QVariant();
+        }
 
         QPsdDescriptor descriptor(source, &length);
         return QVariant::fromValue(descriptor);

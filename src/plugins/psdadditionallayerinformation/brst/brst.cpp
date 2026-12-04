@@ -13,7 +13,8 @@ public:
     // Channel blending restrictions setting
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
+            if (length != 0)
+                qWarning("brst: %u bytes remaining after parse", length);
         });
 
         QList<qint32> res;

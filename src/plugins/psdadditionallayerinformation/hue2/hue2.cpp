@@ -20,7 +20,10 @@ public:
         });
 
        const auto version = readU16(source, &length);
-        Q_ASSERT(version == 2);
+        if (!(version == 2)) {
+            qWarning("hue2: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
 
         const auto master = readHue(source, &length);
         const auto reds = readHue(source, &length);
