@@ -92,8 +92,6 @@ static const QSet<QString> knownImageDataCrashes = {
     "read/effects/src.psd:trunc-last",
     "read/groups/src.psd:trunc-last",
     "read/layers/src.psd:trunc-last",
-    "read/16bits/src.psd:trunc-imagedata",
-    "read/16bits/src.psd:trunc-last",
     "1layer.psd:trunc-last",
     "2layers.psd:trunc-last",
     "group.psd:trunc-imagedata",
