@@ -3,6 +3,9 @@
 
 #include "qpsdlayermaskadjustmentlayerdata.h"
 
+#include <QtCore/qendian.h>
+#include <cstring>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdLayerMaskAdjustmentLayerData::Private : public QSharedData
@@ -45,16 +48,56 @@ QPsdLayerMaskAdjustmentLayerData::QPsdLayerMaskAdjustmentLayerData(QIODevice *so
     if (length == 0)
         return;
     d->rawData = source->peek(length);
-    auto cleanup = qScopeGuard([&] {
-        Q_UNUSED(length);
-    });
     EnsureSeek es(source, length);
 
+    // Parse from the captured bytes so that a short or corrupt record can
+    // never read past its own size.
+    const QByteArray &raw = d->rawData;
+    const qsizetype total = raw.size();
+    qsizetype pos = 0;
+    auto remaining = [&] { return total - pos; };
+    auto u8 = [&]() -> quint8 {
+        return pos < total ? quint8(raw.at(pos++)) : quint8(0);
+    };
+    auto s32 = [&]() -> qint32 {
+        if (remaining() < 4) {
+            pos = total;
+            return 0;
+        }
+        const auto v = qFromBigEndian<qint32>(raw.constData() + pos);
+        pos += 4;
+        return v;
+    };
+    auto f64 = [&]() -> double {
+        if (remaining() < 8) {
+            pos = total;
+            return 0.0;
+        }
+        const auto v = qFromBigEndian<quint64>(raw.constData() + pos);
+        pos += 8;
+        double ret;
+        std::memcpy(&ret, &v, sizeof(ret));
+        return ret;
+    };
+    auto rectangle = [&]() -> QRect {
+        // Top, left, bottom, right
+        const qint32 top = s32();
+        const qint32 left = s32();
+        const qint32 bottom = s32();
+        const qint32 right = s32();
+        return QRect(QPoint(left, top), QPoint(right - 1, bottom - 1));
+    };
+    // Size in bytes of the mask parameters block for a given parameters byte
+    auto parametersSize = [](quint8 mp) -> qsizetype {
+        return 1 + ((mp & 0x01) ? 1 : 0) + ((mp & 0x02) ? 8 : 0)
+                 + ((mp & 0x04) ? 1 : 0) + ((mp & 0x08) ? 8 : 0);
+    };
+
     // Rectangle enclosing layer mask: Top, left, bottom, right
-    d->rect = readRectangle(source, &length);
+    d->rect = rectangle();
 
     // Default color. 0 or 255
-    d->defaultColor = readU8(source, &length);
+    d->defaultColor = u8();
 
     // Flags.
     // bit 0 = position relative to layer
@@ -62,41 +105,44 @@ QPsdLayerMaskAdjustmentLayerData::QPsdLayerMaskAdjustmentLayerData(QIODevice *so
     // bit 2 = invert layer mask when blending (Obsolete)
     // bit 3 = indicates that the user mask actually came from rendering other data
     // bit 4 = indicates that the user and/or vector masks have parameters applied to them
-    d->flags = readU8(source, &length);
+    d->flags = u8();
 
     // Mask Parameters. Only present if bit 4 of Flags set above.
     auto readMaskParameters = [&] {
-        if (!(d->flags & 0x10))
+        if (!(d->flags & 0x10) || remaining() < 1)
             return;
-        d->maskParameters = readU8(source, &length);
+        d->maskParameters = u8();
 
-        if (d->maskParameters & 0x01) {
-            d->userMaskDensity = readU8(source, &length);
-        }
-        if (d->maskParameters & 0x02) {
-            d->userMaskFeather = readDouble(source, &length);
-        }
-        if (d->maskParameters & 0x04) {
-            d->vectorMaskDensity = readU8(source, &length);
-        }
-        if (d->maskParameters & 0x08) {
-            d->vectorMaskFeather = readDouble(source, &length);
-        }
+        if (d->maskParameters & 0x01)
+            d->userMaskDensity = u8();
+        if (d->maskParameters & 0x02)
+            d->userMaskFeather = f64();
+        if (d->maskParameters & 0x04)
+            d->vectorMaskDensity = u8();
+        if (d->maskParameters & 0x08)
+            d->vectorMaskFeather = f64();
     };
 
-    if (length < 18) {
-        // Short (20-byte) records place the parameters right after the flags
+    // The 20-byte form (rect, default color, flags, 2 bytes padding) has no
+    // real user mask block. Writers also emit the parameters directly after
+    // the flags without the real block, so decide by how the size fits.
+    bool shortForm = total < 36;
+    if ((d->flags & 0x10) && total >= 36 && remaining() >= 1) {
+        const qsizetype psize = parametersSize(quint8(raw.at(pos)));
+        shortForm = remaining() == psize || remaining() == psize + 2;
+    }
+
+    if (shortForm) {
         readMaskParameters();
-    } else {
-        // Extended records carry the real-user-mask block first
+    } else if (remaining() >= 18) {
+        // Real user mask block comes first, then the parameters
         d->hasRealUserMask = true;
         // Real Flags. Same as Flags information above.
-        d->realFlags = readU8(source, &length);
+        d->realFlags = u8();
         // Real user mask background. 0 or 255.
-        d->realDefaultColor = readU8(source, &length);
-
+        d->realDefaultColor = u8();
         // Rectangle enclosing layer mask: Top, left, bottom, right.
-        d->realUserMaskRect = readRectangle(source, &length);
+        d->realUserMaskRect = rectangle();
 
         readMaskParameters();
     }
