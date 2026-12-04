@@ -3,6 +3,8 @@
 
 #include "qpsdchannelinfo.h"
 
+#include <limits>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdChannelInfo::Private : public QSharedData
@@ -34,7 +36,8 @@ QPsdChannelInfo::QPsdChannelInfo(QIODevice *source)
     d->id = static_cast<ChannelID>(readU16(source));
 
     // 4 bytes for length of corresponding channel data. (**PSB** 8 bytes for length of corresponding channel data.) See See Channel image data for structure of channel data.
-    d->length = readU32(source);
+    // Lengths beyond 4 GiB are not supported (they cannot be held in memory anyway).
+    d->length = quint32(qMin<quint64>(readLength(source), std::numeric_limits<quint32>::max()));
 }
 
 QPsdChannelInfo::QPsdChannelInfo(const QPsdChannelInfo &other)

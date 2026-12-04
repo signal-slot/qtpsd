@@ -10,7 +10,7 @@ class QPsdLayerInfo::Private : public QSharedData
 {
 public:
     Private();
-    void parse(QIODevice *source, quint32 length);
+    void parse(QIODevice *source, quint64 length);
 
     QList<QPsdLayerRecord> records;
     QList<QPsdChannelImageData> channelImageData;
@@ -20,7 +20,7 @@ public:
 QPsdLayerInfo::Private::Private()
 {}
 
-void QPsdLayerInfo::Private::parse(QIODevice *source, quint32 length)
+void QPsdLayerInfo::Private::parse(QIODevice *source, quint64 length)
 {
     EnsureSeek es(source, length);
 
@@ -49,7 +49,7 @@ QPsdLayerInfo::QPsdLayerInfo(QIODevice *source)
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_16000
 
     // Length of the layers info section, rounded up to a multiple of 2. (**PSB** length is 8 bytes.)
-    auto length = readU32(source);
+    const quint64 length = readLength(source);
     d->parse(source, length);
 }
 

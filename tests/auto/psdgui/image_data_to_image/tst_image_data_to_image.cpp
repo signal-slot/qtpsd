@@ -71,7 +71,7 @@ void tst_ImageDataToImage::addPsdFiles(const QList<SourceInfo> &sources, int lim
         if (source.rootPath.isEmpty() || !QDir(source.rootPath).exists()) {
             continue;
         }
-        QDirIterator it(source.rootPath, QStringList() << "*.psd", QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(source.rootPath, QStringList() << "*.psd" << "*.psb", QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString filePath = it.next();
             const QString relativePath = QDir(source.rootPath).relativeFilePath(filePath);

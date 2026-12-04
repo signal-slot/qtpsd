@@ -102,7 +102,7 @@ void tst_QPsdView::addPsdFiles()
         if (src.testDataPath.isEmpty() || !QDir(src.testDataPath).exists()) {
             continue;
         }
-        QDirIterator it(src.testDataPath, QStringList() << "*.psd", QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(src.testDataPath, QStringList() << "*.psd" << "*.psb", QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString filePath = it.next();
             const QString relativePath = QDir(src.testDataPath).relativeFilePath(filePath);

@@ -1095,7 +1095,7 @@ void tst_PsdExporterSimilarity::initTestCase()
 void tst_PsdExporterSimilarity::generateReport()
 {
     QStringList psdFiles;
-    QDirIterator it(m_psdRoot, QStringList() << "*.psd", QDir::Files, QDirIterator::Subdirectories);
+    QDirIterator it(m_psdRoot, QStringList() << "*.psd" << "*.psb", QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         psdFiles << it.next();
     }

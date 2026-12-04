@@ -89,11 +89,13 @@ void QPsdAbstractImage::setHeader(const QPsdFileHeader &header)
 QByteArray QPsdAbstractImage::readRLE(QIODevice *source, int height, quint32 *length)
 {
     QByteArray ret;
-    QList<qint16> byteCounts;
+    // Each scan line's byte count is two bytes in PSD and four bytes in PSB.
+    const bool psb = isPsb(source);
+    QList<qint64> byteCounts;
     for (int y = 0; y < height; y++) {
-        byteCounts.append(readS16(source, length));
+        byteCounts.append(psb ? qint64(readU32(source, length)) : qint64(readS16(source, length)));
     }
-    for (qint16 byteCount : byteCounts) {
+    for (qint64 byteCount : byteCounts) {
         EnsureSeek es(source, byteCount);
         while (es.bytesAvailable() > 0) {
             auto size = readS8(source, length);

@@ -6,8 +6,7 @@
 # docs/similarity_report_psd-zoo.md, but writes everything into the build tree
 # and needs neither Docker nor any exporter.
 #
-# Note: the underlying test binaries only enumerate *.psd. *.psb files are listed
-# in the TSV as MISSING (they are not measured by the existing tests).
+# Both *.psd and *.psb (large document format) files are measured.
 set -euo pipefail
 
 usage() {
@@ -29,7 +28,8 @@ Measure options:
 
 Output: <out>/qpsdview_scores.tsv  (relative path <TAB> score in percent | FAIL | MISSING)
   FAIL    = the file could not be rendered (test failure, crash, timeout, no output PNG)
-  MISSING = not measured (e.g. *.psb, which the tests do not enumerate)
+  MISSING = not measured (only in TSVs written by older versions of this script,
+            which skipped *.psb)
 A crash of a test binary does not abort the measurement: the remaining files are
 re-run one at a time, so each crash is attributed to its file (log: <out>/logs/).
 
@@ -153,21 +153,21 @@ for p in "${build_dir}/lib64/qt6/plugins" "${build_dir}/lib/qt6/plugins" "${buil
   fi
 done
 
-# All psd-zoo files (relative path, sorted); *.psb included so they show up as MISSING.
+# All psd-zoo files (relative path, sorted).
 all_list="${out_dir}/all_files.txt"
 (cd "${source_root}" && find . \( -name '*.psd' -o -name '*.psb' \) -type f | sed 's|^\./||' | LC_ALL=C sort) > "${all_list}"
 
 # Files to (re)measure.
 selected="${out_dir}/selected_files.txt"
 if [[ -z "${filter}" ]]; then
-  grep '\.psd$' "${all_list}" > "${selected}"
+  grep '\.ps[db]$' "${all_list}" > "${selected}"
 elif [[ -f "${filter}" ]]; then
-  grep -Fxf "${filter}" "${all_list}" | grep '\.psd$' > "${selected}" || true
+  grep -Fxf "${filter}" "${all_list}" | grep '\.ps[db]$' > "${selected}" || true
 else
   # shellcheck disable=SC2254
   while IFS= read -r f; do
     case "$f" in ${filter}) echo "$f" ;; esac
-  done < <(grep '\.psd$' "${all_list}") > "${selected}"
+  done < <(grep '\.ps[db]$' "${all_list}") > "${selected}"
 fi
 [[ -s "${selected}" ]] || { echo "No file selected" >&2; exit 1; }
 
@@ -235,17 +235,16 @@ report="${out_dir}/similarity_report_${source_id}.md"
 report_tsv="${out_dir}/report_scores.tsv"
 docs_to_tsv "${report}" > "${report_tsv}"
 
-# Merge: every psd-zoo file gets a line. psd files not in the report or with an
-# empty rendering are FAIL; psb files (not enumerated by the tests) are MISSING.
+# Merge: every psd-zoo file gets a line. Files not in the report or with an
+# empty rendering are FAIL.
 merged="${out_dir}/qpsdview_scores.tsv.new"
 awk -F'\t' -v OFS='\t' -v selfile="${selected}" '
   BEGIN { while ((getline l < selfile) > 0) sel[l] = 1 }
   FILENAME == ARGV[1] { score[$1] = $2; next }
   { f = $0
-    if (f ~ /\.psb$/) s = "MISSING"
-    else if (!(f in score)) s = "FAIL"
+    if (!(f in score)) s = "FAIL"
     else s = score[f]
-    if (s == "MISSING" || s == "-" || s == "") s = (f ~ /\.psb$/) ? "MISSING" : "FAIL"
+    if (s == "MISSING" || s == "-" || s == "") s = "FAIL"
     print f, s }' "${report_tsv}" "${all_list}" > "${merged}"
 
 tsv="${out_dir}/qpsdview_scores.tsv"

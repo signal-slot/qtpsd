@@ -4,6 +4,8 @@
 #include "qpsdadditionallayerinformation.h"
 #include "qpsdadditionallayerinformationplugin.h"
 
+#include <limits>
+
 QT_BEGIN_NAMESPACE
 
 Q_LOGGING_CATEGORY(lcQPsdAdditionalLayerInformation, "qt.psdcore.additionalinformation")
@@ -43,8 +45,17 @@ QPsdAdditionalLayerInformation::QPsdAdditionalLayerInformation(QIODevice *source
 
     // Length data below, rounded up to an even byte count.
     // (**PSB**, the following keys have a length count of 8 bytes: LMsk, Lr16, Lr32, Layr, Mt16, Mt32, Mtrn, Alph, FMsk, lnk2, FEid, FXid, PxSD.
-    auto length = readU32(source);
-    EnsureSeek es(source, length, padding);
+    static const QByteArrayList psbLongKeys = {
+        "LMsk", "Lr16", "Lr32", "Layr", "Mt16", "Mt32", "Mtrn", "Alph", "FMsk", "lnk2", "FEid", "FXid", "PxSD",
+    };
+    // Photoshop also writes other keys (e.g. cinf) with an 8-byte length in PSB
+    // and marks those blocks with the '8B64' signature.
+    const bool longLength = isPsb(source) && (signature == "8B64" || psbLongKeys.contains(d->key));
+    // The 8-byte length is bounded to the bytes left in the device (see boundedLength()).
+    const quint64 fullLength = longLength ? readBoundedU64(source) : readU32(source);
+    EnsureSeek es(source, fullLength, padding);
+    // Plugins take a 32-bit length; no block of a readable file comes close to 4 GiB.
+    const quint32 length = quint32(qMin<quint64>(fullLength, std::numeric_limits<quint32>::max()));
 
     auto plugin = QPsdAdditionalLayerInformationPlugin::plugin(d->key);
     if (plugin) {
