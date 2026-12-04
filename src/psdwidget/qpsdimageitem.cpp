@@ -13,6 +13,7 @@
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/QPsdShadowEffect>
 #include <QtPsdGui/QPsdBorder>
+#include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdWidget/QPsdScene>
 
@@ -47,6 +48,59 @@ static void fillWithPattern(QImage &alpha, const QPsdPatternFill &fill, QImage p
             const int a = qAlpha(dst[x]);
             if (a > 0)
                 dst[x] = qRgba(qRed(pat[x]), qGreen(pat[x]), qBlue(pat[x]), a);
+        }
+    }
+}
+
+// Replaces the colour of every pixel of `img` (keeping its alpha) with the
+// gradient of a gradient-filled stroke. The gradient is laid out over `box`,
+// the bounds of the layer in `img` coordinates (Photoshop aligns it to the
+// layer bounds, not to the stroke band).
+static void applyStrokeGradient(QImage &img, const QRectF &box, const QPsdBorder *border)
+{
+    const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                          border->isGradientReversed());
+    if (spec.colorStops.isEmpty() || box.isEmpty())
+        return;
+    constexpr int lutSize = 1024;
+    const QList<QRgb> lut = QtPsdGui::sampleGradientLut(spec, lutSize);
+    img = img.convertToFormat(QImage::Format_ARGB32);
+
+    const QByteArray type = border->gradientType();
+    const double a = qDegreesToRadians(border->gradientAngle());
+    const double ca = std::cos(a), sa = std::sin(a);
+    const double scale = border->gradientScale();
+    const double hw = box.width() / 2, hh = box.height() / 2;
+    const QPointF c = box.center();
+    // Extent of the box projected on the gradient direction
+    const double lin = qMax(1e-6, (std::abs(box.width() * ca) + std::abs(box.height() * sa)) * scale);
+    const double rad = qMax(1e-6, std::hypot(hw, hh) * scale);
+    const double dia = qMax(1e-6, (hw + hh) * scale);
+
+    for (int y = 0; y < img.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            const int al = qAlpha(line[x]);
+            if (al == 0)
+                continue;
+            const double dx = x + 0.5 - c.x();
+            const double dy = -(y + 0.5 - c.y());
+            const double u = dx * ca + dy * sa;   // along the gradient direction
+            const double v = -dx * sa + dy * ca;  // across
+            double t;
+            if (type == "Rdl ")
+                t = std::hypot(dx, dy) / rad;
+            else if (type == "Angl")
+                t = std::fmod(std::atan2(dy, dx) - a + 4 * M_PI, 2 * M_PI) / (2 * M_PI);
+            else if (type == "Rflc")
+                t = std::abs(u) * 2 / lin;
+            else if (type == "Dmnd")
+                t = (std::abs(u) + std::abs(v)) / dia;
+            else
+                t = 0.5 + u / lin;
+            t = qBound(0.0, t, 1.0);
+            const QRgb g = lut.at(qRound(t * (lutSize - 1)));
+            line[x] = qRgba(qRed(g), qGreen(g), qBlue(g), al * qAlpha(g) / 255);
         }
     }
 }
@@ -365,6 +419,8 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
                                     psdScene->patternImage(border->patternFill()->patternID()),
                                     layer->rect().topLeft() - QPoint(effectiveSize, effectiveSize));
             }
+            if (border->fillType() == QPsdBorder::Gradient)
+                applyStrokeGradient(dilated, QRectF(QPointF(effectiveSize, effectiveSize), QSizeF(image.size())), border);
 
             // Draw dilated shape behind the layer image
             // The original image drawn on top will naturally cover the interior,
@@ -577,6 +633,8 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
                                 psdScene->patternImage(border->patternFill()->patternID()),
                                 layer->rect().topLeft());
         }
+        if (border->fillType() == QPsdBorder::Gradient)
+            applyStrokeGradient(strokeImage, QRectF(QPointF(0, 0), QSizeF(image.size())), border);
 
         painter->save();
         painter->setOpacity(layer->opacity() * strokeOpacity);
