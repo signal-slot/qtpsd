@@ -27,6 +27,7 @@ public:
     QRectF textFrame;
     TextType textType = TextType::PointText;
     QPointF textOrigin; // Text baseline anchor (tx, ty from transform)
+    QList<qsizetype> softLineBreaks;
     bool warped = false;
 };
 
@@ -88,7 +89,16 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
 
     const auto engineDict = engineData.value("EngineDict"_L1).toMap();
     const auto editor = engineDict.value("Editor"_L1).toMap();
-    const auto text = editor.value("Text"_L1).toString().replace("\r"_L1, "\n"_L1);
+    // '\r' ends a paragraph, ETX (0x03) is a forced line break inside a
+    // paragraph (Shift+Enter). Both become '\n' in the runs; the ETX
+    // positions are kept in softLineBreaks so the renderer applies
+    // paragraph spacing only at real paragraph ends.
+    const auto rawText = editor.value("Text"_L1).toString();
+    for (qsizetype i = 0; i < rawText.size(); ++i) {
+        if (rawText.at(i) == QChar(0x03))
+            d->softLineBreaks.append(i);
+    }
+    const auto text = QString(rawText).replace("\r"_L1, "\n"_L1);
     const auto styleRun = engineDict.value("StyleRun"_L1).toMap();
     const auto runArray = styleRun.value("RunArray"_L1).toArray();
     const auto runLengthArray = styleRun.value("RunLengthArray"_L1).toArray();
@@ -154,9 +164,30 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
             ? QCborMap()
             : styleSheetSet.first().toMap().value("StyleSheetData"_L1).toMap();
 
+    // A style run may span several paragraphs; split it at paragraph
+    // boundaries so each piece carries its own paragraph's properties.
+    struct Piece { int styleIndex; int length; };
+    QList<Piece> pieces;
+    {
+        int pos = 0;
+        const int runCount = qMin(runLengthArray.size(), runArray.size());
+        for (int i = 0; i < runCount; i++) {
+            const int runEnd = pos + qMax(0, int(runLengthArray.at(i).toInteger()));
+            while (pos < runEnd) {
+                int pieceEnd = runEnd;
+                for (int paraStart : std::as_const(paragraphStartPositions)) {
+                    if (paraStart > pos && paraStart < pieceEnd)
+                        pieceEnd = paraStart;
+                }
+                pieces.append({i, pieceEnd - pos});
+                pos = pieceEnd;
+            }
+        }
+    }
+
     int start = 0;
-    const int runCount = qMin(runLengthArray.size(), runArray.size());
-    for (int i = 0; i < runCount; i++) {
+    for (const auto &piece : std::as_const(pieces)) {
+        const int i = piece.styleIndex;
         Run run;
         const auto map = runArray.at(i).toMap();
         const auto styleSheet = map.value("StyleSheet"_L1).toMap();
@@ -219,11 +250,12 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
         if (!autoLeadingBool && styleSheetData.contains("Leading"_L1)) {
             run.lineHeight = styleSheetData.value("Leading"_L1).toDouble() * transform.m22();
         }
-        // When AutoLeading is true (default), leave lineHeight as -1
-        // so the renderer uses Qt's QFontMetrics::height() which gives
-        // better results than computing fontSize * autoLeadingRatio
+        // With auto leading, lineHeight stays -1 and the renderer uses
+        // the paragraph's auto-leading ratio times the font size, as
+        // Photoshop does, independent of the fallback font's metrics.
+        run.autoLeading = paraProps.autoLeadingRatio > 0 ? paraProps.autoLeadingRatio : 1.2;
 
-        const auto runLength = qMax(0, runLengthArray.at(i).toInteger());
+        const int runLength = piece.length;
         // replace 0x03 (ETX) to newline for Shift+Enter in Photoshop
         // https://community.adobe.com/t5/photoshop-ecosystem-discussions/replacing-quot-shift-enter-quot-aka-etx-aka-lt-0x03-gt-aka-end-of-transmission-character-within-text/td-p/12517124
         run.text = text.mid(start, runLength).replace('\x03'_L1, '\n'_L1);
@@ -272,6 +304,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
     if (d->runs.isEmpty() && !text.isEmpty()) {
         appendFallbackRun(text);
         d->runs.last().alignment = findParagraphProps(0).alignment | Qt::AlignVCenter;
+        d->runs.last().autoLeading = findParagraphProps(0).autoLeadingRatio;
     }
 
     if (d->runs.isEmpty())
@@ -287,7 +320,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
                 continue;
             }
             if (previousRun.font.toString() == run.font.toString() && previousRun.color == run.color && previousRun.alignment == run.alignment
-                && previousRun.lineHeight == run.lineHeight
+                && previousRun.lineHeight == run.lineHeight && previousRun.autoLeading == run.autoLeading
                 && previousRun.fauxBold == run.fauxBold && previousRun.fauxItalic == run.fauxItalic
                 && previousRun.underline == run.underline && previousRun.strikethrough == run.strikethrough
                 && previousRun.fontCaps == run.fontCaps
@@ -371,9 +404,15 @@ QRectF QPsdTextLayerItem::textFrame() const {
     return d->textFrame;
 }
 
+QList<qsizetype> QPsdTextLayerItem::softLineBreaks() const
+{
+    return d->softLineBreaks;
+}
+
 void QPsdTextLayerItem::setRuns(const QList<Run> &runs)
 {
     d->runs = runs;
+    d->softLineBreaks.clear();
 }
 
 void QPsdTextLayerItem::setBounds(const QRectF &bounds)
