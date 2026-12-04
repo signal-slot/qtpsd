@@ -31,3 +31,4 @@ qt_internal_add_test(tst_qpsdshape_inject
 )
 
 add_subdirectory(blending)
+add_subdirectory(layereffects)

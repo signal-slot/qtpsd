@@ -11,7 +11,6 @@
 #include <QtGui/QPainter>
 #include <QtPsdCore/QPsdOglwEffect>
 #include <QtPsdCore/QPsdSofiEffect>
-#include <QtPsdCore/QPsdShadowEffect>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdWidget/QPsdScene>
@@ -88,12 +87,70 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
 {
     Q_UNUSED(option);
     Q_UNUSED(widget);
-    
+
+    const auto *layer = this->layer<QPsdImageLayerItem>();
+    const auto *border = layer->border();
+    const bool hasOuterEffects = hasLayerEffects() || (border && border->isEnable());
+    if (layer->opacity() >= 1.0 || !hasOuterEffects) {
+        paintLayer(painter, layer->opacity(), false);
+        return;
+    }
+
+    // Photoshop fades the layer together with its effects: composite both
+    // into a buffer at full opacity, then draw it with the layer opacity
+    // and blend mode
+    const QRectF bounds = boundingRect().adjusted(-layerEffectsExtent(), -layerEffectsExtent(),
+                                                  layerEffectsExtent(), layerEffectsExtent())
+                              .adjusted(-(border ? border->size() : 0), -(border ? border->size() : 0),
+                                        border ? border->size() : 0, border ? border->size() : 0);
+    const QRect bufferRect = bounds.toAlignedRect();
+    QImage buffer(bufferRect.size(), QImage::Format_ARGB32_Premultiplied);
+    if (buffer.isNull()) {
+        paintLayer(painter, layer->opacity(), false);
+        return;
+    }
+    buffer.fill(Qt::transparent);
+    {
+        QPainter bp(&buffer);
+        bp.translate(-bufferRect.topLeft());
+        paintLayer(&bp, 1.0, true);
+    }
+
+    const auto blendMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
+        ? QPsdBlend::Mode::Normal
+        : layer->record().blendMode();
+    const auto &blendingRanges = layer->record().layerBlendingRangesData();
+    if (psdNeedsCustomBlend(blendMode, blendingRanges)) {
+        drawCustomBlended(painter, buffer, QRectF(bufferRect), blendMode, layer->opacity(), &blendingRanges);
+    } else {
+        painter->save();
+        painter->setCompositionMode(groupCompositionMode() != QPainter::CompositionMode_SourceOver
+                                        ? groupCompositionMode()
+                                        : QtPsdGui::compositionMode(blendMode));
+        painter->setOpacity(painter->opacity() * layer->opacity());
+        painter->drawImage(bufferRect.topLeft(), buffer);
+        painter->restore();
+    }
+}
+
+void QPsdImageItem::paintLayer(QPainter *painter, qreal layerOpacity, bool isolated)
+{
     setMask(painter);
 
     const auto *layer = this->layer<QPsdImageLayerItem>();
     QRect r = QRect{{0, 0}, layer->rect().size()};
     QImage image = layer->image();
+    if (isolated && layer->opacity() > 0.0 && layer->opacity() < 1.0 && image.hasAlphaChannel()) {
+        // The decoded layer alpha already carries the layer opacity; the
+        // isolated pass needs the layer at full strength
+        image = image.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+                line[x] = qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]),
+                                qMin(255, qRound(qAlpha(line[x]) / layer->opacity())));
+        }
+    }
 
     // Apply transparency mask for layers without built-in alpha (e.g., CMYK-converted images)
     // For RGB images with alpha, the transparency data is already incorporated via imageDataToImage()
@@ -194,114 +251,8 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
 
     const auto effects = layer->effects();
 
-    // First pass: Draw drop shadows (they go behind the layer)
-    for (const auto &effect : effects) {
-        if (effect.canConvert<QPsdShadowEffect>()) {
-            const auto dropShadow = effect.value<QPsdShadowEffect>();
-            
-            // Get shadow parameters (values are in 16.16 fixed-point format)
-            const qreal angleDeg = dropShadow.angle() / 65536.0;
-            const qreal distance = dropShadow.distance() / 65536.0;
-            const qreal blur = dropShadow.blur() / 65536.0;
-            const auto color = QColor(dropShadow.nativeColor());
-            const auto opacity = dropShadow.opacity();
-
-            // Calculate offset from angle and distance
-            // PSD angles: 0° is right, 90° is up, 180° is left, 270° is down
-            const qreal angleRad = qDegreesToRadians(angleDeg);
-            const QPointF offset(
-                qCos(angleRad) * distance,
-                -qSin(angleRad) * distance  // Negate for PSD coordinate system
-            );
-            
-            // Create shadow from the original image
-            QImage shadowImage = image.convertToFormat(QImage::Format_ARGB32);
-
-            // Fill ALL pixels with shadow color RGB, keeping their alpha
-            // This prevents black-fringe when blur spreads alpha into
-            // previously-transparent (black RGB) pixels
-            for (int y = 0; y < shadowImage.height(); ++y) {
-                QRgb *scanLine = reinterpret_cast<QRgb *>(shadowImage.scanLine(y));
-                for (int x = 0; x < shadowImage.width(); ++x) {
-                    scanLine[x] = qRgba(color.red(), color.green(), color.blue(), qAlpha(scanLine[x]));
-                }
-            }
-
-            // Apply blur (3-pass box blur approximates gaussian)
-            const QColor transparentShadowColor(color.red(), color.green(), color.blue(), 0);
-            if (blur > 0) {
-                const int blurRadius = qMax(1, static_cast<int>(blur));
-                // Expand the image to accommodate blur spread
-                const int margin = blurRadius * 2;
-                QImage expanded(shadowImage.width() + margin * 2,
-                                shadowImage.height() + margin * 2,
-                                QImage::Format_ARGB32);
-                expanded.fill(transparentShadowColor);
-                QPainter ep(&expanded);
-                ep.drawImage(margin, margin, shadowImage);
-                ep.end();
-                // 3-pass box blur ≈ gaussian
-                boxBlurAlpha(expanded, blurRadius);
-                boxBlurAlpha(expanded, blurRadius);
-                boxBlurAlpha(expanded, blurRadius);
-                shadowImage = expanded;
-                // Adjust draw position for the expanded margin
-                painter->save();
-                painter->setOpacity(layer->opacity() * opacity);
-                painter->drawImage(r.topLeft() + offset.toPoint() - QPoint(margin, margin), shadowImage);
-                painter->restore();
-            } else {
-                painter->save();
-                painter->setOpacity(layer->opacity() * opacity);
-                painter->drawImage(r.translated(offset.toPoint()), shadowImage);
-                painter->restore();
-            }
-        }
-    }
-    
-    // 1.5 pass: Draw outer glow behind the layer but in front of drop shadow
-    for (const auto &effect : effects) {
-        if (effect.canConvert<QPsdOglwEffect>() && !effect.canConvert<QPsdShadowEffect>()) {
-            const auto glow = effect.value<QPsdOglwEffect>();
-            const qreal glowBlur = glow.blur() / 65536.0;  // 16.16 fixed-point
-            const auto glowColor = QColor(glow.nativeColor());
-            const auto glowOpacity = glow.opacity();
-
-            if (glowBlur > 0) {
-                // Create glow from the original image alpha
-                const int blurRadius = qMax(1, static_cast<int>(glowBlur));
-                const int margin = blurRadius * 2;
-                QImage glowImage(image.width() + margin * 2,
-                                 image.height() + margin * 2,
-                                 QImage::Format_ARGB32);
-                glowImage.fill(QColor(glowColor.red(), glowColor.green(), glowColor.blue(), 0));
-
-                // Extract alpha from original and fill with glow color
-                QImage alphaSource = image.convertToFormat(QImage::Format_ARGB32);
-                for (int y = 0; y < alphaSource.height(); ++y) {
-                    QRgb *scanLine = reinterpret_cast<QRgb *>(alphaSource.scanLine(y));
-                    for (int x = 0; x < alphaSource.width(); ++x) {
-                        const int alpha = qAlpha(scanLine[x]);
-                        scanLine[x] = qRgba(glowColor.red(), glowColor.green(), glowColor.blue(), alpha);
-                    }
-                }
-                QPainter gp(&glowImage);
-                gp.drawImage(margin, margin, alphaSource);
-                gp.end();
-
-                // Blur to create glow spread
-                boxBlurAlpha(glowImage, blurRadius);
-                boxBlurAlpha(glowImage, blurRadius);
-                boxBlurAlpha(glowImage, blurRadius);
-
-                painter->save();
-                painter->setCompositionMode(QtPsdGui::compositionMode(glow.blendMode()));
-                painter->setOpacity(layer->opacity() * glowOpacity);
-                painter->drawImage(r.topLeft() - QPoint(margin, margin), glowImage);
-                painter->restore();
-            }
-        }
-    }
+    // Drop shadows and outer glows go behind the layer
+    paintEffectsBehind(painter, image, r.topLeft());
 
     // Border/stroke effect (FrFX)
     const auto *border = layer->border();
@@ -330,7 +281,7 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             // The original image drawn on top will naturally cover the interior,
             // leaving only the outer stroke band visible
             painter->save();
-            painter->setOpacity(layer->opacity() * strokeOpacity);
+            painter->setOpacity(layerOpacity * strokeOpacity);
             painter->drawImage(r.topLeft() - QPoint(effectiveSize, effectiveSize), dilated);
             painter->restore();
         }
@@ -437,26 +388,34 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         }
     }
 
+    // Inner shadows and bevel and emboss shade the layer content
+    applyEffectsInside(image);
+
     // Determine the effective blend mode
-    const auto blendMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
+    // An isolated pass draws normally; the caller applies the blend mode
+    const auto blendMode = isolated || groupCompositionMode() != QPainter::CompositionMode_SourceOver
         ? QPsdBlend::Mode::Normal  // group mode already handled by QPainter
         : layer->record().blendMode();
 
-    const auto &blendingRanges = layer->record().layerBlendingRangesData();
+    // Blend If needs the real backdrop: an isolated pass leaves it to the caller
+    const QPsdLayerBlendingRangesData noRanges;
+    const auto &blendingRanges = isolated ? noRanges : layer->record().layerBlendingRangesData();
     if (psdNeedsCustomBlend(blendMode, blendingRanges)) {
         // Custom per-pixel compositing for unsupported QPainter blend modes
         // and for Blend If ranges, which need the backdrop pixels
-        const qreal opacity = layer->opacity() * layer->fillOpacity();
+        const qreal opacity = layerOpacity * layer->fillOpacity();
         drawCustomBlended(painter, image, QRectF(r), blendMode, opacity, &blendingRanges);
     } else {
-        const auto compositionMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
+        const auto compositionMode = isolated
+            ? QPainter::CompositionMode_SourceOver
+            : groupCompositionMode() != QPainter::CompositionMode_SourceOver
             ? groupCompositionMode()
             : QtPsdGui::compositionMode(layer->record().blendMode());
         painter->setCompositionMode(compositionMode);
         // Apply both opacity and fill opacity to the layer content
         // In Photoshop: opacity affects everything, fill opacity affects only layer pixels (not effects)
         // Effects (drop shadow etc.) were already drawn above with just opacity
-        painter->setOpacity(layer->opacity() * layer->fillOpacity());
+        painter->setOpacity(layerOpacity * layer->fillOpacity());
         // Finally, draw the layer itself
         painter->drawImage(r, image);
     }
@@ -538,14 +497,14 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         }
 
         painter->save();
-        painter->setOpacity(layer->opacity() * strokeOpacity);
+        painter->setOpacity(layerOpacity * strokeOpacity);
         painter->drawImage(r, strokeImage);
         painter->restore();
     }
 
     if (layer->gradient()) {
         QImage gradientImage = layer->applyGradient(image);
-        painter->setOpacity(layer->opacity());
+        painter->setOpacity(layerOpacity);
         painter->drawImage(r.topLeft(), gradientImage);
     }
 }

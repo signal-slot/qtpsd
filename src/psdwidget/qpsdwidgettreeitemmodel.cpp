@@ -1,5 +1,9 @@
 #include "qpsdwidgettreeitemmodel.h"
 
+#include <QtCore/QtEndian>
+#include <QtPsdCore/QPsdImageResourceBlock>
+#include <QtPsdCore/QPsdParser>
+
 class QPsdWidgetTreeItemModel::Private
 {
 public:
@@ -13,6 +17,8 @@ public:
 
     const ::QPsdWidgetTreeItemModel *q;
     QMap<QString, bool> visibleMap;
+    qreal globalLightAngle = 120.0;
+    qreal globalLightAltitude = 30.0;
 };
 
 QPsdWidgetTreeItemModel::Private::Private(const ::QPsdWidgetTreeItemModel *model) : q(model)
@@ -69,6 +75,33 @@ QPsdWidgetTreeItemModel::QPsdWidgetTreeItemModel(QObject *parent)
 
 QPsdWidgetTreeItemModel::~QPsdWidgetTreeItemModel()
 {
+}
+
+void QPsdWidgetTreeItemModel::fromParser(const QPsdParser &parser)
+{
+    d->globalLightAngle = 120.0;
+    d->globalLightAltitude = 30.0;
+    for (const auto &block : parser.imageResources().imageResourceBlocks()) {
+        const QByteArray data = block.data();
+        if (data.size() < 4)
+            continue;
+        const qint32 value = qFromBigEndian<qint32>(data.constData());
+        if (block.id() == 1037) // Global Angle
+            d->globalLightAngle = value;
+        else if (block.id() == 1049) // Global Altitude
+            d->globalLightAltitude = value;
+    }
+    QPsdGuiLayerTreeItemModel::fromParser(parser);
+}
+
+qreal QPsdWidgetTreeItemModel::globalLightAngle() const
+{
+    return d->globalLightAngle;
+}
+
+qreal QPsdWidgetTreeItemModel::globalLightAltitude() const
+{
+    return d->globalLightAltitude;
 }
 
 QHash<int, QByteArray> QPsdWidgetTreeItemModel::roleNames() const
