@@ -8,6 +8,7 @@
 #include <QtPsdCore/qpsdblend.h>
 #include <QtPsdCore/qpsdenum.h>
 #include <QtPsdCore/qpsdunitfloat.h>
+#include <QtPsdCore/qpsddescriptor.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -38,6 +39,10 @@ public:
     int strokeStyleVersion() const;
 
     void write(QIODevice *dest) const;
+
+    // The whole 'vstk' descriptor, e.g. for a gradient or pattern in
+    // strokeStyleContent, which the typed getters above do not cover
+    QPsdDescriptor descriptor() const;
 
 private:
     class Private;
