@@ -13,8 +13,11 @@
 
 QT_BEGIN_NAMESPACE
 
+class QGraphicsEffect;
+
 class Q_PSDWIDGET_EXPORT QPsdAbstractItem : public QGraphicsItem
 {
+    friend class QPsdLayerEffectsGraphicsEffect;
 public:
     QPsdAbstractItem(const QModelIndex &index, const QPsdAbstractLayerItem *layer, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent = nullptr);
     ~QPsdAbstractItem();
@@ -30,8 +33,26 @@ public:
     void setGroupCompositionMode(QPainter::CompositionMode mode);
     QPainter::CompositionMode groupCompositionMode() const;
 
+    // A graphics effect that draws the layer effects of a group around its
+    // rendered subtree and blends the result with `mode` and `opacity`.
+    // Returns nullptr when the layer has no such effects.
+    QGraphicsEffect *createLayerEffectsGraphicsEffect(QPsdBlend::Mode mode, qreal opacity);
+
 protected:
     void setMask(QPainter *painter) const;
+
+    // Layer effects read from the layer's lmfx/lfx2 descriptor, or from the
+    // legacy lrFX block when there is no descriptor: drop shadow, outer
+    // glow, inner shadow and bevel and emboss.
+    bool hasLayerEffects() const;
+    // How far, in pixels, the effects reach outside the layer content
+    int layerEffectsExtent() const;
+    // Paint the effects that sit below the layer content (drop shadows,
+    // outer glows). `content` is the layer content, drawn at `topLeft`.
+    void paintEffectsBehind(QPainter *painter, const QImage &content, const QPoint &topLeft) const;
+    // Blend the effects that sit on the layer content (inner shadows, bevel
+    // and emboss) into `content`, restricted to its coverage.
+    void applyEffectsInside(QImage &content) const;
 
     template<class T>
     const T *layer() const { return reinterpret_cast<const T *>(abstractLayer()); }
