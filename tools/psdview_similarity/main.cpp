@@ -14,6 +14,9 @@
 #include <QtCore/QTextStream>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
+#include <QtPsdCore/QPsdAdditionalLayerInformationPlugin>
+#include <QtPsdCore/QPsdDescriptorPlugin>
+#include <QtPsdCore/QPsdEffectsLayerPlugin>
 #include <QtPsdCore/QPsdParser>
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdWidget/QPsdView>
@@ -252,11 +255,42 @@ QString pct(double v)
 
 } // namespace
 
+// Without the PSD plugins every shape/effect renders blank and no error is
+// shown, which silently produces invalid scores. Refuse to measure instead.
+static bool pluginsAvailable()
+{
+    struct Need { const char *what; QByteArrayList keys; QByteArray key; };
+    const Need needs[] = {
+        {"additional layer information", QPsdAdditionalLayerInformationPlugin::keys(), "lsct"},
+        {"additional layer information", QPsdAdditionalLayerInformationPlugin::keys(), "vscg"},
+        {"descriptor", QPsdDescriptorPlugin::keys(), {}},
+        {"effects layer", QPsdEffectsLayerPlugin::keys(), {}},
+    };
+    bool ok = true;
+    for (const Need &n : needs) {
+        const bool found = n.key.isEmpty() ? !n.keys.isEmpty() : n.keys.contains(n.key);
+        if (!found) {
+            fprintf(stderr, "error: no %s PSD plugin%s%s is loadable\n", n.what,
+                    n.key.isEmpty() ? "" : " for key ", n.key.constData());
+            ok = false;
+        }
+    }
+    if (!ok)
+        fprintf(stderr,
+                "The PSD plugins are missing, so scores would be invalid (shapes render blank).\n"
+                "Run a full 'cmake --build <build-dir>' (not only the psdview_similarity target)\n"
+                "so that the plugin directories next to the Qt PSD libraries are populated.\n");
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+
+    if (!pluginsAvailable())
+        return 3;
 
     QString source = u"ag-psd"_s, filter, outDir = QDir::currentPath(), single, rootArg;
     const QStringList args = app.arguments();
