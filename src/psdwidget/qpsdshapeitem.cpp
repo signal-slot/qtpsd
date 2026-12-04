@@ -4,6 +4,7 @@
 #include "qpsdshapeitem.h"
 #include "qpsdblur_p.h"
 #include "qpsdcustomblend_p.h"
+#include "qpsdstrokeeffect_p.h"
 
 #include <QtCore/QCborMap>
 #include <QtGui/QPainter>
@@ -12,50 +13,7 @@
 #include <QtPsdCore/QPsdVectorMaskSetting>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
-#include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdWidget/QPsdScene>
-
-// Brush for a gradient-filled stroke effect, laid out over the layer bounds
-static QBrush strokeGradientBrush(const QPsdBorder *border, const QRectF &box)
-{
-    const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
-                                                          border->isGradientReversed());
-    if (spec.colorStops.isEmpty() || box.isEmpty())
-        return QBrush(border->color());
-    QGradientStops stops = QtPsdGui::gradientStopsFromLut(QtPsdGui::sampleGradientLut(spec, 256), 64);
-    const QByteArray type = border->gradientType();
-    const double a = qDegreesToRadians(border->gradientAngle());
-    const double ca = std::cos(a), sa = std::sin(a);
-    const double scale = border->gradientScale();
-    const QPointF c = box.center();
-    const double hw = box.width() / 2, hh = box.height() / 2;
-
-    if (type == "Rdl ") {
-        QRadialGradient g(c, qMax(1e-6, std::hypot(hw, hh) * scale));
-        g.setStops(stops);
-        g.setSpread(QGradient::PadSpread);
-        return QBrush(g);
-    }
-    if (type == "Angl") {
-        QConicalGradient g(c, border->gradientAngle());
-        g.setStops(stops);
-        return QBrush(g);
-    }
-    const double half = qMax(1e-6, (std::abs(hw * ca) + std::abs(hh * sa)) * scale);
-    // Reflected / diamond: approximate with a mirrored linear gradient
-    if (type == "Rflc" || type == "Dmnd") {
-        QGradientStops mirrored;
-        for (auto it = stops.crbegin(); it != stops.crend(); ++it)
-            mirrored.append({0.5 - it->first * 0.5, it->second});
-        for (const auto &st : std::as_const(stops))
-            mirrored.append({0.5 + st.first * 0.5, st.second});
-        stops = mirrored;
-    }
-    // Position 0 at the start, which is opposite to the gradient direction
-    QLinearGradient g(c.x() - ca * half, c.y() + sa * half, c.x() + ca * half, c.y() - sa * half);
-    g.setStops(stops);
-    return QBrush(g);
-}
 
 static void drawShapePath(QPainter *p, const QPsdAbstractLayerItem::PathInfo &pathInfo)
 {
@@ -228,7 +186,10 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     // so we can apply per-pixel alpha masking (same technique as QPsdImageItem)
     const QImage layerMask = layer->layerMask();
     const bool hasMask = !layerMask.isNull();
-    const bool needTempImage = hasMask || useCustomBlend;
+    // Stroke effects (FrFX) follow the rendered shape's coverage, so they
+    // need the shape as an image too
+    const auto strokeEffects = layer->borders();
+    const bool needTempImage = hasMask || useCustomBlend || !strokeEffects.isEmpty();
 
     QImage tempImage;
     QPainter tempPainterObj;
@@ -243,7 +204,6 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     }
 
     const auto *gradient = layer->gradient();
-    const auto *border = layer->border();
     const auto *patternFill = layer->patternFill();
     if (layer->hasGradientOverlay()) {
         // Per-pixel sampled overlay in layer coordinates, composited over the
@@ -260,30 +220,6 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     } else if (gradient) {
         p->setPen(Qt::NoPen);
         p->setBrush(QBrush(*gradient));
-    } else if (border) {
-        QPen borderPen(border->color(), border->size());
-        if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
-            if (auto *psdScene = qobject_cast<QPsdScene *>(scene())) {
-                const auto *pf = border->patternFill();
-                QImage patternImage = psdScene->patternImage(pf->patternID());
-                if (!patternImage.isNull()) {
-                    const qreal sc = pf->scale() / 100.0;
-                    if (sc != 1.0 && sc > 0) {
-                        patternImage = patternImage.scaled(
-                            qRound(patternImage.width() * sc),
-                            qRound(patternImage.height() * sc),
-                            Qt::IgnoreAspectRatio,
-                            Qt::SmoothTransformation);
-                    }
-                    QBrush patternBrush(patternImage);
-                    patternBrush.setTransform(pf->brushTransform(-QPointF(layer->rect().topLeft())));
-                    borderPen.setBrush(patternBrush);
-                }
-            }
-        }
-        if (border->fillType() == QPsdBorder::Gradient)
-            borderPen.setBrush(strokeGradientBrush(border, layer->rect()));
-        p->setPen(borderPen);
     } else if (patternFill) {
         auto *psdScene = qobject_cast<QPsdScene *>(scene());
         if (psdScene) {
@@ -425,9 +361,36 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
             p->drawRoundedRect(pathInfo.rect.adjusted(-dw, -dw, dw, dw), pathInfo.radius + dw, pathInfo.radius + dw);
             break;
-        default:
+        default: {
+            // Free-form path: fill it, then stroke at twice the width and
+            // keep only the half outside the shape
+            QPen strokePen = p->pen();
+            p->setPen(Qt::NoPen);
             p->drawPath(pathInfo.path);
-            break;
+
+            const qreal width = strokePen.widthF();
+            QPainterPath outside;
+            outside.addRect(pathInfo.path.boundingRect().adjusted(-2 * width - 1, -2 * width - 1,
+                                                                  2 * width + 1, 2 * width + 1));
+            QPainterPath shape = pathInfo.path;
+            shape.setFillRule(pathInfo.path.fillRule());
+            outside = outside.subtracted(shape);
+
+            p->save();
+            p->setClipPath(outside, Qt::IntersectClip);
+            strokePen.setWidthF(width * 2.0);
+            if (strokePen.style() == Qt::CustomDashLine) {
+                QVector<qreal> pattern = strokePen.dashPattern();
+                for (auto &v : pattern)
+                    v /= 2.0;
+                strokePen.setDashPattern(pattern);
+                strokePen.setDashOffset(strokePen.dashOffset() / 2.0);
+            }
+            p->setPen(strokePen);
+            p->setBrush(Qt::NoBrush);
+            p->drawPath(pathInfo.path);
+            p->restore();
+            break; }
         }
     } else if (pathInfo.type == QPsdAbstractLayerItem::PathInfo::None) {
         p->drawRect(layer->rect());
@@ -544,6 +507,18 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             }
         }
 
+        // Stroke effects: the parts outside the shape go behind it
+        const QPsdStrokeEffect::Strokes strokes(tempImage, QRect(QPoint(0, 0), tempImage.size()),
+                                                strokeEffects,
+                                                abstractLayer()->opacity() * abstractLayer()->fillOpacity(),
+                                                qobject_cast<QPsdScene *>(scene()),
+                                                layer->rect().topLeft());
+        if (!strokes.isEmpty()) {
+            painter->save();
+            strokes.paintBehind(painter, abstractLayer()->opacity());
+            painter->restore();
+        }
+
         if (useCustomBlend) {
             const qreal opacity = abstractLayer()->opacity() * abstractLayer()->fillOpacity();
             drawCustomBlended(painter, tempImage,
@@ -552,6 +527,9 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         } else {
             painter->drawImage(0, 0, tempImage);
         }
+
+        // ... and the parts inside it on top
+        strokes.paintAbove(painter, abstractLayer()->opacity());
     }
 }
 

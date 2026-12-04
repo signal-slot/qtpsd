@@ -4,6 +4,7 @@
 #include "qpsdimageitem.h"
 #include "qpsdblur_p.h"
 #include "qpsdcustomblend_p.h"
+#include "qpsdstrokeeffect_p.h"
 #include <QtCore/QBuffer>
 #include <QtCore/QDebug>
 #include <QtCore/QtMath>
@@ -13,158 +14,8 @@
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/QPsdShadowEffect>
 #include <QtPsdGui/QPsdBorder>
-#include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdWidget/QPsdScene>
-
-// Dilate the alpha channel of an image using separable max filter
-// Returns an image expanded by 'radius' pixels on each side
-// Replaces the colour of every pixel of \a alpha by the (rotated, scaled) tiled
-// pattern, keeping its alpha. \a originInDocument is the document position of
-// the image's top-left pixel, so the tiling stays anchored to the document.
-static void fillWithPattern(QImage &alpha, const QPsdPatternFill &fill, QImage patternImage,
-                            const QPoint &originInDocument)
-{
-    if (patternImage.isNull())
-        return;
-    const qreal sc = fill.scale() / 100.0;
-    if (sc != 1.0 && sc > 0) {
-        patternImage = patternImage.scaled(qRound(patternImage.width() * sc),
-                                           qRound(patternImage.height() * sc),
-                                           Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    }
-    QBrush brush(patternImage);
-    brush.setTransform(fill.brushTransform(-QPointF(originInDocument)));
-    QImage patternSrc(alpha.size(), QImage::Format_ARGB32);
-    patternSrc.fill(Qt::transparent);
-    {
-        QPainter pp(&patternSrc);
-        pp.fillRect(patternSrc.rect(), brush);
-    }
-    for (int y = 0; y < alpha.height(); ++y) {
-        QRgb *dst = reinterpret_cast<QRgb *>(alpha.scanLine(y));
-        const QRgb *pat = reinterpret_cast<const QRgb *>(patternSrc.constScanLine(y));
-        for (int x = 0; x < alpha.width(); ++x) {
-            const int a = qAlpha(dst[x]);
-            if (a > 0)
-                dst[x] = qRgba(qRed(pat[x]), qGreen(pat[x]), qBlue(pat[x]), a);
-        }
-    }
-}
-
-// Replaces the colour of every pixel of `img` (keeping its alpha) with the
-// gradient of a gradient-filled stroke. The gradient is laid out over `box`,
-// the bounds of the layer in `img` coordinates (Photoshop aligns it to the
-// layer bounds, not to the stroke band).
-static void applyStrokeGradient(QImage &img, const QRectF &box, const QPsdBorder *border)
-{
-    const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
-                                                          border->isGradientReversed());
-    if (spec.colorStops.isEmpty() || box.isEmpty())
-        return;
-    constexpr int lutSize = 1024;
-    const QList<QRgb> lut = QtPsdGui::sampleGradientLut(spec, lutSize);
-    img = img.convertToFormat(QImage::Format_ARGB32);
-
-    const QByteArray type = border->gradientType();
-    const double a = qDegreesToRadians(border->gradientAngle());
-    const double ca = std::cos(a), sa = std::sin(a);
-    const double scale = border->gradientScale();
-    const double hw = box.width() / 2, hh = box.height() / 2;
-    const QPointF c = box.center();
-    // Extent of the box projected on the gradient direction
-    const double lin = qMax(1e-6, (std::abs(box.width() * ca) + std::abs(box.height() * sa)) * scale);
-    const double rad = qMax(1e-6, std::hypot(hw, hh) * scale);
-    const double dia = qMax(1e-6, (hw + hh) * scale);
-
-    for (int y = 0; y < img.height(); ++y) {
-        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-        for (int x = 0; x < img.width(); ++x) {
-            const int al = qAlpha(line[x]);
-            if (al == 0)
-                continue;
-            const double dx = x + 0.5 - c.x();
-            const double dy = -(y + 0.5 - c.y());
-            const double u = dx * ca + dy * sa;   // along the gradient direction
-            const double v = -dx * sa + dy * ca;  // across
-            double t;
-            if (type == "Rdl ")
-                t = std::hypot(dx, dy) / rad;
-            else if (type == "Angl")
-                t = std::fmod(std::atan2(dy, dx) - a + 4 * M_PI, 2 * M_PI) / (2 * M_PI);
-            else if (type == "Rflc")
-                t = std::abs(u) * 2 / lin;
-            else if (type == "Dmnd")
-                t = (std::abs(u) + std::abs(v)) / dia;
-            else
-                t = 0.5 + u / lin;
-            t = qBound(0.0, t, 1.0);
-            const QRgb g = lut.at(qRound(t * (lutSize - 1)));
-            line[x] = qRgba(qRed(g), qGreen(g), qBlue(g), al * qAlpha(g) / 255);
-        }
-    }
-}
-
-static QImage dilateAlpha(const QImage &source, int radius)
-{
-    const QImage img = source.convertToFormat(QImage::Format_ARGB32);
-    const int srcW = img.width();
-    const int srcH = img.height();
-    const int outW = srcW + 2 * radius;
-    const int outH = srcH + 2 * radius;
-
-    // Extract alpha channel into a padded buffer
-    QVector<uchar> alpha(outW * outH, 0);
-    for (int y = 0; y < srcH; ++y) {
-        const QRgb *scanLine = reinterpret_cast<const QRgb *>(img.constScanLine(y));
-        for (int x = 0; x < srcW; ++x) {
-            alpha[(y + radius) * outW + (x + radius)] = qAlpha(scanLine[x]);
-        }
-    }
-
-    // Horizontal max pass
-    QVector<uchar> hMax(outW * outH, 0);
-    for (int y = 0; y < outH; ++y) {
-        for (int x = 0; x < outW; ++x) {
-            uchar maxVal = 0;
-            const int x0 = qMax(0, x - radius);
-            const int x1 = qMin(outW - 1, x + radius);
-            for (int dx = x0; dx <= x1; ++dx) {
-                maxVal = qMax(maxVal, alpha[y * outW + dx]);
-            }
-            hMax[y * outW + x] = maxVal;
-        }
-    }
-
-    // Vertical max pass
-    QVector<uchar> dilated(outW * outH, 0);
-    for (int x = 0; x < outW; ++x) {
-        for (int y = 0; y < outH; ++y) {
-            uchar maxVal = 0;
-            const int y0 = qMax(0, y - radius);
-            const int y1 = qMin(outH - 1, y + radius);
-            for (int dy = y0; dy <= y1; ++dy) {
-                maxVal = qMax(maxVal, hMax[dy * outW + x]);
-            }
-            dilated[y * outW + x] = maxVal;
-        }
-    }
-
-    // Create result image with dilated alpha
-    QImage result(outW, outH, QImage::Format_ARGB32);
-    result.fill(Qt::transparent);
-    for (int y = 0; y < outH; ++y) {
-        QRgb *scanLine = reinterpret_cast<QRgb *>(result.scanLine(y));
-        for (int x = 0; x < outW; ++x) {
-            const uchar a = dilated[y * outW + x];
-            if (a > 0) {
-                scanLine[x] = qRgba(255, 255, 255, a);
-            }
-        }
-    }
-
-    return result;
-}
 
 QPsdImageItem::QPsdImageItem(const QModelIndex &index, const QPsdImageLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
     : QPsdAbstractItem(index, psdData, maskItem, group, parent)
@@ -390,48 +241,6 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         }
     }
 
-    // Border/stroke effect (FrFX)
-    const auto *border = layer->border();
-    if (border && border->isEnable()) {
-        const int strokeSize = border->size();
-        const QColor strokeColor = border->color();
-        const qreal strokeOpacity = border->opacity();
-        const auto position = border->position();
-
-        if (position == QPsdBorder::Outer || position == QPsdBorder::Center) {
-            const int effectiveSize = (position == QPsdBorder::Center) ? (strokeSize + 1) / 2 : strokeSize;
-            QImage dilated = dilateAlpha(image, effectiveSize);
-
-            // Fill dilated alpha with stroke color
-            for (int y = 0; y < dilated.height(); ++y) {
-                QRgb *scanLine = reinterpret_cast<QRgb *>(dilated.scanLine(y));
-                for (int x = 0; x < dilated.width(); ++x) {
-                    const int a = qAlpha(scanLine[x]);
-                    if (a > 0) {
-                        scanLine[x] = qRgba(strokeColor.red(), strokeColor.green(), strokeColor.blue(), a);
-                    }
-                }
-            }
-
-            if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
-                if (auto *psdScene = qobject_cast<QPsdScene *>(scene()))
-                    fillWithPattern(dilated, *border->patternFill(),
-                                    psdScene->patternImage(border->patternFill()->patternID()),
-                                    layer->rect().topLeft() - QPoint(effectiveSize, effectiveSize));
-            }
-            if (border->fillType() == QPsdBorder::Gradient)
-                applyStrokeGradient(dilated, QRectF(QPointF(effectiveSize, effectiveSize), QSizeF(image.size())), border);
-
-            // Draw dilated shape behind the layer image
-            // The original image drawn on top will naturally cover the interior,
-            // leaving only the outer stroke band visible
-            painter->save();
-            painter->setOpacity(layer->opacity() * strokeOpacity);
-            painter->drawImage(r.topLeft() - QPoint(effectiveSize, effectiveSize), dilated);
-            painter->restore();
-        }
-    }
-
     // Second pass: Apply other effects to the image
     for (const auto &effect : effects) {
         if (effect.canConvert<QPsdSofiEffect>() && !effect.canConvert<QPsdOglwEffect>()) {
@@ -527,6 +336,13 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         }
     }
 
+    // Stroke effects (FrFX): the parts outside the content go behind it
+    const QPsdStrokeEffect::Strokes strokes(image, r, layer->borders(),
+                                            layer->opacity() * layer->fillOpacity(),
+                                            qobject_cast<QPsdScene *>(scene()),
+                                            layer->rect().topLeft());
+    strokes.paintBehind(painter, layer->opacity());
+
     // Determine the effective blend mode
     const auto blendMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
         ? QPsdBlend::Mode::Normal  // group mode already handled by QPainter
@@ -551,102 +367,14 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         painter->drawImage(r, image);
     }
 
-    // Border/stroke effect (FrFX) - inner strokes go on top of the layer
-    if (border && border->isEnable() && border->position() == QPsdBorder::Inner) {
-        const int strokeSize = border->size();
-        const QColor strokeColor = border->color();
-        const qreal strokeOpacity = border->opacity();
-
-        // Dilate the image, then subtract the dilated version from the original
-        // to find boundary pixels, then restrict to original alpha
-        QImage dilated = dilateAlpha(image, strokeSize);
-
-        // Fill dilated with stroke color
-        for (int y = 0; y < dilated.height(); ++y) {
-            QRgb *scanLine = reinterpret_cast<QRgb *>(dilated.scanLine(y));
-            for (int x = 0; x < dilated.width(); ++x) {
-                const int a = qAlpha(scanLine[x]);
-                if (a > 0) {
-                    scanLine[x] = qRgba(strokeColor.red(), strokeColor.green(), strokeColor.blue(), a);
-                }
-            }
-        }
-
-        // Create stroke mask: original alpha minus eroded alpha
-        // Eroding = inverting alpha, dilating, inverting back
-        // Simpler: create a stroke image by XOR-ing dilated with original
-        QImage strokeImage(image.size(), QImage::Format_ARGB32);
-        strokeImage.fill(Qt::transparent);
-        {
-            QPainter sp(&strokeImage);
-            // Fill with stroke color using original alpha
-            sp.drawImage(0, 0, image);
-            sp.setCompositionMode(QPainter::CompositionMode_SourceIn);
-            sp.fillRect(strokeImage.rect(), strokeColor);
-            sp.end();
-        }
-
-        // Erase the interior (pixels that are far from the boundary)
-        // We need to erode the alpha mask by strokeSize pixels
-        // Erosion = complement of dilation of complement
-        QImage eroded(image.size(), QImage::Format_ARGB32);
-        eroded.fill(Qt::transparent);
-        {
-            // Create inverted alpha
-            QImage invAlpha(image.size(), QImage::Format_ARGB32);
-            invAlpha.fill(Qt::transparent);
-            QImage srcImg = image.convertToFormat(QImage::Format_ARGB32);
-            for (int y = 0; y < srcImg.height(); ++y) {
-                const QRgb *srcLine = reinterpret_cast<const QRgb *>(srcImg.constScanLine(y));
-                QRgb *dstLine = reinterpret_cast<QRgb *>(invAlpha.scanLine(y));
-                for (int x = 0; x < srcImg.width(); ++x) {
-                    dstLine[x] = qRgba(255, 255, 255, 255 - qAlpha(srcLine[x]));
-                }
-            }
-
-            // Dilate the inverted alpha
-            QImage dilatedInv = dilateAlpha(invAlpha, strokeSize);
-
-            // Invert back to get eroded alpha, extract the center region
-            for (int y = 0; y < image.height(); ++y) {
-                QRgb *erodedLine = reinterpret_cast<QRgb *>(eroded.scanLine(y));
-                const QRgb *dilInvLine = reinterpret_cast<const QRgb *>(dilatedInv.constScanLine(y + strokeSize));
-                for (int x = 0; x < image.width(); ++x) {
-                    const int a = 255 - qAlpha(dilInvLine[x + strokeSize]);
-                    erodedLine[x] = qRgba(255, 255, 255, qMax(0, a));
-                }
-            }
-        }
-
-        // Stroke region = original alpha - eroded alpha
-        // Remove the eroded interior from the stroke
-        {
-            QPainter sp(&strokeImage);
-            sp.setCompositionMode(QPainter::CompositionMode_DestinationOut);
-            sp.drawImage(0, 0, eroded);
-            sp.end();
-        }
-
-        if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
-            if (auto *psdScene = qobject_cast<QPsdScene *>(scene()))
-                fillWithPattern(strokeImage, *border->patternFill(),
-                                psdScene->patternImage(border->patternFill()->patternID()),
-                                layer->rect().topLeft());
-        }
-        if (border->fillType() == QPsdBorder::Gradient)
-            applyStrokeGradient(strokeImage, QRectF(QPointF(0, 0), QSizeF(image.size())), border);
-
-        painter->save();
-        painter->setOpacity(layer->opacity() * strokeOpacity);
-        painter->drawImage(r, strokeImage);
-        painter->restore();
-    }
-
     if (layer->hasGradientOverlay() || layer->gradient()) {
         QImage gradientImage = layer->applyGradient(image);
         painter->setOpacity(layer->opacity());
         painter->drawImage(r.topLeft(), gradientImage);
     }
+
+    // ... and the parts inside it on top of the content and other effects
+    strokes.paintAbove(painter, layer->opacity());
 }
 
 QT_END_NAMESPACE
