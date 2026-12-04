@@ -17,6 +17,10 @@ public:
     QPsdBorder(const QPsdDescriptor &descriptor);
     ~QPsdBorder();
 
+    // Largest stroke size Photoshop allows, in pixels; size() is clamped
+    // to 0..MaximumSize
+    static constexpr int MaximumSize = 250;
+
     bool isEnable() const;
     int size() const;
     enum Position {
