@@ -16,7 +16,58 @@
 #include <QtPsdCore/QPsdImageData>
 #include <QtPsdCore/QPsdColorModeData>
 
+#include <QtGui/QPainter>
+#include <QtGui/QPolygonF>
+
 QT_BEGIN_NAMESPACE
+
+namespace {
+
+// A smart object holding more than one frame (a layer converted for the video
+// timeline) is a video layer: Photoshop draws its current frame as an opaque
+// video frame, i.e. the rendered content is flattened onto black across the
+// placed bounds. The layer pixels stored in the file keep the frame's own
+// transparency (e.g. an animated opacity inside the smart object), so drawing
+// them as-is shows the layers below through the frame. Returns the image with
+// the frame flattened, or a null image when the layer is not a video layer.
+QImage flattenVideoFrame(const QPsdLayerRecord &record, const QImage &image)
+{
+    if (image.isNull())
+        return {};
+    const auto ali = record.additionalLayerInformation();
+    if (!ali.contains("SoLd"))
+        return {};
+    const auto descriptor = ali.value("SoLd").value<QPsdPlacedLayerData>().descriptor().data();
+    if (descriptor.value("frameCount").toInt() <= 1)
+        return {};
+
+    // Placed bounds in document coordinates: four corners (x, y) clockwise
+    // from top-left. Prefer the non-affine transform, which includes
+    // perspective; both are identical for affine placements.
+    QVariantList corners = descriptor.value("nonAffineTransform").toList();
+    if (corners.size() != 8)
+        corners = descriptor.value("Trnf").toList();
+    if (corners.size() != 8)
+        return {};
+
+    const QPointF origin = record.rect().topLeft();
+    QPolygonF quad;
+    for (int i = 0; i < 8; i += 2)
+        quad << QPointF(corners.at(i).toDouble(), corners.at(i + 1).toDouble()) - origin;
+
+    QImage frame(image.size(), QImage::Format_ARGB32_Premultiplied);
+    frame.fill(Qt::transparent);
+    QPainter painter(&frame);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(Qt::black);
+    painter.drawPolygon(quad);
+    painter.drawImage(0, 0, image);
+    painter.end();
+    return frame.convertToFormat(QImage::Format_ARGB32);
+}
+
+} // namespace
 
 class QPsdGuiLayerTreeItemModel::Private
 {
@@ -90,6 +141,9 @@ QPsdAbstractLayerItem *QPsdGuiLayerTreeItemModel::Private::layerItemObject(const
             }
 
             //TODO clipping support
+
+            if (const QImage frame = flattenVideoFrame(*layerRecord, item->image()); !frame.isNull())
+                item->setImage(frame);
 
             if (additionalLayerInformation.contains("SoLd")) {
                 const auto sold = additionalLayerInformation.value("SoLd").value<QPsdPlacedLayerData>();
