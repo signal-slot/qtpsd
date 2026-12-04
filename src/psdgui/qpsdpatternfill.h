@@ -23,6 +23,10 @@ public:
     qreal angle() const;
     qreal scale() const;
     QPointF phase() const;
+    QTransform brushTransform(const QPointF &origin = QPointF()) const;
+
+    // Photoshop pattern angles are counter-clockwise (Qt rotates clockwise, y down).
+    static QTransform brushTransform(qreal angle, const QPointF &phase, const QPointF &origin);
 
 private:
     class Private;

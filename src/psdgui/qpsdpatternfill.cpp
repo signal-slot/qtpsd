@@ -107,4 +107,20 @@ QPointF QPsdPatternFill::phase() const
     return d->phase;
 }
 
+QTransform QPsdPatternFill::brushTransform(const QPointF &origin) const
+{
+    return brushTransform(d->angle, d->phase, origin);
+}
+
+QTransform QPsdPatternFill::brushTransform(qreal angle, const QPointF &phase, const QPointF &origin)
+{
+    QTransform transform;
+    transform.translate(origin.x(), origin.y());
+    if (angle != 0)
+        transform.rotate(-angle);
+    if (!phase.isNull())
+        transform.translate(phase.x(), phase.y());
+    return transform;
+}
+
 QT_END_NAMESPACE

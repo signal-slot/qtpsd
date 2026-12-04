@@ -18,6 +18,39 @@
 
 // Dilate the alpha channel of an image using separable max filter
 // Returns an image expanded by 'radius' pixels on each side
+// Replaces the colour of every pixel of \a alpha by the (rotated, scaled) tiled
+// pattern, keeping its alpha. \a originInDocument is the document position of
+// the image's top-left pixel, so the tiling stays anchored to the document.
+static void fillWithPattern(QImage &alpha, const QPsdPatternFill &fill, QImage patternImage,
+                            const QPoint &originInDocument)
+{
+    if (patternImage.isNull())
+        return;
+    const qreal sc = fill.scale() / 100.0;
+    if (sc != 1.0 && sc > 0) {
+        patternImage = patternImage.scaled(qRound(patternImage.width() * sc),
+                                           qRound(patternImage.height() * sc),
+                                           Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    QBrush brush(patternImage);
+    brush.setTransform(fill.brushTransform(-QPointF(originInDocument)));
+    QImage patternSrc(alpha.size(), QImage::Format_ARGB32);
+    patternSrc.fill(Qt::transparent);
+    {
+        QPainter pp(&patternSrc);
+        pp.fillRect(patternSrc.rect(), brush);
+    }
+    for (int y = 0; y < alpha.height(); ++y) {
+        QRgb *dst = reinterpret_cast<QRgb *>(alpha.scanLine(y));
+        const QRgb *pat = reinterpret_cast<const QRgb *>(patternSrc.constScanLine(y));
+        for (int x = 0; x < alpha.width(); ++x) {
+            const int a = qAlpha(dst[x]);
+            if (a > 0)
+                dst[x] = qRgba(qRed(pat[x]), qGreen(pat[x]), qBlue(pat[x]), a);
+        }
+    }
+}
+
 static QImage dilateAlpha(const QImage &source, int radius)
 {
     const QImage img = source.convertToFormat(QImage::Format_ARGB32);
@@ -326,6 +359,13 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
                 }
             }
 
+            if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
+                if (auto *psdScene = qobject_cast<QPsdScene *>(scene()))
+                    fillWithPattern(dilated, *border->patternFill(),
+                                    psdScene->patternImage(border->patternFill()->patternID()),
+                                    layer->rect().topLeft() - QPoint(effectiveSize, effectiveSize));
+            }
+
             // Draw dilated shape behind the layer image
             // The original image drawn on top will naturally cover the interior,
             // leaving only the outer stroke band visible
@@ -383,15 +423,9 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
 
                 // Build the tiled pattern: align to document origin
                 QBrush brush(patternImage);
-                QTransform transform;
                 // Offset so pattern tiles from document origin, not layer origin
                 const QPoint layerPos = layer->rect().topLeft();
-                transform.translate(-layerPos.x(), -layerPos.y());
-                if (patternFillData->angle() != 0)
-                    transform.rotate(patternFillData->angle());
-                const QPointF phase = patternFillData->phase();
-                if (!phase.isNull())
-                    transform.translate(phase.x(), phase.y());
+                const QTransform transform = patternFillData->brushTransform(-QPointF(layerPos));
                 brush.setTransform(transform);
 
                 // Render pattern with the original layer's alpha mask
@@ -535,6 +569,13 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             sp.setCompositionMode(QPainter::CompositionMode_DestinationOut);
             sp.drawImage(0, 0, eroded);
             sp.end();
+        }
+
+        if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
+            if (auto *psdScene = qobject_cast<QPsdScene *>(scene()))
+                fillWithPattern(strokeImage, *border->patternFill(),
+                                psdScene->patternImage(border->patternFill()->patternID()),
+                                layer->rect().topLeft());
         }
 
         painter->save();
