@@ -48,7 +48,6 @@ void tst_ColorSpaceId::outOfRangeId()
     QFETCH(int, value);
 
     // Static helper used for raw file values.
-    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("unknown colour space id"));
     QCOMPARE(QPsdColorSpace::idFromValue(value), QPsdColorSpace::Unknown);
 
     // Hand-built colour bytes: id followed by four components.
@@ -60,7 +59,6 @@ void tst_ColorSpaceId::outOfRangeId()
     const quint16 raw = (quint8(bytes[0]) << 8) | quint8(bytes[1]);
 
     QPsdColorSpace cs;
-    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("unknown colour space id"));
     cs.setId(static_cast<QPsdColorSpace::Id>(raw));
     cs.color().raw.value1 = 0xffff;
     QCOMPARE(cs.id(), QPsdColorSpace::Unknown);
@@ -106,7 +104,6 @@ void tst_ColorSpaceId::saiTriggersUnknown()
     if (psd.isEmpty())
         QSKIP("ag-psd submodule not available");
     QPsdParser parser;
-    QTest::ignoreMessage(QtWarningMsg, QRegularExpression("unknown colour space id 35"));
     parser.load(psd);
     const auto gm = parser.layerAndMaskInformation().globalLayerMaskInfo();
     QCOMPARE(gm.colorSpace().id(), QPsdColorSpace::Unknown);

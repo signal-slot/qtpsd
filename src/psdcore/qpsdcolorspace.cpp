@@ -5,8 +5,11 @@
 
 #include <QtCore/QtMath>
 #include <QtCore/QDebug>
+#include <QtCore/QLoggingCategory>
 
 QT_BEGIN_NAMESPACE
+
+Q_STATIC_LOGGING_CATEGORY(lcPsdColorSpace, "qt.psdcore.colorspace")
 
 class QPsdColorSpace::Private
 {
@@ -52,7 +55,9 @@ QPsdColorSpace::Id QPsdColorSpace::idFromValue(qint64 value)
     case Unknown:
         return Unknown;
     default:
-        qWarning("QPsdColorSpace: unknown colour space id %lld", value);
+        // Real files store ids outside the documented set (e.g. 18 in
+        // float-color/src.psd, 35 in sai/src.psd); not an error, so only debug.
+        qCDebug(lcPsdColorSpace, "QPsdColorSpace: unknown colour space id %lld", value);
         return Unknown;
     }
 }
