@@ -7,6 +7,8 @@
 #include <QtPsdCore/qpsdlayerandmaskinformation.h>
 #include <QtPsdCore/qpsdlayerinfo.h>
 #include <QtPsdCore/qpsdlayerrecord.h>
+#include <QtPsdGui/qpsdadjustmentlayeritem.h>
+#include <QtPsdGui/qpsdadjustments.h>
 #include <QtPsdGui/qpsdcolorlookup.h>
 
 using namespace QtPsdGui;
@@ -45,6 +47,17 @@ bool closeTo(QRgb a, QRgb b, int tolerance = 1)
            && qAbs(qBlue(a) - qBlue(b)) <= tolerance && qAlpha(a) == qAlpha(b);
 }
 
+// A clrL adjustment layer record carrying `clrl` as its ALI value.
+QPsdLayerRecord makeClrlRecord(const QVariant &clrl, quint8 opacity = 255)
+{
+    QHash<QByteArray, QVariant> ali;
+    ali.insert("clrL", clrl);
+    QPsdLayerRecord record;
+    record.setOpacity(opacity);
+    record.setAdditionalLayerInformation(ali);
+    return record;
+}
+
 const QList<QRgb> samples = {
     qRgba(0, 0, 0, 255), qRgba(255, 255, 255, 255), qRgba(10, 20, 30, 128),
     qRgba(200, 100, 50, 255), qRgba(127, 128, 129, 0), qRgba(255, 0, 255, 77),
@@ -67,6 +80,9 @@ private slots:
     void threeDL();
     void layerInformationMap();
     void layerInformationEmpty();
+    void adjustmentLayer();
+    void adjustmentOpacityAndMask();
+    void adjustmentWithoutTable();
     void psdZoo();
 };
 
@@ -239,6 +255,121 @@ void tst_ColorLookup::layerInformationEmpty()
 
     QCOMPARE(ColorLookup::fromLayerInformation(QVariant()).status(), ColorLookup::Status::Invalid);
     QCOMPARE(ColorLookup::fromLayerInformation(QByteArray("xx")).status(), ColorLookup::Status::Invalid);
+}
+
+// A clrL adjustment layer is rendered through its decoded LUT by the shared
+// adjustment path (the one QPsdAdjustmentItem::paint calls).
+void tst_ColorLookup::adjustmentLayer()
+{
+    QVariantMap map;
+    map.insert(u"lookupType"_s, u"3DLUT"_s);
+    map.insert(u"LUTFormat"_s, u"LUTFormatCUBE"_s);
+    map.insert(u"LUT3DFileData"_s, makeCube(3, swapInvert, "\r\n"));
+
+    QHash<QByteArray, QVariant> hash;
+    for (auto it = map.cbegin(); it != map.cend(); ++it)
+        hash.insert(it.key().toLatin1(), it.value());
+    QPsdDescriptor descriptor;
+    descriptor.setClassID("null");
+    descriptor.setData(hash);
+
+    // The clrL plugin returns a QPsdDescriptor; plugin-less documents may
+    // carry a QVariantMap. Both must render.
+    for (const QVariant &clrl : { QVariant::fromValue(descriptor), QVariant(map) }) {
+        const QPsdLayerRecord record = makeClrlRecord(clrl);
+        QPsdAdjustmentLayerItem layer(record, "clrL");
+
+        QImage image(samples.size(), 1, QImage::Format_ARGB32);
+        for (int i = 0; i < samples.size(); ++i)
+            image.setPixelColor(i, 0, QColor::fromRgba(samples[i]));
+
+        QVERIFY(applyAdjustmentToImage(image, &layer));
+
+        for (int i = 0; i < samples.size(); ++i) {
+            const QRgb expected = qRgba(255 - qBlue(samples[i]), qGreen(samples[i]),
+                                        255 - qRed(samples[i]), qAlpha(samples[i]));
+            QVERIFY2(closeTo(image.pixel(i, 0), expected),
+                     qPrintable(QStringLiteral("input %1 -> %2, expected %3")
+                                    .arg(samples[i], 8, 16, u'0')
+                                    .arg(image.pixel(i, 0), 8, 16, u'0')
+                                    .arg(expected, 8, 16, u'0')));
+        }
+    }
+}
+
+void tst_ColorLookup::adjustmentOpacityAndMask()
+{
+    QVariantMap map;
+    map.insert(u"LUTFormat"_s, u"LUTFormatCUBE"_s);
+    map.insert(u"LUT3DFileData"_s, makeCube(2, swapInvert));
+
+    // Layer opacity mixes the LUT result over the input, as for the other
+    // adjustments
+    {
+        const QPsdLayerRecord record = makeClrlRecord(map, 128);
+        QPsdAdjustmentLayerItem layer(record, "clrL");
+        QImage image(1, 1, QImage::Format_ARGB32);
+        image.setPixelColor(0, 0, QColor::fromRgba(qRgba(100, 200, 50, 255)));
+        QVERIFY(applyAdjustmentToImage(image, &layer));
+        const qreal w = 128.0 / 255.0;
+        const QRgb p = image.pixel(0, 0);
+        // swapInvert maps (100, 200, 50) -> (205, 200, 155)
+        QCOMPARE(qAlpha(p), 255);
+        QVERIFY2(qAbs(qRed(p) - qRound(100 + (205 - 100) * w)) <= 1, qPrintable(QString::number(qRed(p))));
+        QVERIFY2(qAbs(qGreen(p) - 200) <= 1, qPrintable(QString::number(qGreen(p))));
+        QVERIFY2(qAbs(qBlue(p) - qRound(50 + (155 - 50) * w)) <= 1, qPrintable(QString::number(qBlue(p))));
+    }
+
+    // The per-pixel weight mask gates the effect
+    {
+        const QPsdLayerRecord record = makeClrlRecord(map, 255);
+        QPsdAdjustmentLayerItem layer(record, "clrL");
+        QImage image(3, 1, QImage::Format_ARGB32);
+        for (int x = 0; x < 3; ++x)
+            image.setPixelColor(x, 0, QColor::fromRgba(qRgba(100, 200, 50, 255)));
+        QImage mask(3, 1, QImage::Format_Grayscale8);
+        uchar *m = mask.scanLine(0);
+        m[0] = 0; m[1] = 128; m[2] = 255;
+        QVERIFY(applyAdjustmentToImage(image, &layer, mask));
+        const int weights[3] = { 0, 128, 255 };
+        for (int x = 0; x < 3; ++x) {
+            const qreal w = weights[x] / 255.0;
+            const QRgb p = image.pixel(x, 0);
+            QVERIFY2(qAbs(qRed(p) - qRound(100 + (205 - 100) * w)) <= 1, QString::number(x).toLatin1().constData());
+            QVERIFY2(qAbs(qGreen(p) - 200) <= 1, QString::number(x).toLatin1().constData());
+            QVERIFY2(qAbs(qBlue(p) - qRound(50 + (155 - 50) * w)) <= 1, QString::number(x).toLatin1().constData());
+        }
+    }
+}
+
+void tst_ColorLookup::adjustmentWithoutTable()
+{
+    QImage image(1, 1, QImage::Format_ARGB32);
+    const QRgb color = qRgba(10, 20, 30, 40);
+    image.setPixelColor(0, 0, QColor::fromRgba(color));
+
+    // A fresh Color Lookup layer (descriptor without a table): implemented,
+    // renders as the identity
+    QPsdDescriptor empty;
+    empty.setClassID("null");
+    {
+        const QPsdLayerRecord record = makeClrlRecord(QVariant::fromValue(empty));
+        QPsdAdjustmentLayerItem layer(record, "clrL");
+        QVERIFY(applyAdjustmentToImage(image, &layer));
+        QCOMPARE(image.pixel(0, 0), color);
+    }
+
+    // A format the decoder cannot read stays unimplemented: the caller warns
+    // and leaves the image untouched
+    QVariantMap icc;
+    icc.insert(u"lookupType"_s, u"abstractProfile"_s);
+    icc.insert(u"profile"_s, QByteArray("not really an ICC profile"));
+    {
+        const QPsdLayerRecord record = makeClrlRecord(icc);
+        QPsdAdjustmentLayerItem layer(record, "clrL");
+        QVERIFY(!applyAdjustmentToImage(image, &layer));
+        QCOMPARE(image.pixel(0, 0), color);
+    }
 }
 
 void tst_ColorLookup::psdZoo()
