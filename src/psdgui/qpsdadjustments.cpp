@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <numeric>
 
 QT_BEGIN_NAMESPACE
 
@@ -87,6 +88,175 @@ qreal applyLevels(qreal v, qreal sIn, qreal hIn, qreal sOut, qreal hOut, qreal m
     return sOut + (hOut - sOut) * v;
 }
 
+// Box mean of a plane with a (2r+1)^2 window clipped at the borders
+QList<float> boxMean(const QList<float> &src, int w, int h, int r)
+{
+    QList<float> tmp(src.size()), out(src.size());
+    for (int y = 0; y < h; ++y) {
+        const float *s = src.constData() + y * w;
+        for (int x = 0; x < w; ++x) {
+            const int x0 = qMax(0, x - r), x1 = qMin(w - 1, x + r);
+            double sum = 0.0;
+            for (int i = x0; i <= x1; ++i)
+                sum += s[i];
+            tmp[y * w + x] = float(sum / (x1 - x0 + 1));
+        }
+    }
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            const int y0 = qMax(0, y - r), y1 = qMin(h - 1, y + r);
+            double sum = 0.0;
+            for (int i = y0; i <= y1; ++i)
+                sum += tmp[i * w + x];
+            out[y * w + x] = float(sum / (y1 - y0 + 1));
+        }
+    }
+    return out;
+}
+
+// Minimum over a (2r+1)^2 window clipped at the borders
+QList<float> minFilter(const QList<float> &src, int w, int h, int r)
+{
+    QList<float> tmp(src.size()), out(src.size());
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float m = src[y * w + x];
+            for (int i = qMax(0, x - r); i <= qMin(w - 1, x + r); ++i)
+                m = qMin(m, src[y * w + i]);
+            tmp[y * w + x] = m;
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float m = tmp[y * w + x];
+            for (int i = qMax(0, y - r); i <= qMin(h - 1, y + r); ++i)
+                m = qMin(m, tmp[i * w + x]);
+            out[y * w + x] = m;
+        }
+    }
+    return out;
+}
+
+// Edge-preserving guided filter (He et al.) of p guided by I
+QList<float> guidedFilter(const QList<float> &I, const QList<float> &p, int w, int h, int r, float eps)
+{
+    const qsizetype n = I.size();
+    QList<float> ip(n), ii(n);
+    for (qsizetype i = 0; i < n; ++i) {
+        ip[i] = I[i] * p[i];
+        ii[i] = I[i] * I[i];
+    }
+    const auto meanI = boxMean(I, w, h, r);
+    const auto meanP = boxMean(p, w, h, r);
+    const auto meanIp = boxMean(ip, w, h, r);
+    const auto meanII = boxMean(ii, w, h, r);
+    QList<float> a(n), b(n);
+    for (qsizetype i = 0; i < n; ++i) {
+        const float var = meanII[i] - meanI[i] * meanI[i];
+        const float cov = meanIp[i] - meanI[i] * meanP[i];
+        a[i] = cov / (var + eps);
+        b[i] = meanP[i] - a[i] * meanI[i];
+    }
+    const auto meanA = boxMean(a, w, h, r);
+    const auto meanB = boxMean(b, w, h, r);
+    QList<float> q(n);
+    for (qsizetype i = 0; i < n; ++i)
+        q[i] = meanA[i] * I[i] + meanB[i];
+    return q;
+}
+
+// Camera Raw "Dehaze" (clrd 'dehaze', -100..100), fitted against the
+// Photoshop composites of psd-zoo adjustment/dehaze_* and clarity_dehaze_*:
+// - positive: dark channel prior haze removal (He et al.): atmospheric
+//   light A = mean colour of the 0.1% pixels with the brightest dark channel,
+//   transmission t = 1 - omega * darkChannel(I / A) (3x3 window), refined by
+//   a guided filter (radius 40, eps 0.01) on luma, omega = 1.16 * amount / 100,
+//   J = (I - A) / max(t, 0.1) + A.
+// - negative: haze is added globally, J = I + (A - I) * 0.767 * |amount| / 100.
+// Only validated on 200x200 documents (the guided-filter radius is in
+// pixels), at amounts -30, 20, 30, 50 and 100.
+void applyDehaze(QImage &image, qreal amount, const QImage &weightMask, qreal layerOpacity)
+{
+    const int w = image.width();
+    const int h = image.height();
+    const qsizetype n = qsizetype(w) * h;
+    QList<float> plane[3];
+    for (auto &p : plane)
+        p.resize(n);
+    QList<float> pixelMin(n);
+    for (int y = 0; y < h; ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const qsizetype i = qsizetype(y) * w + x;
+            plane[0][i] = qRed(line[x]) / 255.0f;
+            plane[1][i] = qGreen(line[x]) / 255.0f;
+            plane[2][i] = qBlue(line[x]) / 255.0f;
+            pixelMin[i] = qMin(plane[0][i], qMin(plane[1][i], plane[2][i]));
+        }
+    }
+
+    constexpr int darkRadius = 1;
+    const auto dark0 = minFilter(pixelMin, w, h, darkRadius);
+    std::array<float, 3> A {};
+    {
+        QList<qsizetype> idx(n);
+        std::iota(idx.begin(), idx.end(), qsizetype(0));
+        const qsizetype k = qMax<qsizetype>(1, n / 1000);
+        std::partial_sort(idx.begin(), idx.begin() + k, idx.end(),
+                          [&](qsizetype a, qsizetype b) { return dark0[a] > dark0[b]; });
+        for (int c = 0; c < 3; ++c) {
+            double sum = 0.0;
+            for (qsizetype j = 0; j < k; ++j)
+                sum += plane[c][idx[j]];
+            A[c] = qMax(float(sum / k), 1.0f / 255.0f);
+        }
+    }
+
+    std::array<QList<float>, 3> out = { plane[0], plane[1], plane[2] };
+    if (amount > 0.0) {
+        const float omega = qMin(0.999f, float(1.16 * amount / 100.0));
+        QList<float> normMin(n), luma(n);
+        for (qsizetype i = 0; i < n; ++i) {
+            normMin[i] = qMin(plane[0][i] / A[0], qMin(plane[1][i] / A[1], plane[2][i] / A[2]));
+            luma[i] = 0.2126f * plane[0][i] + 0.7152f * plane[1][i] + 0.0722f * plane[2][i];
+        }
+        const auto dark = minFilter(normMin, w, h, darkRadius);
+        QList<float> t(n);
+        for (qsizetype i = 0; i < n; ++i)
+            t[i] = 1.0f - omega * dark[i];
+        t = guidedFilter(luma, t, w, h, 40, 0.01f);
+        for (int c = 0; c < 3; ++c) {
+            for (qsizetype i = 0; i < n; ++i)
+                out[c][i] = (plane[c][i] - A[c]) / qMax(t[i], 0.1f) + A[c];
+        }
+    } else {
+        const float s = float(qMin(1.0, 0.767 * -amount / 100.0));
+        for (int c = 0; c < 3; ++c) {
+            for (qsizetype i = 0; i < n; ++i)
+                out[c][i] = plane[c][i] + (A[c] - plane[c][i]) * s;
+        }
+    }
+
+    const bool hasMask = !weightMask.isNull();
+    for (int y = 0; y < h; ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+        const uchar *maskLine = hasMask && y < weightMask.height() ? weightMask.constScanLine(y) : nullptr;
+        for (int x = 0; x < w; ++x) {
+            qreal wgt = layerOpacity;
+            if (maskLine && x < weightMask.width())
+                wgt *= maskLine[x] / 255.0;
+            if (wgt <= 0.0)
+                continue;
+            const qsizetype i = qsizetype(y) * w + x;
+            auto mix = [&](int c) {
+                const float v = qBound(0.0f, out[c][i], 1.0f);
+                return qBound(0, qRound((plane[c][i] + (v - plane[c][i]) * wgt) * 255.0), 255);
+            };
+            line[x] = qRgba(mix(0), mix(1), mix(2), qAlpha(line[x]));
+        }
+    }
+}
+
 } // namespace
 
 namespace QtPsdGui {
@@ -106,6 +276,18 @@ bool applyAdjustmentToImage(QImage &image, const QPsdAdjustmentLayerItem *layer,
         const auto hash = desc.data();
         for (auto it = hash.cbegin(); it != hash.cend(); ++it)
             data.insert(QString::fromLatin1(it.key()), it.value());
+    }
+
+    // Neighbourhood filters (not expressible as a per-pixel transform)
+    if (key == "clrd") {
+        // Only Dehaze is reproduced; Clarity is not (no model matched the
+        // Photoshop composites), so a clarity-only layer stays unimplemented
+        const qreal dehaze = qBound(-100.0, data.value(u"dehaze"_s).toDouble(), 100.0);
+        if (dehaze == 0.0)
+            return false;
+        image = image.convertToFormat(QImage::Format_ARGB32);
+        applyDehaze(image, dehaze, weightMask, layer->opacity());
+        return true;
     }
 
     std::function<Rgb(const Rgb &)> transform;
