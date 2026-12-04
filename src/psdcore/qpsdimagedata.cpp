@@ -32,13 +32,10 @@ QPsdImageData::QPsdImageData(const QPsdFileHeader &header, QIODevice *source)
 
     // Image Data Section
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_89817
-    quint32 length = source->bytesAvailable();
-    auto cleanup = qScopeGuard([&] {
-        // Image Data is the last section, but some writers leave bytes after it
-        // (e.g. PSB files embedded in smart objects, padded to a fixed size).
-        if (length != 0)
-            qWarning("QPsdImageData: %u bytes after the image data ignored", length);
-    });
+    // Image Data is the last section, but some writers leave bytes after it
+    // (e.g. PSB files embedded in smart objects, padded to a fixed size).
+    // Unconsumed bytes are simply ignored.
+    quint32 length = quint32(qMin<qint64>(source->bytesAvailable(), 0xffffffff));
 
 #ifdef QT_PSD_RAW_ROUND_TRIP
     // Save raw image data section (compression u16 + compressed data) for lossless round-trip
@@ -54,8 +51,15 @@ QPsdImageData::QPsdImageData(const QPsdFileHeader &header, QIODevice *source)
     // 1 = RLE compressed the image data starts with the byte counts for all the scan lines (rows * channels), with each count stored as a two-byte value. The RLE compressed data follows, with each scan line compressed separately. The RLE compression is the same compression algorithm used by the Macintosh ROM routine PackBits , and the TIFF standard.
     // 2 = ZIP without prediction
     // 3 = ZIP with prediction.
-    Compression compression = static_cast<Compression>(readU16(source, &length));
-    d->compression = static_cast<quint16>(compression);
+    if (length < 2)
+        return;
+    const quint16 compressionValue = readU16(source, &length);
+    if (compressionValue > ZipWithPrediction) {
+        qWarning("QPsdImageData: unsupported compression %u - image data treated as empty", compressionValue);
+        return;
+    }
+    const Compression compression = static_cast<Compression>(compressionValue);
+    d->compression = compressionValue;
     // The color data.
     switch (compression) {
     case RawData:
@@ -69,8 +73,6 @@ QPsdImageData::QPsdImageData(const QPsdFileHeader &header, QIODevice *source)
     case ZipWithoutPrediction:
         d->imageData = readZip(source, &length);
         break;
-    default:
-        qFatal("not supported");
     }
 
     // Truncated files (e.g. psd-tools/blend-modes/group-divider-blend-mode.psd
