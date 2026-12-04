@@ -1,6 +1,8 @@
 #include "qpsdguiglobal.h"
 
 #include <QtCore/QtMath>
+#include <cmath>
+#include <QtPsdCore/QPsdParser>
 
 QT_BEGIN_NAMESPACE
 
@@ -84,6 +86,22 @@ static inline qreal colorDodgeFormula(qreal dst, qreal src)
     if (src >= 1.0) return 1.0;
     return qMin(1.0, dst / (1.0 - src));
 }
+// 32-bit PSD channels hold linear float values; the 8/16-bit preview is sRGB encoded.
+static quint16 linearFloatToSrgb16(float v)
+{
+    if (!(v > 0.0f))
+        return 0;
+    if (v >= 1.0f)
+        return 65535;
+    const float e = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+    return static_cast<quint16>(e * 65535.0f + 0.5f);
+}
+
+static quint16 unitFloatToUInt16(float v)
+{
+    return static_cast<quint16>(qBound(0.0f, v, 1.0f) * 65535.0f + 0.5f);
+}
+
 QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader &fileHeader, const QPsdColorModeData &colorModeData, const QByteArray &iccProfile)
 {
     QImage image;
@@ -147,9 +165,7 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             const auto pixelCount = w * h;
             for (quint32 i = 0; i < pixelCount; ++i) {
                 // Convert float (0.0-1.0) to 16-bit (0-65535)
-                float value = src[i];
-                value = qBound(0.0f, value, 1.0f);
-                dst[i] = static_cast<quint16>(value * 65535.0f);
+                dst[i] = linearFloatToSrgb16(src[i]);
             }
         }
         break;
@@ -214,10 +230,10 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                         const int dstIdx = (y * w + x) * 4;
                         // Convert float (0.0-1.0) to 16-bit (0-65535)
                         // Note: PSD stores in BGR order, but we need RGB
-                        dst[dstIdx + 2] = static_cast<quint16>(qBound(0.0f, src[srcIdx], 1.0f) * 65535.0f);     // B -> B
-                        dst[dstIdx + 1] = static_cast<quint16>(qBound(0.0f, src[srcIdx + 1], 1.0f) * 65535.0f); // G -> G
-                        dst[dstIdx] = static_cast<quint16>(qBound(0.0f, src[srcIdx + 2], 1.0f) * 65535.0f);     // R -> R
-                        dst[dstIdx + 3] = static_cast<quint16>(qBound(0.0f, src[srcIdx + 3], 1.0f) * 65535.0f); // A -> A
+                        dst[dstIdx + 2] = linearFloatToSrgb16(src[srcIdx]);     // B -> B
+                        dst[dstIdx + 1] = linearFloatToSrgb16(src[srcIdx + 1]); // G -> G
+                        dst[dstIdx] = linearFloatToSrgb16(src[srcIdx + 2]);     // R -> R
+                        dst[dstIdx + 3] = unitFloatToUInt16(src[srcIdx + 3]); // A -> A
                     }
                 }
             } else {
@@ -230,9 +246,9 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                         const int dstIdx = (y * w + x) * 4;
                         // Convert float (0.0-1.0) to 16-bit (0-65535)
                         // Note: PSD stores in BGR order, but we need RGB
-                        dst[dstIdx + 2] = static_cast<quint16>(qBound(0.0f, src[srcIdx], 1.0f) * 65535.0f);     // B -> B
-                        dst[dstIdx + 1] = static_cast<quint16>(qBound(0.0f, src[srcIdx + 1], 1.0f) * 65535.0f); // G -> G
-                        dst[dstIdx] = static_cast<quint16>(qBound(0.0f, src[srcIdx + 2], 1.0f) * 65535.0f);     // R -> R
+                        dst[dstIdx + 2] = linearFloatToSrgb16(src[srcIdx]);     // B -> B
+                        dst[dstIdx + 1] = linearFloatToSrgb16(src[srcIdx + 1]); // G -> G
+                        dst[dstIdx] = linearFloatToSrgb16(src[srcIdx + 2]);     // R -> R
                         dst[dstIdx + 3] = 65535; // Alpha = 1.0
                     }
                 }
@@ -676,6 +692,43 @@ void customBlend(QImage &dest, const QImage &src,
             dstLine[x] = qRgba(finalR, finalG, finalB, finalA);
         }
     }
+}
+
+QImage layersToImage(const QPsdParser &parser)
+{
+    const auto header = parser.fileHeader();
+    QImage canvas(header.width(), header.height(), QImage::Format_ARGB32_Premultiplied);
+    if (canvas.isNull())
+        return canvas;
+    canvas.fill(Qt::transparent);
+    QPainter painter(&canvas);
+    const auto records = parser.layerAndMaskInformation().layerInfo().records();
+    // Records are stored bottom to top.
+    for (const auto &record : records) {
+        if (record.isVisible()) // misnamed: returns the PSD "hidden" flag (bit 1)
+            continue;
+        const auto imageData = record.imageData();
+        if (imageData.width() == 0 || imageData.height() == 0)
+            continue;
+        const QImage image = imageDataToImage(imageData, header, parser.colorModeData(), parser.iccProfile());
+        if (image.isNull())
+            continue;
+        painter.drawImage(record.rect().topLeft(), image);
+    }
+    return canvas;
+}
+
+bool isBlankImage(const QImage &image)
+{
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            if (qAlpha(line[x]) != 0 && (line[x] | 0xff000000) != 0xffffffffu)
+                return false;
+        }
+    }
+    return true;
 }
 
 }
