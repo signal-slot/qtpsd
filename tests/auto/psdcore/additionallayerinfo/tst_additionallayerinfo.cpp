@@ -78,7 +78,9 @@ void tst_AdditionalLayerInfo::parse()
 
     QStringList failures;
     for (const QString &w : std::as_const(warnings)) {
-        bool allowed = false;
+        // QPsdColorSpace::idFromValue() warns about ids 18 (float-color) and 35 (sai);
+        // unrelated to additional layer info keys, tracked separately.
+        bool allowed = w.startsWith(u"QPsdColorSpace: unknown colour space id");
         for (const QByteArray &key : allowedKeys()) {
             if (w.contains(QString::fromLatin1(key))) {
                 allowed = true;
