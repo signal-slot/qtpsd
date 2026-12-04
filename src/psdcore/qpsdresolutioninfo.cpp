@@ -5,6 +5,7 @@
 #include "qpsdimageresourceblock.h"
 
 #include <QtCore/QDataStream>
+#include <QtCore/QDebug>
 
 QT_BEGIN_NAMESPACE
 
@@ -58,16 +59,34 @@ QPsdResolutionInfo::QPsdResolutionInfo(const QPsdImageResourceBlock &block)
     quint16 heightUnit;
 
     stream >> hRes >> hResDisplayUnit >> widthUnit >> vRes >> vResDisplayUnit >> heightUnit;
+    if (stream.status() != QDataStream::Ok) {
+        qWarning() << "QPsdResolutionInfo: truncated data";
+        return;
+    }
 
-    // Convert fixed point 16.16 to double
-    d->horizontalResolution = hRes / 65536.0;
-    d->verticalResolution = vRes / 65536.0;
+    // Convert fixed point 16.16 to double; zero is not a usable resolution
+    auto fixResolution = [](quint32 raw, const char *name) {
+        if (raw == 0) {
+            qWarning() << "QPsdResolutionInfo: zero" << name << "resolution; using 72 dpi";
+            return 72.0;
+        }
+        return raw / 65536.0;
+    };
+    d->horizontalResolution = fixResolution(hRes, "horizontal");
+    d->verticalResolution = fixResolution(vRes, "vertical");
 
-    // Set units
-    d->horizontalResolutionDisplayUnit = static_cast<Unit>(hResDisplayUnit);
-    d->verticalResolutionDisplayUnit = static_cast<Unit>(vResDisplayUnit);
-    d->widthUnit = static_cast<Unit>(widthUnit);
-    d->heightUnit = static_cast<Unit>(heightUnit);
+    // Set units, falling back to inches for unknown codes
+    auto fixUnit = [](quint16 raw, const char *name) {
+        if (raw < Inches || raw > Columns) {
+            qWarning() << "QPsdResolutionInfo: unknown" << name << "unit" << raw << "; using inches";
+            return Inches;
+        }
+        return static_cast<Unit>(raw);
+    };
+    d->horizontalResolutionDisplayUnit = fixUnit(hResDisplayUnit, "horizontal display");
+    d->verticalResolutionDisplayUnit = fixUnit(vResDisplayUnit, "vertical display");
+    d->widthUnit = fixUnit(widthUnit, "width");
+    d->heightUnit = fixUnit(heightUnit, "height");
 
     d->valid = true;
 }
