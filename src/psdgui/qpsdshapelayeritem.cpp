@@ -3,9 +3,13 @@
 
 #include "qpsdshapelayeritem.h"
 #include "qpsdvectorstrokecontentsetting.h"
+#include "qpsdgradientsampler.h"
 
+#include <QtCore/QtMath>
 #include <QtGui/QColor>
 #include <QtGui/QConicalGradient>
+#include <QtGui/QImage>
+#include <QtGui/QTransform>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
@@ -15,7 +19,11 @@
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdCore/QPsdVectorStrokeData>
 
+#include <algorithm>
+
 QT_BEGIN_NAMESPACE
+
+using namespace Qt::StringLiterals;
 
 namespace {
 QColor colorFromDescriptor(const QPsdDescriptor &clrDescriptor)
@@ -71,9 +79,286 @@ double interpolateOpacity(const QList<QPair<double, double>> &transparencies, do
     return transparencies.last().second;
 }
 
+// Gradients that carry an interpolation method (Photoshop 2022 and later:
+// "gradientsInterpolationMethod" in GdFl or in a vstk strokeStyleContent) are
+// rendered through the shared sampler, so that the colours are mixed in the
+// colour space of the method. Measured against Photoshop's composites:
+// - the midpoint (Mdpn) stored on stop i shapes the segment from stop i-1 to i;
+// - smoothness (Intr, 4096 = 100%) eases every segment towards smoothstep:
+//   f + 0.5 * (smoothstep(f) - f) at 100% for Classic, Linear and Perceptual,
+//   and with a weight of about 0.2 for Smooth;
+// - Stripes ("GIMs") keep the colour and opacity of a stop up to the next stop.
+constexpr QByteArrayView GradientMethodKey = "gradientsInterpolationMethod";
+
+struct SampledGradient
+{
+    QList<QRgb> lut; // straight alpha, positions 0..1 inclusive
+    bool stripes = false;
+    QList<double> breaks; // stripes: positions where the colour changes
+};
+
+double gradientMidpoint(double f, double midpoint)
+{
+    if (midpoint <= 0.0 || midpoint >= 1.0 || midpoint == 0.5)
+        return f;
+    return f <= midpoint ? 0.5 * f / midpoint : 0.5 + 0.5 * (f - midpoint) / (1.0 - midpoint);
+}
+
+SampledGradient sampleGradient(const QHash<QByteArray, QVariant> &content, qreal opacity, int size)
+{
+    using namespace QtPsdGui;
+    SampledGradient result;
+    const QString methodCode = QString::fromLatin1(content.value(GradientMethodKey.toByteArray()).value<QPsdEnum>().value());
+    result.stripes = (methodCode == "GIMs"_L1 || methodCode == "Strp"_L1);
+    const QVariant grad = content.value("Grad");
+    // GIMs is not known to the sampler; stripes never mix, so the method of
+    // the sampler does not matter for them
+    GradientSpec spec = gradientSpecFromDescriptor(grad, result.stripes ? u"Gcls"_s : methodCode);
+    if (spec.colorStops.isEmpty())
+        return result;
+    const auto gradData = grad.value<QPsdDescriptor>().data();
+    const double smoothness = gradData.contains("Intr")
+            ? qBound(0.0, gradData.value("Intr").toDouble() / 4096.0, 1.0) : 1.0;
+    const double ease = smoothness * (spec.method == GradientMethod::Smooth ? 0.2 : 0.5);
+    const bool reverse = content.value("Rvrs").toBool();
+
+    // Colours are mixed by the sampler; positions inside each segment are
+    // remapped here (midpoint, then smoothness), so the sampler runs with
+    // neutral midpoints and without opacity
+    const auto colorStops = spec.colorStops;
+    const auto alphaStops = spec.alphaStops;
+    GradientSpec colorSpec = spec;
+    colorSpec.alphaStops.clear();
+    colorSpec.reverse = false;
+    for (auto &stop : colorSpec.colorStops)
+        stop.midpoint = 0.5;
+    constexpr int ColorLutSize = 4096;
+    const QList<QRgb> colorLut = sampleGradientLut(colorSpec, ColorLutSize);
+
+    auto remap = [&](double f, double midpoint) {
+        f = gradientMidpoint(qBound(0.0, f, 1.0), midpoint);
+        return f + ease * (f * f * (3.0 - 2.0 * f) - f);
+    };
+
+    auto colorAt = [&](double t) -> QRgb {
+        if (t <= colorStops.first().position)
+            return colorStops.first().color.rgb();
+        for (int i = 0; i < colorStops.size() - 1; ++i) {
+            const double p0 = colorStops.at(i).position;
+            const double p1 = colorStops.at(i + 1).position;
+            if (t > p1)
+                continue;
+            if (result.stripes || p1 <= p0)
+                return (t < p1 || p1 <= p0) ? colorStops.at(i).color.rgb() : colorStops.at(i + 1).color.rgb();
+            const double f = remap((t - p0) / (p1 - p0), colorStops.at(i + 1).midpoint);
+            const double pos = p0 + f * (p1 - p0);
+            return colorLut.at(qBound(0, qRound(pos * (ColorLutSize - 1)), ColorLutSize - 1));
+        }
+        return colorStops.last().color.rgb();
+    };
+
+    auto alphaAt = [&](double t) -> double {
+        if (alphaStops.isEmpty())
+            return 1.0;
+        if (t <= alphaStops.first().position)
+            return alphaStops.first().opacity;
+        for (int i = 0; i < alphaStops.size() - 1; ++i) {
+            const auto &a0 = alphaStops.at(i);
+            const auto &a1 = alphaStops.at(i + 1);
+            if (t > a1.position)
+                continue;
+            if (result.stripes || a1.position <= a0.position)
+                return (t < a1.position || a1.position <= a0.position) ? a0.opacity : a1.opacity;
+            const double f = remap((t - a0.position) / (a1.position - a0.position), a1.midpoint);
+            return a0.opacity + f * (a1.opacity - a0.opacity);
+        }
+        return alphaStops.last().opacity;
+    };
+
+    result.lut.resize(size);
+    for (int i = 0; i < size; ++i) {
+        double t = i / double(size - 1);
+        if (reverse)
+            t = 1.0 - t;
+        const QRgb c = colorAt(t);
+        const int a = qBound(0, qRound(alphaAt(t) * opacity * 255.0), 255);
+        result.lut[i] = qRgba(qRed(c), qGreen(c), qBlue(c), a);
+    }
+
+    if (result.stripes) {
+        for (const auto &stop : colorStops)
+            result.breaks.append(reverse ? 1.0 - stop.position : stop.position);
+        for (const auto &stop : alphaStops)
+            result.breaks.append(reverse ? 1.0 - stop.position : stop.position);
+        std::sort(result.breaks.begin(), result.breaks.end());
+        result.breaks.erase(std::unique(result.breaks.begin(), result.breaks.end()), result.breaks.end());
+    }
+    return result;
+}
+
+QColor lutColorAt(const QList<QRgb> &lut, double t)
+{
+    const int index = qBound(0, qRound(qBound(0.0, t, 1.0) * (lut.size() - 1)), int(lut.size()) - 1);
+    return QColor::fromRgba(lut.at(index));
+}
+
+// QGradient stops for positions u in 0..1 that map to gradient positions
+// `toT(u)`. Smooth methods get evenly spaced stops; stripes get hard steps.
+template <typename ToT>
+QGradientStops stopsFromSampled(const SampledGradient &g, ToT toT, const QList<double> &uBreaks)
+{
+    QGradientStops stops;
+    if (!g.stripes) {
+        constexpr int StopCount = 64;
+        for (int i = 0; i < StopCount; ++i) {
+            const double u = i / double(StopCount - 1);
+            stops.append({u, lutColorAt(g.lut, toT(u))});
+        }
+        return stops;
+    }
+    // Constant colour between consecutive breaks; tiny gaps make the steps
+    // hard. The ends carry the colour at exactly 0 and 1, which the padding
+    // beyond the gradient repeats (e.g. the last stop outside a radial one).
+    constexpr double Epsilon = 1e-5;
+    QList<double> bounds = uBreaks;
+    bounds.prepend(0.0);
+    bounds.append(1.0);
+    std::sort(bounds.begin(), bounds.end());
+    stops.append({0.0, lutColorAt(g.lut, toT(0.0))});
+    for (int i = 0; i < bounds.size() - 1; ++i) {
+        const double u0 = qMax(bounds.at(i), Epsilon);
+        const double u1 = qMin(bounds.at(i + 1), 1.0 - Epsilon);
+        if (u1 - u0 <= 2 * Epsilon)
+            continue;
+        const QColor c = lutColorAt(g.lut, toT((u0 + u1) / 2));
+        stops.append({u0 + Epsilon, c});
+        stops.append({u1 - Epsilon, c});
+    }
+    stops.append({1.0, lutColorAt(g.lut, toT(1.0))});
+    return stops;
+}
+
+// Brush for a GdFl descriptor or a gradient strokeStyleContent that carries
+// an interpolation method. Returns Qt::NoBrush when the gradient has no
+// usable colour stops (e.g. noise gradients).
+QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, const QRectF &rect, qreal opacity = 1.0)
+{
+    const auto g = sampleGradient(content, opacity, 1024);
+    if (g.lut.isEmpty())
+        return Qt::NoBrush;
+
+    const double w = rect.width();
+    const double h = rect.height();
+    const double angleDegrees = content.value("Angl").value<QPsdUnitFloat>().value();
+    const double angle = qDegreesToRadians(angleDegrees);
+    const double cosA = std::cos(angle);
+    const double sinA = std::sin(angle);
+
+    double scale = 1.0;
+    if (content.contains("Scl ")) {
+        const auto scl = content.value("Scl ").value<QPsdUnitFloat>();
+        if (scl.value() > 0)
+            scale = scl.value() / 100.0;
+    }
+    QPointF center(w / 2, h / 2);
+    if (content.contains("Ofst")) {
+        const auto ofst = content.value("Ofst").value<QPsdDescriptor>().data();
+        center += QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() * w / 100.0,
+                          ofst.value("Vrtc").value<QPsdUnitFloat>().value() * h / 100.0);
+    }
+
+    const auto typeValue = content.value("Type").value<QPsdEnum>().value();
+    auto identity = [](double u) { return u; };
+
+    if (typeValue == "Lnr " || typeValue == "Rflc") {
+        // The gradient line spans the bounding box along the angle
+        // (0 degrees = left to right, 90 degrees = bottom to top)
+        const double half = (std::abs(cosA) * w / 2 + std::abs(sinA) * h / 2) * scale;
+        const QPointF direction(cosA, -sinA);
+        QLinearGradient gradient(center - direction * half, center + direction * half);
+        if (typeValue == "Lnr ") {
+            gradient.setStops(stopsFromSampled(g, identity, g.breaks));
+        } else {
+            // Reflected: position 0 at the centre, 1 at both ends
+            QList<double> breaks;
+            for (double b : g.breaks) {
+                breaks.append(0.5 - b / 2);
+                breaks.append(0.5 + b / 2);
+            }
+            gradient.setStops(stopsFromSampled(g, [](double u) { return std::abs(2 * u - 1); }, breaks));
+        }
+        return QBrush(gradient);
+    }
+    if (typeValue == "Rdl ") {
+        const double radius = qMax(w, h) / 2 * scale;
+        QRadialGradient gradient(center, radius, center);
+        gradient.setStops(stopsFromSampled(g, identity, g.breaks));
+        return QBrush(gradient);
+    }
+    if (typeValue == "Angl") {
+        // Photoshop sweeps clockwise from the angle, Qt counter-clockwise
+        QConicalGradient gradient(center, angleDegrees);
+        QList<double> breaks;
+        for (double b : g.breaks)
+            breaks.append(1.0 - b);
+        gradient.setStops(stopsFromSampled(g, [](double u) { return 1.0 - u; }, breaks));
+        return QBrush(gradient);
+    }
+    if (typeValue == "Dmnd") {
+        // No QGradient equivalent: render the diamond (L1 distance from the
+        // centre, rotated by the angle) into a texture covering the rect
+        // The texture is capped so that a huge layer rectangle (the size
+        // comes from the file) cannot force a huge allocation; the brush
+        // transform scales it back up to the rect
+        if (!(w >= 1.0 && h >= 1.0))
+            return Qt::NoBrush;
+        constexpr int MaxTextureSide = 4096;
+        const QSize size(qMin(qCeil(w), MaxTextureSide), qMin(qCeil(h), MaxTextureSide));
+        const double sx = w / size.width();
+        const double sy = h / size.height();
+        const double radius = qMax(qMax(w, h) / 2 * scale, 1e-6);
+        QImage image(size, QImage::Format_ARGB32);
+        if (image.isNull())
+            return Qt::NoBrush;
+        for (int y = 0; y < size.height(); ++y) {
+            auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < size.width(); ++x) {
+                const double dx = (x + 0.5) * sx - center.x();
+                const double dy = (y + 0.5) * sy - center.y();
+                const double rx = dx * cosA - dy * sinA;
+                const double ry = dx * sinA + dy * cosA;
+                const double t = (std::abs(rx) + std::abs(ry)) / radius;
+                line[x] = lutColorAt(g.lut, t).rgba();
+            }
+        }
+        QBrush brush(image);
+        if (sx != 1.0 || sy != 1.0)
+            brush.setTransform(QTransform::fromScale(sx, sy));
+        return brush;
+    }
+    qWarning() << "gradient type" << typeValue << "not supported";
+    return Qt::NoBrush;
+}
+
+// Whether a gradient is rendered through the sampler: only when it carries
+// an interpolation method other than Classic. Classic gradients and older
+// files without a method keep the QGradient path, so they render as before.
+bool usesSampledGradient(const QHash<QByteArray, QVariant> &content)
+{
+    if (!content.contains(GradientMethodKey.toByteArray()))
+        return false;
+    const QByteArray method = content.value(GradientMethodKey.toByteArray()).value<QPsdEnum>().value();
+    return !method.isEmpty() && method != "Gcls";
+}
+
 QBrush brushFromGdFl(const QVariant &gdflVariant, const QRectF &rect)
 {
     const auto gdfl = gdflVariant.value<QPsdDescriptor>().data();
+    if (usesSampledGradient(gdfl)) {
+        const QBrush brush = brushFromSampledGradient(gdfl, rect);
+        if (brush.style() != Qt::NoBrush)
+            return brush;
+    }
     const auto grad = gdfl.value("Grad").value<QPsdDescriptor>().data();
     const auto intr = grad.contains("Intr") ? grad.value("Intr").toDouble() : 4096.0;
 
@@ -255,6 +540,14 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
                 d->strokeAlignment = StrokeOutside;
             } else {
                 d->strokeAlignment = StrokeCenter;
+            }
+
+            // Gradient stroke content: paint the pen with the sampled gradient
+            const auto strokeContent = vstk.descriptor().data().value("strokeStyleContent").value<QPsdDescriptor>().data();
+            if (strokeContent.contains("Grad") && usesSampledGradient(strokeContent)) {
+                const QBrush strokeBrush = brushFromSampledGradient(strokeContent, rect(), vstk.strokeStyleOpacity().value() / 100.0);
+                if (strokeBrush.style() != Qt::NoBrush)
+                    d->pen.setBrush(strokeBrush);
             }
         }
 

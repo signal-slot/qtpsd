@@ -136,4 +136,9 @@ void QPsdVectorStrokeData::write(QIODevice *dest) const
     d->descriptor.write(dest);
 }
 
+QPsdDescriptor QPsdVectorStrokeData::descriptor() const
+{
+    return d->descriptor;
+}
+
 QT_END_NAMESPACE
