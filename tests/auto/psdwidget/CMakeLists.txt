@@ -29,3 +29,5 @@ qt_internal_add_test(tst_qpsdshape_inject
         Qt::PsdGui
         Qt::PsdWidget
 )
+
+add_subdirectory(placedrender)
