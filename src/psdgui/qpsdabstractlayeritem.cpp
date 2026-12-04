@@ -12,6 +12,8 @@
 #include <QtCore/QtMath>
 
 #include <QtGui/QLinearGradient>
+#include <QtGui/QRadialGradient>
+#include <QtGui/QConicalGradient>
 #include <QtGui/QPainter>
 
 #include <QtPsdCore/QPsdEffectsLayer>
@@ -259,7 +261,6 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 }
 
                 const auto rvrs = grfl.value("Rvrs").toBool();
-                Q_UNUSED(rvrs);
 
                 const auto angl = grfl.value("Angl").value<QPsdUnitFloat>();
                 Q_ASSERT(angl.unit() == QPsdUnitFloat::Angle);
@@ -270,28 +271,72 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 const auto algn = grfl.value("Algn").toBool();
                 Q_UNUSED(algn);
 
-                if (type.value() == "Lnr ") {
-                    auto gradient = new QLinearGradient;
-                    const auto angle = angl.value() * M_PI / 180.0;
-                    QSize size = d->rect.size() / 2;
-                    gradient->setStart(size.width() + std::cos(angle) * d->rect.width() / 2, size.height() + std::sin(angle) * d->rect.height() / 2);
-                    gradient->setFinalStop(size.width() - std::cos(angle) * d->rect.width() / 2, size.height() - std::sin(angle) * d->rect.height() / 2);
-                    d->gradient.reset(gradient);
-                    // qDebug() << gradient->start() << gradient->finalStop() << d->rect << angl.value();
-                } else {
-                    qWarning() << name() << type.value() << "not supported";
+                QGradientStops stops;
+                for (const auto &color : colors) {
+                    QColor c = color.second;
+                    if (!transparencies.isEmpty()) {
+                        // Interpolate the opacity stops at this colour position.
+                        double alpha = transparencies.last().second;
+                        for (int i = 0; i < transparencies.size() - 1; ++i) {
+                            const auto &t0 = transparencies.at(i);
+                            const auto &t1 = transparencies.at(i + 1);
+                            if (color.first >= t0.first && color.first <= t1.first) {
+                                const double range = t1.first - t0.first;
+                                alpha = range <= 0 ? t0.second : t0.second + (color.first - t0.first) / range * (t1.second - t0.second);
+                                break;
+                            }
+                        }
+                        c.setAlphaF(qBound(0.0, alpha / 100.0, 1.0));
+                    }
+                    stops.append({ color.first / intr, c });
+                }
+                if (rvrs) {
+                    QGradientStops reversed;
+                    for (int i = stops.size() - 1; i >= 0; --i)
+                        reversed.append({ 1.0 - stops.at(i).first, stops.at(i).second });
+                    stops = reversed;
                 }
 
-                if (d->gradient) {
-                    for (int i = 0; i < colors.count(); i++) {
-                        const auto color = colors.at(i);
-                        // const auto transparent = transparencies.at(i);
-                        const auto pos = color.first;
-                        // Q_ASSERT(pos == transparent.first);
-                        QColor c = color.second;
-                        // c.setAlpha(transparent.second * 255 / 100);
-                        d->gradient->setColorAt(pos / intr, c);
-                    }
+                const QSizeF size = d->rect.size();
+                const double scale = scl_.value() > 0 ? scl_.value() / 100.0 : 1.0;
+                // Offset is a percentage of the layer size; the vertical axis points down.
+                const QPointF center(size.width() / 2 + hrzn.value() * size.width() / 100.0,
+                                     size.height() / 2 + vrtc.value() * size.height() / 100.0);
+                const auto angle = angl.value() * M_PI / 180.0;
+                const QPointF dir(std::cos(angle), -std::sin(angle));
+                // Along the gradient direction the layer bounds span |w cos| + |h sin|.
+                const double length = (qAbs(size.width() * std::cos(angle)) + qAbs(size.height() * std::sin(angle))) * scale;
+                const double radius = qMax(size.width(), size.height()) / 2 * scale;
+
+                if (type.value() == "Lnr ") {
+                    auto gradient = new QLinearGradient(center - dir * length / 2, center + dir * length / 2);
+                    gradient->setStops(stops);
+                    d->gradient.reset(gradient);
+                } else if (type.value() == "Rdl " || type.value() == "Dmnd") {
+                    // Diamond has no Qt equivalent; approximate it with a radial gradient.
+                    auto gradient = new QRadialGradient(center, radius, center);
+                    gradient->setStops(stops);
+                    d->gradient.reset(gradient);
+                } else if (type.value() == "Angl") {
+                    auto gradient = new QConicalGradient(center, angl.value());
+                    // PSD sweeps clockwise, Qt counter-clockwise.
+                    QGradientStops flipped;
+                    for (const auto &stop : stops)
+                        flipped.prepend({ 1.0 - stop.first, stop.second });
+                    gradient->setStops(flipped);
+                    d->gradient.reset(gradient);
+                } else if (type.value() == "Rflc") {
+                    // Mirror the centre->edge stops around the middle of the span.
+                    QGradientStops mirrored;
+                    for (int i = stops.size() - 1; i >= 0; --i)
+                        mirrored.append({ (1.0 - stops.at(i).first) * 0.5, stops.at(i).second });
+                    for (int i = 1; i < stops.size(); ++i)
+                        mirrored.append({ 0.5 + stops.at(i).first * 0.5, stops.at(i).second });
+                    auto gradient = new QLinearGradient(center - dir * length / 2, center + dir * length / 2);
+                    gradient->setStops(mirrored);
+                    d->gradient.reset(gradient);
+                } else {
+                    qWarning() << name() << type.value() << "not supported";
                 }
             }
         }
