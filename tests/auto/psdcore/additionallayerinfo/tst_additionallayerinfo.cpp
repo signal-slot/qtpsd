@@ -30,6 +30,9 @@ const QByteArrayList &allowedKeys()
         "shmd", "lfx2", "lmfx", "iOpa", "Patt", "Pat2", "Pat3",
         // CgEd (clarity/grain adjustments), artboards, frames: added by Plan #1
         "CgEd", "artb", "artd", "abdd", "PlLd", "SoLd", "SoLE",
+        // Not a layer key: QPsdColorSpace reports out-of-range colour space ids
+        // read from files (e.g. sai/src.psd); covered by tst_colorspaceid.
+        "unknown colour space id",
     };
     return keys;
 }
