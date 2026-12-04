@@ -44,11 +44,11 @@ QPsdChannelImageData::QPsdChannelImageData(const QPsdLayerRecord &record, QIODev
 
     for (const auto &channelInfo : record.channelInfo()) {
         auto id = channelInfo.id();
-        auto length = channelInfo.length();
+        // The length comes from the file: never trust it beyond what the device has left.
+        const qint64 remaining = qMax<qint64>(source->size() - source->pos(), 0);
+        quint32 length = quint32(qMin<quint64>(quint64(channelInfo.length()), quint64(qMin<qint64>(remaining, 0xffffffff))));
+        // Unconsumed or trailing bytes are fine: EnsureSeek moves to the end of the section.
         EnsureSeek es(source, length);
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
 
         if (id < -3 || id > 3) {
             qWarning() << record.name() << record.blendMode() << id << length << "not supported";
@@ -58,13 +58,22 @@ QPsdChannelImageData::QPsdChannelImageData(const QPsdLayerRecord &record, QIODev
         // Save raw compressed bytes (compression u16 + compressed data) for lossless round-trip
         {
             const qint64 channelStart = source->pos();
-            d->rawChannelBytes.insert(id, source->read(channelInfo.length()));
+            d->rawChannelBytes.insert(id, source->read(length));
             source->seek(channelStart);
         }
 #endif
 
         // Compression. 0 = Raw Data, 1 = RLE compressed, 2 = ZIP without prediction, 3 = ZIP with prediction.
-        Compression compression = static_cast<Compression>(readU16(source, &length));
+        if (length < 2)
+            continue;
+        const quint16 compressionValue = readU16(source, &length);
+        if (compressionValue > ZipWithPrediction) {
+            qWarning() << record.name() << id << "unsupported compression" << compressionValue << "- channel treated as empty";
+            d->channelCompression.insert(id, RawData);
+            d->imageData.insert(id, QByteArray());
+            continue;
+        }
+        const Compression compression = static_cast<Compression>(compressionValue);
         d->channelCompression.insert(id, compression);
 
         if (es.bytesAvailable() <= 0)
@@ -99,8 +108,6 @@ QPsdChannelImageData::QPsdChannelImageData(const QPsdLayerRecord &record, QIODev
         case ZipWithoutPrediction:
             d->imageData.insert(id, readZip(source, &length));
             break;
-        default:
-            qFatal("Compression %d not supported", compression);
         }
         // If the layer's size, and therefore the data, is odd, a pad byte will be inserted at the end of the row.
         // If the layer is an adjustment layer, the channel data is undefined (probably all white.)
