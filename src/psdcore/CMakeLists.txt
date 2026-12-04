@@ -55,6 +55,7 @@ qt_internal_add_module(PsdCore
         qpsdlayertreeitemmodel.h qpsdlayertreeitemmodel.cpp
         qpsdcolorspace.h qpsdcolorspace.cpp
         qpsdfiltermask.h qpsdfiltermask.cpp
+        qpsdtextlistinfo.h qpsdtextlistinfo.cpp
     INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}
     LIBRARIES
