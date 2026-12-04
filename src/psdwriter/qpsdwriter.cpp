@@ -179,22 +179,23 @@ static void writeBlendingRangesData(QIODevice *dest, const QPsdLayerBlendingRang
     QBuffer buf;
     buf.open(QIODevice::WriteOnly);
 
-    // Gray blend source and destination ranges (4 bytes)
-    auto srcRange = rangesData.grayBlendSourceRange();
-    auto dstRange = rangesData.grayBlendDestinationRange();
-    QPsdSection::writeU8(&buf, srcRange.first);
-    QPsdSection::writeU8(&buf, srcRange.second);
-    QPsdSection::writeU8(&buf, dstRange.first);
-    QPsdSection::writeU8(&buf, dstRange.second);
+    auto writeRange = [&buf](const QPsdLayerBlendingRangesData::Range &range) {
+        QPsdSection::writeU8(&buf, range.blackLow);
+        QPsdSection::writeU8(&buf, range.blackHigh);
+        QPsdSection::writeU8(&buf, range.whiteLow);
+        QPsdSection::writeU8(&buf, range.whiteHigh);
+    };
 
-    // Channel ranges
+    // Gray blend source and destination ranges (4 bytes each)
+    writeRange(rangesData.grayBlendSourceRange());
+    writeRange(rangesData.grayBlendDestinationRange());
+
+    // Channel ranges: source then destination, 4 bytes each
     const auto &channelSrcRanges = rangesData.channelSourceRanges();
     const auto &channelDstRanges = rangesData.channelDestinationRanges();
     for (int i = 0; i < channelSrcRanges.size() && i < channelDstRanges.size(); ++i) {
-        QPsdSection::writeU8(&buf, channelSrcRanges.at(i).first);
-        QPsdSection::writeU8(&buf, channelSrcRanges.at(i).second);
-        QPsdSection::writeU8(&buf, channelDstRanges.at(i).first);
-        QPsdSection::writeU8(&buf, channelDstRanges.at(i).second);
+        writeRange(channelSrcRanges.at(i));
+        writeRange(channelDstRanges.at(i));
     }
     buf.close();
 

@@ -442,10 +442,12 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         ? QPsdBlend::Mode::Normal  // group mode already handled by QPainter
         : layer->record().blendMode();
 
-    if (QtPsdGui::isCustomBlendMode(blendMode)) {
+    const auto &blendingRanges = layer->record().layerBlendingRangesData();
+    if (psdNeedsCustomBlend(blendMode, blendingRanges)) {
         // Custom per-pixel compositing for unsupported QPainter blend modes
+        // and for Blend If ranges, which need the backdrop pixels
         const qreal opacity = layer->opacity() * layer->fillOpacity();
-        drawCustomBlended(painter, image, QRectF(r), blendMode, opacity);
+        drawCustomBlended(painter, image, QRectF(r), blendMode, opacity, &blendingRanges);
     } else {
         const auto compositionMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
             ? groupCompositionMode()

@@ -168,7 +168,9 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     const auto blendMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
         ? QPsdBlend::Mode::Normal
         : layer->record().blendMode();
-    const bool useCustomBlend = QtPsdGui::isCustomBlendMode(blendMode);
+    // Blend If ranges need the backdrop pixels, so they take the custom path too
+    const auto &blendingRanges = layer->record().layerBlendingRangesData();
+    const bool useCustomBlend = psdNeedsCustomBlend(blendMode, blendingRanges);
 
     if (!useCustomBlend) {
         const auto compositionMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
@@ -476,7 +478,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             const qreal opacity = abstractLayer()->opacity() * abstractLayer()->fillOpacity();
             drawCustomBlended(painter, tempImage,
                               QRectF(QPointF(0, 0), QSizeF(tempImage.size())),
-                              blendMode, opacity);
+                              blendMode, opacity, &blendingRanges);
         } else {
             painter->drawImage(0, 0, tempImage);
         }

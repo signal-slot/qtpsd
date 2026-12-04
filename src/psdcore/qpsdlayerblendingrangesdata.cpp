@@ -36,13 +36,26 @@ QPsdLayerBlendingRangesData::QPsdLayerBlendingRangesData(QIODevice *source)
         d->rawData = source->peek(length);
     EnsureSeek es(source, length);
 
-    // Composite gray blend source. Contains 2 black values followed by 2 white values. Present but irrelevant for Lab & Grayscale.
-    d->grayBlendSourceRange = qMakePair(readU8(source), readU8(source));
-    d->grayBlendDestinationRange = qMakePair(readU8(source), readU8(source));
+    // Every range is 4 bytes: 2 black values followed by 2 white values
+    auto readRange = [&]() {
+        Range range;
+        range.blackLow = readU8(source);
+        range.blackHigh = readU8(source);
+        range.whiteLow = readU8(source);
+        range.whiteHigh = readU8(source);
+        return range;
+    };
 
-    while (es.bytesAvailable() >= 4) {
-        d->channelSourceRanges.append(qMakePair(readU8(source), readU8(source)));
-        d->channelDestinationRanges.append(qMakePair(readU8(source), readU8(source)));
+    // Composite gray blend source and destination ranges
+    if (es.bytesAvailable() >= 8) {
+        d->grayBlendSourceRange = readRange();
+        d->grayBlendDestinationRange = readRange();
+    }
+
+    // Then a source and a destination range per channel
+    while (es.bytesAvailable() >= 8) {
+        d->channelSourceRanges.append(readRange());
+        d->channelDestinationRanges.append(readRange());
     }
 }
 
@@ -85,6 +98,26 @@ QList<QPsdLayerBlendingRangesData::Range> QPsdLayerBlendingRangesData::channelDe
 QByteArray QPsdLayerBlendingRangesData::rawData() const
 {
     return d->rawData;
+}
+
+bool QPsdLayerBlendingRangesData::hasBlendIf() const
+{
+    // Some writers fill the section with zeros; an all-zero range would
+    // hide every pixel, so it is treated as unset like the default one
+    auto restricts = [](const Range &range) {
+        return !range.isDefault() && range != Range{0, 0, 0, 0};
+    };
+    if (restricts(d->grayBlendSourceRange) || restricts(d->grayBlendDestinationRange))
+        return true;
+    for (const auto &range : d->channelSourceRanges) {
+        if (restricts(range))
+            return true;
+    }
+    for (const auto &range : d->channelDestinationRanges) {
+        if (restricts(range))
+            return true;
+    }
+    return false;
 }
 
 QT_END_NAMESPACE
