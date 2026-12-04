@@ -4,6 +4,7 @@
 #include "qpsdcolorspace.h"
 
 #include <QtCore/QtMath>
+#include <QtCore/QDebug>
 
 QT_BEGIN_NAMESPACE
 
@@ -42,9 +43,24 @@ QPsdColorSpace::Id QPsdColorSpace::id() const
     return d->id;
 }
 
+QPsdColorSpace::Id QPsdColorSpace::idFromValue(qint64 value)
+{
+    switch (value) {
+    case RGB: case HSB: case CMYK: case Pantone: case Focoltone:
+    case Trumatch: case Toyo: case Lab: case Grayscale: case HKS:
+        return static_cast<Id>(value);
+    case Unknown:
+        return Unknown;
+    default:
+        qWarning("QPsdColorSpace: unknown colour space id %lld", value);
+        return Unknown;
+    }
+}
+
 void QPsdColorSpace::setId(Id id)
 {
-    d->id = id;
+    // The value may come from an unchecked cast of file data; never store an invalid enum.
+    d->id = idFromValue(static_cast<qint64>(static_cast<int>(id)));
 }
 
 const QPsdColorSpace::ColorData &QPsdColorSpace::color() const

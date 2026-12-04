@@ -3,4 +3,5 @@
 
 add_subdirectory(qpsdenginedataparser)
 add_subdirectory(qpsdparser)
+add_subdirectory(colorspaceid)
 add_subdirectory(qpsdlayertreeitemmodel)

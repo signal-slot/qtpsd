@@ -32,6 +32,9 @@ public:
     QPsdColorSpace &operator=(const QPsdColorSpace &other);
     ~QPsdColorSpace();
 
+    // Maps a raw value read from a file to a known Id; anything else is Unknown (with a warning).
+    static Id idFromValue(qint64 value);
+
     Id id() const;
     void setId(Id id);
 
