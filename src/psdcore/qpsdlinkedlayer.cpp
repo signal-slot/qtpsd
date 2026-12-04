@@ -35,7 +35,7 @@ QPsdLinkedLayer::QPsdLinkedLayer(QIODevice *source, quint32 length)
         // workaround: adjust position to read write data
         const QByteArray preload = source->peek(20);
         const auto liF_ = preload.indexOf("liF");
-        if (liF_ < 0) {
+        if (liF_ < 8) {
             break;
         }
         skip(source, liF_ - 8, &length);

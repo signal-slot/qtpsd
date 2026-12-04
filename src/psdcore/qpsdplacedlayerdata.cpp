@@ -30,16 +30,35 @@ QPsdPlacedLayerData::QPsdPlacedLayerData(QIODevice *source, quint32 length)
     });
 
     // Identifier ( = 'soLD' )
+    auto bail = [&](const char *reason) {
+        qWarning("QPsdPlacedLayerData: %s; skipping block", reason);
+        source->skip(length);
+        length = 0;
+        d = new Private;
+    };
+    if (length < 12) {
+        bail("block too short");
+        return;
+    }
     auto type = readByteArray(source, 4, &length);
-    Q_ASSERT(type == "soLD");
+    if (type != "soLD") {
+        bail("bad signature");
+        return;
+    }
 
     // Version ( = 4 )
     auto version = readU32(source, &length);
-    Q_ASSERT(version == 4);
+    if (version != 4) {
+        bail("unsupported version");
+        return;
+    }
 
     // Descriptor Version ( = 16)
     auto descriptorVersion = readU32(source, &length);
-    Q_ASSERT(descriptorVersion == 16);
+    if (descriptorVersion != 16) {
+        bail("unsupported descriptor version");
+        return;
+    }
 
     // Descriptor of placed layer information
     d->descriptor = QPsdDescriptor(source, &length);
