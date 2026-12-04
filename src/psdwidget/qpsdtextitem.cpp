@@ -86,6 +86,12 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
     const bool isPointText = (layer->textType() == QPsdTextLayerItem::TextType::PointText);
     const bool hasParagraphFrame = !isPointText && !layer->textFrame().isEmpty();
 
+    // Run font sizes are in document pixels; QFont point sizes are scaled by
+    // the device DPI, so convert once here. All other run metrics (leading,
+    // baseline shift, indents, spacing) are document pixels already and are
+    // used as they are.
+    const qreal dpiScale = QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0;
+
     const auto runs = layer->runs();
     struct Chunk {
         QFont font;
@@ -93,12 +99,22 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         QString text;
         Qt::Alignment alignment;
         qreal width;
-        qreal lineHeight = -1;
         qreal baselineShift = 0;
         qreal horizontalScale = 1.0;
         qreal verticalScale = 1.0;
         int fontCaps = 0;
         bool fauxItalic = false;
+    };
+    // A line ends at every '\n'. A paragraph ends at every '\n' that is not
+    // a soft line break (Shift+Enter); paragraph spacing and the first-line
+    // indent apply only at paragraph boundaries.
+    struct Line {
+        QList<Chunk> chunks;
+        bool startsParagraph = true;
+        bool endsParagraph = true;
+        qreal leading = -1;     // distance from the previous baseline
+        bool hasProps = false;  // paragraph properties below are set
+        Qt::Alignment alignment = Qt::AlignLeft;
         qreal spaceBefore = 0;
         qreal spaceAfter = 0;
         qreal firstLineIndent = 0;
@@ -106,38 +122,70 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         qreal endIndent = 0;
     };
 
-    // Split runs into lines by newlines
-    QList<QList<Chunk>> lines;
-    QList<Chunk> currentLine;
+    const auto softLineBreaks = layer->softLineBreaks();
+    QList<Line> lines;
+    Line currentLine;
+    qsizetype textPos = 0;
     for (const auto &run : runs) {
-        bool isFirst = true;
-        for (const QString &part : run.text.split("\n"_L1)) {
-            if (isFirst) {
-                isFirst = false;
-            } else {
-                lines.append(currentLine);
-                currentLine.clear();
+        QFont font = run.font;
+        font.setPointSizeF(run.font.pointSizeF() / dpiScale);
+        font.setStyleStrategy(QFont::PreferTypoLineMetrics);
+        font.setHintingPreference(QFont::PreferNoHinting);
+        // Apply faux styles to font
+        if (run.fauxBold)
+            font.setWeight(QFont::Bold);
+        if (run.underline)
+            font.setUnderline(true);
+        if (run.strikethrough)
+            font.setStrikeOut(true);
+
+        // Leading of this run: explicit, Photoshop auto leading (ratio of
+        // the font size), or the font's natural line height.
+        qreal runLeading;
+        if (run.lineHeight > 0)
+            runLeading = run.lineHeight;
+        else if (run.autoLeading > 0)
+            runLeading = run.autoLeading * run.font.pointSizeF();
+        else
+            runLeading = QFontMetricsF(font).height();
+
+        auto contribute = [&](Line &line) {
+            line.leading = qMax(line.leading, runLeading);
+            if (!line.hasProps) {
+                line.hasProps = true;
+                line.alignment = run.alignment;
+                line.spaceBefore = run.spaceBefore;
+                line.spaceAfter = run.spaceAfter;
+                line.firstLineIndent = run.firstLineIndent;
+                line.startIndent = run.startIndent;
+                line.endIndent = run.endIndent;
             }
+        };
+
+        const auto parts = run.text.split('\n'_L1);
+        for (qsizetype partIndex = 0; partIndex < parts.size(); ++partIndex) {
+            const QString &part = parts.at(partIndex);
+            if (partIndex > 0) {
+                // The '\n' preceding this part ends the current line
+                const bool soft = softLineBreaks.contains(textPos);
+                ++textPos;
+                currentLine.endsParagraph = !soft;
+                lines.append(currentLine);
+                currentLine = Line();
+                currentLine.startsParagraph = !soft;
+            }
+            const bool lineBreakFollows = partIndex + 1 < parts.size();
+            if (!part.isEmpty() || lineBreakFollows)
+                contribute(currentLine);
+            textPos += part.size();
             if (part.isEmpty())
                 continue;
-            Chunk chunk;
-            chunk.font = run.font;
-            const qreal dpiScale = QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0;
-            chunk.font.setPointSizeF(run.font.pointSizeF() / dpiScale);
-            chunk.font.setStyleStrategy(QFont::PreferTypoLineMetrics);
-            chunk.font.setHintingPreference(QFont::PreferNoHinting);
 
-            // Apply faux styles to font
-            if (run.fauxBold)
-                chunk.font.setWeight(QFont::Bold);
+            Chunk chunk;
+            chunk.font = font;
             // Faux italic: use shear transform like Photoshop, not font italic
             // (Photoshop shears regular glyphs; Qt italic loads different glyphs)
             chunk.fauxItalic = run.fauxItalic;
-            if (run.underline)
-                chunk.font.setUnderline(true);
-            if (run.strikethrough)
-                chunk.font.setStrikeOut(true);
-
             chunk.color = run.color;
             chunk.text = part;
             chunk.alignment = run.alignment;
@@ -146,80 +194,83 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
             if (run.fontCaps == 2)
                 chunk.text = chunk.text.toUpper();
 
-            if (run.lineHeight > 0)
-                chunk.lineHeight = run.lineHeight / dpiScale;
-
-            // Copy scaled properties (already in scaled points, divide by dpiScale)
-            chunk.baselineShift = run.baselineShift / dpiScale;
+            chunk.baselineShift = run.baselineShift;
             chunk.horizontalScale = run.horizontalScale;
             chunk.verticalScale = run.verticalScale;
             chunk.fontCaps = run.fontCaps;
-            chunk.spaceBefore = run.spaceBefore / dpiScale;
-            chunk.spaceAfter = run.spaceAfter / dpiScale;
-            chunk.firstLineIndent = run.firstLineIndent / dpiScale;
-            chunk.startIndent = run.startIndent / dpiScale;
-            chunk.endIndent = run.endIndent / dpiScale;
 
-            p->setFont(chunk.font);
-            chunk.width = p->fontMetrics().horizontalAdvance(chunk.text) * chunk.horizontalScale;
-            currentLine.append(chunk);
+            chunk.width = QFontMetricsF(chunk.font).horizontalAdvance(chunk.text) * chunk.horizontalScale;
+            currentLine.chunks.append(chunk);
         }
     }
-    if (!currentLine.isEmpty()) {
+    if (!currentLine.chunks.isEmpty())
         lines.append(currentLine);
-    }
 
-    // Calculate text metrics for positioning
+    // Lines without any contributing run (should not happen) reuse the
+    // previous line's leading.
     QFont primaryFont;
-    for (const auto &line : lines) {
-        if (!line.isEmpty()) {
-            primaryFont = line.first().font;
+    for (const auto &line : std::as_const(lines)) {
+        if (!line.chunks.isEmpty()) {
+            primaryFont = line.chunks.first().font;
             break;
         }
     }
-    QFontMetrics fm(primaryFont);
+    const QFontMetricsF fm(primaryFont);
+    {
+        qreal previousLeading = fm.height();
+        for (auto &line : lines) {
+            if (line.leading <= 0)
+                line.leading = previousLeading;
+            previousLeading = line.leading;
+        }
+    }
+
+    // Vertical advance from the previous line's baseline to this line's
+    // baseline: the line's leading plus paragraph spacing at paragraph
+    // boundaries.
+    auto advanceBefore = [&](int i) -> qreal {
+        const Line &line = lines.at(i);
+        qreal advance = line.leading;
+        if (line.startsParagraph) {
+            // Space after the previous paragraph and before this one
+            advance += lines.at(i - 1).spaceAfter + line.spaceBefore;
+        }
+        return advance;
+    };
+
+    // Photoshop faux italic: shear regular glyphs by ~12°
+    constexpr qreal fauxItalicShear = -0.2126; // tan(12°)
 
     if (isPointText) {
-        // Point text: textOrigin is the baseline anchor
+        // Point text: textOrigin is the baseline anchor of the first line
         const qreal anchorX = layer->textOrigin().x() - layer->rect().left();
         qreal baselineY = layer->textOrigin().y() - layer->rect().top();
 
-        bool firstLine = true;
-        for (const auto &line : lines) {
-            const qreal lineAdvance = (!line.isEmpty() && line.first().lineHeight > 0)
-                ? line.first().lineHeight : fm.height();
-
-            // Add spaceBefore at paragraph boundaries (each line after a newline split)
-            if (!firstLine && !line.isEmpty()) {
-                baselineY += line.first().spaceBefore;
-            }
-
-            if (line.isEmpty()) {
-                baselineY += lineAdvance;
-                firstLine = false;
+        for (int i = 0; i < lines.size(); ++i) {
+            const auto &line = lines.at(i);
+            if (i > 0)
+                baselineY += advanceBefore(i);
+            if (line.chunks.isEmpty())
                 continue;
-            }
 
             // Calculate total line width
             qreal lineWidth = 0;
-            for (const auto &chunk : line)
+            for (const auto &chunk : line.chunks)
                 lineWidth += chunk.width;
 
             // Position based on alignment
-            const auto hAlign = static_cast<Qt::Alignment>(line.first().alignment & Qt::AlignHorizontal_Mask);
+            const auto hAlign = static_cast<Qt::Alignment>(line.chunks.first().alignment & Qt::AlignHorizontal_Mask);
             qreal x = anchorX;
             if (hAlign == Qt::AlignHCenter)
                 x = anchorX - lineWidth / 2;
             else if (hAlign == Qt::AlignRight)
                 x = anchorX - lineWidth;
 
-            for (const auto &chunk : line) {
+            for (const auto &chunk : line.chunks) {
                 p->setFont(chunk.font);
                 p->setPen(chunk.color);
                 const qreal adjustedY = baselineY - chunk.baselineShift;
 
-                // Photoshop faux italic: shear regular glyphs by ~12°
-                constexpr qreal fauxItalicShear = -0.2126; // tan(12°)
                 const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0;
 
                 if (chunk.fontCaps == 1) {
@@ -261,24 +312,15 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                     x += chunk.width;
                 }
             }
-            baselineY += lineAdvance;
-
-            // Add spaceAfter at the end of each line
-            if (!line.isEmpty())
-                baselineY += line.first().spaceAfter;
-
-            firstLine = false;
         }
     } else {
-        // Paragraph text: draw line by line with proper Y advancement
+        // Paragraph (box) text: lines wrap at the frame width; every wrapped
+        // line advances by the leading, baseline to baseline.
         qreal drawLeft, drawTop, drawWidth;
         if (hasParagraphFrame) {
             drawLeft = layer->textFrame().left() - layer->rect().left();
             drawTop = layer->textFrame().top() - layer->rect().top();
             drawWidth = layer->textFrame().width();
-            // Adjust for cap-height alignment
-            const qreal capHeightOffset = fm.ascent() - fm.capHeight();
-            drawTop -= capHeightOffset;
         } else {
             // Use bounds offset for positioning (matches old behavior)
             const QPointF boundsOffset = layer->bounds().topLeft() - QPointF(layer->rect().topLeft());
@@ -287,148 +329,79 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
             drawWidth = layer->bounds().isEmpty() ? layer->rect().width() : layer->bounds().width();
         }
 
-        qreal currentY = drawTop;
-        bool isFirstLineOfParagraph = true;
-        qreal lastLineHeight = -1;
+        // The first baseline sits one cap height below the frame top, so
+        // capitals start at the top edge of the box.
+        qreal baselineY = drawTop + fm.capHeight();
+        bool firstVisualLine = true;
         for (int i = 0; i < lines.size(); ++i) {
             const auto &line = lines.at(i);
-            qreal lineAdvance;
-            if (!line.isEmpty() && line.first().lineHeight > 0) {
-                lineAdvance = line.first().lineHeight;
-                lastLineHeight = lineAdvance;
-            } else if (lastLineHeight > 0) {
-                lineAdvance = lastLineHeight;
-            } else {
-                lineAdvance = fm.height();
-            }
-            if (line.isEmpty()) {
-                currentY += lineAdvance;
-                isFirstLineOfParagraph = true;
+            // Paragraph spacing; the leading is added per visual line below
+            if (i > 0 && line.startsParagraph)
+                baselineY += lines.at(i - 1).spaceAfter + line.spaceBefore;
+            if (line.chunks.isEmpty()) {
+                if (!firstVisualLine)
+                    baselineY += line.leading;
+                firstVisualLine = false;
                 continue;
             }
 
-            const auto &firstChunk = line.first();
-
-            // Add spaceBefore at paragraph boundaries
-            if (isFirstLineOfParagraph)
-                currentY += firstChunk.spaceBefore;
-
-            // Calculate indent-adjusted rect
-            qreal indentLeft = firstChunk.startIndent;
-            qreal indentRight = firstChunk.endIndent;
-            if (isFirstLineOfParagraph)
-                indentLeft += firstChunk.firstLineIndent;
-            const QRectF lineRect(drawLeft + indentLeft, currentY,
-                                  drawWidth - indentLeft - indentRight, fm.height() * 100);
-
-            // Concatenate all chunks in the line
             QString lineText;
-            for (const auto &chunk : line)
+            QList<QTextLayout::FormatRange> formats;
+            for (const auto &chunk : line.chunks) {
+                QTextLayout::FormatRange range;
+                range.start = lineText.size();
+                range.length = chunk.text.size();
+                QTextCharFormat fmt;
+                fmt.setFont(chunk.font);
+                fmt.setForeground(chunk.color);
+                range.format = fmt;
+                formats.append(range);
                 lineText += chunk.text;
+            }
 
+            const auto &firstChunk = line.chunks.first();
             const auto hAlign = static_cast<Qt::Alignment>(firstChunk.alignment & Qt::AlignHorizontal_Mask);
 
-            const bool hasCustomLineHeight = (firstChunk.lineHeight > 0
-                && std::abs(firstChunk.lineHeight - QFontMetrics(firstChunk.font).height()) > 1.0);
+            QTextLayout layout(lineText, firstChunk.font);
+            QTextOption textOption;
+            textOption.setWrapMode(QTextOption::WordWrap);
+            textOption.setAlignment(hAlign);
+            layout.setTextOption(textOption);
+            layout.setFormats(formats);
 
-            // Check if line has mixed styles (different fonts or colors)
-            bool hasMixedStyles = false;
-            for (int j = 1; j < line.size(); ++j) {
-                if (line[j].font != firstChunk.font || line[j].color != firstChunk.color) {
-                    hasMixedStyles = true;
+            layout.beginLayout();
+            bool firstLineOfParagraph = line.startsParagraph;
+            while (true) {
+                QTextLine textLine = layout.createLine();
+                if (!textLine.isValid())
                     break;
-                }
+                qreal indentLeft = line.startIndent;
+                if (firstLineOfParagraph)
+                    indentLeft += line.firstLineIndent;
+                textLine.setLineWidth(qMax<qreal>(0, drawWidth - indentLeft - line.endIndent));
+                if (!firstVisualLine)
+                    baselineY += line.leading;
+                // Photoshop places baselines on whole pixels
+                textLine.setPosition(QPointF(indentLeft, std::round(baselineY) - textLine.ascent()));
+                firstVisualLine = false;
+                firstLineOfParagraph = false;
             }
+            layout.endLayout();
 
-            if (hasMixedStyles) {
-                // Use QTextLayout with format ranges for per-run font/color
-                QTextLayout layout(lineText, firstChunk.font);
-                QTextOption textOption;
-                textOption.setWrapMode(QTextOption::WordWrap);
-                textOption.setAlignment(hAlign);
-                layout.setTextOption(textOption);
-
-                QList<QTextLayout::FormatRange> formats;
-                int pos = 0;
-                for (const auto &chunk : line) {
-                    QTextLayout::FormatRange range;
-                    range.start = pos;
-                    range.length = chunk.text.length();
-                    QTextCharFormat fmt;
-                    fmt.setFont(chunk.font);
-                    fmt.setForeground(chunk.color);
-                    range.format = fmt;
-                    formats.append(range);
-                    pos += chunk.text.length();
-                }
-                layout.setFormats(formats);
-
-                layout.beginLayout();
-                qreal layoutY = 0;
-                while (true) {
-                    QTextLine textLine = layout.createLine();
-                    if (!textLine.isValid()) break;
-                    textLine.setLineWidth(lineRect.width());
-                    textLine.setPosition(QPointF(0, layoutY));
-                    layoutY += lineAdvance;
-                }
-                layout.endLayout();
-
-                layout.draw(p, QPointF(lineRect.left(), currentY));
-
-                const int layoutLineCount = layout.lineCount();
-                if (hasCustomLineHeight || layoutLineCount > 1) {
-                    currentY += lineAdvance * layoutLineCount;
-                } else {
-                    currentY += layout.boundingRect().height();
+            if (firstChunk.fauxItalic) {
+                for (int li = 0; li < layout.lineCount(); ++li) {
+                    const QTextLine textLine = layout.lineAt(li);
+                    const qreal lineBaseline = textLine.y() + textLine.ascent();
+                    p->save();
+                    p->translate(drawLeft, lineBaseline);
+                    p->shear(fauxItalicShear, 0);
+                    p->translate(0, -lineBaseline);
+                    textLine.draw(p, QPointF(0, 0));
+                    p->restore();
                 }
             } else {
-                // Single-style line: use QPainter::drawText for best positioning
-                p->setFont(firstChunk.font);
-                p->setPen(firstChunk.color);
-
-                const qreal textWidth = QFontMetricsF(firstChunk.font).horizontalAdvance(lineText);
-
-                if (hasCustomLineHeight && textWidth > lineRect.width()) {
-                    QTextLayout layout(lineText, firstChunk.font);
-                    QTextOption textOption;
-                    textOption.setWrapMode(QTextOption::WordWrap);
-                    textOption.setAlignment(hAlign);
-                    layout.setTextOption(textOption);
-
-                    layout.beginLayout();
-                    qreal layoutY = 0;
-                    while (true) {
-                        QTextLine textLine = layout.createLine();
-                        if (!textLine.isValid()) break;
-                        textLine.setLineWidth(lineRect.width());
-                        textLine.setPosition(QPointF(0, layoutY));
-                        layoutY += lineAdvance;
-                    }
-                    layout.endLayout();
-
-                    layout.draw(p, QPointF(lineRect.left(), currentY));
-                    currentY += lineAdvance * layout.lineCount();
-                } else {
-                    QRectF boundingRect;
-                    if (firstChunk.fauxItalic) {
-                        constexpr qreal fauxItalicShear = -0.2126;
-                        p->save();
-                        p->shear(fauxItalicShear, 0);
-                        p->drawText(lineRect, Qt::TextWordWrap | hAlign | Qt::AlignTop, lineText, &boundingRect);
-                        p->restore();
-                    } else {
-                        p->drawText(lineRect, Qt::TextWordWrap | hAlign | Qt::AlignTop, lineText, &boundingRect);
-                    }
-                    currentY += hasCustomLineHeight ? lineAdvance : boundingRect.height();
-                }
+                layout.draw(p, QPointF(drawLeft, 0));
             }
-
-            // Add spaceAfter at end of paragraph
-            currentY += firstChunk.spaceAfter;
-
-            // Next line after a newline boundary is a new paragraph
-            isFirstLineOfParagraph = true;
         }
     }
 
