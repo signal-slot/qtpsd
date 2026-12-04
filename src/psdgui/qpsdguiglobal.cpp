@@ -84,6 +84,14 @@ static inline qreal colorDodgeFormula(qreal dst, qreal src)
     if (src >= 1.0) return 1.0;
     return qMin(1.0, dst / (1.0 - src));
 }
+
+// Source decides first (Cs == 0 -> 0, Cs == 1 -> 1), then burn/dodge on the backdrop
+static inline qreal vividLightFormula(qreal dst, qreal src)
+{
+    if (src <= 0.0) return 0.0;
+    if (src >= 1.0) return 1.0;
+    return (src <= 0.5) ? colorBurnFormula(dst, 2.0 * src) : colorDodgeFormula(dst, 2.0 * (src - 0.5));
+}
 QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader &fileHeader, const QPsdColorModeData &colorModeData, const QByteArray &iccProfile)
 {
     QImage image;
@@ -434,9 +442,9 @@ static inline void blendPixel(qreal sr, qreal sg, qreal sb,
         break;
     case QPsdBlend::Mode::VividLight:
         // src<=0.5: ColorBurn(dst, 2*src); else ColorDodge(dst, 2*(src-0.5))
-        outR = (sr <= 0.5) ? colorBurnFormula(dr, 2.0 * sr) : colorDodgeFormula(dr, 2.0 * (sr - 0.5));
-        outG = (sg <= 0.5) ? colorBurnFormula(dg, 2.0 * sg) : colorDodgeFormula(dg, 2.0 * (sg - 0.5));
-        outB = (sb <= 0.5) ? colorBurnFormula(db, 2.0 * sb) : colorDodgeFormula(db, 2.0 * (sb - 0.5));
+        outR = vividLightFormula(dr, sr);
+        outG = vividLightFormula(dg, sg);
+        outB = vividLightFormula(db, sb);
         break;
     case QPsdBlend::Mode::LinearLight:
         // dst + 2*src - 1. Photoshop does not clamp the blended colour
@@ -454,9 +462,9 @@ static inline void blendPixel(qreal sr, qreal sg, qreal sb,
         outB = (sb <= 0.5) ? qMin(db, 2.0 * sb) : qMax(db, 2.0 * (sb - 0.5));
         break;
     case QPsdBlend::Mode::HardMix:
-        outR = (sr + dr >= 1.0) ? 1.0 : 0.0;
-        outG = (sg + dg >= 1.0) ? 1.0 : 0.0;
-        outB = (sb + db >= 1.0) ? 1.0 : 0.0;
+        outR = (sr + dr > 1.0) ? 1.0 : 0.0;
+        outG = (sg + dg > 1.0) ? 1.0 : 0.0;
+        outB = (sb + db > 1.0) ? 1.0 : 0.0;
         break;
     case QPsdBlend::Mode::Subtract:
         outR = qMax(dr - sr, 0.0);
