@@ -5,6 +5,22 @@
 
 QT_BEGIN_NAMESPACE
 
+namespace {
+// Descriptor ALI data arrives as a QPsdDescriptor (v16descriptor plugin) or as
+// a QVariantMap; nested descriptors likewise.
+QVariantMap descriptorMap(const QVariant &value)
+{
+    if (value.metaType() == QMetaType::fromType<QPsdDescriptor>()) {
+        QVariantMap map;
+        const auto data = value.value<QPsdDescriptor>().data();
+        for (auto it = data.cbegin(); it != data.cend(); ++it)
+            map.insert(QString::fromLatin1(it.key()), it.value());
+        return map;
+    }
+    return value.toMap();
+}
+}
+
 class QPsdFolderLayerItem::Private
 {
 public:
@@ -25,16 +41,20 @@ QPsdFolderLayerItem::QPsdFolderLayerItem(const QPsdLayerRecord &record, bool ope
 {
     d->opened = opened;
     const auto additionalLayerInformation = record.additionalLayerInformation();
-    if (additionalLayerInformation.contains("artb")) {
-        const auto artb = additionalLayerInformation.value("artb").value<QPsdDescriptor>().data();
-//        const auto guideIndeces = artb.value("guideIndeces").toList();
-
-        const auto artboardRect = artb.value("artboardRect").value<QPsdDescriptor>().data();
+    // Photoshop has written the artboard descriptor under three keys over time
+    QVariantMap artb;
+    for (const char *key : { "artb", "artd", "abdd" }) {
+        artb = descriptorMap(additionalLayerInformation.value(key));
+        if (!artb.isEmpty())
+            break;
+    }
+    if (!artb.isEmpty()) {
+        const auto artboardRect = descriptorMap(artb.value("artboardRect"));
         const auto btom = artboardRect.value("Btom").toDouble();
         const auto rght = artboardRect.value("Rght").toDouble();
         const auto left = artboardRect.value("Left").toDouble();
         const auto top_ = artboardRect.value("Top ").toDouble();
-        d->artboardRect = QRect(left, top_, rght - left, btom - top_);
+        d->artboardRect = QRect(qRound(left), qRound(top_), qRound(rght - left), qRound(btom - top_));
 
         d->artboardPresetName = artb.value("artboardPresetName").toString();
 
@@ -52,14 +72,13 @@ QPsdFolderLayerItem::QPsdFolderLayerItem(const QPsdLayerRecord &record, bool ope
             d->artboardBackground = Qt::transparent;
             break;
         case 4: {
-            const auto clr = artb.value("Clr ").value<QPsdDescriptor>().data();
+            const auto clr = descriptorMap(artb.value("Clr "));
             const auto rd__ = clr.value("Rd  ").toDouble();
             const auto grn_ = clr.value("Grn ").toDouble();
             const auto bl__ = clr.value("Bl  ").toDouble();
-            d->artboardBackground = QColor(rd__, grn_, bl__);
+            d->artboardBackground = QColor::fromRgbF(rd__ / 255.0, grn_ / 255.0, bl__ / 255.0);
             break; }
         }
-        qDebug() << d->artboardBackground;
     }
 }
 

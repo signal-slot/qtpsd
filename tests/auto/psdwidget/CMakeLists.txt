@@ -18,6 +18,8 @@ qt_internal_add_test(tst_qpsdview
         Qt::PsdWidget
 )
 
+add_subdirectory(artboardrender)
+
 qt_internal_add_test(tst_qpsdshape_inject
     SOURCES
         qpsdshapeinject/tst_qpsdshapeinject.cpp
