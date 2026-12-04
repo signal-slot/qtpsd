@@ -28,10 +28,40 @@ void QPsdLayerInfo::Private::parse(QIODevice *source, quint32 length)
     hasMergedAlpha = (count < 0);
 
     for (int i = 0; i < std::abs(count); i++) {
-        records.append(QPsdLayerRecord(source));
+        if (source->atEnd()) {
+            // truncated file: the layer count claims more records than exist
+            break;
+        }
+        const QPsdLayerRecord record(source);
+        if (!record.errorString().isEmpty()) {
+            // A corrupt record leaves the stream misaligned: the remaining
+            // records and the channel image data cannot be located.
+            qWarning("QPsdLayerInfo: layer record %d is corrupt; ignoring the remaining layers", i);
+            records.clear();
+            return;
+        }
+        records.append(record);
     }
 
+    bool truncated = false;
     for (const QPsdLayerRecord &record : records) {
+        if (!truncated) {
+            // Channel lengths come from the file: refuse to decode a record
+            // whose channels claim more data than the file still holds.
+            quint64 needed = 0;
+            for (const auto &channelInfo : record.channelInfo())
+                needed += channelInfo.length();
+            const qint64 remaining = qMax<qint64>(0, source->size() - source->pos());
+            if (needed > quint64(remaining)) {
+                qWarning("QPsdLayerInfo: channel image data of layer \"%s\" is truncated (%llu > %lld bytes)",
+                         record.name().constData(), needed, remaining);
+                truncated = true;
+            }
+        }
+        if (truncated) {
+            channelImageData.append(QPsdChannelImageData());
+            continue;
+        }
         QPsdChannelImageData imageData(record, source);
         channelImageData.append(imageData);
     }

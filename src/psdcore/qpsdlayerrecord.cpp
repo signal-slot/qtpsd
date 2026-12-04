@@ -50,6 +50,10 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
 
     // Channel information.
     for (int i = 0; i < channels; i++) {
+        if (source->atEnd()) {
+            setErrorString("Unexpected end of file in layer record"_L1);
+            return;
+        }
         d->channelInfo.append(QPsdChannelInfo(source));
     }
 
@@ -85,6 +89,14 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     auto length = readU32(source);
     EnsureSeek es(source, length);
 
+    // The extra data holds at least the mask length, blending ranges length and
+    // a padded name (4 + 4 + 4 bytes) and must fit in the file. Otherwise the
+    // record is corrupt and the data that follows cannot be located.
+    if (length < 12 || qint64(length) > source->size() - source->pos()) {
+        setErrorString("Invalid layer record extra data length"_L1);
+        return;
+    }
+
     // Layer mask data: See See Layer mask / adjustment layer data for structure. Can be 40 bytes, 24 bytes, or 4 bytes if no layer mask.
     d->layerMaskAdjustmentLayerData = QPsdLayerMaskAdjustmentLayerData(source);
 
@@ -94,7 +106,7 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     // Layer name: Pascal string, padded to a multiple of 4 bytes.
     d->name = readPascalString(source, 4);
 
-    while (es.bytesAvailable() > 12) {
+    while (es.bytesAvailable() > 12 && hasAdditionalLayerInformationSignature(source)) {
         QPsdAdditionalLayerInformation ali(source);
         d->additionalLayerInformation.insert(ali.key(), ali.data());
         d->aliKeyOrder.append(ali.key());

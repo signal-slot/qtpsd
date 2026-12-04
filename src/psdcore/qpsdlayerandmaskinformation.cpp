@@ -40,7 +40,7 @@ QPsdLayerAndMaskInformation::QPsdLayerAndMaskInformation(QIODevice *source)
     d->layerInfo = QPsdLayerInfo(source);
     d->globalLayerMaskInfo = QPsdGlobalLayerMaskInfo(source);
 
-    while (es.bytesAvailable() > 12) {
+    while (es.bytesAvailable() > 12 && hasAdditionalLayerInformationSignature(source)) {
         QPsdAdditionalLayerInformation ali(source, 4);
         d->additionalLayerInformation.insert(ali.key(), ali.data());
         d->aliKeyOrder.append(ali.key());
