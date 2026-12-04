@@ -78,7 +78,10 @@ void tst_AdditionalLayerInfo::parse()
 
     QStringList failures;
     for (const QString &w : std::as_const(warnings)) {
-        bool allowed = false;
+        // Colour data validation (QPsdColorSpace rejecting ids from the
+        // file) is not about layer keys: ag-psd's float-color and sai
+        // files carry ids outside the known set on purpose.
+        bool allowed = w.startsWith(u"QPsdColorSpace: unknown colour space id");
         for (const QByteArray &key : allowedKeys()) {
             if (w.contains(QString::fromLatin1(key))) {
                 allowed = true;
