@@ -7,6 +7,7 @@
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/qpsdblend.h>
+#include <QtPsdGui/QPsdPatternFill>
 
 QT_BEGIN_NAMESPACE
 
@@ -34,6 +35,8 @@ public:
     };
     FillType fillType() const;
     QColor color() const;
+    // Set when fillType() == Pattern
+    const QPsdPatternFill *patternFill() const;
 
 private:
     class Private;

@@ -206,7 +206,27 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         p->setPen(Qt::NoPen);
         p->setBrush(QBrush(*gradient));
     } else if (border) {
-        p->setPen(QPen(border->color(), border->size()));
+        QPen borderPen(border->color(), border->size());
+        if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
+            if (auto *psdScene = qobject_cast<QPsdScene *>(scene())) {
+                const auto *pf = border->patternFill();
+                QImage patternImage = psdScene->patternImage(pf->patternID());
+                if (!patternImage.isNull()) {
+                    const qreal sc = pf->scale() / 100.0;
+                    if (sc != 1.0 && sc > 0) {
+                        patternImage = patternImage.scaled(
+                            qRound(patternImage.width() * sc),
+                            qRound(patternImage.height() * sc),
+                            Qt::IgnoreAspectRatio,
+                            Qt::SmoothTransformation);
+                    }
+                    QBrush patternBrush(patternImage);
+                    patternBrush.setTransform(pf->brushTransform(-QPointF(layer->rect().topLeft())));
+                    borderPen.setBrush(patternBrush);
+                }
+            }
+        }
+        p->setPen(borderPen);
     } else if (patternFill) {
         auto *psdScene = qobject_cast<QPsdScene *>(scene());
         if (psdScene) {
@@ -223,12 +243,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
 
                 QBrush brush(patternImage);
 
-                QTransform transform;
-                if (patternFill->angle() != 0)
-                    transform.rotate(patternFill->angle());
-                const QPointF phase = patternFill->phase();
-                if (!phase.isNull())
-                    transform.translate(phase.x(), phase.y());
+                const QTransform transform = patternFill->brushTransform(-QPointF(layer->rect().topLeft()));
                 if (!transform.isIdentity())
                     brush.setTransform(transform);
 
@@ -252,9 +267,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
 
                 QBrush brush(patternImage);
 
-                QTransform transform;
-                if (layer->vscgPatternAngle() != 0)
-                    transform.rotate(layer->vscgPatternAngle());
+                const QTransform transform = QPsdPatternFill::brushTransform(layer->vscgPatternAngle(), QPointF(), -QPointF(layer->rect().topLeft()));
                 if (!transform.isIdentity())
                     brush.setTransform(transform);
 

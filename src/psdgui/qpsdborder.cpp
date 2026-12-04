@@ -68,6 +68,8 @@ public:
             qDebug() << "Dither" << dthr;
             const auto scl_ = grad.value("Scl ").value<QPsdUnitFloat>();
             qDebug() << "Scale" << scl_.value() << scl_.unit();
+        } else if (pntT.value() == "Ptrn") {
+            fillType = Pattern;
         } else {
             qDebug() << descriptor;
             // qFatal() << pntT.value();
@@ -89,11 +91,15 @@ public:
     bool overPrint;
     FillType fillType;
     QColor color;
+    QSharedPointer<QPsdPatternFill> patternFill;
 };
 
 QPsdBorder::QPsdBorder(const QPsdDescriptor &descriptor)
     : d(new Private(descriptor.data()))
-{}
+{
+    if (d->fillType == Pattern)
+        d->patternFill.reset(new QPsdPatternFill(descriptor));
+}
 
 QPsdBorder::~QPsdBorder() = default;
 
@@ -135,6 +141,11 @@ QPsdBorder::FillType QPsdBorder::fillType() const
 QColor QPsdBorder::color() const
 {
     return d->color;
+}
+
+const QPsdPatternFill *QPsdBorder::patternFill() const
+{
+    return d->patternFill.data();
 }
 
 QT_END_NAMESPACE
