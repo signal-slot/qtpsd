@@ -39,9 +39,8 @@ static const QHash<QString, QString> &knownFailures()
 {
     static const QHash<QString, QString> h = {
 
+        {u"32bits/layer-1"_s, u"32-bit document: float->8-bit conversion differs from Photoshop reference by up to 9 levels"_s},
         {u"16bits/layer-0"_s, u"16-bit document: layers live in Lr16 additional info, parser yields no layer records"_s},
-        {u"32bits/layer-0"_s, u"32-bit document: layers live in Lr32 additional info, parser yields no layer records"_s},
-        {u"32bits/layer-1"_s, u"32-bit document: layers live in Lr32 additional info, parser yields no layer records"_s},
         {u"animation-effects/layer-1"_s, u"layer opacity (0.53) appears baked into the decoded alpha; expected PNG ignores opacity"_s},
         {u"fill-opacity/layer-0"_s, u"layer opacity (60%) appears baked into the decoded alpha; expected PNG is opaque"_s},
         {u"fill-opacity/layer-1"_s, u"layer opacity (40%) appears baked into the decoded alpha; expected PNG is opaque"_s},
