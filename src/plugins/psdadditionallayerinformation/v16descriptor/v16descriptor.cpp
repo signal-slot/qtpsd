@@ -22,7 +22,10 @@ public:
         const quint32 totalLength = length;
         // Version ( = 16 for Photoshop 6.0)
         auto version = readU32(source, &length);
-        Q_ASSERT(version == 16);
+        if (version != 16) {
+            qWarning("v16descriptor: unsupported version %u", version);
+            return {};
+        }
         QPsdDescriptor descriptor(source, &length);
         const qint64 endPos = source->pos();
         source->seek(startPos);

@@ -1,0 +1,57 @@
+// Copyright (C) 2025 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+
+#include <QtPsdCore/QPsdParser>
+#include <QtCore/QTemporaryFile>
+#include <QtTest/QtTest>
+
+// Fuzzer reproducers: a layer record whose additional layer info block carries
+// data-dependent values (index, signature, version, length) that used to trip
+// Q_ASSERT in the plugins. Parsing must neither abort nor crash.
+class tst_PluginRobustness : public QObject
+{
+    Q_OBJECT
+private slots:
+    void parse_data();
+    void parse();
+};
+
+void tst_PluginRobustness::parse_data()
+{
+    QTest::addColumn<QByteArray>("base64");
+    QTest::newRow("lclr_index")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFYAAABOAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAgAAAAAAAAAAABYQAAOEJJTWxjbHIAAAAIAGMAAAAAAAAAAAAA");
+    QTest::newRow("shmd_badsig")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAGIAAABaAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAsAAAAAAAAAAABYQAAOEJJTXNobWQAAAAUAAAAAVhYWFhhYmNkAAAAAAAAAAAAAAAA");
+    QTest::newRow("shmd_hugecount")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAGIAAABaAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAsAAAAAAAAAAABYQAAOEJJTXNobWQAAAAU/////1hYWFhhYmNkAAAAAAAAAAAAAAAA");
+    QTest::newRow("u8_len")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFYAAABOAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAgAAAAAAAAAAABYQAAOEJJTWNsYmwAAAAIAQAAAAAAAAAAAAAA");
+    QTest::newRow("luni_len")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFYAAABOAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAgAAAAAAAAAAABYQAAOEJJTWx1bmkAAAAIAAAAAAAAAAAAAAAA");
+    QTest::newRow("u32_len")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFYAAABOAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAgAAAAAAAAAAABYQAAOEJJTWx5aWQAAAAIAAAAAAAAAAAAAAAA");
+    QTest::newRow("grdm_version")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFYAAABOAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAgAAAAAAAAAAABYQAAOEJJTWdyZG0AAAAIAAUAAAAAAAAAAAAA");
+    QTest::newRow("grdm_expansion")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFwAAABUAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAmAAAAAAAAAAABYQAAOEJJTWdyZG0AAAAOAAEAAAAAAAAAAAAAAAMAAAAA");
+    QTest::newRow("v16descriptor_version")
+        << QByteArray("OEJQUwABAAAAAAAAAAEAAAABAAAAAQAIAAEAAAAAAAAAAAAAAFYAAABOAAEAAAAAAAAAAAAAAAEAAAABAAEAAAAAAAM4QklNbm9ybf8AAAAAAAAgAAAAAAAAAAABYQAAOEJJTVNvQ28AAAAIAAAADwAAAAAAAAAA");
+}
+
+void tst_PluginRobustness::parse()
+{
+    QFETCH(QByteArray, base64);
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    file.write(QByteArray::fromBase64(base64));
+    file.close();
+
+    // Warnings are expected for malformed blocks; the point is not to abort.
+    QPsdParser parser;
+    parser.load(file.fileName());
+    QVERIFY(true);
+}
+
+QTEST_MAIN(tst_PluginRobustness)
+#include "tst_pluginrobustness.moc"

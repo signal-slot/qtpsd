@@ -21,7 +21,10 @@ public:
         });
 
         const auto version = readU16(source, &length);
-        Q_ASSERT(version == 1 || version == 3);
+        if (version != 1 && version != 3) {
+            qWarning("grdm: unsupported version %u", version);
+            return {};
+        }
         const auto reversed = readU8(source, &length);
         const auto dithered = readU8(source, &length);
         QVariantMap result;
@@ -76,12 +79,18 @@ public:
         result.insert(u"transparencyStops"_s, transparencyStops);
 
         const auto expansionCount = readU16(source, &length);
-        Q_ASSERT(expansionCount == 2);
+        if (expansionCount != 2) {
+            qWarning("grdm: unexpected expansion count %u", expansionCount);
+            return {};
+        }
 
         const auto interpolation = readU16(source, &length);
         result.insert(u"interpolation"_s, interpolation);
         const auto len = readU16(source, &length);
-        Q_ASSERT(len == 32);
+        if (len != 32) {
+            qWarning("grdm: unexpected expansion length %u", len);
+            return {};
+        }
         const auto gradientMode = readU16(source, &length);
         result.insert(u"gradientMode"_s, gradientMode);
         const auto randomSeed = readU32(source, &length);

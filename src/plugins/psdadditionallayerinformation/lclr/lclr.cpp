@@ -14,9 +14,6 @@ class QPsdAdditionalLayerInformationLclrPlugin : public QPsdAdditionalLayerInfor
 public:
     // Sheet Color setting
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
         static const QStringList colors = {
             "transparent", // default
             "#ff0000", // red
@@ -33,9 +30,11 @@ public:
         };
         // Color. Only the first color setting is used for Photoshop 6.0; the rest are zeros
         quint16 colorIndex = readU16(source, &length);
-        Q_ASSERT(colorIndex < colors.size());
         skip(source, 6, &length);
-        // return colorIndex;
+        if (colorIndex >= colors.size()) {
+            qWarning("lclr: color index %u out of range; using transparent", colorIndex);
+            return colors.first();
+        }
         return colors.at(colorIndex);
     }
 

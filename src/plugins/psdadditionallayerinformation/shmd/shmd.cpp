@@ -15,15 +15,14 @@ class QPsdAdditionalLayerInformationShmdPlugin : public QPsdAdditionalLayerInfor
 public:
     // Metadata setting
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
         // Count of metadata items to follow
         auto count = readU32(source, &length);
 
         QVariantList ret;
-        while (count-- > 0) {
+        while (count-- > 0 && length > 0) {
             QPsdMetadataItem item(source, &length);
+            if (item.key().isEmpty())
+                break; // invalid item (bad signature): stop instead of looping on corrupt counts
             ret.append(QVariant::fromValue(item));
         }
         return ret;
