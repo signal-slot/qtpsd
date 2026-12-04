@@ -16,6 +16,7 @@
 
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdEnum>
+#include <QtPsdCore/QPsdFileHeader>
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdCore/QPsdVectorStrokeData>
 
@@ -484,6 +485,30 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
     , d(new Private)
 {
     const auto additionalLayerInformation = record.additionalLayerInformation();
+
+    // A fill layer (SoCo, GdFl or PtFl) is defined by its descriptor; its
+    // pixel channels are only a cached rendering. Photoshop may store such a
+    // layer without that cache, with an empty layer rectangle, and still
+    // fills the whole canvas (clipped by the vector mask, if any). Give the
+    // layer the canvas as its rectangle so that it is painted at all, before
+    // the path and the gradient geometry are derived from the rectangle.
+    const bool isFillLayer = !additionalLayerInformation.contains("vscg")
+            && (additionalLayerInformation.contains("SoCo")
+                || additionalLayerInformation.contains("GdFl")
+                || additionalLayerInformation.contains("PtFl"));
+    if (isFillLayer && rect().isEmpty()) {
+        const auto header = record.imageData().header();
+        const QRect canvas(0, 0, int(header.width()), int(header.height()));
+        if (!canvas.isEmpty()) {
+            setRect(canvas);
+            // The vector mask was parsed relative to the old rectangle
+            if (additionalLayerInformation.contains("vmsk")) {
+                const auto vmsk = additionalLayerInformation.value("vmsk").value<QPsdVectorMaskSetting>();
+                if (!vmsk.disable())
+                    setVectorMask(parseShape(vmsk));
+            }
+        }
+    }
 
     if (additionalLayerInformation.contains("vsms")) {
         d->path = parseShape(additionalLayerInformation.value("vsms").value<QPsdVectorMaskSetting>());
