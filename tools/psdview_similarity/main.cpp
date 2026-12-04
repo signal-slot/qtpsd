@@ -140,8 +140,41 @@ QString fmtSize(const QImage &i)
     return i.isNull() ? u"null"_s : QStringLiteral("%1x%2").arg(i.width()).arg(i.height());
 }
 
+// psd-zoo has no psd2png references; the reference is Photoshop's composite
+// docs/images/imagedata/psd-zoo/<rel without ext>.png (as in tst_PsdExporterSimilarity).
+int runSingleZoo(const QString &psd, const QString &root, const QString &outDir)
+{
+    const QString base = QDir(root + '/' + sourceSubPath(u"psd-zoo"_s)).relativeFilePath(psd);
+    const QString relNoExt = base.left(base.lastIndexOf('.'));
+    const QString refPath = root + "/docs/images/imagedata/psd-zoo/" + relNoExt + ".png";
+
+    const QImage view = renderPsdViewWithFallback(psd);
+    const QImage ref(refPath);
+    double dataView = kNone;
+    QString note;
+    if (ref.isNull()) {
+        note = u"no reference"_s;
+    } else {
+        dataView = compareImages(ref, view);
+        if (ref.size() != view.size())
+            note = QStringLiteral("size ref=%1 view=%2").arg(fmtSize(ref), fmtSize(view));
+    }
+    if (!outDir.isEmpty()) {
+        const QString o = outDir + "/psd-zoo/" + relNoExt;
+        QDir().mkpath(QFileInfo(o).absolutePath());
+        if (!view.isNull())
+            view.save(o + ".psdview.png");
+        if (!ref.isNull() && !view.isNull())
+            createDiffImage(ref, view).save(o + ".diff.png");
+    }
+    QTextStream(stdout) << "RESULT\t" << kNone << '\t' << kNone << '\t' << dataView << '\t' << note << '\n';
+    return 0;
+}
+
 int runSingle(const QString &psd, const QString &source, const QString &root, const QString &outDir)
 {
+    if (source == "psd-zoo"_L1)
+        return runSingleZoo(psd, root, outDir);
     const QString base = QDir(root + '/' + sourceSubPath(source)).relativeFilePath(psd);
     const QString relNoExt = base.left(base.lastIndexOf('.'));
     const QString refPath = root + "/docs/images/psd2png/" + source + '/' + relNoExt + ".png";
@@ -242,7 +275,10 @@ int main(int argc, char **argv)
         return runSingle(single, source, root, outDir);
 
     QStringList files;
-    QDirIterator it(srcRoot, {u"*.psd"_s}, QDir::Files, QDirIterator::Subdirectories);
+    QStringList patterns{u"*.psd"_s};
+    if (source == "psd-zoo"_L1)
+        patterns << u"*.psb"_s;
+    QDirIterator it(srcRoot, patterns, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext())
         files << it.next();
     std::sort(files.begin(), files.end());
@@ -295,9 +331,12 @@ int main(int argc, char **argv)
 
     // Rank: crashes first, then ascending by the worst available metric
     // (Photoshop-vs-QPsdView when a reference exists).
-    auto key = [](const Result &r) {
+    const bool isZoo = source == "psd-zoo"_L1;
+    auto key = [isZoo](const Result &r) {
         if (r.crash)
             return -1.0;
+        if (isZoo)
+            return r.dataView >= 0 ? r.dataView : 1000.0; // no reference: last
         return r.psView >= 0 ? r.psView : (r.dataView >= 0 ? r.dataView : 0.0);
     };
     std::stable_sort(results.begin(), results.end(),
@@ -327,8 +366,10 @@ int main(int argc, char **argv)
         if (r.crash) {
             out << r.rel << "  CRASH  " << r.note << '\n';
         } else {
-            out << r.rel << "  PS_vs_QPsdView=" << pct(r.psView) << "  PS_vs_ImageData=" << pct(r.psData)
-                << "  ImageData_vs_QPsdView=" << pct(r.dataView);
+            out << r.rel;
+            if (!isZoo)
+                out << "  PS_vs_QPsdView=" << pct(r.psView) << "  PS_vs_ImageData=" << pct(r.psData);
+            out << "  ImageData_vs_QPsdView=" << pct(r.dataView);
             if (!r.note.isEmpty())
                 out << "  [" << r.note << ']';
             out << '\n';
@@ -350,8 +391,10 @@ int main(int argc, char **argv)
             << name << " passed: " << a.pass << '/' << a.n << '\n';
     };
     out << '\n';
-    summary("PS_vs_QPsdView", aPV);
-    summary("PS_vs_ImageData", aPD);
+    if (!isZoo) {
+        summary("PS_vs_QPsdView", aPV);
+        summary("PS_vs_ImageData", aPD);
+    }
     summary("ImageData_vs_QPsdView", aDV);
     return 0;
 }
