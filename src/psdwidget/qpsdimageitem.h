@@ -16,6 +16,9 @@ public:
 
 protected:
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
+
+private:
+    void paintLayer(QPainter *painter, qreal layerOpacity, bool isolated);
 };
 
 QT_END_NAMESPACE

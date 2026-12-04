@@ -116,13 +116,19 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
     // Layer rectangle
     d->rect = record.rect();
 
-    if (additionalLayerInformation.contains("lrFX")) {
+    // "Layer Effects" visibility switch: when it is off, none of the
+    // layer's effects (legacy lrFX or lfx2) are drawn
+    const bool effectsVisible = !additionalLayerInformation.contains("lfx2")
+        || additionalLayerInformation.value("lfx2").value<QPsdDescriptor>().data()
+               .value("masterFXSwitch", true).toBool();
+
+    if (effectsVisible && additionalLayerInformation.contains("lrFX")) {
         const auto effectsLayer = additionalLayerInformation.value("lrFX").value<QPsdEffectsLayer>();
         d->effects = effectsLayer.effects();
     }
 
     // Effects
-    if (additionalLayerInformation.contains("lfx2")) {
+    if (effectsVisible && additionalLayerInformation.contains("lfx2")) {
         const auto lfx2 = additionalLayerInformation.value("lfx2").value<QPsdDescriptor>();
         std::function<bool(const QPsdDescriptor &, int indent)> debugDescriptor = [&](const QPsdDescriptor &descriptor, int indent) {
             const auto data = descriptor.data();
@@ -342,7 +348,8 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
         }
 
         // Drop Shadow
-        if (fx.contains("DrSh")) {
+        if (fx.contains("DrSh")
+            && fx.value("DrSh").value<QPsdDescriptor>().data().value("enab", true).toBool()) {
             QCborMap dropShadow;
             const auto drsh = fx.take("DrSh").value<QPsdDescriptor>().data();
 
