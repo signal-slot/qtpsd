@@ -30,6 +30,10 @@ const QByteArrayList &allowedKeys()
         "shmd", "lfx2", "lmfx", "iOpa", "Patt", "Pat2", "Pat3",
         // CgEd (clarity/grain adjustments), artboards, frames: added by Plan #1
         "CgEd", "artb", "artd", "abdd", "PlLd", "SoLd", "SoLE",
+        // Deliberate warning from the QPsdColorSpace id validation (see
+        // tst_colorspaceid; ids 18 and 35 in float-color and sai). It says
+        // nothing about additional layer information coverage.
+        "unknown colour space id",
     };
     return keys;
 }
