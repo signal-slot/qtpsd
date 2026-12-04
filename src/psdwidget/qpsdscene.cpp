@@ -235,6 +235,9 @@ void QPsdScene::reset()
             case QPsdAbstractLayerItem::Folder: {
                 item = new QPsdFolderItem(index, reinterpret_cast<const QPsdFolderLayerItem *>(layer), mask, groupMap, parent);
                 nextParent = item;
+                // Photoshop clips an artboard's contents to the artboard
+                if (!reinterpret_cast<const QPsdFolderLayerItem *>(layer)->artboardRect().isEmpty())
+                    item->setFlag(QGraphicsItem::ItemClipsChildrenToShape);
                 const auto blendMode = layer->record().blendMode();
                 if (blendMode != QPsdBlend::PassThrough && blendMode != QPsdBlend::Invalid
                     && blendMode != QPsdBlend::Normal) {

@@ -23,19 +23,20 @@ void QPsdFolderItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *op
 
     setMask(painter);
 
-    // Use local coordinates (0,0) since artboardRect() is in absolute canvas coordinates
-    // but the painter is in item-local coordinates
-    const QRectF localRect(QPointF(0, 0), QSizeF(layer->artboardRect().size()));
-
-    auto f = painter->font();
-    f.setPointSize(24);
-    painter->setFont(f);
-    painter->setPen(Qt::white);
-    painter->drawText(localRect.adjusted(0, -10, 0, -10).topLeft(), name());
-
+    // The artboard background lies under the artboard's contents. The artboard
+    // name is a Photoshop UI label and is not part of the composite.
     painter->setPen(Qt::NoPen);
     painter->setBrush(layer->artboardBackground());
-    painter->drawRect(localRect);
+    painter->drawRect(boundingRect());
+}
+
+QRectF QPsdFolderItem::boundingRect() const
+{
+    // artboardRect() is in canvas coordinates
+    const auto layer = this->layer<QPsdFolderLayerItem>();
+    if (layer->artboardRect().isEmpty())
+        return QPsdAbstractItem::boundingRect();
+    return QRectF(layer->artboardRect().translated(-layer->rect().topLeft()));
 }
 
 QT_END_NAMESPACE
