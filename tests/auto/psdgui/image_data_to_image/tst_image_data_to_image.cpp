@@ -288,6 +288,12 @@ void tst_ImageDataToImage::generateImages()
             image = image.convertToFormat(QImage::Format_RGB32);
         }
     }
+    // 32-bit files may carry a blank merged preview; fall back to the flattened layers.
+    if (header.depth() == 32 && (image.isNull() || QtPsdGui::isBlankImage(image))) {
+        const QImage flattened = QtPsdGui::layersToImage(parser);
+        if (!flattened.isNull())
+            image = flattened;
+    }
 
     if (image.isNull()) {
         const QSize canvasSize(header.width(), header.height());
