@@ -58,3 +58,16 @@ will not match it exactly:
 
 Compare runs of this tool with each other (same host, same fonts), not with the
 report.
+
+## psd-zoo source
+
+    scripts/measure_ag-psd.sh build/check --source psd-zoo [--filter <substring>]
+
+Renders every `*.psd` and `*.psb` under `tests/auto/3rdparty/psd-zoo` with
+`QPsdView` and scores it against Photoshop's composite
+`docs/images/imagedata/psd-zoo/<rel path without extension>.png` (the mapping
+used by `tst_psdexporter_similarity`). There are no psd2png references for
+psd-zoo. Output is a table ranked worst first (crashes first, files without a
+reference, shown as `n/a`, last and excluded from the average), followed by
+only `ImageData_vs_QPsdView average:` and `ImageData_vs_QPsdView passed:`.
+Per-file `.psdview.png` and `.diff.png` go under `<build-dir>/similarity-local/psd-zoo/`.
