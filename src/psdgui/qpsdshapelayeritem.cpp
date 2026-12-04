@@ -214,6 +214,8 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
             QColor color(vstk.strokeStyleContent());
             color.setAlpha(vstk.strokeStyleOpacity().value() * 255 / 100);
             d->pen = QPen(color);
+            // set the width first: a percent dash offset is relative to it
+            d->pen.setWidthF(vstk.strokeStyleLineWidth().value());
 
             d->pen.setCapStyle(strokeStyleLineCapTypeToQt(vstk.strokeStyleLineCapType()));
             if (vstk.strokeStyleLineDashOffset().unit() == QPsdUnitFloat::Points) {
@@ -245,7 +247,6 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
             } else {
                 qFatal() << strokeStyleLineJoinTypeValue << "not implemented";
             }
-            d->pen.setWidthF(vstk.strokeStyleLineWidth().value());
             d->pen.setMiterLimit(vstk.strokeStyleMiterLimit());
 
             const auto lineAlignment = vstk.strokeStyleLineAlignment().value();
