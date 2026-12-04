@@ -16,19 +16,36 @@ class QPsdAdditionalLayerInformationFMskPlugin : public QPsdAdditionalLayerInfor
 public:
     // Filter Mask (Photoshop CS3)
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
+        // colour space id (2) + four colour values (8) + opacity (2)
+        constexpr quint32 minLength = 12;
+        if (length < minLength) {
+            qWarning("fmsk: block too short (%u bytes), skipping", length);
+            skip(source, length, &length);
+            return {};
+        }
 
         QPsdFilterMask filterMask;
 
-        // Color space
-        const auto colorSpace = readColorSpace(source, &length);
+        // Color space: validate the id instead of casting it blindly
+        QPsdColorSpace colorSpace;
+        colorSpace.setId(QPsdColorSpace::idFromValue(readU16(source, &length)));
+        colorSpace.color().raw.value1 = readU16(source, &length);
+        colorSpace.color().raw.value2 = readU16(source, &length);
+        colorSpace.color().raw.value3 = readU16(source, &length);
+        colorSpace.color().raw.value4 = readU16(source, &length);
         filterMask.setColorSpace(colorSpace);
 
-        // Opacity
+        // Opacity (percent; clamped by QPsdFilterMask)
         const auto opacity = readU16(source, &length);
+        if (opacity > 100)
+            qWarning("fmsk: opacity %u out of range, clamping", opacity);
         filterMask.setOpacity(opacity / 100.0);
+
+        // Trailing bytes are not understood: skip them
+        if (length > 0) {
+            qWarning("fmsk: %u trailing bytes ignored", length);
+            skip(source, length, &length);
+        }
 
         return QVariant::fromValue(filterMask);
     }
