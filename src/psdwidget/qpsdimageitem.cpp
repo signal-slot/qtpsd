@@ -543,7 +543,7 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         painter->restore();
     }
 
-    if (layer->gradient()) {
+    if (layer->hasGradientOverlay() || layer->gradient()) {
         QImage gradientImage = layer->applyGradient(image);
         painter->setOpacity(layer->opacity());
         painter->drawImage(r.topLeft(), gradientImage);

@@ -202,7 +202,19 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     const auto *gradient = layer->gradient();
     const auto *border = layer->border();
     const auto *patternFill = layer->patternFill();
-    if (gradient) {
+    if (layer->hasGradientOverlay()) {
+        // Per-pixel sampled overlay in layer coordinates, composited over the
+        // solid fill so that a partially opaque overlay keeps the fill visible
+        QImage fill(layer->rect().size(), QImage::Format_ARGB32_Premultiplied);
+        const QBrush fillBrush = layer->brush();
+        fill.fill(fillBrush.style() == Qt::SolidPattern ? fillBrush.color() : QColor(Qt::transparent));
+        QPainter fp(&fill);
+        fp.setOpacity(layer->gradientOpacity());
+        fp.drawImage(0, 0, layer->gradientOverlayImage(fill.size()));
+        fp.end();
+        p->setPen(Qt::NoPen);
+        p->setBrush(QBrush(fill));
+    } else if (gradient) {
         p->setPen(Qt::NoPen);
         p->setBrush(QBrush(*gradient));
     } else if (border) {
