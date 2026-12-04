@@ -15,6 +15,10 @@ QtMessageHandler g_previous = nullptr;
 
 void handler(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
+    // Unknown colour space ids are reported (and mapped to Unknown) by
+    // QPsdColorSpace on valid files such as float-color and sai; not a parser fault.
+    if (g_warnings && msg.startsWith(u"QPsdColorSpace: unknown colour space id"))
+        return;
     if (g_warnings && type >= QtWarningMsg)
         g_warnings->append(msg);
     else if (g_previous)
