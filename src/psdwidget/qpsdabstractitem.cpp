@@ -3,11 +3,461 @@
 
 #include "qpsdabstractitem.h"
 #include "qpsdwidgettreeitemmodel.h"
+#include "qpsdcustomblend_p.h"
 
+#include <QtCore/QtMath>
 #include <QtGui/QPainter>
+#include <QtWidgets/QGraphicsEffect>
+#include <QtPsdCore/QPsdBevlEffect>
+#include <QtPsdCore/QPsdDescriptor>
+#include <QtPsdCore/QPsdEnum>
+#include <QtPsdCore/QPsdOglwEffect>
+#include <QtPsdCore/QPsdShadowEffect>
+#include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
+#include <cmath>
+#include <limits>
+
 QT_BEGIN_NAMESPACE
+
+namespace {
+
+// One layer effect, in Photoshop's terms (pixels, degrees, 0-1 opacities)
+struct LayerEffect
+{
+    enum Kind { DropShadow, InnerShadow, OuterGlow, Bevel };
+    Kind kind = DropShadow;
+    QColor color = Qt::black;
+    QPsdBlend::Mode blendMode = QPsdBlend::Mode::Normal;
+    qreal opacity = 1.0;
+    qreal angle = 120.0;        // light angle, counter-clockwise from +x
+    qreal distance = 0.0;
+    qreal size = 0.0;
+    qreal spread = 0.0;         // spread / choke, 0-1
+    qreal range = 1.0;          // glow contour range, 0-1
+    bool knockout = true;       // drop shadow: "Layer Knocks Out Drop Shadow"
+    // Bevel and emboss
+    QColor shadowColor = Qt::black;
+    QPsdBlend::Mode shadowBlendMode = QPsdBlend::Mode::Multiply;
+    qreal shadowOpacity = 0.75;
+    qreal altitude = 30.0;
+    qreal depth = 1.0;
+    qreal soften = 0.0;
+    bool up = true;
+    bool smooth = true;
+    bool useGlobalLight = false;
+};
+
+qreal unitValue(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue = 0.0)
+{
+    const auto it = data.constFind(key);
+    if (it == data.constEnd())
+        return defaultValue;
+    if (it->metaType() == QMetaType::fromType<QPsdUnitFloat>())
+        return it->value<QPsdUnitFloat>().value();
+    bool ok = false;
+    const qreal v = it->toDouble(&ok);
+    return ok ? v : defaultValue;
+}
+
+QByteArray enumValue(const QHash<QByteArray, QVariant> &data, const QByteArray &key)
+{
+    const auto it = data.constFind(key);
+    if (it == data.constEnd() || it->metaType() != QMetaType::fromType<QPsdEnum>())
+        return {};
+    return it->value<QPsdEnum>().value();
+}
+
+QColor descriptorColor(const QHash<QByteArray, QVariant> &data, const QByteArray &key, const QColor &defaultColor)
+{
+    const auto it = data.constFind(key);
+    if (it == data.constEnd() || it->metaType() != QMetaType::fromType<QPsdDescriptor>())
+        return defaultColor;
+    const auto color = it->value<QPsdDescriptor>();
+    const auto c = color.data();
+    if (color.classID() == "Grsc") {
+        const qreal k = qBound(0.0, unitValue(c, "Gry ") / 100.0, 1.0);
+        return QColor::fromRgbF(1.0 - k, 1.0 - k, 1.0 - k);
+    }
+    if (color.classID() == "CMYC") {
+        return QColor::fromCmykF(qBound(0.0, unitValue(c, "Cyn ") / 100.0, 1.0),
+                                 qBound(0.0, unitValue(c, "Mgnt") / 100.0, 1.0),
+                                 qBound(0.0, unitValue(c, "Ylw ") / 100.0, 1.0),
+                                 qBound(0.0, unitValue(c, "Blck") / 100.0, 1.0)).toRgb();
+    }
+    if (color.classID() == "HSBC") {
+        return QColor::fromHsvF(qBound(0.0, unitValue(c, "H   ") / 360.0, 1.0),
+                                qBound(0.0, unitValue(c, "Strt") / 100.0, 1.0),
+                                qBound(0.0, unitValue(c, "Brgh") / 100.0, 1.0)).toRgb();
+    }
+    return QColor::fromRgbF(qBound(0.0, unitValue(c, "Rd  ") / 255.0, 1.0),
+                            qBound(0.0, unitValue(c, "Grn ") / 255.0, 1.0),
+                            qBound(0.0, unitValue(c, "Bl  ") / 255.0, 1.0));
+}
+
+QPsdBlend::Mode descriptorBlendMode(const QHash<QByteArray, QVariant> &data, const QByteArray &key, QPsdBlend::Mode defaultMode)
+{
+    const auto mode = enumValue(data, key);
+    return mode.isEmpty() ? defaultMode : QPsdBlend::from(mode);
+}
+
+LayerEffect parseDescriptorEffect(LayerEffect::Kind kind, const QHash<QByteArray, QVariant> &fx)
+{
+    LayerEffect e;
+    e.kind = kind;
+    e.opacity = unitValue(fx, "Opct", 100.0) / 100.0;
+    e.size = unitValue(fx, "blur");
+    e.angle = unitValue(fx, "lagl", 120.0);
+    e.useGlobalLight = fx.value("uglg", false).toBool();
+    if (kind == LayerEffect::Bevel) {
+        e.color = descriptorColor(fx, "hglC", Qt::white);
+        e.blendMode = descriptorBlendMode(fx, "hglM", QPsdBlend::Mode::Screen);
+        e.opacity = unitValue(fx, "hglO", 75.0) / 100.0;
+        e.shadowColor = descriptorColor(fx, "sdwC", Qt::black);
+        e.shadowBlendMode = descriptorBlendMode(fx, "sdwM", QPsdBlend::Mode::Multiply);
+        e.shadowOpacity = unitValue(fx, "sdwO", 75.0) / 100.0;
+        e.altitude = unitValue(fx, "Lald", 30.0);
+        e.depth = unitValue(fx, "srgR", 100.0) / 100.0;
+        e.soften = unitValue(fx, "Sftn");
+        e.up = enumValue(fx, "bvlD") != "Out ";
+        e.smooth = enumValue(fx, "bvlT") != "PrBL" && enumValue(fx, "bvlT") != "Slmt";
+        return e;
+    }
+    e.color = descriptorColor(fx, "Clr ", kind == LayerEffect::OuterGlow ? QColor(255, 255, 190) : QColor(Qt::black));
+    e.blendMode = descriptorBlendMode(fx, "Md  ", kind == LayerEffect::OuterGlow ? QPsdBlend::Mode::Screen : QPsdBlend::Mode::Multiply);
+    e.distance = unitValue(fx, "Dstn");
+    // Spread / choke is a percentage of the size (stored with a pixel unit)
+    e.spread = qBound(0.0, unitValue(fx, "Ckmt") / 100.0, 1.0);
+    e.knockout = fx.value("layerConceals", true).toBool();
+    if (kind == LayerEffect::OuterGlow)
+        e.range = qBound(0.01, unitValue(fx, "Inpr", 50.0) / 100.0, 1.0);
+    return e;
+}
+
+// Legacy lrFX values are plain integers, or 16.16 fixed point in some writers
+qreal legacyValue(qint64 v)
+{
+    return qAbs(v) > 0xFFFF ? v / 65536.0 : qreal(v);
+}
+
+// Effect parameters come from an untrusted file and size the effect buffers:
+// replace non-finite values by the defaults and clamp to Photoshop's ranges
+qreal boundedValue(qreal v, qreal lo, qreal hi, qreal fallback)
+{
+    return qIsFinite(v) ? qBound(lo, v, hi) : fallback;
+}
+
+constexpr qreal MaxEffectSize = 250.0;      // Photoshop's size / blur limit
+constexpr qreal MaxEffectDistance = 1000.0; // drives the buffer margins
+
+void sanitizeEffect(LayerEffect &e)
+{
+    const LayerEffect defaults;
+    e.opacity = boundedValue(e.opacity, 0.0, 1.0, defaults.opacity);
+    e.shadowOpacity = boundedValue(e.shadowOpacity, 0.0, 1.0, defaults.shadowOpacity);
+    e.angle = qIsFinite(e.angle) ? std::fmod(e.angle, 360.0) : defaults.angle;
+    e.distance = boundedValue(e.distance, 0.0, MaxEffectDistance, defaults.distance);
+    e.size = boundedValue(e.size, 0.0, MaxEffectSize, defaults.size);
+    e.spread = boundedValue(e.spread, 0.0, 1.0, defaults.spread);
+    e.range = boundedValue(e.range, 0.01, 1.0, defaults.range);
+    e.altitude = boundedValue(e.altitude, 0.0, 90.0, defaults.altitude);
+    e.depth = boundedValue(e.depth, 0.01, 10.0, defaults.depth); // 1% - 1000%
+    e.soften = boundedValue(e.soften, 0.0, 16.0, defaults.soften);
+}
+
+QList<LayerEffect> parseLayerEffectsRaw(const QPsdAbstractLayerItem *layer)
+{
+    QList<LayerEffect> effects;
+    const auto ali = layer->record().additionalLayerInformation();
+
+    QByteArray key;
+    for (const char *candidate : {"lmfx", "lfx2", "lfxs"}) {
+        if (ali.contains(candidate) && ali.value(candidate).canConvert<QPsdDescriptor>()) {
+            key = candidate;
+            break;
+        }
+    }
+
+    if (!key.isEmpty()) {
+        const auto fx = ali.value(key).value<QPsdDescriptor>().data();
+        if (!fx.value("masterFXSwitch", true).toBool())
+            return effects;
+        const struct {
+            LayerEffect::Kind kind;
+            QByteArray single;
+            QByteArray multi;
+        } kinds[] = {
+            { LayerEffect::DropShadow, "DrSh", "dropShadowMulti" },
+            { LayerEffect::InnerShadow, "IrSh", "innerShadowMulti" },
+            { LayerEffect::OuterGlow, "OrGl", "" },
+            { LayerEffect::Bevel, "ebbl", "" },
+        };
+        for (const auto &k : kinds) {
+            QVariantList entries;
+            if (!k.multi.isEmpty() && fx.contains(k.multi))
+                entries = fx.value(k.multi).toList();
+            else if (fx.contains(k.single))
+                entries.append(fx.value(k.single));
+            for (const auto &entry : entries) {
+                if (!entry.canConvert<QPsdDescriptor>())
+                    continue;
+                const auto data = entry.value<QPsdDescriptor>().data();
+                if (!data.value("enab", true).toBool())
+                    continue;
+                effects.append(parseDescriptorEffect(k.kind, data));
+            }
+        }
+        return effects;
+    }
+
+    // Legacy effects block (Photoshop 5)
+    for (const auto &effect : layer->effects()) {
+        if (effect.metaType() == QMetaType::fromType<QPsdShadowEffect>()) {
+            const auto shadow = effect.value<QPsdShadowEffect>();
+            LayerEffect e;
+            e.kind = shadow.type() == QPsdAbstractEffect::InnerShadow ? LayerEffect::InnerShadow : LayerEffect::DropShadow;
+            e.color = QColor(shadow.nativeColor());
+            e.blendMode = shadow.blendMode();
+            e.opacity = shadow.opacity();
+            e.angle = legacyValue(qint32(shadow.angle()));
+            e.distance = legacyValue(qint32(shadow.distance()));
+            e.size = legacyValue(qint32(shadow.blur()));
+            e.useGlobalLight = shadow.useAngleInAllEffects();
+            effects.append(e);
+        } else if (effect.metaType() == QMetaType::fromType<QPsdOglwEffect>()) {
+            const auto glow = effect.value<QPsdOglwEffect>();
+            LayerEffect e;
+            e.kind = LayerEffect::OuterGlow;
+            e.color = QColor(glow.nativeColor());
+            e.blendMode = glow.blendMode();
+            e.opacity = glow.opacity();
+            e.size = legacyValue(qint32(glow.blur()));
+            effects.append(e);
+        } else if (effect.metaType() == QMetaType::fromType<QPsdBevlEffect>()) {
+            const auto bevel = effect.value<QPsdBevlEffect>();
+            LayerEffect e;
+            e.kind = LayerEffect::Bevel;
+            e.color = QColor(bevel.highlightColor());
+            e.blendMode = bevel.highlightBlendMode();
+            e.opacity = bevel.highlightOpacity();
+            e.shadowColor = QColor(bevel.shadowColor());
+            e.shadowBlendMode = bevel.shadowBlendMode();
+            e.shadowOpacity = bevel.shadowOpacity();
+            e.angle = legacyValue(qint32(bevel.angle()));
+            e.size = legacyValue(qint32(bevel.blur()));
+            e.depth = qMax(0.01, legacyValue(qint32(bevel.strength())) / 100.0);
+            e.up = !bevel.upOrDown();
+            e.useGlobalLight = bevel.useGlobalAngle();
+            effects.append(e);
+        }
+    }
+    return effects;
+}
+
+QList<LayerEffect> parseLayerEffects(const QPsdAbstractLayerItem *layer, const QAbstractItemModel *model)
+{
+    auto effects = parseLayerEffectsRaw(layer);
+    const auto *psdModel = qobject_cast<const QPsdWidgetTreeItemModel *>(model);
+    if (!psdModel) {
+        for (auto &e : effects)
+            sanitizeEffect(e);
+        return effects;
+    }
+    // Effects that follow the document's global light
+    for (auto &e : effects) {
+        if (!e.useGlobalLight)
+            continue;
+        e.angle = psdModel->globalLightAngle();
+        if (e.kind == LayerEffect::Bevel)
+            e.altitude = psdModel->globalLightAltitude();
+    }
+    for (auto &e : effects)
+        sanitizeEffect(e);
+    return effects;
+}
+
+// Float coverage plane (0-1) with helpers for the effect masks
+struct Field
+{
+    int w = 0;
+    int h = 0;
+    QVector<float> v;
+
+    Field() = default;
+    // Negative or oversized dimensions give an empty field; indices stay in int
+    Field(int width, int height, float fill = 0.0f)
+    {
+        const qsizetype n = qsizetype(width) * qsizetype(height);
+        if (width <= 0 || height <= 0 || n > std::numeric_limits<int>::max())
+            return;
+        w = width;
+        h = height;
+        v = QVector<float>(n, fill);
+    }
+    bool isEmpty() const { return v.isEmpty(); }
+    float at(int x, int y) const { return v[y * w + x]; }
+    float &at(int x, int y) { return v[y * w + x]; }
+    // Sample with an out-of-range default
+    float sample(int x, int y, float outside) const
+    {
+        return (x < 0 || y < 0 || x >= w || y >= h) ? outside : v[y * w + x];
+    }
+};
+
+// Coverage of `image`, placed `margin` pixels inside a field padded with `pad`
+Field alphaField(const QImage &image, int margin, float pad = 0.0f)
+{
+    const QImage img = image.convertToFormat(QImage::Format_ARGB32);
+    if (img.isNull() || margin < 0)
+        return {};
+    Field f(img.width() + 2 * margin, img.height() + 2 * margin, pad);
+    if (f.isEmpty())
+        return {};
+    for (int y = 0; y < img.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+        for (int x = 0; x < img.width(); ++x)
+            f.at(x + margin, y + margin) = qAlpha(line[x]) / 255.0f;
+    }
+    return f;
+}
+
+// Separable Gaussian blur
+void gaussianBlur(Field &f, qreal sigma)
+{
+    if (!qIsFinite(sigma) || sigma < 0.3 || f.v.isEmpty())
+        return;
+    const int radius = qMax(1, int(std::ceil(sigma * 3.0)));
+    QVector<float> kernel(2 * radius + 1);
+    float sum = 0.0f;
+    for (int i = -radius; i <= radius; ++i) {
+        kernel[i + radius] = float(std::exp(-(i * i) / (2.0 * sigma * sigma)));
+        sum += kernel[i + radius];
+    }
+    for (auto &k : kernel)
+        k /= sum;
+
+    QVector<float> tmp(f.v.size());
+    for (int y = 0; y < f.h; ++y) {
+        const float *row = f.v.constData() + y * f.w;
+        for (int x = 0; x < f.w; ++x) {
+            float acc = 0.0f;
+            for (int i = -radius; i <= radius; ++i)
+                acc += kernel[i + radius] * row[qBound(0, x + i, f.w - 1)];
+            tmp[y * f.w + x] = acc;
+        }
+    }
+    for (int x = 0; x < f.w; ++x) {
+        for (int y = 0; y < f.h; ++y) {
+            float acc = 0.0f;
+            for (int i = -radius; i <= radius; ++i)
+                acc += kernel[i + radius] * tmp[qBound(0, y + i, f.h - 1) * f.w + x];
+            f.v[y * f.w + x] = acc;
+        }
+    }
+}
+
+// Two-pass chamfer (3-4) distance, in pixels, from every pixel to the
+// nearest pixel whose coverage is at least one half
+QVector<float> distanceToCovered(const Field &f)
+{
+    const int INF = 1 << 29;
+    QVector<int> d(f.v.size());
+    for (int i = 0; i < f.v.size(); ++i)
+        d[i] = f.v[i] >= 0.5f ? 0 : INF;
+    auto relax = [&](int i, int n, int cost) {
+        if (d[n] + cost < d[i])
+            d[i] = d[n] + cost;
+    };
+    for (int y = 0; y < f.h; ++y) {
+        for (int x = 0; x < f.w; ++x) {
+            const int i = y * f.w + x;
+            if (x > 0) relax(i, i - 1, 3);
+            if (y > 0) relax(i, i - f.w, 3);
+            if (x > 0 && y > 0) relax(i, i - f.w - 1, 4);
+            if (x < f.w - 1 && y > 0) relax(i, i - f.w + 1, 4);
+        }
+    }
+    for (int y = f.h - 1; y >= 0; --y) {
+        for (int x = f.w - 1; x >= 0; --x) {
+            const int i = y * f.w + x;
+            if (x < f.w - 1) relax(i, i + 1, 3);
+            if (y < f.h - 1) relax(i, i + f.w, 3);
+            if (x < f.w - 1 && y < f.h - 1) relax(i, i + f.w + 1, 4);
+            if (x > 0 && y < f.h - 1) relax(i, i + f.w - 1, 4);
+        }
+    }
+    QVector<float> out(d.size());
+    for (int i = 0; i < d.size(); ++i)
+        out[i] = d[i] >= INF ? 1e6f : d[i] / 3.0f;
+    return out;
+}
+
+// Grow the covered area by `radius` pixels (spread / choke)
+void dilate(Field &f, qreal radius)
+{
+    if (!qIsFinite(radius) || radius <= 0.0 || f.isEmpty())
+        return;
+    const auto dist = distanceToCovered(f);
+    for (int i = 0; i < f.v.size(); ++i)
+        f.v[i] = qMax(f.v[i], qBound(0.0f, float(radius + 0.5 - dist[i]), 1.0f));
+}
+
+// Photoshop's effect "size" is the extent of the soft edge; a Gaussian whose
+// sigma is about a third of it fades out over the same distance
+constexpr qreal SizeToSigma = 1.0 / 3.0;
+
+// The shadow offset: the light comes from `angle`, the shadow falls away
+QPointF shadowOffset(const LayerEffect &e)
+{
+    const qreal a = qDegreesToRadians(e.angle);
+    return QPointF(-qCos(a) * e.distance, qSin(a) * e.distance);
+}
+
+QImage colorImage(const Field &f, const QColor &color, qreal opacity)
+{
+    if (f.isEmpty())
+        return {};
+    QImage img(f.w, f.h, QImage::Format_ARGB32);
+    if (img.isNull())
+        return {};
+    for (int y = 0; y < f.h; ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < f.w; ++x) {
+            const int a = qRound(qBound(0.0f, f.at(x, y), 1.0f) * opacity * 255.0);
+            line[x] = qRgba(color.red(), color.green(), color.blue(), a);
+        }
+    }
+    return img;
+}
+
+void drawBlended(QPainter *painter, const QImage &image, const QPoint &topLeft, QPsdBlend::Mode mode)
+{
+    if (image.isNull())
+        return;
+    if (QtPsdGui::isCustomBlendMode(mode)) {
+        const qreal opacity = painter->opacity();
+        drawCustomBlended(painter, image, QRectF(topLeft, image.size()), mode, opacity);
+        return;
+    }
+    painter->save();
+    painter->setCompositionMode(QtPsdGui::compositionMode(mode));
+    painter->drawImage(topLeft, image);
+    painter->restore();
+}
+
+// Blend `color` at per-pixel strength `field` into `content` (premultiplied)
+void blendInto(QImage &content, const Field &field, const QColor &color, qreal opacity, QPsdBlend::Mode mode)
+{
+    if (field.isEmpty() || field.w != content.width() || field.h != content.height())
+        return;
+    const QImage fx = colorImage(field, color, opacity).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (fx.isNull())
+        return;
+    QtPsdGui::customBlend(content, fx, mode, 1.0);
+}
+
+} // namespace
 
 class QPsdAbstractItem::Private
 {
@@ -22,6 +472,7 @@ public:
     const QMap<quint32, QString> group;
     const QModelIndex index;
     QPainter::CompositionMode groupCompositionMode = QPainter::CompositionMode_SourceOver;
+    QList<LayerEffect> layerEffects;
 };
 
 QPsdAbstractItem::Private::Private(const QModelIndex &index, const QPsdAbstractLayerItem *layer, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QPsdAbstractItem *parent)
@@ -29,6 +480,7 @@ QPsdAbstractItem::Private::Private(const QModelIndex &index, const QPsdAbstractL
     , layer(layer), maskItem(maskItem), group(group), index(index)
 {
     q->setVisible(layer->isVisible());
+    layerEffects = parseLayerEffects(layer, index.model());
 }
 
 QPsdAbstractItem::QPsdAbstractItem(const QModelIndex &index, const QPsdAbstractLayerItem *layer, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
@@ -153,6 +605,219 @@ void QPsdAbstractItem::setGroupCompositionMode(QPainter::CompositionMode mode)
 QPainter::CompositionMode QPsdAbstractItem::groupCompositionMode() const
 {
     return d->groupCompositionMode;
+}
+
+// Renders a group's subtree, adds the group's layer effects around it and
+// composites the unit with the group's blend mode and opacity
+class QPsdLayerEffectsGraphicsEffect : public QGraphicsEffect
+{
+public:
+    QPsdLayerEffectsGraphicsEffect(QPsdAbstractItem *item, QPsdBlend::Mode mode, qreal opacity)
+        : m_item(item), m_mode(mode), m_opacity(opacity)
+    {}
+
+    QRectF boundingRectFor(const QRectF &rect) const override
+    {
+        const int extent = m_item->layerEffectsExtent();
+        return rect.adjusted(-extent, -extent, extent, extent);
+    }
+
+protected:
+    void draw(QPainter *painter) override
+    {
+        QPoint offset;
+        const QPixmap pixmap = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
+        if (pixmap.isNull())
+            return;
+        QImage content = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
+        if (content.isNull())
+            return;
+        const int extent = m_item->layerEffectsExtent();
+        QImage unit(content.size() + QSize(2 * extent, 2 * extent), QImage::Format_ARGB32_Premultiplied);
+        if (unit.isNull()) {
+            // No room for the effects: draw the subtree alone
+            drawSource(painter);
+            return;
+        }
+        unit.fill(Qt::transparent);
+        {
+            QPainter up(&unit);
+            m_item->paintEffectsBehind(&up, content, QPoint(extent, extent));
+            m_item->applyEffectsInside(content);
+            up.drawImage(extent, extent, content);
+        }
+        const QPoint topLeft = offset - QPoint(extent, extent);
+        painter->save();
+        painter->resetTransform();
+        if (QtPsdGui::isCustomBlendMode(m_mode)) {
+            drawCustomBlended(painter, unit, QRectF(topLeft, unit.size()), m_mode, m_opacity);
+        } else {
+            painter->setCompositionMode(QtPsdGui::compositionMode(m_mode));
+            painter->setOpacity(painter->opacity() * m_opacity);
+            painter->drawImage(topLeft, unit);
+        }
+        painter->restore();
+    }
+
+private:
+    QPsdAbstractItem *m_item;
+    QPsdBlend::Mode m_mode;
+    qreal m_opacity;
+};
+
+QGraphicsEffect *QPsdAbstractItem::createLayerEffectsGraphicsEffect(QPsdBlend::Mode mode, qreal opacity)
+{
+    if (d->layerEffects.isEmpty())
+        return nullptr;
+    // Pass through has no meaning for the finished unit
+    if (mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid)
+        mode = QPsdBlend::Normal;
+    return new QPsdLayerEffectsGraphicsEffect(this, mode, opacity);
+}
+
+bool QPsdAbstractItem::hasLayerEffects() const
+{
+    return !d->layerEffects.isEmpty();
+}
+
+int QPsdAbstractItem::layerEffectsExtent() const
+{
+    qreal extent = 0;
+    for (const auto &e : d->layerEffects)
+        extent = qMax(extent, e.size + e.distance);
+    return qCeil(extent) + 2;
+}
+
+void QPsdAbstractItem::paintEffectsBehind(QPainter *painter, const QImage &content, const QPoint &topLeft) const
+{
+    if (content.isNull())
+        return;
+    // Outer glows sit above drop shadows
+    for (const auto kind : {LayerEffect::DropShadow, LayerEffect::OuterGlow}) {
+        for (const auto &e : d->layerEffects) {
+            if (e.kind != kind || e.opacity <= 0.0)
+                continue;
+            const QPointF offset = kind == LayerEffect::DropShadow ? shadowOffset(e) : QPointF();
+            const int margin = qCeil(e.size + 2);
+            Field mask = alphaField(content, margin);
+            if (mask.isEmpty())
+                continue;
+            const Field coverage = mask;
+            const qreal spreadPx = e.size * e.spread;
+            dilate(mask, spreadPx);
+            gaussianBlur(mask, (e.size - spreadPx) * SizeToSigma);
+            if (e.range < 1.0) {
+                // The contour spans `range` of the glow: the inner part saturates
+                for (auto &v : mask.v)
+                    v = qMin(1.0f, float(v / e.range));
+            }
+            const QPoint shift = offset.toPoint();
+            if (kind == LayerEffect::DropShadow && e.knockout) {
+                // The layer knocks the shadow out where it covers it
+                for (int y = 0; y < mask.h; ++y)
+                    for (int x = 0; x < mask.w; ++x)
+                        mask.at(x, y) *= 1.0f - coverage.sample(x + shift.x(), y + shift.y(), 0.0f);
+            }
+            const QImage effectImage = colorImage(mask, e.color, 1.0);
+            if (effectImage.isNull())
+                continue;
+            painter->save();
+            painter->setOpacity(painter->opacity() * e.opacity);
+            drawBlended(painter, effectImage,
+                        topLeft + shift - QPoint(margin, margin), e.blendMode);
+            painter->restore();
+        }
+    }
+}
+
+void QPsdAbstractItem::applyEffectsInside(QImage &content) const
+{
+    if (content.isNull())
+        return;
+    bool any = false;
+    for (const auto &e : d->layerEffects)
+        any = any || e.kind == LayerEffect::InnerShadow || e.kind == LayerEffect::Bevel;
+    if (!any)
+        return;
+
+    QImage work = content.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const Field coverage = alphaField(work, 0);
+    if (work.isNull() || coverage.isEmpty())
+        return;
+    const int w = coverage.w;
+    const int h = coverage.h;
+
+    for (const auto &e : d->layerEffects) {
+        if (e.kind == LayerEffect::InnerShadow) {
+            // The area outside the layer, shifted along the light direction,
+            // choked and blurred, seen through the layer's coverage
+            const QPoint shift = shadowOffset(e).toPoint();
+            const int margin = qCeil(e.size + qAbs(shift.x()) + qAbs(shift.y()) + 2);
+            Field outside(w + 2 * margin, h + 2 * margin, 1.0f);
+            if (outside.isEmpty())
+                continue;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    outside.at(x + margin, y + margin) = 1.0f - coverage.sample(x - shift.x(), y - shift.y(), 0.0f);
+            const qreal chokePx = e.size * e.spread;
+            dilate(outside, chokePx);
+            gaussianBlur(outside, (e.size - chokePx) * SizeToSigma);
+            Field fx(w, h);
+            if (fx.isEmpty())
+                continue;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    fx.at(x, y) = outside.at(x + margin, y + margin) * coverage.at(x, y);
+            blendInto(work, fx, e.color, e.opacity, e.blendMode);
+        } else if (e.kind == LayerEffect::Bevel) {
+            // Height map rising from the edge over `size` pixels, lit from
+            // the light angle and altitude
+            const qreal size = qMax(1.0, e.size);
+            auto alphaAt = [&](int x, int y) { return int(coverage.at(x, y) * 255.0f); };
+            const auto dist = psdDistanceFromEdge(w, h, alphaAt);
+            Field height(w, h);
+            if (height.isEmpty() || dist.size() != height.v.size())
+                continue;
+            for (int i = 0; i < dist.size(); ++i) {
+                const qreal t = qMin(1.0, dist[i] / size);
+                height.v[i] = float(size * (e.smooth ? 1.0 - (1.0 - t) * (1.0 - t) : t));
+            }
+            gaussianBlur(height, e.smooth ? 1.0 : 0.5);
+            const qreal a = qDegreesToRadians(e.angle);
+            const qreal alt = qDegreesToRadians(e.altitude);
+            const qreal lx = qCos(alt) * qCos(a);
+            const qreal ly = -qCos(alt) * qSin(a);
+            const qreal lz = qSin(alt);
+            const qreal slope = e.depth * (e.up ? 1.0 : -1.0);
+            Field highlight(w, h);
+            Field shadow(w, h);
+            if (highlight.isEmpty() || shadow.isEmpty())
+                continue;
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const qreal gx = (height.sample(x + 1, y, 0.0f) - height.sample(x - 1, y, 0.0f)) / 2.0;
+                    const qreal gy = (height.sample(x, y + 1, 0.0f) - height.sample(x, y - 1, 0.0f)) / 2.0;
+                    const qreal nx = -gx * slope;
+                    const qreal ny = -gy * slope;
+                    const qreal len = std::sqrt(nx * nx + ny * ny + 1.0);
+                    const qreal shade = (nx * lx + ny * ly + lz) / len;
+                    if (shade > lz)
+                        highlight.at(x, y) = float((shade - lz) / (1.0 - lz + 1e-6));
+                    else
+                        shadow.at(x, y) = float((lz - shade) / (lz + 1e-6));
+                }
+            }
+            gaussianBlur(highlight, e.soften * SizeToSigma);
+            gaussianBlur(shadow, e.soften * SizeToSigma);
+            for (int i = 0; i < coverage.v.size(); ++i) {
+                highlight.v[i] = qMin(1.0f, highlight.v[i]) * coverage.v[i];
+                shadow.v[i] = qMin(1.0f, shadow.v[i]) * coverage.v[i];
+            }
+            blendInto(work, shadow, e.shadowColor, e.shadowOpacity, e.shadowBlendMode);
+            blendInto(work, highlight, e.color, e.opacity, e.blendMode);
+        }
+    }
+    content = work.convertToFormat(QImage::Format_ARGB32);
 }
 
 QT_END_NAMESPACE
