@@ -72,6 +72,26 @@ QPsdImageData::QPsdImageData(const QPsdFileHeader &header, QIODevice *source)
     default:
         qFatal("not supported");
     }
+
+    // Truncated files (e.g. psd-tools/blend-modes/group-divider-blend-mode.psd
+    // stores 1606 of the 40000 raw bytes its header promises) would make the
+    // channel pointers r()/g()/b()/a() run past the buffer. Zero-fill the
+    // missing samples so decoding stays in bounds. Header values come from the
+    // file, so guard against overflow and absurd sizes (PSB allows up to
+    // 300000 pixels per side, at most 56 channels) before allocating.
+    if (header.depth() >= 8) {
+        const qsizetype maxDim = 300000;
+        if (header.width() <= 0 || header.height() <= 0 || header.channels() <= 0
+            || header.width() > maxDim || header.height() > maxDim || header.channels() > 56)
+            return;
+        qsizetype expected = 0;
+        if (qMulOverflow(qsizetype(header.width()), qsizetype(header.height()), &expected)
+            || qMulOverflow(expected, qsizetype(header.channels()), &expected)
+            || qMulOverflow(expected, qsizetype(header.depth() / 8), &expected))
+            return;
+        if (d->imageData.size() < expected && expected <= (qsizetype(1) << 31))
+            d->imageData.resize(expected, '\0');
+    }
 }
 
 QPsdImageData::QPsdImageData(const QPsdImageData &other)
