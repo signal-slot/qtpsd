@@ -15,6 +15,7 @@ qt_internal_add_module(PsdGui
         qpsdadjustmentlayeritem.h qpsdadjustmentlayeritem.cpp
         qpsdadjustments.h qpsdadjustments.cpp
         qpsdgradientsampler.h qpsdgradientsampler.cpp
+        qpsdcolorlookup.h qpsdcolorlookup.cpp
         qpsdborder.h qpsdborder.cpp
         qpsdpatternfill.h qpsdpatternfill.cpp
         qpsdfontmapper.h qpsdfontmapper.cpp
