@@ -159,16 +159,26 @@ public:
                         for (int y = 0; y < h; y++) {
                             byteCounts.append(readS16(&buffer, &bufLen));
                         }
-                        for (qint16 byteCount : std::as_const(byteCounts)) {
+                        for (qint64 byteCount : std::as_const(byteCounts)) {
+                            if (buffer.atEnd() || bufLen == 0)
+                                break;
+                            byteCount = qBound<qint64>(0, byteCount, qMax<qint64>(buffer.size() - buffer.pos(), 0));
+                            byteCount = qMin<qint64>(byteCount, bufLen);
                             EnsureSeek es(&buffer, byteCount);
-                            while (es.bytesAvailable() > 0) {
+                            while (es.bytesAvailable() > 0 && !buffer.atEnd() && bufLen > 0) {
                                 auto sz = readS8(&buffer, &bufLen);
                                 if (sz == -128) {
                                     // ignore
                                 } else if (sz < 0) {
-                                    channelData.append(-sz + 1, readByteArray(&buffer, 1, &bufLen).at(0));
+                                    const QByteArray b = readByteArray(&buffer, 1, &bufLen);
+                                    if (b.isEmpty())
+                                        break;
+                                    channelData.append(-sz + 1, b.at(0));
                                 } else {
-                                    channelData.append(readByteArray(&buffer, sz + 1, &bufLen));
+                                    const QByteArray b = readByteArray(&buffer, sz + 1, &bufLen);
+                                    if (b.isEmpty())
+                                        break;
+                                    channelData.append(b);
                                 }
                             }
                         }
