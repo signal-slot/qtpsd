@@ -329,14 +329,16 @@ void QPsdScene::drawForeground(QPainter *painter, const QRectF &rect)
         // Scale document alpha mask to match the device rect
         QImage mask = d->documentAlphaMask.scaled(deviceRect.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 
-        // Apply alpha mask: multiply existing alpha by mask value
+        // Apply alpha mask: clip the existing alpha to the mask value. The
+        // merged image's alpha already is the composite of the layers, so
+        // multiplying would apply a partly transparent document's alpha twice
         QImage region = backbuffer->copy(deviceRect).convertToFormat(QImage::Format_ARGB32);
         for (int y = 0; y < region.height(); ++y) {
             QRgb *rgbLine = reinterpret_cast<QRgb *>(region.scanLine(y));
             const uchar *maskLine = mask.constScanLine(y);
             for (int x = 0; x < region.width(); ++x) {
                 const int a = qAlpha(rgbLine[x]);
-                const int newA = (a * maskLine[x]) / 255;
+                const int newA = qMin(a, int(maskLine[x]));
                 rgbLine[x] = qRgba(qRed(rgbLine[x]), qGreen(rgbLine[x]), qBlue(rgbLine[x]), newA);
             }
         }
