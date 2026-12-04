@@ -26,11 +26,25 @@ QPsdSectionDividerSetting::QPsdSectionDividerSetting(QIODevice *source, quint32 
     : QPsdSectionDividerSetting()
 {
     // Type. 4 possible values, 0 = any other type of layer, 1 = open "folder", 2 = closed "folder", 3 = bounding section divider, hidden in the UI
-    d->type = static_cast<Type>(readU32(source, length));
+    if (*length < 4) {
+        qWarning("QPsdSectionDividerSetting: block too short; ignoring");
+        skip(source, *length, length);
+        return;
+    }
+    const quint32 rawType = readU32(source, length);
+    if (rawType > BoundingSectionDivider) {
+        qWarning("QPsdSectionDividerSetting: unknown type %u; treating as normal layer", rawType);
+    } else {
+        d->type = static_cast<Type>(rawType);
+    }
     if (*length >= 8) {
         // Signature: '8BIM'
         auto signature = readByteArray(source, 4, length);
-        Q_ASSERT(signature == "8BIM");
+        if (signature != "8BIM") {
+            qWarning("QPsdSectionDividerSetting: bad signature; ignoring key and sub type");
+            skip(source, *length, length);
+            return;
+        }
 
         // Key. See blend mode keys in See Layer records.
         d->key = QPsdBlend::from(readByteArray(source, 4, length));

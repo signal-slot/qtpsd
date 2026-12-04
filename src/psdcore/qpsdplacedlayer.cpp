@@ -37,12 +37,30 @@ QPsdPlacedLayer::QPsdPlacedLayer(QIODevice *source, quint32 length)
     });
 
     // Type ( = 'plcL' )
+    // Fixed part: type, version, >=1 byte unique id, 4 u32, 8 doubles, 2 u32
+    constexpr quint32 kMinSize = 4 + 4 + 1 + 16 + 64 + 8;
+    auto bail = [&](const char *reason) {
+        qWarning("QPsdPlacedLayer: %s; skipping block", reason);
+        source->skip(length);
+        length = 0;
+        d = new Private;
+    };
+    if (length < kMinSize) {
+        bail("block too short");
+        return;
+    }
     const auto type = readByteArray(source, 4, &length);
-    Q_ASSERT(type == "plcL");
+    if (type != "plcL") {
+        bail("bad signature");
+        return;
+    }
 
     // Version ( = 3)
     const auto version = readU32(source, &length);
-    Q_ASSERT(version == 3);
+    if (version != 3) {
+        bail("unsupported version");
+        return;
+    }
 
     // Unique ID as a pascal string
     d->uniqueID = readPascalString(source, 1, &length);
@@ -77,11 +95,17 @@ QPsdPlacedLayer::QPsdPlacedLayer(QIODevice *source, quint32 length)
     // Warp version ( = 0 )
     auto warpVersion = readU32(source, &length);
     qCDebug(lcQPsdPlacedLayer) << warpVersion;
-    Q_ASSERT(warpVersion == 0);
+    if (warpVersion != 0) {
+        bail("unsupported warp version");
+        return;
+    }
 
     //Warp descriptor version ( = 16 )
     auto warpDescriptorVersion = readU32(source, &length);
-    Q_ASSERT(warpDescriptorVersion == 16);
+    if (warpDescriptorVersion != 16) {
+        bail("unsupported warp descriptor version");
+        return;
+    }
 
     // Descriptor for warping information
     d->warpDescriptor = QPsdDescriptor(source, &length);
