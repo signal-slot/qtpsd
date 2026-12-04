@@ -15,7 +15,8 @@ public:
     // Color Balance
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length <= 3);
+            if (length > 3)
+                qWarning("blnc: %u bytes remaining after parse", length);
         });
 
         const auto shadows = readBalance(source, &length);

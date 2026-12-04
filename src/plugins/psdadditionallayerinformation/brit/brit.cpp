@@ -15,7 +15,8 @@ public:
     // Brightness/Contrast
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
+            if (length != 0)
+                qWarning("brit: %u bytes remaining after parse", length);
         });
 
         const auto brightness = readS16(source, &length);

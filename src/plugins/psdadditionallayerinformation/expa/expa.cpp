@@ -15,11 +15,15 @@ public:
     // Exposure
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length <= 3);
+            if (length > 3)
+                qWarning("expa: %u bytes remaining after parse", length);
         });
 
         const auto version = readU16(source, &length);
-        Q_ASSERT(version == 1);
+        if (!(version == 1)) {
+            qWarning("expa: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
         const auto exposure = readFloat(source, &length);
         const auto offset = readFloat(source, &length);
         const auto gamma = readFloat(source, &length);
