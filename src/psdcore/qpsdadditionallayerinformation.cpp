@@ -49,7 +49,19 @@ QPsdAdditionalLayerInformation::QPsdAdditionalLayerInformation(QIODevice *source
     auto plugin = QPsdAdditionalLayerInformationPlugin::plugin(d->key);
     if (plugin) {
         qCDebug(lcQPsdAdditionalLayerInformation) << (void *)source->pos() << d->key << length;
+        const qint64 start = source->pos();
         d->data = plugin->parse(source, length);
+        // The length of a block includes up to 3 zero bytes of alignment
+        // padding, which plugins need not consume.
+        const qint64 consumed = source->pos() - start;
+        const qint64 rest = qint64(length) - consumed;
+        bool paddingOnly = rest == 0;
+        if (rest > 0 && rest < 4) {
+            const QByteArray tail = source->peek(rest);
+            paddingOnly = tail.size() == rest && tail == QByteArray(rest, '\0');
+        }
+        if (!paddingOnly)
+            qWarning() << d->key << "plugin consumed" << consumed << "bytes of" << length;
         qCDebug(lcQPsdAdditionalLayerInformation) << (void *)source->pos() << d->key << d->data;
     } else {
         QByteArray data;
