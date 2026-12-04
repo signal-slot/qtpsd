@@ -886,9 +886,18 @@ QPsdAbstractLayerItem::PathInfo QPsdAbstractLayerItem::parseShape(const QPsdVect
             ret.rect = QRectF(transform(pathInfo.rect.topLeft()), transform(pathInfo.rect.bottomRight())).normalized();
             break;
         case QPsdVectorMaskSetting::PathInfo::Circle:
-            ret.type = PathInfo::RoundedRectangle;
             ret.rect = QRectF(transform(pathInfo.rect.topLeft()), transform(pathInfo.rect.bottomRight())).normalized();
-            ret.radius = ret.rect.width() / 2;
+            if (qAbs(ret.rect.width() - ret.rect.height()) < 0.5) {
+                ret.type = PathInfo::RoundedRectangle;
+                ret.radius = ret.rect.width() / 2;
+            } else {
+                // A non-square ellipse is not a rounded rectangle with one
+                // circular radius; keep the elliptical outline
+                ret.type = PathInfo::Path;
+                QPainterPath ellipse;
+                ellipse.addEllipse(ret.rect);
+                ret.path = ellipse;
+            }
             break;
         case QPsdVectorMaskSetting::PathInfo::RoundedRectangle:
             ret.type = PathInfo::RoundedRectangle;
