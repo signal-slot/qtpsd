@@ -21,10 +21,16 @@ public:
 
         // Object effects version: 0
         auto version = readU32(source, &length);
-        Q_ASSERT(version == 0);
+        if (!(version == 0)) {
+            qWarning("lfx2: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
         // Descriptor version ( = 16 for Photoshop 6.0).
         auto descriptorVersion = readU32(source, &length);
-        Q_ASSERT(descriptorVersion == 16);
+        if (!(descriptorVersion == 16)) {
+            qWarning("lfx2: unsupported version %u, skipping block", unsigned(descriptorVersion));
+            return QVariant();
+        }
         // Descriptor. Based on the Action file format structure
         QPsdDescriptor descriptor(source, &length);
         return QVariant::fromValue(descriptor);

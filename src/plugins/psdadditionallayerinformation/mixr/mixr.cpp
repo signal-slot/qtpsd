@@ -15,7 +15,8 @@ public:
     // Channel Mixer
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length <= 3);
+            if (length > 3)
+                qWarning("mixr: %u bytes remaining after parse", length);
         });
 
         const auto monochrome = readU16(source, &length) != 0;
