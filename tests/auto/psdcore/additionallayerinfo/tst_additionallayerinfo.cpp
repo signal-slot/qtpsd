@@ -30,9 +30,6 @@ const QByteArrayList &allowedKeys()
         "shmd", "lfx2", "lmfx", "iOpa", "Patt", "Pat2", "Pat3",
         // CgEd (clarity/grain adjustments), artboards, frames: added by Plan #1
         "CgEd", "artb", "artd", "abdd", "PlLd", "SoLd", "SoLE",
-        // Not a layer key: QPsdColorSpace reports out-of-range colour space ids
-        // read from files (e.g. sai/src.psd); covered by tst_colorspaceid.
-        "unknown colour space id",
     };
     return keys;
 }
@@ -81,8 +78,7 @@ void tst_AdditionalLayerInfo::parse()
 
     QStringList failures;
     for (const QString &w : std::as_const(warnings)) {
-        // Colour space id warnings are about colour data, not about layer keys.
-        bool allowed = w.contains(QLatin1String("unknown colour space id"));
+        bool allowed = false;
         for (const QByteArray &key : allowedKeys()) {
             if (w.contains(QString::fromLatin1(key))) {
                 allowed = true;
