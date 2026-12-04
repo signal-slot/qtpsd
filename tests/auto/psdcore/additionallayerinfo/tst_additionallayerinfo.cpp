@@ -15,8 +15,12 @@ QtMessageHandler g_previous = nullptr;
 
 void handler(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
-    if (g_warnings && type >= QtWarningMsg)
-        g_warnings->append(msg);
+    // Unknown colour space ids are reported deliberately by QPsdColorSpace
+    // (see tst_colorspaceid); they say nothing about plugin coverage.
+    if (g_warnings && type >= QtWarningMsg) {
+        if (!msg.contains(QLatin1String("unknown colour space id")))
+            g_warnings->append(msg);
+    }
     else if (g_previous)
         g_previous(type, context, msg);
 }
