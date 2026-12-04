@@ -42,15 +42,37 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     // Layer records
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_13084
 
+    // Every length and count below comes from the file. A record that does
+    // not fit in the bytes left in the device is reported through
+    // errorString(); QPsdLayerInfo stops reading records when it sees one.
+
+    // Rectangle (16) + number of channels (2)
+    if (boundedLength(source, 18) < 18) {
+        setErrorString("Layer record truncated"_L1);
+        return;
+    }
+
     // Rectangle containing the contents of the layer. Specified as top, left, bottom, right coordinates
     d->rect = readRectangle(source);
 
     // Number of channels in the layer
     const auto channels = readU16(source);
 
-    // Channel information.
+    // Channel information: 2 bytes for the id and 4 (**PSB** 8) for the length each.
+    const quint64 channelInfoSize = quint64(channels) * (isPsb(source) ? 10 : 6);
+    if (boundedLength(source, channelInfoSize) < channelInfoSize) {
+        qWarning("QPsdLayerRecord: %u channels do not fit in the data left", uint(channels));
+        setErrorString("Layer record truncated"_L1);
+        return;
+    }
     for (int i = 0; i < channels; i++) {
         d->channelInfo.append(QPsdChannelInfo(source));
+    }
+
+    // Blend mode signature (4) + key (4) + opacity, clipping, flags, filler (4) + extra data length (4)
+    if (boundedLength(source, 16) < 16) {
+        setErrorString("Layer record truncated"_L1);
+        return;
     }
 
     // Blend mode signature: '8BIM'
@@ -82,7 +104,13 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     skip(source, 1);
 
     // Length of the extra data field ( = the total length of the next five fields).
-    auto length = readU32(source);
+    const auto length = readU32(source);
+    if (boundedLength(source, length) < length) {
+        qWarning("QPsdLayerRecord: extra data length %u exceeds the %llu bytes left",
+                 length, boundedLength(source, length));
+        setErrorString("Layer record truncated"_L1);
+        return;
+    }
     EnsureSeek es(source, length);
 
     // Layer mask data: See See Layer mask / adjustment layer data for structure. Can be 40 bytes, 24 bytes, or 4 bytes if no layer mask.

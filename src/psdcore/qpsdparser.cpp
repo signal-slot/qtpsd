@@ -42,17 +42,32 @@ void QPsdParser::load(const QString &psd)
         return;
     }
 
+    // A section that cannot go on (bad signature, truncated data, ...) closes
+    // the device. Parsing stops there; the sections read so far are kept and
+    // the remaining ones stay empty.
     d->fileHeader = QPsdFileHeader(&file);
     if (!file.isOpen())
         return;
+    if (file.atEnd()) {
+        qWarning("QPsdParser: %ls ends after the file header", qUtf16Printable(psd));
+        return;
+    }
 
     d->colorModeData = QPsdColorModeData(&file);
     if (!file.isOpen())
         return;
+    if (file.atEnd()) {
+        qWarning("QPsdParser: %ls ends after the color mode data", qUtf16Printable(psd));
+        return;
+    }
 
     d->imageResources = QPsdImageResources(&file);
     if (!file.isOpen())
         return;
+    if (file.atEnd()) {
+        qWarning("QPsdParser: %ls ends after the image resources", qUtf16Printable(psd));
+        return;
+    }
 
     d->layerAndMaskInformation = QPsdLayerAndMaskInformation(&file);
     if (!file.isOpen())
@@ -60,6 +75,12 @@ void QPsdParser::load(const QString &psd)
 
     // Set file header on layer info so layer records have proper document size
     d->layerAndMaskInformation.setFileHeader(d->fileHeader);
+
+    // The image data section starts with a 2 byte compression method.
+    if (file.size() - file.pos() < 2) {
+        qWarning("QPsdParser: %ls ends before the image data", qUtf16Printable(psd));
+        return;
+    }
 
     d->imageData = QPsdImageData(d->fileHeader, &file);
     if (!file.isOpen())

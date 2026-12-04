@@ -38,11 +38,26 @@ QPsdGlobalLayerMaskInfo::QPsdGlobalLayerMaskInfo(QIODevice *source)
     // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_17115
 
     // Length of global layer mask info section.
+    if (boundedLength(source, 4) < 4) {
+        setErrorString("Global layer mask info truncated"_L1);
+        return;
+    }
     d->length = readU32(source);
     if (d->length == 0)
         return;
 
-    EnsureSeek es(source, d->length);
+    // Never trust the length beyond the bytes that are left in the device.
+    const quint64 available = boundedLength(source, d->length);
+    if (available < d->length) {
+        qWarning("QPsdGlobalLayerMaskInfo: length %u exceeds the %llu bytes left", d->length, available);
+        d->length = quint32(available);
+    }
+    EnsureSeek es(source, available);
+    // Overlay color space (2) + color components (8) + opacity (2) + kind (1)
+    if (available < 13) {
+        setErrorString("Global layer mask info truncated"_L1);
+        return;
+    }
 
     // Overlay color space (undocumented) followed by 4 * 2 byte color components
     d->colorSpace.setId(static_cast<QPsdColorSpace::Id>(readU16(source)));

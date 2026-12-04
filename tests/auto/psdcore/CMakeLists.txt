@@ -3,6 +3,7 @@
 
 add_subdirectory(qpsdenginedataparser)
 add_subdirectory(qpsdparser)
+add_subdirectory(truncation)
 add_subdirectory(colorspaceid)
 add_subdirectory(qpsdlayertreeitemmodel)
 add_subdirectory(additionallayerinfo)
