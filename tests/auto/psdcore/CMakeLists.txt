@@ -4,3 +4,4 @@
 add_subdirectory(qpsdenginedataparser)
 add_subdirectory(qpsdparser)
 add_subdirectory(qpsdlayertreeitemmodel)
+add_subdirectory(vectormaskoperation)
