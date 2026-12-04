@@ -7,6 +7,9 @@
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/qpsdblend.h>
+#include <QtCore/QVariant>
+#include <QtCore/QByteArray>
+#include <QtGui/QColor>
 
 QT_BEGIN_NAMESPACE
 
@@ -34,6 +37,14 @@ public:
     };
     FillType fillType() const;
     QColor color() const;
+
+    // Gradient fill (valid when fillType() == Gradient)
+    QVariant gradient() const;          // the 'Grad' descriptor
+    QByteArray gradientType() const;    // "Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd"
+    QString gradientMethod() const;     // "Gcls", "Lnr ", "Perc", "Smoo", "Strp" or empty
+    qreal gradientAngle() const;        // degrees
+    qreal gradientScale() const;        // 1.0 = 100%
+    bool isGradientReversed() const;
 
 private:
     class Private;

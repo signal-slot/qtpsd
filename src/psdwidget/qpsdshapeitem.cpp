@@ -12,7 +12,50 @@
 #include <QtPsdCore/QPsdVectorMaskSetting>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
+#include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdWidget/QPsdScene>
+
+// Brush for a gradient-filled stroke effect, laid out over the layer bounds
+static QBrush strokeGradientBrush(const QPsdBorder *border, const QRectF &box)
+{
+    const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                          border->isGradientReversed());
+    if (spec.colorStops.isEmpty() || box.isEmpty())
+        return QBrush(border->color());
+    QGradientStops stops = QtPsdGui::gradientStopsFromLut(QtPsdGui::sampleGradientLut(spec, 256), 64);
+    const QByteArray type = border->gradientType();
+    const double a = qDegreesToRadians(border->gradientAngle());
+    const double ca = std::cos(a), sa = std::sin(a);
+    const double scale = border->gradientScale();
+    const QPointF c = box.center();
+    const double hw = box.width() / 2, hh = box.height() / 2;
+
+    if (type == "Rdl ") {
+        QRadialGradient g(c, qMax(1e-6, std::hypot(hw, hh) * scale));
+        g.setStops(stops);
+        g.setSpread(QGradient::PadSpread);
+        return QBrush(g);
+    }
+    if (type == "Angl") {
+        QConicalGradient g(c, border->gradientAngle());
+        g.setStops(stops);
+        return QBrush(g);
+    }
+    const double half = qMax(1e-6, (std::abs(hw * ca) + std::abs(hh * sa)) * scale);
+    // Reflected / diamond: approximate with a mirrored linear gradient
+    if (type == "Rflc" || type == "Dmnd") {
+        QGradientStops mirrored;
+        for (auto it = stops.crbegin(); it != stops.crend(); ++it)
+            mirrored.append({0.5 - it->first * 0.5, it->second});
+        for (const auto &st : std::as_const(stops))
+            mirrored.append({0.5 + st.first * 0.5, st.second});
+        stops = mirrored;
+    }
+    // Position 0 at the start, which is opposite to the gradient direction
+    QLinearGradient g(c.x() - ca * half, c.y() + sa * half, c.x() + ca * half, c.y() - sa * half);
+    g.setStops(stops);
+    return QBrush(g);
+}
 
 static void drawShapePath(QPainter *p, const QPsdAbstractLayerItem::PathInfo &pathInfo)
 {
@@ -206,7 +249,10 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         p->setPen(Qt::NoPen);
         p->setBrush(QBrush(*gradient));
     } else if (border) {
-        p->setPen(QPen(border->color(), border->size()));
+        if (border->fillType() == QPsdBorder::Gradient)
+            p->setPen(QPen(strokeGradientBrush(border, layer->rect()), border->size()));
+        else
+            p->setPen(QPen(border->color(), border->size()));
     } else if (patternFill) {
         auto *psdScene = qobject_cast<QPsdScene *>(scene());
         if (psdScene) {
