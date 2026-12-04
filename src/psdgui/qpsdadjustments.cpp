@@ -3,6 +3,7 @@
 
 #include "qpsdadjustments.h"
 #include "qpsdadjustmentlayeritem.h"
+#include "qpsdgradientsampler.h"
 #include "qpsdimagelayeritem.h"
 #include "qpsdshapelayeritem.h"
 
@@ -73,43 +74,6 @@ Rgb hsl2rgb(const Hsl &hsl)
     const qreal q = hsl.l < 0.5 ? hsl.l * (1.0 + hsl.s) : hsl.l + hsl.s - hsl.l * hsl.s;
     const qreal p = 2.0 * hsl.l - q;
     return {hue2rgb(p, q, hsl.h + 1.0 / 3.0), hue2rgb(p, q, hsl.h), hue2rgb(p, q, hsl.h - 1.0 / 3.0)};
-}
-
-qreal srgbToLinear(qreal c)
-{
-    return c <= 0.04045 ? c / 12.92 : qPow((c + 0.055) / 1.055, 2.4);
-}
-
-qreal linearToSrgb(qreal c)
-{
-    c = qBound(0.0, c, 1.0);
-    return c <= 0.0031308 ? c * 12.92 : 1.055 * qPow(c, 1.0 / 2.4) - 0.055;
-}
-
-struct Oklab {
-    qreal L, a, b;
-};
-
-Oklab srgbToOklab(const Rgb &c)
-{
-    const qreal r = srgbToLinear(c.r), g = srgbToLinear(c.g), b = srgbToLinear(c.b);
-    const qreal l = qPow(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b, 1.0 / 3.0);
-    const qreal m = qPow(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b, 1.0 / 3.0);
-    const qreal s = qPow(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b, 1.0 / 3.0);
-    return { 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-             1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-             0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s };
-}
-
-Rgb oklabToSrgb(const Oklab &c)
-{
-    const qreal l_ = c.L + 0.3963377774 * c.a + 0.2158037573 * c.b;
-    const qreal m_ = c.L - 0.1055613458 * c.a - 0.0638541728 * c.b;
-    const qreal s_ = c.L - 0.0894841775 * c.a - 1.2914855480 * c.b;
-    const qreal l = l_ * l_ * l_, m = m_ * m_ * m_, s = s_ * s_ * s_;
-    return { linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2307590544 * s),
-             linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-             linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s) };
 }
 
 qreal applyLevels(qreal v, qreal sIn, qreal hIn, qreal sOut, qreal hOut, qreal mid)
@@ -758,62 +722,19 @@ QPsdAdjustmentShaderParams adjustmentShaderParams(const QPsdAdjustmentLayerItem 
 
 QList<QRgb> gradientMapLut(const QVariantMap &grdmData)
 {
-    QList<QRgb> lut(256, qRgb(0, 0, 0));
-    struct Stop { double pos; QColor color; };
-    QVector<Stop> gradStops;
+    GradientSpec spec;
     const auto stops = grdmData.value(u"colorStops"_s).toList();
     for (const auto &s : stops) {
         const auto m = s.toMap();
-        const double loc = m.value(u"location"_s).toDouble() / 4096.0;
         const QColor c = m.value(u"color"_s).value<QColor>();
         if (c.isValid())
-            gradStops.append({loc, c});
+            spec.colorStops.append({ m.value(u"location"_s).toDouble() / 4096.0, c, 0.5 });
     }
-    if (gradStops.isEmpty())
-        return lut;
+    spec.method = gradientMethodFromString(grdmData.value(u"method"_s).toString());
 
-    const QString method = grdmData.value(u"method"_s).toString();
-    const bool perceptual = method == "Smoo"_L1 || method == "Perc"_L1;
-    const bool linear = method == "Lnr "_L1;
-
-    for (int i = 0; i < 256; ++i) {
-        const double t = i / 255.0;
-        int idx = 0;
-        while (idx < gradStops.size() - 1 && gradStops[idx + 1].pos < t)
-            ++idx;
-        Rgb out;
-        if (idx >= gradStops.size() - 1) {
-            const QColor &c = gradStops.last().color;
-            out = {c.redF(), c.greenF(), c.blueF()};
-        } else {
-            const double t0 = gradStops[idx].pos, t1 = gradStops[idx + 1].pos;
-            const double f = (t1 > t0) ? (t - t0) / (t1 - t0) : 0.0;
-            const QColor &q0 = gradStops[idx].color;
-            const QColor &q1 = gradStops[idx + 1].color;
-            const Rgb c0 {q0.redF(), q0.greenF(), q0.blueF()};
-            const Rgb c1 {q1.redF(), q1.greenF(), q1.blueF()};
-            if (perceptual) {
-                const Oklab l0 = srgbToOklab(c0);
-                const Oklab l1 = srgbToOklab(c1);
-                out = oklabToSrgb({ l0.L + f * (l1.L - l0.L),
-                                    l0.a + f * (l1.a - l0.a),
-                                    l0.b + f * (l1.b - l0.b) });
-            } else if (linear) {
-                auto lerpLin = [&](qreal a, qreal b) {
-                    const qreal la = srgbToLinear(a), lb = srgbToLinear(b);
-                    return linearToSrgb(la + f * (lb - la));
-                };
-                out = { lerpLin(c0.r, c1.r), lerpLin(c0.g, c1.g), lerpLin(c0.b, c1.b) };
-            } else {
-                out = { c0.r + f * (c1.r - c0.r),
-                        c0.g + f * (c1.g - c0.g),
-                        c0.b + f * (c1.b - c0.b) };
-            }
-        }
-        lut[i] = qRgb(qBound(0, qRound(out.r * 255.0), 255),
-                      qBound(0, qRound(out.g * 255.0), 255),
-                      qBound(0, qRound(out.b * 255.0), 255));
-    }
+    QList<QRgb> lut = sampleGradientLut(spec, 256);
+    for (QRgb &px : lut)
+        px |= 0xff000000u; // gradient maps are opaque
     return lut;
 }
 
