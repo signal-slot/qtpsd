@@ -135,6 +135,24 @@ QImage decodeImageData(const QString &psd)
     return image;
 }
 
+// True if every pixel has the same colour (all fully transparent pixels count as equal).
+bool isUniform(const QImage &img)
+{
+    if (img.isNull())
+        return false;
+    const QImage i = img.convertToFormat(QImage::Format_ARGB32);
+    const QRgb first = i.pixel(0, 0);
+    for (int y = 0; y < i.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(i.constScanLine(y));
+        for (int x = 0; x < i.width(); ++x) {
+            if (line[x] == first || (qAlpha(line[x]) == 0 && qAlpha(first) == 0))
+                continue;
+            return false;
+        }
+    }
+    return true;
+}
+
 QString fmtSize(const QImage &i)
 {
     return i.isNull() ? u"null"_s : QStringLiteral("%1x%2").arg(i.width()).arg(i.height());
@@ -214,7 +232,7 @@ int runSingle(const QString &psd, const QString &source, const QString &root, co
     }
 
     QTextStream(stdout) << "RESULT\t" << psView << '\t' << psData << '\t' << dataView << '\t'
-                        << notes.join(u"; "_s) << '\n';
+                        << notes.join(u"; "_s) << '\t' << (isUniform(data) ? 1 : 0) << '\n';
     return 0;
 }
 
@@ -224,6 +242,7 @@ struct Result
     double psView = kNone, psData = kNone, dataView = kNone;
     QString note;
     bool crash = false;
+    bool blank = false; // merged Image Data is a uniform placeholder
 };
 
 QString pct(double v)
@@ -317,6 +336,7 @@ int main(int argc, char **argv)
                 r.psData = f[2].toDouble();
                 r.dataView = f[3].toDouble();
                 r.note = f[4];
+                r.blank = f.size() > 5 && f[5].trimmed() == "1"_L1;
                 found = true;
             }
             if (!found) {
@@ -351,7 +371,9 @@ int main(int argc, char **argv)
     }
 
     struct Agg { double sum = 0; int n = 0, pass = 0; };
-    Agg aPV, aPD, aDV;
+    Agg aPV, aPD, aDV, aDVnb;
+    int blankCount = 0;
+    QStringList blankFiles;
     auto add = [](Agg &a, double v, bool crash, bool applicable) {
         if (!applicable)
             return;
@@ -372,6 +394,8 @@ int main(int argc, char **argv)
             out << "  ImageData_vs_QPsdView=" << pct(r.dataView);
             if (!r.note.isEmpty())
                 out << "  [" << r.note << ']';
+            if (r.blank && !isZoo)
+                out << "  [blank-placeholder]";
             out << '\n';
         }
         if (csv.isOpen()) {
@@ -384,6 +408,12 @@ int main(int argc, char **argv)
         add(aPV, r.psView, r.crash, r.crash || r.psView >= 0);
         add(aPD, r.psData, r.crash, r.crash || r.psData >= 0);
         add(aDV, r.dataView, r.crash, r.crash || r.dataView >= 0);
+        const bool blank = r.blank && !r.crash && !isZoo;
+        if (blank) {
+            ++blankCount;
+            blankFiles << r.rel;
+        }
+        add(aDVnb, r.dataView, r.crash, !blank && (r.crash || r.dataView >= 0));
     }
 
     auto summary = [&](const char *name, const Agg &a) {
@@ -396,5 +426,12 @@ int main(int argc, char **argv)
         summary("PS_vs_ImageData", aPD);
     }
     summary("ImageData_vs_QPsdView", aDV);
+    if (!isZoo) {
+        // psd-zoo compares against Photoshop's composite, not Image Data, so no blank detection there.
+        out << "ImageData_vs_QPsdView (non-blank) average: "
+            << QString::number(aDVnb.n ? aDVnb.sum / aDVnb.n : 0.0, 'f', 2) << "%\n"
+            << "ImageData_vs_QPsdView (non-blank) passed: " << aDVnb.pass << '/' << aDVnb.n << '\n'
+            << "Blank-placeholder composites: " << blankCount << '\n';
+    }
     return 0;
 }
