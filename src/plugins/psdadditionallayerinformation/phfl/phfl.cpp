@@ -16,11 +16,15 @@ public:
     // Photo Filter
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length <= 3);
+            if (length > 3)
+                qWarning("phfl: %u bytes remaining after parse", length);
         });
 
         const auto version = readU16(source, &length);
-        Q_ASSERT(version == 2 || version == 3);
+        if (!(version == 2 || version == 3)) {
+            qWarning("phfl: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
 
         QVariantMap result;
 

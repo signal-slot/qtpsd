@@ -12,7 +12,8 @@ class QPsdAdditionalLayerInformationDataPlugin : public QPsdAdditionalLayerInfor
 public:
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
+            if (length != 0)
+                qWarning("data: %u bytes remaining after parse", length);
         });
         // Raw bytes for text engine
         auto data = readByteArray(source, length, &length);

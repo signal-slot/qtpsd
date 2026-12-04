@@ -15,11 +15,15 @@ public:
     // Selective color
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length <= 3);
+            if (length > 3)
+                qWarning("selc: %u bytes remaining after parse", length);
         });
 
        const auto version = readU16(source, &length);
-        Q_ASSERT(version == 1);
+        if (!(version == 1)) {
+            qWarning("selc: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
 
         const auto mode = readU16(source, &length);
 

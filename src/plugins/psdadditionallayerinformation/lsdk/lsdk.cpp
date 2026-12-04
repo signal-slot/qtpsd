@@ -16,7 +16,8 @@ public:
     // Section Divider setting (nested layer structure)
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
+            if (length != 0)
+                qWarning("lsdk: %u bytes remaining after parse", length);
         });
         QPsdSectionDividerSetting ret(source, &length);
         return QVariant::fromValue(ret);

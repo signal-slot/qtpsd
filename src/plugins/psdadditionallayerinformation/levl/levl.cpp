@@ -16,15 +16,22 @@ public:
     // Levels
     QVariant parse(QIODevice *source , quint32 length) const override {
         auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
+            if (length != 0)
+                qWarning("levl: %u bytes remaining after parse", length);
         });
 
-        Q_ASSERT(length == 0x0278);
+        if (length != 0x0278) {
+            qWarning("levl: unexpected block length %u, skipping block", length);
+            return QVariant();
+        }
 
         // Levels layer info starts with a 2-byte version (= 2); without
         // consuming it every level record field is shifted by one.
         const auto version = readU16(source, &length);
-        Q_ASSERT(version == 2);
+        if (!(version == 2)) {
+            qWarning("levl: unsupported version %u, skipping block", unsigned(version));
+            return QVariant();
+        }
 
         const auto rgb = readLevels(source, &length);
         const auto red = readLevels(source, &length);
