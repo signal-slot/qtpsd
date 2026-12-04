@@ -497,8 +497,20 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
     }
 
     // Layer image
-    const auto imageData = record.imageData();
+    auto imageData = record.imageData();
     const auto header = imageData.header();
+    // The channel image data bakes the layer opacity into its alpha, but
+    // opacity() and fillOpacity() are applied when the layer is painted;
+    // keep the pixels of raster layers at full alpha so the opacity is not
+    // applied twice. Text and shape layers are painted from their own data
+    // and exporters consume their baked image, so they stay as they were.
+    const bool paintedFromPixels = !additionalLayerInformation.contains("TySh")
+        && !additionalLayerInformation.contains("vscg")
+        && !additionalLayerInformation.contains("SoCo")
+        && !additionalLayerInformation.contains("PtFl")
+        && !additionalLayerInformation.contains("GdFl");
+    if (paintedFromPixels)
+        imageData.setOpacity(255);
 
     // Use imageDataToImage function to create a QImage that owns its data
     d->image = QtPsdGui::imageDataToImage(imageData, header);
