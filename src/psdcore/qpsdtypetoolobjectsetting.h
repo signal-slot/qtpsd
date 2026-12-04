@@ -26,6 +26,8 @@ public:
     void setWarpData(const QPsdDescriptor &warpData);
     QRect rect() const;
     void setRect(const QRect &rect);
+    QRectF rectF() const;
+    void setRectF(const QRectF &rect);
     QRectF bounds() const;
 
     QByteArray rawData() const;
