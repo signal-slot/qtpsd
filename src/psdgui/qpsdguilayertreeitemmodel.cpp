@@ -66,7 +66,7 @@ QPsdAbstractLayerItem *QPsdGuiLayerTreeItemModel::Private::layerItemObject(const
             static const QList<QByteArray> adjustmentKeys = {
                 "brit", "levl", "curv", "expA", "vibA", "hue2", "blnc",
                 "blwh", "phfl", "mixr", "clrL", "nvrt", "post", "thrs",
-                "grdm", "selc"
+                "grdm", "selc", "clrd", "grnA"
             };
 
             if (additionalLayerInformation.contains("TySh")) {
