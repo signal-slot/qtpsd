@@ -51,28 +51,18 @@ public:
         } else if (pntT.value() == "GrFl") {
             fillType = Gradient;
             const auto angl = descriptor.value("Angl").value<QPsdUnitFloat>();
-            Q_ASSERT(angl.unit() == QPsdUnitFloat::Angle);
-            qDebug() << "Gradient Fill" << angl.value();
-            const auto type = descriptor.value("Type").value<QPsdEnum>();
-            Q_ASSERT(type.type() == "GrdT");
-            qDebug() << "Gradient Type" << type.value();
-            const auto grad = descriptor.value("Grad").value<QPsdDescriptor>().data();
-            qDebug() << grad;
-            const auto algn = grad.value("Algn").toBool();
-            qDebug() << "Align" << algn;
-            const auto ofst = grad.value("Ofst").value<QPsdDescriptor>().data();
-            qDebug() << "Offset" << ofst;
-            const auto rvrs = grad.value("Rvrs").toBool();
-            qDebug() << "Reverse" << rvrs;
-            const auto dthr = grad.value("Dthr").toBool();
-            qDebug() << "Dither" << dthr;
-            const auto scl_ = grad.value("Scl ").value<QPsdUnitFloat>();
-            qDebug() << "Scale" << scl_.value() << scl_.unit();
+            gradientAngle = angl.value();
+            gradientType = descriptor.value("Type").value<QPsdEnum>().value();
+            gradientReverse = descriptor.value("Rvrs").toBool();
+            const auto scl_ = descriptor.value("Scl ").value<QPsdUnitFloat>();
+            if (scl_.value() > 0)
+                gradientScale = scl_.value() / 100.0;
+            gradientMethod = QString::fromLatin1(descriptor.value("gradientsInterpolationMethod").value<QPsdEnum>().value());
+            gradient = QVariant::fromValue(descriptor.value("Grad").value<QPsdDescriptor>());
         } else if (pntT.value() == "Ptrn") {
             fillType = Pattern;
         } else {
-            qDebug() << descriptor;
-            // qFatal() << pntT.value();
+            // unsupported paint type
         }
         // Color
         const auto clr_ = descriptor.value("Clr ").value<QPsdDescriptor>().data();
@@ -92,6 +82,12 @@ public:
     FillType fillType;
     QColor color;
     QSharedPointer<QPsdPatternFill> patternFill;
+    QVariant gradient;
+    QByteArray gradientType;
+    QString gradientMethod;
+    qreal gradientAngle = 0;
+    qreal gradientScale = 1.0;
+    bool gradientReverse = false;
 };
 
 QPsdBorder::QPsdBorder(const QPsdDescriptor &descriptor)
@@ -147,5 +143,11 @@ const QPsdPatternFill *QPsdBorder::patternFill() const
 {
     return d->patternFill.data();
 }
+QVariant QPsdBorder::gradient() const { return d->gradient; }
+QByteArray QPsdBorder::gradientType() const { return d->gradientType; }
+QString QPsdBorder::gradientMethod() const { return d->gradientMethod; }
+qreal QPsdBorder::gradientAngle() const { return d->gradientAngle; }
+qreal QPsdBorder::gradientScale() const { return d->gradientScale; }
+bool QPsdBorder::isGradientReversed() const { return d->gradientReverse; }
 
 QT_END_NAMESPACE
