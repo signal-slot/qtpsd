@@ -3,6 +3,7 @@
 
 #include "qpsdadjustments.h"
 #include "qpsdadjustmentlayeritem.h"
+#include "qpsdcolorlookup.h"
 #include "qpsdgradientsampler.h"
 #include "qpsdimagelayeritem.h"
 #include "qpsdshapelayeritem.h"
@@ -301,7 +302,22 @@ bool applyAdjustmentToImage(QImage &image, const QPsdAdjustmentLayerItem *layer,
 
     std::function<Rgb(const Rgb &)> transform;
 
-    if (key == "brit") {
+    if (key == "clrL") {
+        // Color Lookup: map every color through the decoded 3D LUT. The ALI
+        // may be a descriptor or a map; fromLayerInformation unwraps both.
+        const ColorLookup lookup = ColorLookup::fromLayerInformation(ali.value(key));
+        if (lookup.status() == ColorLookup::Status::NoTable)
+            return true; // layer without a selected table: identity
+        if (lookup.status() != ColorLookup::Status::Ok)
+            return false; // .look / .csp data, ICC profiles: not decoded
+        transform = [lookup](const Rgb &in) -> Rgb {
+            float rgb[3] = { float(in.r), float(in.g), float(in.b) };
+            lookup.apply(rgb);
+            return { qBound(0.0, double(rgb[0]), 1.0),
+                     qBound(0.0, double(rgb[1]), 1.0),
+                     qBound(0.0, double(rgb[2]), 1.0) };
+        };
+    } else if (key == "brit") {
         // Legacy brightness adds the raw value; modern (non-legacy) parameters
         // live in the CgEd descriptor and apply contrast before brightness
         qreal brightness = data.value(u"brightness"_s).toDouble() / 255.0;
