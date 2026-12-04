@@ -27,7 +27,7 @@ inline void boxBlurAlpha(QImage &img, int radius)
         for (int x = -radius; x <= radius; ++x)
             sum += qAlpha(src[qBound(0, x, w - 1)]);
         for (int x = 0; x < w; ++x) {
-            const int a = qBound(0, sum / size, 255);
+            const int a = qBound(0, (sum + size / 2) / size, 255);
             const QRgb s = src[x];
             dst[x] = qRgba(qRed(s), qGreen(s), qBlue(s), a);
             sum -= qAlpha(src[qBound(0, x - radius, w - 1)]);
@@ -40,13 +40,25 @@ inline void boxBlurAlpha(QImage &img, int radius)
         for (int y = -radius; y <= radius; ++y)
             sum += qAlpha(reinterpret_cast<const QRgb *>(temp.constScanLine(qBound(0, y, h - 1)))[x]);
         for (int y = 0; y < h; ++y) {
-            const int a = qBound(0, sum / size, 255);
+            const int a = qBound(0, (sum + size / 2) / size, 255);
             const QRgb s = reinterpret_cast<const QRgb *>(temp.constScanLine(y))[x];
             reinterpret_cast<QRgb *>(img.scanLine(y))[x] = qRgba(qRed(s), qGreen(s), qBlue(s), a);
             sum -= qAlpha(reinterpret_cast<const QRgb *>(temp.constScanLine(qBound(0, y - radius, h - 1)))[x]);
             sum += qAlpha(reinterpret_cast<const QRgb *>(temp.constScanLine(qBound(0, y + radius + 1, h - 1)))[x]);
         }
     }
+}
+
+// Photoshop-style blur: three box passes whose radii add up to `size`
+// (total reach == size, unlike a Gaussian with sigma == size).
+inline void boxBlurAlpha3(QImage &img, int size)
+{
+    if (size <= 0 || img.isNull())
+        return;
+    const int base = size / 3;
+    const int extra = size % 3;
+    for (int i = 0; i < 3; ++i)
+        boxBlurAlpha(img, base + (i < extra ? 1 : 0));
 }
 
 // Separable Gaussian blur on all RGBA channels
