@@ -38,9 +38,13 @@ protected:
 
     template<typename T>
     static T read(QIODevice *source, quint32 *length = nullptr) {
+        // A truncated file yields a short read: pad with zeros instead of
+        // reading past the end of the buffer.
         QByteArray data = source->read(sizeof(T));
+        if (data.size() < qsizetype(sizeof(T)))
+            data.append(QByteArray(sizeof(T) - data.size(), '\0'));
         if (length)
-            *length -= sizeof(T);
+            *length = *length > sizeof(T) ? *length - sizeof(T) : 0;
         return qFromBigEndian<T>(data.constData());
     }
 
@@ -91,6 +95,11 @@ protected:
     static QByteArray readByteArray(QIODevice *source, quint32 size, quint32 *length = nullptr);
     static QString readString(QIODevice *source, quint32 *length = nullptr);
     static QString readStringLE(QIODevice *source, quint32 *length = nullptr);
+
+    // True if an additional layer information block ('8BIM'/'8B64' signature,
+    // allowing for the resync QPsdAdditionalLayerInformation does) starts here.
+    // Check this before constructing one: it treats a bad signature as fatal.
+    static bool hasAdditionalLayerInformationSignature(QIODevice *source);
 
     static QRect readRectangle(QIODevice *source, quint32 *length = nullptr);
     static QString readColor(QIODevice *source, quint32 *length = nullptr);
@@ -198,7 +207,10 @@ protected:
         }
 
         qint64 bytesAvailable() const {
-            return _pos - _io->pos();
+            // Never report more than the device actually holds, so that
+            // "while (bytesAvailable() > n)" loops terminate on truncated input.
+            const qint64 end = qMin(_pos, _io->size());
+            return qMax<qint64>(0, end - _io->pos());
         }
 
         qint32 paddingSize() const {
