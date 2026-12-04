@@ -3,6 +3,8 @@
 
 #include "qpsdenum.h"
 
+#include <QtCore/QDebug>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdEnum::Private : public QSharedData
@@ -19,10 +21,28 @@ QPsdEnum::QPsdEnum()
 QPsdEnum::QPsdEnum(QIODevice *source , quint32 *length)
     : d(new Private)
 {
-    auto size = readS32(source, length);
-    d->type = readByteArray(source, size == 0 ? 4 : size, length);
-    size = readS32(source, length);
-    d->value = readByteArray(source, size == 0 ? 4 : size, length);
+    // Reads one S32-length-prefixed key (0 means a 4-byte key) with validation
+    auto readKey = [&](QByteArray *out) {
+        if ((length && *length < 4) || source->bytesAvailable() < 4) {
+            qWarning("QPsdEnum: truncated data");
+            return false;
+        }
+        const qint32 size = readS32(source, length);
+        constexpr qint32 kMaxKeySize = 1024 * 1024;
+        if (size < 0 || size > kMaxKeySize) {
+            qWarning("QPsdEnum: invalid key size %d", size);
+            return false;
+        }
+        const quint32 n = size == 0 ? 4 : quint32(size);
+        if ((length && *length < n) || source->bytesAvailable() < n) {
+            qWarning("QPsdEnum: key size %u exceeds remaining data", n);
+            return false;
+        }
+        *out = readByteArray(source, n, length);
+        return true;
+    };
+    if (readKey(&d->type))
+        readKey(&d->value);
 }
 
 QPsdEnum::QPsdEnum(const QPsdEnum &other)
