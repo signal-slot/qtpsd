@@ -94,7 +94,7 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     // Layer name: Pascal string, padded to a multiple of 4 bytes.
     d->name = readPascalString(source, 4);
 
-    while (es.bytesAvailable() > 12) {
+    while (es.bytesAvailable() >= 12) {
         QPsdAdditionalLayerInformation ali(source);
         d->additionalLayerInformation.insert(ali.key(), ali.data());
         d->aliKeyOrder.append(ali.key());
