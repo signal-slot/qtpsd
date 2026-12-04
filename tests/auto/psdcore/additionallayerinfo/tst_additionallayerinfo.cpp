@@ -29,6 +29,8 @@ const QByteArrayList &allowedKeys()
         // shmd, lfx2, lmfx, iOpa, Patt/Pat2/Pat3: owned by other items
         "shmd", "lfx2", "lmfx", "iOpa", "Patt", "Pat2", "Pat3",
         // CgEd (clarity/grain adjustments), artboards, frames: added by Plan #1
+        // unknown colour space ids (float-color, sai): owned by colorspace-id
+        "unknown colour space id",
         "CgEd", "artb", "artd", "abdd", "PlLd", "SoLd", "SoLE",
     };
     return keys;
