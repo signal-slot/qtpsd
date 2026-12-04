@@ -65,6 +65,12 @@ QByteArray QPsdSection::readByteArray(QIODevice *source, quint32 size, quint32 *
         }
         *length -= size;
     }
+    // Never ask the device for more than it holds (a corrupt length field
+    // would otherwise try to allocate gigabytes).
+    const qint64 remaining = source->isSequential() ? source->bytesAvailable()
+                                                    : qMax<qint64>(0, source->size() - source->pos());
+    if (qint64(size) > remaining)
+        size = quint32(remaining);
     return source->read(size);
 }
 
@@ -131,16 +137,36 @@ QString QPsdSection::readStringLE(QIODevice *source, quint32 *length)
     return ret;
 }
 
+bool QPsdSection::hasAdditionalLayerInformationSignature(QIODevice *source)
+{
+    const QByteArray peek = source->peek(40);
+    qsizetype start = peek.indexOf('8');
+    if (start < 0)
+        start = 0;
+    const QByteArray signature = peek.mid(start, 4);
+    return signature == "8BIM" || signature == "8B64";
+}
+
 QRect QPsdSection::readRectangle(QIODevice *source, quint32 *length)
 {
+    const qint32 top = readS32(source, length);
+    const qint32 left = readS32(source, length);
+    const qint32 bottom = readS32(source, length);
+    const qint32 right = readS32(source, length);
+
+    // Coordinates come straight from the file. Anything this large cannot be
+    // a real layer (PSD allows 300000 pixels) and would overflow the int
+    // arithmetic in QRect::width()/height(), so treat it as an empty rect.
+    constexpr qint32 kLimit = 0x3FFFFFFF;
+    for (const qint32 v : { top, left, bottom, right }) {
+        if (v > kLimit || v < -kLimit)
+            return QRect();
+    }
+
     QRect ret;
-    qint32 top = readS32(source, length);
     ret.setTop(top);
-    qint32 left = readS32(source, length);
     ret.setLeft(left);
-    qint32 bottom = readS32(source, length);
     ret.setBottom(bottom - 1);
-    qint32 right = readS32(source, length);
     ret.setRight(right - 1);
     return ret;
 }
