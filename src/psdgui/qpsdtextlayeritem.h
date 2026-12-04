@@ -20,7 +20,11 @@ public:
         QString originalFontName;  // Original font name from PSD (e.g., "MyriadPro-Bold")
         QColor color;
         Qt::Alignment alignment = Qt::AlignVCenter;
-        qreal lineHeight = -1;  // px; -1 = use QFontMetrics::height()
+        qreal lineHeight = -1;  // px; -1 = auto leading (see autoLeading)
+        // Auto leading ratio used when lineHeight is -1: the line advance is
+        // autoLeading × font size (Photoshop's "Auto" leading, 1.2 by default).
+        // 0 = use the font's natural line height (QFontMetrics::height()).
+        qreal autoLeading = 0;
 
         // Character-level properties
         bool fauxBold = false;
@@ -67,6 +71,13 @@ public:
     // For PointText, returns an empty rect
     QRectF textFrame() const;
 
+    // Positions, as indices into the concatenated text of runs(), of the '\n'
+    // characters that are forced line breaks inside a paragraph (Shift+Enter,
+    // stored as ETX in EngineData). Every other '\n' ends a paragraph, so
+    // paragraph spacing and first-line indent apply only around those.
+    QList<qsizetype> softLineBreaks() const;
+
+    // Replaces the runs and clears softLineBreaks().
     void setRuns(const QList<Run> &runs);
     void setBounds(const QRectF &bounds);
     void setTextType(TextType type);
