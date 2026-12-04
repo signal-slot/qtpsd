@@ -3,6 +3,8 @@
 
 #include "qpsdborder.h"
 
+#include <algorithm>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdBorder::Private
@@ -16,7 +18,11 @@ public:
         // Size
         const auto sz__ = descriptor.value("Sz  ").value<QPsdUnitFloat>();
         Q_ASSERT(sz__.unit() == QPsdUnitFloat::Pixels);
-        size = sz__.value();
+        // The size comes straight from the file: keep it within the range
+        // Photoshop allows (and out of int overflow for renderers sizing
+        // buffers by it). NaN fails the comparison and ends up as 0.
+        const double sizeValue = sz__.value();
+        size = sizeValue > 0 ? int(std::min(sizeValue, double(MaximumSize))) : 0;
 
         // Position
         const auto styl = descriptor.value("Styl").value<QPsdEnum>();
@@ -82,8 +88,8 @@ public:
     }
 
     bool enabled;
-    int size;
-    Position position;
+    int size = 0;
+    Position position = Outer;
     QPsdBlend::Mode blendMode;
     qreal opacity;
     bool overPrint;
