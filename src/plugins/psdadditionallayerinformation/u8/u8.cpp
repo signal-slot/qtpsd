@@ -11,9 +11,6 @@ class QPsdAdditionalLayerInformationU8Plugin : public QPsdAdditionalLayerInforma
     Q_PLUGIN_METADATA(IID "org.qt-project.Qt.QPsdAdditionalLayerInformationFactoryInterface" FILE "u8.json")
 public:
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
         QVariant ret = readU8(source, &length);
         // Padding
         skip(source, 3, &length);

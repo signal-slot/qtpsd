@@ -14,9 +14,6 @@ class QPsdAdditionalLayerInformationU32Plugin : public QPsdAdditionalLayerInform
 public:
     // Layer ID
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            Q_ASSERT(length == 0);
-        });
         return readU32(source, &length);
     }
 

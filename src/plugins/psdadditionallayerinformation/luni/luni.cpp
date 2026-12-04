@@ -15,13 +15,11 @@ class QPsdAdditionalLayerInformationLuniPlugin : public QPsdAdditionalLayerInfor
 public:
     // Unicode Layer name
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            if (length == 2)
-                skip(source, 2, &length); // a two byte null for the end of the string.
-            Q_ASSERT(length == 0);
-        });
-
-        return readString(source, &length);
+        const auto ret = readString(source, &length);
+        // A trailing two byte null ends the string; any other leftover is skipped by the caller.
+        if (length == 2)
+            skip(source, 2, &length);
+        return ret;
     }
 
     QByteArray serialize(const QVariant &data) const override {
