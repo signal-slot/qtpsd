@@ -92,16 +92,18 @@ QString QPsdColorSpace::toString() const
                 .arg(QString::number(gray, 16).rightJustified(2, u'0'));
         }
     case CMYK:
-        // CMYK: 0 = 100% ink, so invert and convert to RGB approximation
-        // This is a simple conversion, not color-managed
+        // CMYK color data is stored inverted: 0 = 100% ink, 65535 = no ink
+        // (pure cyan = 0,65535,65535,65535). So the stored values are
+        // already the "remaining light" factors; this is a simple
+        // conversion, not color-managed.
         {
-            uint c = 255 - (d->color.cmyk.cyan / 256);
-            uint m = 255 - (d->color.cmyk.magenta / 256);
-            uint y = 255 - (d->color.cmyk.yellow / 256);
-            uint k = 255 - (d->color.cmyk.black / 256);
-            uint r = c * k / 255;
-            uint g = m * k / 255;
-            uint b = y * k / 255;
+            const uint c = d->color.cmyk.cyan / 256;
+            const uint m = d->color.cmyk.magenta / 256;
+            const uint y = d->color.cmyk.yellow / 256;
+            const uint k = d->color.cmyk.black / 256;
+            const uint r = c * k / 255;
+            const uint g = m * k / 255;
+            const uint b = y * k / 255;
             return QStringLiteral("#%1%2%3")
                 .arg(QString::number(r, 16).rightJustified(2, u'0'))
                 .arg(QString::number(g, 16).rightJustified(2, u'0'))
