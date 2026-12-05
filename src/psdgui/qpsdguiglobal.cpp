@@ -291,9 +291,9 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                     
                     for (quint32 i = 0; i < w * h; ++i) {
                         const int index = src[i];
-                        dst[i * 3 + 0] = pal[index * 3 + 0]; // R
-                        dst[i * 3 + 1] = pal[index * 3 + 1]; // G
-                        dst[i * 3 + 2] = pal[index * 3 + 2]; // B
+                        dst[i * 3 + 0] = pal[index + 0]; // R
+                        dst[i * 3 + 1] = pal[index + 256]; // G
+                        dst[i * 3 + 2] = pal[index + 512]; // B
                     }
                 } else {
                     qFatal() << Q_FUNC_INFO << __LINE__;
