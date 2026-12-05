@@ -10,6 +10,7 @@
 #include <QtCore/QCborArray>
 #include <QtCore/QCborMap>
 #include <QtCore/QtMath>
+#include <QtCore/QSharedPointer>
 
 #include <QtGui/QLinearGradient>
 #include <QtGui/QRadialGradient>
@@ -45,6 +46,7 @@ public:
     QCborMap satin;
     qreal layerBlur = 0;
     QScopedPointer<QPsdBorder> border;
+    QList<QSharedPointer<QPsdBorder>> borders;
     QScopedPointer<QPsdPatternFill> patternFill;
     PathInfo vectorMask;
     QImage image;
@@ -503,6 +505,41 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
         }
     }
 
+    // Stroke effects. lmfx carries every instance of the multi-instance
+    // effects (frameFXMulti lists the strokes top-most first); lfx2 holds at
+    // most one FrFX. Photoshop writes lmfx instead of lfx2 as soon as a layer
+    // has more than one stroke, so prefer it when present.
+    {
+        QList<QPsdDescriptor> frames;
+        bool masterSwitch = true;
+        if (additionalLayerInformation.contains("lmfx")) {
+            const auto lmfx = additionalLayerInformation.value("lmfx").value<QPsdDescriptor>().data();
+            masterSwitch = lmfx.value("masterFXSwitch", true).toBool();
+            const auto multi = lmfx.value("frameFXMulti").toList();
+            for (const auto &frame : multi)
+                frames.append(frame.value<QPsdDescriptor>());
+            if (frames.isEmpty() && lmfx.contains("FrFX"))
+                frames.append(lmfx.value("FrFX").value<QPsdDescriptor>());
+        }
+        if (frames.isEmpty() && additionalLayerInformation.contains("lfx2")) {
+            const auto lfx2 = additionalLayerInformation.value("lfx2").value<QPsdDescriptor>().data();
+            masterSwitch = lfx2.value("masterFXSwitch", true).toBool();
+            if (lfx2.contains("FrFX"))
+                frames.append(lfx2.value("FrFX").value<QPsdDescriptor>());
+        }
+        d->border.reset();
+        if (masterSwitch) {
+            for (const auto &frame : std::as_const(frames)) {
+                if (!frame.data().value("enab", false).toBool())
+                    continue;
+                d->borders.append(QSharedPointer<QPsdBorder>::create(frame));
+                // border() keeps returning the top-most stroke
+                if (!d->border)
+                    d->border.reset(new QPsdBorder(frame));
+            }
+        }
+    }
+
     // Layer image
     auto imageData = record.imageData();
     const auto header = imageData.header();
@@ -677,6 +714,15 @@ QCborMap QPsdAbstractLayerItem::satin() const
 QPsdBorder *QPsdAbstractLayerItem::border() const
 {
     return d->border.data();
+}
+
+QList<QPsdBorder *> QPsdAbstractLayerItem::borders() const
+{
+    QList<QPsdBorder *> result;
+    result.reserve(d->borders.size());
+    for (const auto &border : d->borders)
+        result.append(border.data());
+    return result;
 }
 
 QPsdPatternFill *QPsdAbstractLayerItem::patternFill() const
