@@ -56,6 +56,14 @@ private:
     const QByteArray &m_data;    ///< 入力データ
     int m_pos;                ///< 現在のパース位置
     int m_length;             ///< データの長さ
+    int m_depth = 0;          ///< 現在のネストの深さ
+    static constexpr int MaxDepth = 256;
+
+    struct DepthGuard {
+        int &d;
+        explicit DepthGuard(int &depth) : d(depth) { ++d; }
+        ~DepthGuard() { --d; }
+    };
 
     /**
      * @brief 次の文字を取得します。
@@ -110,6 +118,9 @@ private:
      * @return パースに失敗した場合はエラーメッセージを持つ ParseError を返します。成功した場合は空の ParseError を返します。
      */
     ParseError parseDictionary(QCborMap* map) {
+        DepthGuard guard(m_depth);
+        if (m_depth > MaxDepth)
+            return error("EngineData nesting is too deep"_L1);
         while (m_pos < m_length) {
             skipWhitespace();
 
@@ -196,6 +207,10 @@ private:
         } else if (ch == '['_L1) { // 配列
             // '[' の消費
             getNextChar(); // '['
+
+            DepthGuard guard(m_depth);
+            if (m_depth > MaxDepth)
+                return error("EngineData nesting is too deep"_L1);
 
             QCborArray array;
             while (m_pos < m_length) {
