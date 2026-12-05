@@ -14,26 +14,36 @@ class QPsdAdditionalLayerInformationMixrPlugin : public QPsdAdditionalLayerInfor
 public:
     // Channel Mixer
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            if (length > 3)
-                qWarning("mixr: %u bytes remaining after parse", length);
-        });
-
-        const auto monochrome = readU16(source, &length) != 0;
-
         QVariantMap result;
+        // version (2) + monochrome (2), then 10 bytes per channel
+        // (4 values + constant); 4 channels for RGB, 5 for CMYK.
+        if (length < 4) {
+            skip(source, length, &length);
+            return result;
+        }
+        const auto version = readU16(source, &length);
+        const bool monochrome = readU16(source, &length) != 0;
+        result.insert(u"version"_s, version);
         result.insert(u"monochrome"_s, monochrome);
 
-        if (!monochrome) {
-            result.insert(u"red"_s, readMixer(source, &length));
-            result.insert(u"green"_s, readMixer(source, &length));
-            result.insert(u"blue"_s, readMixer(source, &length));
+        constexpr quint32 channelSize = 10;
+        const quint32 channelCount = length / channelSize;
+        QVariantList channels;
+        for (quint32 i = 0; i < channelCount; ++i)
+            channels.append(readMixer(source, &length));
+        if (channelCount >= 4) {
+            result.insert(u"red"_s, channels.at(0));
+            result.insert(u"green"_s, channels.at(1));
+            result.insert(u"blue"_s, channels.at(2));
+            result.insert(u"gray"_s, channels.at(3));
+        } else if (!channels.isEmpty()) {
+            result.insert(u"gray"_s, channels.first());
         }
-        result.insert(u"gray"_s, readMixer(source, &length));
+        result.insert(u"channels"_s, channels);
 
-        if (monochrome) {
-            skip(source, 3 * 5 * 2, &length);
-        }
+        // never read past the block; consume any remainder
+        if (length > 0)
+            skip(source, length, &length);
 
         return result;
     }
@@ -44,6 +54,7 @@ public:
         io.open(QIODevice::WriteOnly);
         const auto map = data.toMap();
         const bool monochrome = map.value(u"monochrome"_s).toBool();
+        writeU16(&io, map.value(u"version"_s, 1).toUInt());
         writeU16(&io, monochrome ? 1 : 0);
         const auto writeMixerEntry = [&](const QString &key) {
             const auto m = map.value(key).toMap();
