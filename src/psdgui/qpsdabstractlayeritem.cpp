@@ -24,6 +24,69 @@
 
 QT_BEGIN_NAMESPACE
 
+namespace {
+// Feathers a Grayscale8 user mask: pads it with the default colour (what
+// lies outside the mask rect) and applies a separable Gaussian blur whose
+// sigma is the feather radius in pixels. Returns the padded mask and grows
+// rect accordingly.
+QImage featherUserMask(const QImage &mask, QRect *rect, quint8 defaultColor, double feather)
+{
+    const double sigma = feather;
+    const int pad = qCeil(3.0 * sigma);
+    if (pad <= 0 || mask.isNull())
+        return mask;
+    const int w = mask.width() + 2 * pad;
+    const int h = mask.height() + 2 * pad;
+    QList<float> plane(qsizetype(w) * h, float(defaultColor));
+    for (int y = 0; y < mask.height(); ++y) {
+        const uchar *src = mask.constScanLine(y);
+        float *dst = plane.data() + qsizetype(y + pad) * w + pad;
+        for (int x = 0; x < mask.width(); ++x)
+            dst[x] = src[x];
+    }
+
+    QList<float> kernel(2 * pad + 1);
+    float sum = 0;
+    for (int i = -pad; i <= pad; ++i) {
+        kernel[i + pad] = float(qExp(-(i * i) / (2.0 * sigma * sigma)));
+        sum += kernel[i + pad];
+    }
+    for (auto &k : kernel)
+        k /= sum;
+
+    // Samples beyond the padded plane take the default colour as well
+    const float outside = float(defaultColor);
+    QList<float> tmp(plane.size());
+    for (int y = 0; y < h; ++y) {
+        const float *row = plane.constData() + qsizetype(y) * w;
+        for (int x = 0; x < w; ++x) {
+            float acc = 0;
+            for (int k = -pad; k <= pad; ++k) {
+                const int sx = x + k;
+                acc += kernel[k + pad] * ((sx >= 0 && sx < w) ? row[sx] : outside);
+            }
+            tmp[qsizetype(y) * w + x] = acc;
+        }
+    }
+    QImage result(w, h, QImage::Format_Grayscale8);
+    if (result.isNull())
+        return mask;
+    for (int y = 0; y < h; ++y) {
+        uchar *dst = result.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0;
+            for (int k = -pad; k <= pad; ++k) {
+                const int sy = y + k;
+                acc += kernel[k + pad] * ((sy >= 0 && sy < h) ? tmp[qsizetype(sy) * w + x] : outside);
+            }
+            dst[x] = uchar(qBound(0, qRound(acc), 255));
+        }
+    }
+    *rect = rect->adjusted(-pad, -pad, pad, pad);
+    return result;
+}
+} // namespace
+
 class QPsdAbstractLayerItem::Private
 {
 public:
@@ -539,17 +602,32 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
     }
 
     // User-supplied layer mask (raster mask)
-    const auto layerMaskData = imageData.userSuppliedLayerMask();
-    const auto maskInfo = record.layerMaskAdjustmentLayerData();
+    //
+    // When a layer has both a vector mask and a raster (user) mask, the
+    // primary mask fields and channel -2 describe the rasterized vector mask
+    // (flag "from rendering other data"); the real user mask then lives in
+    // channel -3 with its own rect, flags and default colour. Otherwise the
+    // primary fields and channel -2 are the user mask itself.
+    //
     // Skip if:
-    // - No layer mask data
     // - Mask info is empty
     // - Mask is disabled
-    // - Mask came from rendering other data (e.g. rasterized vector mask)
-    // - Mask is from vector data (handled separately via vectorMask())
-    if (!maskInfo.isNull() && !maskInfo.isLayerMaskDisabled()
-        && !maskInfo.isLayerMaskFromRenderingOtherData()) {
-        const auto maskRect = maskInfo.rect();
+    // - Mask came from rendering other data (the vector mask, handled
+    //   separately via vectorMask()) and there is no real user mask
+    // The "position relative to layer" flag only says the mask moves with
+    // the layer; its rect is stored in document coordinates either way.
+    const auto maskInfo = record.layerMaskAdjustmentLayerData();
+    const bool useRealMask = !maskInfo.isNull() && maskInfo.hasRealUserMask()
+        && !imageData.channelData(QPsdChannelInfo::RealUserSuppliedLayerMask).isEmpty();
+    const QByteArray layerMaskData = useRealMask
+        ? imageData.channelData(QPsdChannelInfo::RealUserSuppliedLayerMask)
+        : imageData.userSuppliedLayerMask();
+    const quint8 maskFlags = useRealMask ? maskInfo.realFlags() : maskInfo.flags();
+    const bool maskDisabled = maskFlags & 0x02;
+    const bool maskFromOtherData = maskFlags & 0x08;
+    if (!maskInfo.isNull() && !maskDisabled && !maskFromOtherData) {
+        const auto maskRect = useRealMask ? maskInfo.realUserMaskRect() : maskInfo.rect();
+        const quint8 defaultColor = useRealMask ? maskInfo.realDefaultColor() : maskInfo.defaultColor();
         const auto w = maskRect.width();
         const auto h = maskRect.height();
         if (!layerMaskData.isEmpty() && w > 0 && h > 0) {
@@ -559,23 +637,29 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 for (int y = 0; y < h; ++y) {
                     memcpy(maskImage.scanLine(y), layerMaskData.constData() + y * w, w);
                 }
+                QRect featheredRect = maskRect;
+                // Feather is in pixels; guard against absurd values from
+                // malformed files so the padding stays bounded.
+                if ((maskInfo.maskParameters() & 0x02) && maskInfo.userMaskFeather() > 0
+                    && maskInfo.userMaskFeather() <= 250)
+                    maskImage = featherUserMask(maskImage, &featheredRect, defaultColor, maskInfo.userMaskFeather());
                 d->layerMask = maskImage;
-                d->layerMaskRect = maskRect;
-                d->layerMaskDefaultColor = maskInfo.defaultColor();
+                d->layerMaskRect = featheredRect;
+                d->layerMaskDefaultColor = defaultColor;
                 if (maskInfo.maskParameters() & 0x01)
                     d->layerMaskDensity = maskInfo.userMaskDensity();
             }
-        } else if (maskInfo.defaultColor() != 255) {
+        } else if (defaultColor != 255) {
             // Photoshop stores an everywhere-hidden mask (e.g. a fully
             // inverted mask) as an empty rect with default color 0: the
             // whole layer takes the default color. Represent it as a 1x1
             // mask so the outside-the-mask handling in every consumer
             // applies the default.
             QImage maskImage(1, 1, QImage::Format_Grayscale8);
-            maskImage.fill(maskInfo.defaultColor());
+            maskImage.fill(defaultColor);
             d->layerMask = maskImage;
             d->layerMaskRect = QRect(maskRect.topLeft(), QSize(1, 1));
-            d->layerMaskDefaultColor = maskInfo.defaultColor();
+            d->layerMaskDefaultColor = defaultColor;
             if (maskInfo.maskParameters() & 0x01)
                 d->layerMaskDensity = maskInfo.userMaskDensity();
         }

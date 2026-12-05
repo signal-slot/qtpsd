@@ -18,6 +18,9 @@ qt_internal_add_test(tst_qpsdview
         Qt::PsdWidget
 )
 
+# User (raster) layer masks, including the real user mask
+add_subdirectory(usermask)
+
 add_subdirectory(artboardoffsets)
 add_subdirectory(artboardrender)
 
