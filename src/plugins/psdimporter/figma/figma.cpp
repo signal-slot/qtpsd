@@ -1135,8 +1135,8 @@ private:
             characters.replace(QChar(0x2029), QChar('\n'));
             const auto style = nodeJson["style"_L1].toObject();
 
-            // QPsdTextItem divides lineHeight by dpiScale, but Figma's lineHeightPx
-            // is already in actual pixels. Pre-multiply to counteract the division.
+            // Run font sizes are pixels that QPsdTextItem converts to point
+            // sizes with dpiScale; lineHeight is used as pixels directly.
             const qreal dpiScale = QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0;
 
             auto applyTextCase = [](QString text, const QString &textCase) -> QString {
@@ -1186,21 +1186,21 @@ private:
                             const auto lhObj = lh.toObject();
                             const auto unit = lhObj["unit"_L1].toString();
                             if (unit == "PIXELS"_L1)
-                                run.lineHeight = lhObj["value"_L1].toDouble() * dpiScale;
+                                run.lineHeight = lhObj["value"_L1].toDouble();
                             else if (unit == "PERCENT"_L1 || unit == "FONT_SIZE_%"_L1)
-                                run.lineHeight = run.font.pointSizeF() * lhObj["value"_L1].toDouble() / 100.0 * dpiScale;
+                                run.lineHeight = run.font.pointSizeF() * lhObj["value"_L1].toDouble() / 100.0;
                         } else if (lh.isDouble()) {
-                            run.lineHeight = lh.toDouble() * dpiScale;
+                            run.lineHeight = lh.toDouble();
                         }
                     } else if (segObj.contains("lineHeightPx"_L1)) {
-                        run.lineHeight = segObj["lineHeightPx"_L1].toDouble() * dpiScale;
+                        run.lineHeight = segObj["lineHeightPx"_L1].toDouble();
                     }
                     runs.append(run);
                 }
                 // Apply line height from top-level style if segments don't include it
                 if (style.contains("lineHeightPx"_L1)
                     && style["lineHeightUnit"_L1].toString() != "INTRINSIC_%"_L1) {
-                    const qreal topLevelLineHeight = style["lineHeightPx"_L1].toDouble() * dpiScale;
+                    const qreal topLevelLineHeight = style["lineHeightPx"_L1].toDouble();
                     for (auto &run : runs) {
                         if (run.lineHeight < 0)
                             run.lineHeight = topLevelLineHeight;
@@ -1240,7 +1240,7 @@ private:
                     run.color = colorFromFills(fills);
                     run.alignment = alignmentFromStyle(style);
                     if (style.contains("lineHeightPx"_L1))
-                        run.lineHeight = style["lineHeightPx"_L1].toDouble() * dpiScale;
+                        run.lineHeight = style["lineHeightPx"_L1].toDouble();
                     runs.append(run);
                 } else {
                     int pos = 0;
@@ -1277,7 +1277,7 @@ private:
                                                      : fills);
                         run.alignment = alignmentFromStyle(style);
                         if (effectiveStyle.contains("lineHeightPx"_L1))
-                            run.lineHeight = effectiveStyle["lineHeightPx"_L1].toDouble() * dpiScale;
+                            run.lineHeight = effectiveStyle["lineHeightPx"_L1].toDouble();
                         runs.append(run);
                     }
 
@@ -1297,7 +1297,7 @@ private:
                         run.alignment = alignmentFromStyle(style);
                         if (style.contains("lineHeightPx"_L1)
                             && style["lineHeightUnit"_L1].toString() != "INTRINSIC_%"_L1)
-                            run.lineHeight = style["lineHeightPx"_L1].toDouble() * dpiScale;
+                            run.lineHeight = style["lineHeightPx"_L1].toDouble();
                         runs.append(run);
                     }
 
