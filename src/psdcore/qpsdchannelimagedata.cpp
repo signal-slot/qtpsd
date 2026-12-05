@@ -4,6 +4,8 @@
 #include "qpsdchannelimagedata.h"
 #include "qpsdlayerrecord.h"
 
+#include <QtCore/QtEndian>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdChannelImageData::Private : public QSharedData
@@ -26,6 +28,57 @@ public:
 
 QPsdChannelImageData::Private::Private()
 {}
+
+// Undo the "ZIP with prediction" filter. The sample size is derived from the data size because
+// the file header (and with it the bit depth) is not known while parsing layer records.
+static QByteArray undoZipPrediction(const QByteArray &input, int width, int height)
+{
+    if (width <= 0 || height <= 0 || input.isEmpty() || input.size() % height != 0)
+        return input;
+    const int rowBytes = input.size() / height;
+    if (rowBytes % width != 0)
+        return input;
+    const int bytesPerSample = rowBytes / width;
+    if (bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 4)
+        return input;
+
+    QByteArray output(input.size(), Qt::Uninitialized);
+    for (int y = 0; y < height; ++y) {
+        const auto *src = reinterpret_cast<const uchar *>(input.constData()) + y * rowBytes;
+        auto *dst = reinterpret_cast<uchar *>(output.data()) + y * rowBytes;
+        switch (bytesPerSample) {
+        case 1: {
+            uchar acc = 0;
+            for (int x = 0; x < width; ++x) {
+                acc += src[x];
+                dst[x] = acc;
+            }
+            break; }
+        case 2: {
+            quint16 acc = 0;
+            for (int x = 0; x < width; ++x) {
+                acc += qFromBigEndian<quint16>(src + x * 2);
+                qToBigEndian<quint16>(acc, dst + x * 2);
+            }
+            break; }
+        case 4: {
+            // Byte-wise running sum over the row, which holds four byte planes (MSB first).
+            QByteArray sums(rowBytes, Qt::Uninitialized);
+            auto *sum = reinterpret_cast<uchar *>(sums.data());
+            uchar acc = 0;
+            for (int i = 0; i < rowBytes; ++i) {
+                acc += src[i];
+                sum[i] = acc;
+            }
+            for (int x = 0; x < width; ++x) {
+                for (int k = 0; k < 4; ++k)
+                    dst[x * 4 + k] = sum[k * width + x];
+            }
+            break; }
+        }
+    }
+    return output;
+}
 
 QPsdChannelImageData::QPsdChannelImageData()
     : QPsdAbstractImage()
@@ -105,9 +158,18 @@ QPsdChannelImageData::QPsdChannelImageData(const QPsdLayerRecord &record, QIODev
             d->imageData.insert(id, readRLE(source, height, &length));
             break; }
         case ZipWithPrediction:
-        case ZipWithoutPrediction:
-            d->imageData.insert(id, readZip(source, &length));
-            break;
+        case ZipWithoutPrediction: {
+            QByteArray decoded = readZip(source, &length);
+            if (compression == ZipWithPrediction) {
+                QRect rect = record.rect();
+                if (id == QPsdChannelInfo::UserSuppliedLayerMask)
+                    rect = record.layerMaskAdjustmentLayerData().rect();
+                else if (id == QPsdChannelInfo::RealUserSuppliedLayerMask)
+                    rect = record.layerMaskAdjustmentLayerData().realUserMaskRect();
+                decoded = undoZipPrediction(decoded, rect.width(), rect.height());
+            }
+            d->imageData.insert(id, decoded);
+            break; }
         }
         // If the layer's size, and therefore the data, is odd, a pad byte will be inserted at the end of the row.
         // If the layer is an adjustment layer, the channel data is undefined (probably all white.)

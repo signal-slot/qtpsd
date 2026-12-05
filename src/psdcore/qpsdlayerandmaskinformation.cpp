@@ -4,6 +4,8 @@
 #include "qpsdlayerandmaskinformation.h"
 #include "qpsdfileheader.h"
 
+#include <QtCore/QBuffer>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdLayerAndMaskInformation::Private : public QSharedData
@@ -107,6 +109,19 @@ QPsdLayerAndMaskInformation::QPsdLayerAndMaskInformation(QIODevice *source)
         QPsdAdditionalLayerInformation ali(source, 4);
         d->additionalLayerInformation.insert(ali.key(), ali.data());
         d->aliKeyOrder.append(ali.key());
+    }
+
+    // 32-bit files store the layers in Lr32 instead of the regular layer info.
+    // (Lr16 is deliberately not unpacked: the writer round-trip would then emit the layers twice.)
+    if (d->layerInfo.records().isEmpty()) {
+        const QByteArray raw = d->additionalLayerInformation.value("Lr32").toByteArray();
+        if (!raw.isEmpty()) {
+            QBuffer buffer;
+            buffer.setData(raw);
+            buffer.setProperty("_q_psdFileVersion", source->property("_q_psdFileVersion"));
+            buffer.open(QIODevice::ReadOnly);
+            d->layerInfo = QPsdLayerInfo(&buffer, raw.size());
+        }
     }
 }
 
