@@ -17,6 +17,7 @@ class tst_ColorModes : public QObject
 private slots:
     void mergedImage_data();
     void mergedImage();
+    void multichannel16();
     void colorSpaceToString_data();
     void colorSpaceToString();
 
@@ -64,6 +65,11 @@ void tst_ColorModes::mergedImage_data()
     QTest::newRow("8bit_rgba") << "4x4_8bit_rgba.psd" << "4x4_8bit_rgb.psd" << 2.0;
     QTest::newRow("8bit_duotone") << "4x4_8bit_duotone.psd" << "4x4_8bit_grayscale.psd" << 6.0;
     QTest::newRow("8bit_cmyk") << "4x4_8bit_cmyk.psd" << "4x4_8bit_rgb.psd" << 40.0;
+    QTest::newRow("16bit_rgb") << "4x4_16bit_rgb.psd" << "4x4_8bit_rgb.psd" << 2.0;
+    QTest::newRow("16bit_grayscale") << "4x4_16bit_grayscale.psd" << "4x4_8bit_grayscale.psd" << 2.0;
+    QTest::newRow("16bit_cmyk") << "4x4_16bit_cmyk.psd" << "4x4_8bit_cmyk.psd" << 2.0;
+    QTest::newRow("16bit_lab") << "4x4_16bit_lab.psd" << "4x4_8bit_lab.psd" << 25.0; // 8-bit Lab decode differs slightly; low-byte decoding is far off
+    QTest::newRow("8bit_index_color") << "4x4_8bit_index_color.psd" << "4x4_8bit_rgb.psd" << 40.0;
 }
 
 void tst_ColorModes::mergedImage()
@@ -80,6 +86,17 @@ void tst_ColorModes::mergedImage()
     QCOMPARE(img.size(), ref.size());
     const double d = meanDiff(img, ref);
     QVERIFY2(d <= tolerance, qPrintable(u"mean diff %1 > %2"_s.arg(d).arg(tolerance)));
+}
+
+// The first channel of the 16-bit multichannel file starts 30d2 5716 ...;
+// the high byte of each big-endian sample is the 8-bit value.
+void tst_ColorModes::multichannel16()
+{
+    const QImage img = decode("4x4_16bit_multichannel.psd");
+    if (img.isNull())
+        QSKIP("psd-tools submodule not checked out");
+    QCOMPARE(img.pixel(0, 0), qRgb(0x30, 0x30, 0x30));
+    QCOMPARE(img.pixel(1, 0), qRgb(0x57, 0x57, 0x57));
 }
 
 void tst_ColorModes::colorSpaceToString_data()

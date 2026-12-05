@@ -168,9 +168,22 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
         return reinterpret_cast<const unsigned char *>(padded.last().constData());
     };
 
+    auto appendNative16 = [&ret](const unsigned char *p) {
+        const quint16 v = qFromBigEndian<quint16>(p);
+        ret.append(reinterpret_cast<const char *>(&v), 2);
+    };
+
     switch (colorMode) {
-    case QPsdFileHeader::Bitmap:
     case QPsdFileHeader::Grayscale:
+        ret = imageData();
+        if (bytesPerChannel == 2) {
+            // 16-bit samples are big-endian; convert to native endian
+            auto *w16 = reinterpret_cast<uchar *>(ret.data());
+            for (qsizetype i = 0; i + 1 < ret.size(); i += 2)
+                qToUnaligned(qFromBigEndian<quint16>(w16 + i), w16 + i);
+        }
+        break;
+    case QPsdFileHeader::Bitmap:
     case QPsdFileHeader::Indexed:
         // For bitmap and grayscale, imageData() contains the raw pixel data
         // For indexed, this returns palette indices that need to be converted to RGB using the color table
@@ -195,18 +208,17 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
                 }
             }
         } else if (bytesPerChannel == 2) {
-            // 16-bit per channel
+            // 16-bit per channel: PSD samples are big-endian; emit native endian
             for (quint32 i = 0; i < size; i++) {
-                // Append 2 bytes for each channel
-                ret.append(reinterpret_cast<const char*>(pb), 2);
+                appendNative16(pb);
                 pb += 2;
-                ret.append(reinterpret_cast<const char*>(pg), 2);
+                appendNative16(pg);
                 pg += 2;
-                ret.append(reinterpret_cast<const char*>(pr), 2);
+                appendNative16(pr);
                 pr += 2;
                 if (pa) {
                     // For 16-bit, we need to scale opacity differently
-                    quint16 alpha = *reinterpret_cast<const quint16*>(pa);
+                    quint16 alpha = qFromBigEndian<quint16>(pa);
                     alpha = static_cast<quint16>(alpha * o / 0xff);
                     ret.append(reinterpret_cast<const char*>(&alpha), 2);
                     pa += 2;
@@ -276,10 +288,10 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
                 // Read 16-bit values and convert to 8-bit
-                quint16 c16 = *reinterpret_cast<const quint16*>(pc);
-                quint16 m16 = *reinterpret_cast<const quint16*>(pm);
-                quint16 y16 = *reinterpret_cast<const quint16*>(py);
-                quint16 k16 = *reinterpret_cast<const quint16*>(pk);
+                quint16 c16 = qFromBigEndian<quint16>(pc);
+                quint16 m16 = qFromBigEndian<quint16>(pm);
+                quint16 y16 = qFromBigEndian<quint16>(py);
+                quint16 k16 = qFromBigEndian<quint16>(pk);
 
                 // Convert 16-bit to 8-bit by taking high byte
                 // PSD stores CMYK inverted, so we need to invert back
@@ -366,9 +378,9 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
                 // Read 16-bit values
-                quint16 L16 = *reinterpret_cast<const quint16*>(pL);
-                quint16 a16 = *reinterpret_cast<const quint16*>(pa);
-                quint16 b16 = *reinterpret_cast<const quint16*>(pb);
+                quint16 L16 = qFromBigEndian<quint16>(pL);
+                quint16 a16 = qFromBigEndian<quint16>(pa);
+                quint16 b16 = qFromBigEndian<quint16>(pb);
 
                 // Convert to 8-bit for now (can be improved later)
                 quint8 L8 = L16 >> 8;
@@ -447,7 +459,7 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
             auto pChan0 = chan(gray());  // Use first channel
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
-                quint16 val16 = *reinterpret_cast<const quint16*>(pChan0);
+                quint16 val16 = qFromBigEndian<quint16>(pChan0);
                 ret.append(val16 >> 8);  // Take high byte
                 pChan0 += 2;
             }
@@ -470,7 +482,7 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
             auto pGray = chan(gray());
             const auto size = width() * height();
             for (quint32 i = 0; i < size; i++) {
-                quint16 val16 = *reinterpret_cast<const quint16*>(pGray);
+                quint16 val16 = qFromBigEndian<quint16>(pGray);
                 ret.append(val16 >> 8);  // Take high byte
                 pGray += 2;
             }
