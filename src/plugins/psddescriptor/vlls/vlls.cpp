@@ -5,6 +5,8 @@
 
 QT_BEGIN_NAMESPACE
 
+Q_LOGGING_CATEGORY(lcQPsdDescriptorVlLsPlugin, "qt.psdcore.plugins.descriptor.vlls")
+
 class QPsdDescriptorVlLsPlugin : public QPsdDescriptorPlugin
 {
     Q_OBJECT
@@ -23,7 +25,7 @@ public:
                 auto value = plugin->parse(source, length);
                 ret.append(value);
             } else {
-                qWarning() << osType << "not supported";
+                qCWarning(lcQPsdDescriptorVlLsPlugin) << osType << "not supported in list";
                 break;
             }
         }
