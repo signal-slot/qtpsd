@@ -135,6 +135,7 @@ public:
         qreal scale = 1.0;
         QPointF offset;          // fraction of the reference box size
         bool alignWithLayer = true;
+        QPsdBlend::Mode blendMode = QPsdBlend::Normal;
     } gradientOverlay;
 };
 
@@ -265,6 +266,12 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 overlay.offset = QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() / 100.0,
                                          ofst.value("Vrtc").value<QPsdUnitFloat>().value() / 100.0);
                 overlay.alignWithLayer = grfl.value("Algn", true).toBool();
+                const auto mode = grfl.value("Md  ").value<QPsdEnum>().value();
+                if (!mode.isEmpty()) {
+                    const auto blend = QPsdBlend::from(mode);
+                    if (blend != QPsdBlend::Invalid && blend != QPsdBlend::PassThrough)
+                        overlay.blendMode = blend;
+                }
             }
         }
 
@@ -1008,6 +1015,11 @@ bool QPsdAbstractLayerItem::hasGradientOverlay() const
     return d->gradientOverlay.enabled;
 }
 
+QPsdBlend::Mode QPsdAbstractLayerItem::gradientOverlayBlendMode() const
+{
+    return d->gradientOverlay.enabled ? d->gradientOverlay.blendMode : QPsdBlend::Normal;
+}
+
 QImage QPsdAbstractLayerItem::gradientOverlayImage(const QSize &size) const
 {
     const auto &overlay = d->gradientOverlay;
@@ -1109,8 +1121,14 @@ QImage QPsdAbstractLayerItem::applyGradient(const QImage &image) const
         gp.drawImage(0, 0, result);
     }
     gp.end();
+    const auto mode = gradientOverlayBlendMode();
+    if (QtPsdGui::isCustomBlendMode(mode)) {
+        QtPsdGui::customBlend(result, gradientImage, mode, d->gradientOpacity);
+        return result;
+    }
     QPainter p(&result);
     p.setOpacity(d->gradientOpacity);
+    p.setCompositionMode(QtPsdGui::compositionMode(mode));
     p.drawImage(0, 0, gradientImage);
     p.end();
     return result;
