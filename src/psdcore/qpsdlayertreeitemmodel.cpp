@@ -102,6 +102,8 @@ QModelIndex QPsdLayerTreeItemModel::index(int row, int column, const QModelIndex
     for (auto it = d->treeNodeList.crbegin(); it != d->treeNodeList.crend(); ++it) {
         const auto node = *it;
         i--;
+        if (node.isCloseFolder)
+            continue;
         if (node.parentNodeIndex == parentNodeIndex) {
             r++;
             if (r == row) {
@@ -138,6 +140,8 @@ QModelIndex QPsdLayerTreeItemModel::parent(const QModelIndex &index) const
     for (auto it = d->treeNodeList.crbegin(); it != d->treeNodeList.crend(); ++it) {
         const auto node = *it;
         i--;
+        if (node.isCloseFolder)
+            continue;
         if (node.parentNodeIndex == grandParentNodeIndex) {
             r++;
             if (i == parentNodeIndex) {
@@ -161,8 +165,9 @@ int QPsdLayerTreeItemModel::rowCount(const QModelIndex &parent) const
         const auto node = *it;
 
         if (node.parentNodeIndex == parentNodeIndex) {
+            // Bounding dividers are not rows. This also covers stray ones.
             if (node.isCloseFolder) {
-                return count;
+                continue;
             }
 
             count++;
@@ -282,6 +287,8 @@ void QPsdLayerTreeItemModel::fromParser(const QPsdParser &parser)
 
     qint32 parentNodeIndex = -1;
     QList<int> rowStack;
+    QList<QList<int>> pendingClipped = { {} };
+    d->clippingMasks = QList<Private::IndexInfo>(d->layerRecords.size());
     int row = -1;
     qint32 i = d->layerRecords.size();
     std::for_each(d->layerRecords.rbegin(), d->layerRecords.rend(), [&](auto &record) {
@@ -328,7 +335,13 @@ void QPsdLayerTreeItemModel::fromParser(const QPsdParser &parser)
             }
         }
 
-        row++;
+        // A bounding divider without a matching open folder (seen in real
+        // files) is treated like Photoshop and psd-tools do: it is ignored and
+        // the layers stay at the current level.
+        const bool isStrayClose = isCloseFolder && rowStack.isEmpty();
+
+        if (!isCloseFolder)
+            row++;
         Private::IndexInfo indexInfo;
         if (!isCloseFolder) {
             indexInfo = { row, i };
@@ -340,19 +353,24 @@ void QPsdLayerTreeItemModel::fromParser(const QPsdParser &parser)
                 }
             }
 
+            // Clipped layers (read top to bottom) attach to the next base
+            // layer of the same level. Pending ones are kept per folder level.
             if (record.clipping() == QPsdLayerRecord::Clipping::Base) {
-                while (d->clippingMasks.size() < d->treeNodeList.size()) {
-                    d->clippingMasks.prepend(indexInfo);
-                }
-                d->clippingMasks.prepend({});
+                for (const int clipped : std::as_const(pendingClipped.last()))
+                    d->clippingMasks[clipped] = indexInfo;
+                pendingClipped.last().clear();
+            } else {
+                pendingClipped.last().append(i);
             }
         }
 
-        if (isCloseFolder && !rowStack.isEmpty()) {
+        if (isCloseFolder && !isStrayClose) {
             row = rowStack.takeLast();
+            pendingClipped.removeLast();
         } else if (folderType != FolderType::NotFolder) {
             rowStack.push_back(row);
             row = -1;
+            pendingClipped.append(QList<int>());
         }
 
         // Layer ID
@@ -370,15 +388,11 @@ void QPsdLayerTreeItemModel::fromParser(const QPsdParser &parser)
             parentNodeIndex = i;
         }
 
-        if (isCloseFolder) {
+        if (isCloseFolder && !isStrayClose) {
             const QPsdLayerTreeItemModel::Private::Node node = d->treeNodeList.at(parentNodeIndex - i);
             parentNodeIndex = node.parentNodeIndex;
         }
     });
-
-    while (d->clippingMasks.size() < d->treeNodeList.size()) {
-        d->clippingMasks.prepend({});
-    }
 
     const auto additionalLayerInformation = layerAndMaskInformation.additionalLayerInformation();
     if (additionalLayerInformation.contains("FMsk")) {
