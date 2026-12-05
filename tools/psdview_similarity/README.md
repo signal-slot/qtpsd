@@ -41,6 +41,21 @@ ImageData_vs_QPsdView when there is no reference), followed by six summary
 lines. Progress goes to stderr. A full ag-psd run takes about 3.5 minutes in a
 Debug build; use `--filter` for a subset.
 
+### Invalid Image Data references
+
+Files whose merged Image Data cannot serve as a reference are tagged
+`[blank-placeholder]` and left out of the `(non-blank)` Image Data summary
+(`Blank-placeholder composites:` counts them all). Variants:
+
+- `[blank-placeholder]`: composite is one exact colour;
+- `[blank-placeholder:no-composite]`: image resource 1057 (version info) has
+  `hasRealMergedData` = 0, i.e. saved without a composite, including
+  Photoshop's "not saved with a composite image" text placeholder (e.g.
+  psd-tools `note.psd`);
+- `[blank-placeholder:near-uniform]`: every pixel is within 8 per channel of
+  the first (alpha ignored for near-white colour, so an all-white composite
+  with varying alpha counts; e.g. psd-tools `stroke-color-descriptors-hsb-with-rgb-mode.psd`).
+
 `baseline_ag-psd.txt` is the reference run of the unmodified tree.
 
 ## Differences from docs/similarity_report_*.md
