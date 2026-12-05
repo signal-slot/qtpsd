@@ -3,6 +3,9 @@
 
 #include "qpsdunitfloat.h"
 
+#include <QtCore/QDebug>
+#include <cmath>
+
 QT_BEGIN_NAMESPACE
 
 class QPsdUnitFloat::Private : public QSharedData
@@ -28,14 +31,29 @@ void QPsdUnitFloat::Private::init(const QByteArray &unit, double value)
     else if (unit == "#Nne") this->unit = None;
     else if (unit == "#Prc") this->unit = Percent;
     else if (unit == "#Pxl") this->unit = Pixels;
-    else qWarning() << unit << "is not a valid unit";
+    else {
+        qWarning() << unit << "is not a valid unit";
+        this->unit = None;
+    }
 
-    this->value = value;
+    this->value = std::isfinite(value) ? value : 0;
 }
 
 QPsdUnitFloat::QPsdUnitFloat(QIODevice *source , quint32 *length)
     : d(new Private)
 {
+    constexpr qint64 kSize = 4 + 8;
+    if ((length && *length < kSize) || source->bytesAvailable() < kSize) {
+        qWarning("QPsdUnitFloat: truncated data; using None/0");
+        if (length) {
+            const qint64 n = qMin<qint64>(*length, source->bytesAvailable());
+            source->skip(n);
+            *length -= quint32(n);
+        } else {
+            source->skip(source->bytesAvailable());
+        }
+        return;
+    }
     const auto unit = readByteArray(source, 4, length);
     const auto value = readDouble(source, length);
 
