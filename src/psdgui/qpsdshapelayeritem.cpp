@@ -591,9 +591,11 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
                         const auto angle = vscg.angle() * M_PI / 180.0;
                         QLinearGradient gradient;
                         const QPointF center(rect().width() / 2, rect().height() / 2);
-                        gradient.setStart(center.x() + std::cos(angle) * rect().width() / 2,
+                        // The angle is in screen coordinates with y pointing up (0 = right,
+                        // 90 = up); stop position 0 lies opposite to the direction
+                        gradient.setStart(center.x() - std::cos(angle) * rect().width() / 2,
                                           center.y() + std::sin(angle) * rect().height() / 2);
-                        gradient.setFinalStop(center.x() - std::cos(angle) * rect().width() / 2,
+                        gradient.setFinalStop(center.x() + std::cos(angle) * rect().width() / 2,
                                               center.y() - std::sin(angle) * rect().height() / 2);
                         for (int i = 0; i < colors.size(); ++i) {
                             const auto color = colors.at(i);
