@@ -16,6 +16,13 @@ public:
                 qWarning("data: %u bytes remaining after parse", length);
         });
         // Raw bytes for text engine
+        if (length > source->bytesAvailable()) {
+            qWarning("data: block length %u exceeds the %lld bytes available, skipping block",
+                     length, qint64(source->bytesAvailable()));
+            source->skip(source->bytesAvailable());
+            length = 0;
+            return QByteArray();
+        }
         auto data = readByteArray(source, length, &length);
         return data;
     }
