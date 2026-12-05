@@ -449,10 +449,18 @@ static inline void blendPixel(qreal sr, qreal sg, qreal sb,
         outB = qMax(sb + db - 1.0, 0.0);
         break;
     case QPsdBlend::Mode::VividLight:
+        // Source decides first: 0 -> 0, 1 -> 1; otherwise
         // src<=0.5: ColorBurn(dst, 2*src); else ColorDodge(dst, 2*(src-0.5))
-        outR = (sr <= 0.5) ? colorBurnFormula(dr, 2.0 * sr) : colorDodgeFormula(dr, 2.0 * (sr - 0.5));
-        outG = (sg <= 0.5) ? colorBurnFormula(dg, 2.0 * sg) : colorDodgeFormula(dg, 2.0 * (sg - 0.5));
-        outB = (sb <= 0.5) ? colorBurnFormula(db, 2.0 * sb) : colorDodgeFormula(db, 2.0 * (sb - 0.5));
+        {
+            auto vivid = [](qreal d, qreal sc) {
+                if (sc <= 0.0) return 0.0;
+                if (sc >= 1.0) return 1.0;
+                return (sc <= 0.5) ? colorBurnFormula(d, 2.0 * sc) : colorDodgeFormula(d, 2.0 * (sc - 0.5));
+            };
+            outR = vivid(dr, sr);
+            outG = vivid(dg, sg);
+            outB = vivid(db, sb);
+        }
         break;
     case QPsdBlend::Mode::LinearLight:
         // dst + 2*src - 1. Photoshop does not clamp the blended colour
@@ -470,9 +478,11 @@ static inline void blendPixel(qreal sr, qreal sg, qreal sb,
         outB = (sb <= 0.5) ? qMin(db, 2.0 * sb) : qMax(db, 2.0 * (sb - 0.5));
         break;
     case QPsdBlend::Mode::HardMix:
-        outR = (sr + dr >= 1.0) ? 1.0 : 0.0;
-        outG = (sg + dg >= 1.0) ? 1.0 : 0.0;
-        outB = (sb + db >= 1.0) ? 1.0 : 0.0;
+        // Photoshop's rule is asymmetric at Cs + Cb == 1: backdrop 1 + source 0
+        // gives 1, backdrop 0 + source 1 gives 0 (as psd-tools: Cb + 0.999999*Cs >= 1)
+        outR = (dr + 0.999999 * sr >= 1.0) ? 1.0 : 0.0;
+        outG = (dg + 0.999999 * sg >= 1.0) ? 1.0 : 0.0;
+        outB = (db + 0.999999 * sb >= 1.0) ? 1.0 : 0.0;
         break;
     case QPsdBlend::Mode::Subtract:
         outR = qMax(dr - sr, 0.0);
