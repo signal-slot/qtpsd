@@ -53,6 +53,11 @@ protected:
     // Blend the effects that sit on the layer content (inner shadows, bevel
     // and emboss) into `content`, restricted to its coverage.
     void applyEffectsInside(QImage &content) const;
+    // Mask applied to the rendered subtree of a group before the group's
+    // layer effects, blend mode or opacity. `content` is in device pixels
+    // with its top left at `deviceOffset`; `worldTransform` maps the item's
+    // coordinates to the device. Does nothing by default.
+    virtual void applyGroupMask(QImage &content, const QPoint &deviceOffset, const QTransform &worldTransform) const;
 
     template<class T>
     const T *layer() const { return reinterpret_cast<const T *>(abstractLayer()); }

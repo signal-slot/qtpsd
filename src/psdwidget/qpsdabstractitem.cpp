@@ -632,6 +632,8 @@ protected:
         QImage content = pixmap.toImage().convertToFormat(QImage::Format_ARGB32);
         if (content.isNull())
             return;
+        // The group's own mask shapes the content the effects derive from
+        m_item->applyGroupMask(content, offset, painter->worldTransform());
         const int extent = m_item->layerEffectsExtent();
         QImage unit(content.size() + QSize(2 * extent, 2 * extent), QImage::Format_ARGB32_Premultiplied);
         if (unit.isNull()) {
@@ -673,6 +675,13 @@ QGraphicsEffect *QPsdAbstractItem::createLayerEffectsGraphicsEffect(QPsdBlend::M
     if (mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid)
         mode = QPsdBlend::Normal;
     return new QPsdLayerEffectsGraphicsEffect(this, mode, opacity);
+}
+
+void QPsdAbstractItem::applyGroupMask(QImage &content, const QPoint &deviceOffset, const QTransform &worldTransform) const
+{
+    Q_UNUSED(content);
+    Q_UNUSED(deviceOffset);
+    Q_UNUSED(worldTransform);
 }
 
 bool QPsdAbstractItem::hasLayerEffects() const

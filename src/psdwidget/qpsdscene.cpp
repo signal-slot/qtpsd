@@ -27,8 +27,8 @@ QT_BEGIN_NAMESPACE
 class QPsdGroupBlendEffect : public QGraphicsEffect
 {
 public:
-    QPsdGroupBlendEffect(QPsdBlend::Mode mode, qreal opacity, QObject *parent = nullptr)
-        : QGraphicsEffect(parent), m_mode(mode), m_opacity(opacity)
+    QPsdGroupBlendEffect(QPsdBlend::Mode mode, qreal opacity, const QPsdFolderItem *folder = nullptr, QObject *parent = nullptr)
+        : QGraphicsEffect(parent), m_mode(mode), m_opacity(opacity), m_folder(folder)
     {}
 
 protected:
@@ -37,9 +37,13 @@ protected:
         const QPixmap pixmap = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
         if (pixmap.isNull())
             return;
+        QImage image = pixmap.toImage();
+        // The group's own mask applies to the unit before it is blended
+        if (m_folder)
+            m_folder->applyGroupMask(image, offset, painter->worldTransform());
         painter->save();
         painter->resetTransform();
-        drawCustomBlended(painter, pixmap.toImage(),
+        drawCustomBlended(painter, image,
                           QRectF(offset, pixmap.deviceIndependentSize()),
                           m_mode, m_opacity);
         painter->restore();
@@ -48,6 +52,7 @@ protected:
 private:
     QPsdBlend::Mode m_mode;
     qreal m_opacity;
+    const QPsdFolderItem *m_folder;
 };
 
 class QPsdScene::Private
@@ -233,7 +238,8 @@ void QPsdScene::reset()
                 item = new QPsdAdjustmentItem(index, reinterpret_cast<const QPsdAdjustmentLayerItem *>(layer), mask, groupMap, d->model->size(), parent);
                 break; }
             case QPsdAbstractLayerItem::Folder: {
-                item = new QPsdFolderItem(index, reinterpret_cast<const QPsdFolderLayerItem *>(layer), mask, groupMap, parent);
+                auto *folder = new QPsdFolderItem(index, reinterpret_cast<const QPsdFolderLayerItem *>(layer), mask, groupMap, parent);
+                item = folder;
                 nextParent = item;
                 // Photoshop clips an artboard's contents to the artboard
                 if (!reinterpret_cast<const QPsdFolderLayerItem *>(layer)->artboardRect().isEmpty())
@@ -249,8 +255,11 @@ void QPsdScene::reset()
                     // Isolated group compositing: render the subtree against
                     // transparency and blend the unit with the group's mode.
                     // The mode must not leak into the children.
-                    item->setGraphicsEffect(new QPsdGroupBlendEffect(blendMode, layer->opacity()));
+                    item->setGraphicsEffect(new QPsdGroupBlendEffect(blendMode, layer->opacity(), folder));
                     nextGroupMode = QPainter::CompositionMode_SourceOver;
+                } else if (layer->opacity() < 1.0 && folder->hasGroupMask()) {
+                    // Fade the masked group as a unit; the mask must stay
+                    item->setGraphicsEffect(new QPsdGroupBlendEffect(QPsdBlend::Normal, layer->opacity(), folder));
                 } else if (layer->opacity() < 1.0) {
                     // Apply folder opacity as a compositing effect: render children first,
                     // then fade the whole group — correct for Figma group opacity
