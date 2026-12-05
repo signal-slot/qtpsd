@@ -135,6 +135,8 @@ public:
     // angle, scale, offset, reverse, alignment and transparency stops) over
     // the layer rect mapped onto `size`; null if the layer has none.
     bool hasGradientOverlay() const;
+    // Blend mode of the gradient overlay ('Md  '); Normal if there is none.
+    QPsdBlend::Mode gradientOverlayBlendMode() const;
     QImage gradientOverlayImage(const QSize &size) const;
     QImage transparencyMask() const;
     QImage layerMask() const;
