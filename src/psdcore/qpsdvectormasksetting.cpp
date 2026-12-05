@@ -175,7 +175,16 @@ QPsdVectorMaskSetting::QPsdVectorMaskSetting(QIODevice *source, quint32 length)
             qCDebug(lcQPsdVectorMaskSetting) << "nuberOfPoints" << numberOfPoints;
             // https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_17587
             // says "The remaining 24 bytes of the first record are zeroes." However...
-            pathInfo.operation = static_cast<PathInfo::Operation>(readU16(source, &length));
+            const auto operation = readU16(source, &length);
+            if (operation <= PathInfo::And) {
+                pathInfo.operation = static_cast<PathInfo::Operation>(operation);
+            } else if (operation == 0xffff) {
+                // -1 is written by Photoshop for paths without an operation (e.g. plain shapes)
+                pathInfo.operation = PathInfo::Or;
+            } else {
+                qWarning() << "QPsdVectorMaskSetting: unknown path operation" << operation << "- using combine";
+                pathInfo.operation = PathInfo::Or;
+            }
             // Per-path fill rule: 2 = non-zero winding, otherwise even-odd
             const auto pathFlags = readU16(source, &length);
             pathInfo.fillRule = static_cast<FillRule>(pathFlags);
