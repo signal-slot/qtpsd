@@ -30,17 +30,35 @@ public:
 protected:
     void setErrorString(const QString &errorString);
 
+    // Subtracts \a size from *\a length without letting the unsigned value
+    // wrap around. Returns false (and warns) when \a size exceeds *\a length.
+    static bool consumeLength(quint32 size, quint32 *length) {
+        if (!length)
+            return true;
+        if (size > *length) {
+            qWarning("QPsdSection: read of %u bytes exceeds the %u bytes left in the block", size, *length);
+            *length = 0;
+            return false;
+        }
+        *length -= size;
+        return true;
+    }
+
     static void skip(QIODevice *source, quint32 size, quint32 *length = nullptr) {
-        if (length)
-            *length -= size;
-        source->skip(size);
+        consumeLength(size, length);
+        const qint64 skipped = source->skip(size);
+        if (skipped != qint64(size))
+            qWarning("QPsdSection: skip of %u bytes hit the end of the device", size);
     }
 
     template<typename T>
     static T read(QIODevice *source, quint32 *length = nullptr) {
         QByteArray data = source->read(sizeof(T));
-        if (length)
-            *length -= sizeof(T);
+        consumeLength(sizeof(T), length);
+        if (data.size() < qsizetype(sizeof(T))) {
+            qWarning("QPsdSection: short read at the end of the device");
+            data.append(QByteArray(sizeof(T) - data.size(), '\0'));
+        }
         return qFromBigEndian<T>(data.constData());
     }
 
@@ -78,8 +96,11 @@ protected:
     template<typename T>
     static T readLE(QIODevice *source, quint32 *length = nullptr) {
         QByteArray data = source->read(sizeof(T));
-        if (length)
-            *length -= sizeof(T);
+        consumeLength(sizeof(T), length);
+        if (data.size() < qsizetype(sizeof(T))) {
+            qWarning("QPsdSection: short read at the end of the device");
+            data.append(QByteArray(sizeof(T) - data.size(), '\0'));
+        }
         return qFromLittleEndian<T>(data.constData());
     }
 
@@ -228,7 +249,12 @@ protected:
         }
 
         qint64 bytesAvailable() const {
-            return _pos - _io->pos();
+            // At EOF the device position stops advancing; report nothing left
+            // so that "while (bytesAvailable() > 0)" loops terminate.
+            if (_io->atEnd())
+                return 0;
+            const qint64 left = _pos - _io->pos();
+            return left > 0 ? left : 0;
         }
 
         qint32 paddingSize() const {
