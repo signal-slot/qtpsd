@@ -9,6 +9,7 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QProcess>
 #include <QtCore/QTextStream>
@@ -24,6 +25,7 @@
 #include <QtWidgets/QApplication>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 
 using namespace Qt::Literals::StringLiterals;
@@ -168,6 +170,77 @@ bool isUniform(const QImage &img)
     return true;
 }
 
+// True if every pixel is within `tol` per channel of the first one. Alpha is
+// compared too, except when the colour is near-white: an all-white composite
+// with a varying alpha channel carries no usable colour information either.
+// Catches all-white composites that are not bit-exact uniform.
+bool isNearUniform(const QImage &img, int tol = 8)
+{
+    if (img.isNull())
+        return false;
+    const QImage i = img.convertToFormat(QImage::Format_ARGB32);
+    const QRgb first = i.pixel(0, 0);
+    const bool white = qRed(first) >= 255 - tol && qGreen(first) >= 255 - tol && qBlue(first) >= 255 - tol;
+    for (int y = 0; y < i.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(i.constScanLine(y));
+        for (int x = 0; x < i.width(); ++x) {
+            const QRgb p = line[x];
+            if (std::abs(qRed(p) - qRed(first)) > tol || std::abs(qGreen(p) - qGreen(first)) > tol
+                || std::abs(qBlue(p) - qBlue(first)) > tol || (!white && std::abs(qAlpha(p) - qAlpha(first)) > tol))
+                return false;
+        }
+    }
+    return true;
+}
+
+// Image resource 1057 (version info) has hasRealMergedData == 0 when the file
+// was saved without a composite ("not saved with a composite image" placeholder
+// or an empty one). Reads the raw file; PSD and PSB share this layout.
+bool hasNoRealMergedData(const QString &psd)
+{
+    QFile f(psd);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    auto u32 = [](const QByteArray &b, qint64 p) -> quint32 {
+        return (quint8(b[p]) << 24) | (quint8(b[p + 1]) << 16) | (quint8(b[p + 2]) << 8) | quint8(b[p + 3]);
+    };
+    QByteArray h = f.read(30);
+    if (h.size() < 30 || !h.startsWith("8BPS"))
+        return false;
+    qint64 p = 26 + 4 + u32(h, 26);
+    if (!f.seek(p))
+        return false;
+    const QByteArray lenb = f.read(4);
+    if (lenb.size() < 4)
+        return false;
+    const qint64 end = p + 4 + u32(lenb, 0);
+    p += 4;
+    while (p + 12 <= end) {
+        if (!f.seek(p))
+            return false;
+        const QByteArray b = f.read(8);
+        if (b.size() < 8 || !b.startsWith("8BIM"))
+            return false;
+        const quint16 id = (quint8(b[4]) << 8) | quint8(b[5]);
+        const int nameLen = quint8(b[6]);
+        qint64 q = p + 7 + nameLen + ((1 + nameLen) % 2);
+        if (!f.seek(q))
+            return false;
+        const QByteArray sb = f.read(4);
+        if (sb.size() < 4)
+            return false;
+        const quint32 size = u32(sb, 0);
+        if (id == 1057) {
+            if (size < 5)
+                return false;
+            const QByteArray d = f.read(5);
+            return d.size() == 5 && d[4] == 0;
+        }
+        p = q + 4 + size + (size % 2);
+    }
+    return false;
+}
+
 QString fmtSize(const QImage &i)
 {
     return i.isNull() ? u"null"_s : QStringLiteral("%1x%2").arg(i.width()).arg(i.height());
@@ -247,7 +320,8 @@ int runSingle(const QString &psd, const QString &source, const QString &root, co
     }
 
     QTextStream(stdout) << "RESULT\t" << psView << '\t' << psData << '\t' << dataView << '\t'
-                        << notes.join(u"; "_s) << '\t' << (isUniform(data) ? 1 : 0) << '\n';
+                        << notes.join(u"; "_s) << '\t'
+                        << (isUniform(data) ? 1 : hasNoRealMergedData(psd) ? 2 : isNearUniform(data) ? 3 : 0) << '\n';
     return 0;
 }
 
@@ -257,7 +331,9 @@ struct Result
     double psView = kNone, psData = kNone, dataView = kNone;
     QString note;
     bool crash = false;
-    bool blank = false; // merged Image Data is a uniform placeholder
+    // Merged Image Data is not a valid reference: 1 uniform, 2 no real merged
+    // data (placeholder), 3 near-uniform within a tolerance; 0 = valid.
+    int blank = 0;
 };
 
 QString pct(double v)
@@ -386,7 +462,7 @@ int main(int argc, char **argv)
                 r.psData = f[2].toDouble();
                 r.dataView = f[3].toDouble();
                 r.note = f[4];
-                r.blank = f.size() > 5 && f[5].trimmed() == "1"_L1;
+                r.blank = f.size() > 5 ? f[5].trimmed().toInt() : 0;
                 found = true;
             }
             if (!found) {
@@ -445,7 +521,8 @@ int main(int argc, char **argv)
             if (!r.note.isEmpty())
                 out << "  [" << r.note << ']';
             if (r.blank && !isZoo)
-                out << "  [blank-placeholder]";
+                out << "  [blank-placeholder"
+                    << (r.blank == 2 ? ":no-composite" : r.blank == 3 ? ":near-uniform" : "") << ']';
             out << '\n';
         }
         if (csv.isOpen()) {
@@ -458,7 +535,7 @@ int main(int argc, char **argv)
         add(aPV, r.psView, r.crash, r.crash || r.psView >= 0);
         add(aPD, r.psData, r.crash, r.crash || r.psData >= 0);
         add(aDV, r.dataView, r.crash, r.crash || r.dataView >= 0);
-        const bool blank = r.blank && !r.crash && !isZoo;
+        const bool blank = r.blank != 0 && !r.crash && !isZoo;
         if (blank) {
             ++blankCount;
             blankFiles << r.rel;
