@@ -16,6 +16,12 @@ public:
 
     QRectF boundingRect() const override;
 
+    // Whether the group has a raster layer mask
+    bool hasGroupMask() const;
+    // Scale the alpha of the rendered subtree by the group's raster layer
+    // mask. Outside the mask rectangle the mask's default colour applies.
+    void applyGroupMask(QImage &content, const QPoint &deviceOffset, const QTransform &worldTransform) const override;
+
 protected:
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
 };

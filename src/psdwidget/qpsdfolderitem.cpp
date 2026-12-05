@@ -9,14 +9,13 @@ QT_BEGIN_NAMESPACE
 
 // A raster layer mask on a group applies to the composited group, not to its
 // children one by one: render the subtree, then scale its alpha by the mask.
-// Outside the mask rectangle the mask's default colour applies.
+// Used when the group has no other group effect; the layer effects, blend and
+// opacity effects of a group apply the mask themselves (applyGroupMask()).
 class QPsdFolderMaskEffect : public QGraphicsEffect
 {
 public:
-    QPsdFolderMaskEffect(const QPsdFolderItem *item, const QPsdFolderLayerItem *layer)
+    QPsdFolderMaskEffect(const QPsdFolderItem *item)
         : QGraphicsEffect(nullptr), m_item(item)
-        , m_mask(layer->layerMask()), m_rect(layer->layerMaskRect())
-        , m_default(layer->layerMaskDefaultColor()), m_density(layer->layerMaskDensity())
     {}
 
 protected:
@@ -25,31 +24,8 @@ protected:
         const QPixmap pixmap = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
         if (pixmap.isNull())
             return;
-        // Device pixel -> document (scene) coordinates
-        const QTransform docToDevice = m_item->sceneTransform().inverted() * painter->worldTransform();
-        bool ok = false;
-        const QTransform deviceToDoc = docToDevice.inverted(&ok);
         QImage image = pixmap.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        if (ok) {
-            for (int y = 0; y < image.height(); ++y) {
-                auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
-                for (int x = 0; x < image.width(); ++x) {
-                    if (!qAlpha(line[x]))
-                        continue;
-                    const QPointF doc = deviceToDoc.map(QPointF(offset.x() + x + 0.5, offset.y() + y + 0.5));
-                    const int mx = qFloor(doc.x()) - m_rect.x();
-                    const int my = qFloor(doc.y()) - m_rect.y();
-                    int value = m_default;
-                    if (mx >= 0 && mx < m_mask.width() && my >= 0 && my < m_mask.height())
-                        value = m_mask.constScanLine(my)[mx];
-                    // Density 0 means the mask has no effect
-                    value = 255 - m_density * (255 - value) / 255;
-                    const QRgb c = line[x];
-                    line[x] = qRgba(qRed(c) * value / 255, qGreen(c) * value / 255,
-                                    qBlue(c) * value / 255, qAlpha(c) * value / 255);
-                }
-            }
-        }
+        m_item->applyGroupMask(image, offset, painter->worldTransform());
         painter->save();
         painter->resetTransform();
         painter->drawImage(offset, image);
@@ -58,17 +34,63 @@ protected:
 
 private:
     const QPsdFolderItem *m_item;
-    QImage m_mask;
-    QRect m_rect;
-    int m_default;
-    int m_density;
 };
 
 QPsdFolderItem::QPsdFolderItem(const QModelIndex &index, const QPsdFolderLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
     : QPsdAbstractItem(index, psdData, maskItem, group, parent)
 {
-    if (!psdData->layerMask().isNull() && psdData->layerMask().format() == QImage::Format_Grayscale8)
-        setGraphicsEffect(new QPsdFolderMaskEffect(this, psdData));
+    if (hasGroupMask())
+        setGraphicsEffect(new QPsdFolderMaskEffect(this));
+}
+
+bool QPsdFolderItem::hasGroupMask() const
+{
+    const QImage mask = layer<QPsdFolderLayerItem>()->layerMask();
+    return !mask.isNull() && mask.format() == QImage::Format_Grayscale8;
+}
+
+void QPsdFolderItem::applyGroupMask(QImage &content, const QPoint &deviceOffset, const QTransform &worldTransform) const
+{
+    if (content.isNull() || !hasGroupMask())
+        return;
+    const auto layer = this->layer<QPsdFolderLayerItem>();
+    const QImage mask = layer->layerMask();
+    const QRect rect = layer->layerMaskRect();
+    const int defaultColor = layer->layerMaskDefaultColor();
+    const int density = layer->layerMaskDensity();
+
+    // Device pixel -> document (scene) coordinates
+    const QTransform docToDevice = sceneTransform().inverted() * worldTransform;
+    bool ok = false;
+    const QTransform deviceToDoc = docToDevice.inverted(&ok);
+    if (!ok)
+        return;
+    if (content.format() != QImage::Format_ARGB32_Premultiplied
+        && content.format() != QImage::Format_ARGB32)
+        content = content.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const bool premultiplied = content.format() == QImage::Format_ARGB32_Premultiplied;
+    for (int y = 0; y < content.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(content.scanLine(y));
+        for (int x = 0; x < content.width(); ++x) {
+            if (!qAlpha(line[x]))
+                continue;
+            const QPointF doc = deviceToDoc.map(QPointF(deviceOffset.x() + x + 0.5, deviceOffset.y() + y + 0.5));
+            const int mx = qFloor(doc.x()) - rect.x();
+            const int my = qFloor(doc.y()) - rect.y();
+            int value = defaultColor;
+            if (mx >= 0 && mx < mask.width() && my >= 0 && my < mask.height())
+                value = mask.constScanLine(my)[mx];
+            // Density 0 means the mask has no effect
+            value = 255 - density * (255 - value) / 255;
+            const QRgb c = line[x];
+            if (premultiplied) {
+                line[x] = qRgba(qRed(c) * value / 255, qGreen(c) * value / 255,
+                                qBlue(c) * value / 255, qAlpha(c) * value / 255);
+            } else {
+                line[x] = qRgba(qRed(c), qGreen(c), qBlue(c), qAlpha(c) * value / 255);
+            }
+        }
+    }
 }
 
 void QPsdFolderItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
