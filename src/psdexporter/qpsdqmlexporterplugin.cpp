@@ -1472,13 +1472,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 element->properties.insert("font.letterSpacing", ls - 100.0);
         }
         if (run.lineHeight > 0) {
-            qreal ratio = run.lineHeight / run.font.pointSizeF();
-            // Figma lineHeight is pre-multiplied by dpiScale for rendering; undo for QML export
-            if (model()->fileInfo().suffix().compare("psd"_L1, Qt::CaseInsensitive)) {
-                const qreal dpiScale = QGuiApplication::primaryScreen()
-                    ? QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0 : 1.0;
-                ratio /= dpiScale;
-            }
+            const qreal ratio = run.lineHeight / run.font.pointSizeF();
             element->properties.insert("lineHeight", ratio);
         }
         element->properties.insert("color", colorOrBinding(text, u"fill"_s, run.color, imports));
@@ -1561,12 +1555,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                         textElement.properties.insert("font.letterSpacing", ls - 100.0);
                 }
                 if (run.lineHeight > 0) {
-                    qreal ratio = run.lineHeight / run.font.pointSizeF();
-                    if (model()->fileInfo().suffix().compare("psd"_L1, Qt::CaseInsensitive)) {
-                        const qreal dpiScale = QGuiApplication::primaryScreen()
-                            ? QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0 : 1.0;
-                        ratio /= dpiScale;
-                    }
+                    const qreal ratio = run.lineHeight / run.font.pointSizeF();
                     textElement.properties.insert("lineHeight", ratio);
                 }
                 textElement.properties.insert("color", colorOrBinding(textLayer, u"fill"_s, run.color, imports));
