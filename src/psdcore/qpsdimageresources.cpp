@@ -31,8 +31,16 @@ QPsdImageResources::QPsdImageResources(QIODevice *source)
     EnsureSeek es(source, length);
 
     // Image resources
-    while (source->isOpen() && es.bytesAvailable() > 8) {
-        d->imageResourceBlocks.append(QPsdImageResourceBlock(source));
+    // Stop on a failed block, at end of device, or when nothing was consumed,
+    // so a bad length can never make this loop spin.
+    while (source->isOpen() && !source->atEnd() && es.bytesAvailable() > 8) {
+        const qint64 before = source->pos();
+        const QPsdImageResourceBlock block(source);
+        if (!block.errorString().isEmpty())
+            break;
+        d->imageResourceBlocks.append(block);
+        if (source->pos() <= before)
+            break;
     }
 }
 
