@@ -53,6 +53,8 @@ public:
     QCborMap innerGlow() const;
     QCborMap satin() const;
     QPsdBorder *border() const;
+    // Enabled stroke effects (FrFX), top-most first
+    QList<QPsdBorder *> borders() const;
     QPsdPatternFill *patternFill() const;
     struct PathInfo {
         enum Type {
