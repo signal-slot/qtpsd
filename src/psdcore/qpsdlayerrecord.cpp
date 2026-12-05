@@ -122,8 +122,20 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     // Layer name: Pascal string, padded to a multiple of 4 bytes.
     d->name = readPascalString(source, 4);
 
-    while (es.bytesAvailable() > 12) {
+    // Additional layer information blocks fill the rest of the extra data.
+    // A block is at least 12 bytes (signature, key, length), so a block with
+    // empty data (e.g. 'nvrt') may end exactly at the end of the record.
+    // Fewer than 12 remaining bytes, or anything that does not start with a
+    // block signature, is alignment padding and ends the loop; EnsureSeek
+    // then moves to the end of the record.
+    while (es.bytesAvailable() >= 12) {
+        const QByteArray signature = source->peek(4);
+        if (signature != "8BIM" && signature != "8B64")
+            break;
+        const qint64 before = source->pos();
         QPsdAdditionalLayerInformation ali(source);
+        if (source->pos() <= before)
+            break;
         d->additionalLayerInformation.insert(ali.key(), ali.data());
         d->aliKeyOrder.append(ali.key());
     }
