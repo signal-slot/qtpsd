@@ -36,8 +36,16 @@ QPsdAdditionalLayerInformation::QPsdAdditionalLayerInformation(QIODevice *source
     // Signature: '8BIM' or '8B64'
     const auto signature = readByteArray(source, 4);
     if (signature != "8BIM" && signature != "8B64") {
-        qWarning() << signature;
-        qFatal("Signature mismatch!");
+        qWarning() << "Additional layer information: bad signature" << signature << "at" << (source->pos() - 4)
+                   << "- ignoring the remaining blocks";
+        // Callers loop while their own EnsureSeek has bytes left. Move to the end of the
+        // device so that loop stops; their EnsureSeek restores the position afterwards.
+        // The blocks read so far are kept. The key stays empty.
+        if (!source->isSequential())
+            source->seek(source->size());
+        else
+            source->readAll();
+        return;
     }
 
     // Key: a 4-character code (See individual sections)
