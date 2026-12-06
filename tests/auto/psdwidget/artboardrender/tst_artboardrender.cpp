@@ -4,6 +4,7 @@
 #include <QtTest/QtTest>
 #include <limits>
 #include <memory>
+#include <QtPsdCore/QPsdAdditionalLayerInformationPlugin>
 #include <QtPsdCore/QPsdLayerRecord>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
@@ -78,6 +79,19 @@ void tst_ArtboardRender::initTestCase()
     m_zoo = QFINDTESTDATA("../../3rdparty/psd-zoo/document/");
 }
 
+// The zoo checks read real files: without the plugins that parse group
+// sections (lsct) and artboard descriptors (artb), every layer is dropped and
+// the view renders black. Fail with that cause instead of with pixel values.
+#define REQUIRE_ARTBOARD_PLUGINS() \
+    do { \
+        for (const QByteArray key : { QByteArrayLiteral("lsct"), QByteArrayLiteral("artb") }) { \
+            QVERIFY2(QPsdAdditionalLayerInformationPlugin::plugin(key), \
+                     qPrintable(u"no psdadditionallayerinformation plugin for \"%1\"; " \
+                                "build the whole project, not only this test"_s \
+                                    .arg(QString::fromLatin1(key)))); \
+        } \
+    } while (false)
+
 static QPsdFolderLayerItem *folderWithRect(double left, double top, double right, double bottom)
 {
     const auto rect = QVariantMap {
@@ -114,6 +128,7 @@ void tst_ArtboardRender::parseArtboard()
 {
     if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
         QSKIP("psd-zoo submodule is not available");
+    REQUIRE_ARTBOARD_PLUGINS();
     QPsdParser parser;
     parser.load(m_zoo + "artboard_bg_custom_color.psd"_L1);
     QPsdWidgetTreeItemModel model;
@@ -132,6 +147,7 @@ void tst_ArtboardRender::artboardsTwo()
 {
     if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
         QSKIP("psd-zoo submodule is not available");
+    REQUIRE_ARTBOARD_PLUGINS();
     const QImage image = renderPsdView(m_zoo + "artboards_two.psd"_L1);
     QCOMPARE(image.size(), QSize(500, 200));
     verifyPixel(image, 100, 100, qRgb(255, 80, 80)); // red rectangle in "Phone"
@@ -146,6 +162,7 @@ void tst_ArtboardRender::artboardsThreeSizes()
 {
     if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
         QSKIP("psd-zoo submodule is not available");
+    REQUIRE_ARTBOARD_PLUGINS();
     const QImage image = renderPsdView(m_zoo + "artboards_three_sizes.psd"_L1);
     QCOMPARE(image.size(), QSize(700, 300));
     verifyPixel(image, 50, 50, qRgb(255, 255, 255)); // "Small"
