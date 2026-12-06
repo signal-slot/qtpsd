@@ -180,7 +180,7 @@ QList<float> guidedFilter(const QList<float> &I, const QList<float> &p, int w, i
 // - positive: dark channel prior haze removal (He et al.): atmospheric
 //   light A = mean colour of the 0.1% pixels with the brightest dark channel,
 //   transmission t = 1 - omega * darkChannel(I / A) (3x3 window), refined by
-//   a guided filter (radius 40, eps 0.01) on luma, omega = 1.16 * amount / 100,
+//   a guided filter (radius 40, eps 0.01) on luma, omega = amount / 100,
 //   J = (I - A) / max(t, 0.1) + A.
 // - negative: haze is added globally, J = I + (A - I) * 0.767 * |amount| / 100.
 // Only validated on 200x200 documents (the guided-filter radius is in
@@ -224,7 +224,10 @@ void applyDehaze(QImage &image, qreal amount, const QImage &weightMask, qreal la
 
     std::array<QList<float>, 3> out = { plane[0], plane[1], plane[2] };
     if (amount > 0.0) {
-        const float omega = qMin(0.999f, float(1.16 * amount / 100.0));
+        // Strength factor 1.0 fitted on the Photoshop composite of
+        // adjustment/dehaze_positive.psd (amount 50): mean abs error 2.01 at 1.0,
+        // 5.51 at the former 1.16, 3.33 at 0.90, 10.24 at 1.30.
+        const float omega = qMin(0.999f, float(amount / 100.0));
         QList<float> normMin(n), luma(n);
         for (qsizetype i = 0; i < n; ++i) {
             normMin[i] = qMin(plane[0][i] / A[0], qMin(plane[1][i] / A[1], plane[2][i] / A[2]));
