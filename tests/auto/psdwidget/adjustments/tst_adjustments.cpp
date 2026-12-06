@@ -44,7 +44,8 @@ QImage tst_Adjustments::render(const QString &filePath)
 void tst_Adjustments::selectiveColor()
 {
     const QString p = QFINDTESTDATA("../../3rdparty/ag-psd/test/read/adjustment-layers/src.psd");
-    QVERIFY(!p.isEmpty());
+    if (p.isEmpty())
+        QSKIP("ag-psd submodule not checked out");
     const QImage img = render(p);
     QCOMPARE(img.size(), QSize(200, 200));
 

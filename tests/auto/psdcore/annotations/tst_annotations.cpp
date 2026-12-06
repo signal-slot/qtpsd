@@ -66,6 +66,8 @@ void tst_Annotations::psdToolsFiles()
 {
     QFETCH(QString, file);
     QFETCH(QStringList, expectedTexts);
+    if (file.isEmpty())
+        QSKIP("psd-tools submodule not checked out");
     QFile f(file);
     QVERIFY2(f.open(QIODevice::ReadOnly), qPrintable(file));
     const QByteArray all = f.readAll();
