@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <QtTest/QtTest>
+#include <limits>
+#include <memory>
+#include <QtPsdCore/QPsdLayerRecord>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtPsdCore/QPsdParser>
@@ -18,6 +21,8 @@ class tst_ArtboardRender : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
+    void artboardRectNotFinite();
+    void artboardRectClamped();
     void parseArtboard();
     void artboardsTwo();
     void artboardsThreeSizes();
@@ -71,12 +76,44 @@ static void verifyPixel(const QImage &image, int x, int y, QRgb expected)
 void tst_ArtboardRender::initTestCase()
 {
     m_zoo = QFINDTESTDATA("../../3rdparty/psd-zoo/document/");
-    if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
-        QSKIP("psd-zoo submodule is not available");
+}
+
+static QPsdFolderLayerItem *folderWithRect(double left, double top, double right, double bottom)
+{
+    const auto rect = QVariantMap {
+        { "Left"_L1, left }, { "Top "_L1, top }, { "Rght"_L1, right }, { "Btom"_L1, bottom } };
+    const auto artb = QVariantMap { { "artboardRect"_L1, rect } };
+    QHash<QByteArray, QVariant> ali;
+    ali.insert("artb", artb);
+    QPsdLayerRecord record;
+    record.setAdditionalLayerInformation(ali);
+    return new QPsdFolderLayerItem(record, true);
+}
+
+void tst_ArtboardRender::artboardRectNotFinite()
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    for (const double bad : { nan, inf, -inf }) {
+        std::unique_ptr<QPsdFolderLayerItem> item(folderWithRect(0, 0, bad, 200));
+        QVERIFY(item->artboardRect().isNull());
+        item.reset(folderWithRect(bad, 0, 100, 200));
+        QVERIFY(item->artboardRect().isNull());
+    }
+}
+
+void tst_ArtboardRender::artboardRectClamped()
+{
+    std::unique_ptr<QPsdFolderLayerItem> item(folderWithRect(-1e300, -1e300, 1e300, 1e300));
+    QCOMPARE(item->artboardRect(), QRect(-300000, -300000, 600000, 600000));
+    item.reset(folderWithRect(10.4, 20.6, 110.4, 220.6));
+    QCOMPARE(item->artboardRect(), QRect(10, 21, 100, 200));
 }
 
 void tst_ArtboardRender::parseArtboard()
 {
+    if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
+        QSKIP("psd-zoo submodule is not available");
     QPsdParser parser;
     parser.load(m_zoo + "artboard_bg_custom_color.psd"_L1);
     QPsdWidgetTreeItemModel model;
@@ -93,6 +130,8 @@ void tst_ArtboardRender::parseArtboard()
 // whole document, which must not leak into the gap or the second artboard.
 void tst_ArtboardRender::artboardsTwo()
 {
+    if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
+        QSKIP("psd-zoo submodule is not available");
     const QImage image = renderPsdView(m_zoo + "artboards_two.psd"_L1);
     QCOMPARE(image.size(), QSize(500, 200));
     verifyPixel(image, 100, 100, qRgb(255, 80, 80)); // red rectangle in "Phone"
@@ -105,6 +144,8 @@ void tst_ArtboardRender::artboardsTwo()
 // Only the first artboard holds content; the others show their background.
 void tst_ArtboardRender::artboardsThreeSizes()
 {
+    if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
+        QSKIP("psd-zoo submodule is not available");
     const QImage image = renderPsdView(m_zoo + "artboards_three_sizes.psd"_L1);
     QCOMPARE(image.size(), QSize(700, 300));
     verifyPixel(image, 50, 50, qRgb(255, 255, 255)); // "Small"
