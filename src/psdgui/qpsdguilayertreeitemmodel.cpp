@@ -12,6 +12,7 @@
 #include "qpsdplacedlayerdata.h"
 #include "qpsdguiglobal.h"
 #include <QtPsdCore/QPsdParser>
+#include <QtPsdCore/QPsdTextListInfo>
 #include <QtPsdCore/QPsdFileHeader>
 #include <QtPsdCore/QPsdImageData>
 #include <QtPsdCore/QPsdColorModeData>
@@ -84,6 +85,8 @@ public:
     QByteArray iccProfile;
     QImage mergedImage;
     QHash<QString, QImage> patterns;
+    // List definitions of the text layers, keyed by layer id (lyid)
+    QHash<quint32, QPsdTextListInfo> textListInfos;
 };
 
 QPsdGuiLayerTreeItemModel::Private::Private(const QPsdGuiLayerTreeItemModel *model) : q(model)
@@ -121,7 +124,8 @@ QPsdAbstractLayerItem *QPsdGuiLayerTreeItemModel::Private::layerItemObject(const
             };
 
             if (additionalLayerInformation.contains("TySh")) {
-                item = new QPsdTextLayerItem(*layerRecord);
+                const auto layerId = additionalLayerInformation.value("lyid").value<quint32>();
+                item = new QPsdTextLayerItem(*layerRecord, textListInfos.value(layerId));
             } else if (additionalLayerInformation.contains("vscg") || additionalLayerInformation.contains("SoCo") || additionalLayerInformation.contains("PtFl") || additionalLayerInformation.contains("GdFl")) {
                 item = new QPsdShapeLayerItem(*layerRecord);
             } else {
@@ -216,6 +220,29 @@ void QPsdGuiLayerTreeItemModel::fromParser(const QPsdParser &parser)
     // Set the current PSD path context for font resolution
     // Note: fileName() is available from the parent class after load() is called
     QPsdTextLayerItem::setCurrentPsdPath(fileName());
+
+    // Before the base class resets the model: layer items are created
+    // lazily from data(), which views may call during the reset.
+    d->textListInfos.clear();
+    {
+        const auto records = parser.layerAndMaskInformation().layerInfo().records();
+        const auto listInfos = QPsdTextListInfo::fromParser(parser);
+        QSet<quint32> ambiguous;
+        for (auto it = listInfos.cbegin(); it != listInfos.cend(); ++it) {
+            if (it.key() < 0 || it.key() >= records.size() || !it.value().hasListItems())
+                continue;
+            const auto ali = records.at(it.key()).additionalLayerInformation();
+            if (!ali.contains("lyid"))
+                continue;
+            const auto layerId = ali.value("lyid").value<quint32>();
+            if (d->textListInfos.contains(layerId))
+                ambiguous.insert(layerId);
+            d->textListInfos.insert(layerId, it.value());
+        }
+        // Layer ids must identify the layer; drop lists of duplicated ids
+        for (const auto layerId : std::as_const(ambiguous))
+            d->textListInfos.remove(layerId);
+    }
 
     QPsdLayerTreeItemModel::fromParser(parser);
 
