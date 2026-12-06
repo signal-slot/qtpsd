@@ -198,9 +198,14 @@ QList<QPsdTextListInfo> QPsdTextListInfo::fromTxt2(const QByteArray &txt2)
         {
             qint64 pos = 0;
             const auto runArray = path(object.value("5"_L1), { "0"_L1 }).toArray();
+            const qint64 textSize = info.d->text.size();
             for (const auto &r : runArray) {
+                if (pos >= textSize)
+                    break;
                 const auto run = r.toMap();
-                const auto length = qMax<qint64>(0, run.value("1"_L1).toInteger());
+                // The length comes from the file: clamp it so that
+                // pos + length cannot overflow.
+                const auto length = qBound<qint64>(0, run.value("1"_L1).toInteger(), textSize - pos);
                 runs.append({ pos, pos + length, path(run.value("0"_L1), { "0"_L1 }).toMap() });
                 pos += length;
             }
