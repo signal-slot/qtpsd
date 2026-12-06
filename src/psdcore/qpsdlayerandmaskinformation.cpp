@@ -111,10 +111,13 @@ QPsdLayerAndMaskInformation::QPsdLayerAndMaskInformation(QIODevice *source)
         d->aliKeyOrder.append(ali.key());
     }
 
-    // 32-bit files store the layers in Lr32 instead of the regular layer info.
-    // (Lr16 is deliberately not unpacked: the writer round-trip would then emit the layers twice.)
+    // 16-bit and 32-bit files store the layers in Lr16 / Lr32 instead of the
+    // regular layer info. (The writer re-emits that block verbatim and then
+    // leaves the regular layer info empty.)
     if (d->layerInfo.records().isEmpty()) {
-        const QByteArray raw = d->additionalLayerInformation.value("Lr32").toByteArray();
+        QByteArray raw = d->additionalLayerInformation.value("Lr32").toByteArray();
+        if (raw.isEmpty())
+            raw = d->additionalLayerInformation.value("Lr16").toByteArray();
         if (!raw.isEmpty()) {
             QBuffer buffer;
             buffer.setData(raw);
