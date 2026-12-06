@@ -375,6 +375,10 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 x = anchorX - lineWidth / 2;
             else if (hAlign == Qt::AlignRight)
                 x = anchorX - lineWidth;
+            // Snap centred lines to whole pixels (list lines keep the
+            // fractional start: psd-zoo text/list_bullet_centered)
+            if (hAlign == Qt::AlignHCenter && qFuzzyIsNull(listTextX(line)))
+                x = std::round(x);
             // List items: the text moves right by the marker column, also
             // for centered text (psd-zoo text/list_bullet_centered)
             x += listTextX(line);
