@@ -276,6 +276,8 @@ private slots:
     void childParse();
     void hugeLengthFields_data();
     void hugeLengthFields();
+    void invalidLayerRect_data();
+    void invalidLayerRect();
 
     void zooFiles_data();
     void zooFiles();
@@ -495,6 +497,57 @@ void tst_PsbParse::hugeLengthFields()
     const QString problem = checkConsistency(p, bytes.size());
     QVERIFY2(problem.isEmpty(), qPrintable(problem));
     QVERIFY(p.header.isPsb());
+}
+
+void tst_PsbParse::invalidLayerRect_data()
+{
+    QTest::addColumn<qint32>("top");
+    QTest::addColumn<qint32>("left");
+    QTest::addColumn<qint32>("bottom");
+    QTest::addColumn<qint32>("right");
+
+    QTest::newRow("bottom-above-top") << 5 << 0 << 2 << 4;
+    QTest::newRow("bottom-below-top-by-one") << 5 << 0 << 4 << 4;
+    QTest::newRow("right-left-of-left") << 0 << 5 << 2 << 1;
+    QTest::newRow("both-inverted") << 100 << 100 << -100 << -100;
+    QTest::newRow("int-extremes") << qint32(0x7fffffff) << qint32(0x7fffffff)
+                                  << qint32(-0x7fffffff - 1) << qint32(-0x7fffffff - 1);
+    QTest::newRow("wider-than-psb-max") << 0 << 0 << 2 << 300001;
+    QTest::newRow("taller-than-psb-max") << 0 << 0 << 300001 << 4;
+    QTest::newRow("huge-both") << 0 << 0 << 0x7fffffff << 0x7fffffff;
+}
+
+void tst_PsbParse::invalidLayerRect()
+{
+    QFETCH(qint32, top);
+    QFETCH(qint32, left);
+    QFETCH(qint32, bottom);
+    QFETCH(qint32, right);
+
+    const Synthetic s = makeSynthetic();
+    QByteArray bytes = s.bytes;
+    // layer info: 8 byte length, 2 byte layer count, then the record
+    char *rect = bytes.data() + s.layerInfoLengthOffset + 8 + 2;
+    qToBigEndian<qint32>(top, rect);
+    qToBigEndian<qint32>(left, rect + 4);
+    qToBigEndian<qint32>(bottom, rect + 8);
+    qToBigEndian<qint32>(right, rect + 12);
+
+    QElapsedTimer timer;
+    timer.start();
+    const Parsed p = parseBuffer(bytes);
+    QVERIFY2(timer.elapsed() < ParseTimeLimitMs, "parsing took too long");
+    QVERIFY(checkConsistency(p, bytes.size()).isEmpty());
+
+    const auto records = p.layerAndMask.layerInfo().records();
+    QCOMPARE(records.size(), 1);
+    QVERIFY(records.first().rect().isEmpty());
+    const auto data = p.layerAndMask.layerInfo().channelImageData();
+    QCOMPARE(data.size(), 1);
+    // No wrapped-around size: a negative extent must not become ~4 billion.
+    QVERIFY(data.first().width() <= 300000);
+    QVERIFY(data.first().width() == 0 || data.first().height() == 0);
+    QVERIFY(data.first().toImage(QPsdFileHeader::RGB).isEmpty());
 }
 
 void tst_PsbParse::zooFiles_data()

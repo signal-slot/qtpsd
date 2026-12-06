@@ -132,7 +132,13 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
     // short or missing channel never makes the loops below read past the end.
     QList<QByteArray> padded;
     bool warned = false;
-    const qsizetype wanted = qsizetype(width()) * height() * qMax<quint16>(bytesPerChannel, 1);
+    qsizetype wanted = 0;
+    if (qMulOverflow(qsizetype(width()), qsizetype(height()), &wanted)
+        || qMulOverflow(wanted, qsizetype(qMax<quint16>(bytesPerChannel, 1)), &wanted)
+        || wanted > (qsizetype(1) << 40)) {
+        qWarning() << "QPsdAbstractImage::toImage: image size overflows";
+        return {};
+    }
     auto chan = [&](const unsigned char *p, bool optional = false) -> const unsigned char * {
         if (!p && optional)
             return nullptr;
