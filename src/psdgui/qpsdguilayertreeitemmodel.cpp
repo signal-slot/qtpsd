@@ -16,9 +16,12 @@
 #include <QtPsdCore/QPsdFileHeader>
 #include <QtPsdCore/QPsdImageData>
 #include <QtPsdCore/QPsdColorModeData>
+#include <QtPsdCore/QPsdDescriptor>
 
 #include <QtGui/QPainter>
 #include <QtGui/QPolygonF>
+
+#include <cmath>
 
 QT_BEGIN_NAMESPACE
 
@@ -66,6 +69,47 @@ QImage flattenVideoFrame(const QPsdLayerRecord &record, const QImage &image)
     painter.drawImage(0, 0, image);
     painter.end();
     return frame.convertToFormat(QImage::Format_ARGB32);
+}
+
+// In a 32 bits/channel document Photoshop keeps colours in linear light: a
+// solid colour fill whose descriptor says (Rd, Grn, Bl) paints the float
+// pixel value Rd / 255 etc., which imageDataToImage() then encodes to sRGB
+// for display. The layer items paint descriptor colours as sRGB, so encode
+// the solid colour fill (SoCo) of such a layer before the item is built.
+// Returns the record unchanged for any other depth or colour.
+QPsdLayerRecord linearSolidColorToSrgb(const QPsdLayerRecord &record)
+{
+    if (record.imageData().header().depth() != 32)
+        return record;
+    auto ali = record.additionalLayerInformation();
+    const auto socoValue = ali.value("SoCo");
+    if (socoValue.metaType() != QMetaType::fromType<QPsdDescriptor>())
+        return record;
+    auto soco = socoValue.value<QPsdDescriptor>();
+    auto socoData = soco.data();
+    const auto clrValue = socoData.value("Clr ");
+    if (clrValue.metaType() != QMetaType::fromType<QPsdDescriptor>())
+        return record;
+    auto clr = clrValue.value<QPsdDescriptor>();
+    if (clr.classID() != "RGBC" && clr.classID() != "RGBc")
+        return record;
+    auto clrData = clr.data();
+    for (const char *key : {"Rd  ", "Grn ", "Bl  "}) {
+        const auto it = clrData.find(key);
+        if (it == clrData.end() || !it->canConvert<double>())
+            continue;
+        const double v = qBound(0.0, it->toDouble() / 255.0, 1.0);
+        const double e = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055;
+        // Rounded: the shape item truncates the channel values to integers.
+        *it = std::round(e * 255.0);
+    }
+    clr.setData(clrData);
+    socoData.insert("Clr ", QVariant::fromValue(clr));
+    soco.setData(socoData);
+    ali.insert("SoCo", QVariant::fromValue(soco));
+    QPsdLayerRecord converted = record;
+    converted.setAdditionalLayerInformation(ali);
+    return converted;
 }
 
 } // namespace
@@ -127,7 +171,7 @@ QPsdAbstractLayerItem *QPsdGuiLayerTreeItemModel::Private::layerItemObject(const
                 const auto layerId = additionalLayerInformation.value("lyid").value<quint32>();
                 item = new QPsdTextLayerItem(*layerRecord, textListInfos.value(layerId));
             } else if (additionalLayerInformation.contains("vscg") || additionalLayerInformation.contains("SoCo") || additionalLayerInformation.contains("PtFl") || additionalLayerInformation.contains("GdFl")) {
-                item = new QPsdShapeLayerItem(*layerRecord);
+                item = new QPsdShapeLayerItem(linearSolidColorToSrgb(*layerRecord));
             } else {
                 // Check for adjustment layer keys
                 QByteArray foundKey;
