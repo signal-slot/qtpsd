@@ -22,6 +22,9 @@ public:
         QString originalFontName;  // Original font name from PSD (e.g., "MyriadPro-Bold")
         QColor color;
         Qt::Alignment alignment = Qt::AlignVCenter;
+        // Justification 6 (justify all): the last line of the paragraph is
+        // stretched to the full width too (Qt::AlignJustify leaves it alone).
+        bool justifyAll = false;
         qreal lineHeight = -1;  // px; -1 = auto leading (see autoLeading)
         // Auto leading ratio used when lineHeight is -1: the line advance is
         // autoLeading × font size (Photoshop's "Auto" leading, 1.2 by default).

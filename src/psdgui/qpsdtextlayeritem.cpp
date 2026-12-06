@@ -203,6 +203,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
 
     struct ParagraphProps {
         Qt::Alignment alignment = Qt::AlignLeft;
+        bool justifyAll = false;
         qreal autoLeadingRatio = 1.2;
         qreal firstLineIndent = 0;
         qreal startIndent = 0;
@@ -229,6 +230,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
                 default: pp.alignment = Qt::AlignJustify; break; // 3-6: justify variants
                 }
             }
+            pp.justifyAll = props.value("Justification"_L1).toInteger() == 6;
             if (props.contains("AutoLeading"_L1))
                 pp.autoLeadingRatio = props.value("AutoLeading"_L1).toDouble();
             pp.firstLineIndent = props.value("FirstLineIndent"_L1).toDouble() * transform.m22();
@@ -392,6 +394,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
 
         // Set alignment and paragraph properties
         run.alignment = paraProps.alignment;
+        run.justifyAll = paraProps.justifyAll;
         run.firstLineIndent = paraProps.firstLineIndent;
         run.startIndent = paraProps.startIndent;
         run.endIndent = paraProps.endIndent;
@@ -433,6 +436,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
     if (d->runs.isEmpty() && !text.isEmpty()) {
         appendFallbackRun(text);
         d->runs.last().alignment = findParagraphProps(0).alignment | Qt::AlignVCenter;
+        d->runs.last().justifyAll = findParagraphProps(0).justifyAll;
         d->runs.last().autoLeading = findParagraphProps(0).autoLeadingRatio;
     }
 
@@ -448,7 +452,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
                 previousRun = run;
                 continue;
             }
-            if (previousRun.font.toString() == run.font.toString() && previousRun.color == run.color && previousRun.alignment == run.alignment
+            if (previousRun.font.toString() == run.font.toString() && previousRun.color == run.color && previousRun.alignment == run.alignment && previousRun.justifyAll == run.justifyAll
                 && previousRun.lineHeight == run.lineHeight && previousRun.autoLeading == run.autoLeading
                 && previousRun.fauxBold == run.fauxBold && previousRun.fauxItalic == run.fauxItalic
                 && previousRun.underline == run.underline && previousRun.strikethrough == run.strikethrough

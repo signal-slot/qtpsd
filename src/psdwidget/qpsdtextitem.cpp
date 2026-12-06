@@ -4,6 +4,7 @@
 #include "qpsdtextitem.h"
 
 #include <QtCore/QHash>
+#include <memory>
 #include <QtGui/QGuiApplication>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtGui/QPainter>
@@ -17,6 +18,75 @@ namespace {
 // Glyphs of the substitute fonts may reach past the layer bounds Photoshop
 // measured; the offscreen pass for layer effects keeps this much room
 constexpr int TextOverflowMargin = 16;
+
+// Justify-all: Qt never stretches the last line of a paragraph, Photoshop does
+// for justification 6. Rebuild that line (its characters minus trailing
+// blanks) with the missing width spread over its word gaps, or between the
+// glyphs when it is a single word. The result is positioned like the line it
+// replaces; the caller draws it.
+std::unique_ptr<QTextLayout> justifiedLastLine(const QTextLayout &layout,
+                                               const QList<QTextLayout::FormatRange> &formats,
+                                               qreal lineWidth)
+{
+    const QTextLine last = layout.lineAt(layout.lineCount() - 1);
+    const QString text = layout.text();
+    int start = last.textStart();
+    int end = start + last.textLength();
+    while (end > start && text.at(end - 1).isSpace())
+        --end;
+    if (end - start < 2)
+        return nullptr;
+
+    const QString sub = text.mid(start, end - start);
+    auto formatAt = [&](int pos) {
+        for (const auto &f : formats) {
+            if (pos >= f.start && pos < f.start + f.length)
+                return f.format;
+        }
+        return QTextCharFormat();
+    };
+
+    qreal spaces = 0;
+    for (const QChar c : sub)
+        spaces += c.isSpace() ? 1 : 0;
+
+    auto build = [&](qreal extra) {
+        auto out = std::make_unique<QTextLayout>(sub, layout.font());
+        QTextOption option;
+        option.setWrapMode(QTextOption::NoWrap);
+        out->setTextOption(option);
+        // One range per character keeps the formats exact where spacing is added
+        QList<QTextLayout::FormatRange> ranges;
+        for (int i = 0; i < sub.size(); ++i) {
+            QTextLayout::FormatRange r;
+            r.start = i;
+            r.length = 1;
+            r.format = formatAt(start + i);
+            if (extra > 0 && spaces > 0 && sub.at(i).isSpace())
+                r.format.setFontWordSpacing(r.format.fontWordSpacing() + extra / spaces);
+            else if (extra > 0 && spaces == 0 && i + 1 < sub.size()) {
+                r.format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+                r.format.setFontLetterSpacing(r.format.fontLetterSpacing() + extra / (sub.size() - 1));
+            }
+            ranges.append(r);
+        }
+        out->setFormats(ranges);
+        out->beginLayout();
+        QTextLine line = out->createLine();
+        line.setLineWidth(1e6);
+        out->endLayout();
+        return out;
+    };
+
+    auto natural = build(0);
+    const qreal extra = lineWidth - natural->lineAt(0).naturalTextWidth();
+    if (extra <= 0)
+        return nullptr;
+    auto out = build(extra);
+    out->lineAt(0).setPosition(last.position());
+    return out;
+}
+
 }
 
 QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
@@ -178,6 +248,7 @@ void QPsdTextItem::drawText(QPainter *p) const
         QColor color;
         QString text;
         Qt::Alignment alignment;
+        bool justifyAll = false;
         qreal width;
         qreal baselineShift = 0;
         qreal horizontalScale = 1.0;
@@ -195,6 +266,7 @@ void QPsdTextItem::drawText(QPainter *p) const
         qreal leading = -1;     // distance from the previous baseline
         bool hasProps = false;  // paragraph properties below are set
         Qt::Alignment alignment = Qt::AlignLeft;
+        bool justifyAll = false;
         qreal spaceBefore = 0;
         qreal spaceAfter = 0;
         qreal firstLineIndent = 0;
@@ -274,6 +346,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 }
                 line.hasProps = true;
                 line.alignment = run.alignment;
+                line.justifyAll = run.justifyAll;
                 line.spaceBefore = run.spaceBefore;
                 line.spaceAfter = run.spaceAfter;
                 line.firstLineIndent = run.firstLineIndent;
@@ -309,6 +382,7 @@ void QPsdTextItem::drawText(QPainter *p) const
             chunk.color = run.color;
             chunk.text = part;
             chunk.alignment = run.alignment;
+            chunk.justifyAll = run.justifyAll;
 
             // Apply allCaps text transform
             if (run.fontCaps == 2)
@@ -601,6 +675,16 @@ void QPsdTextItem::drawText(QPainter *p) const
                     textLine.draw(p, QPointF(0, 0));
                     p->restore();
                 }
+            } else if (line.justifyAll && line.endsParagraph && layout.lineCount() > 0) {
+                const int last = layout.lineCount() - 1;
+                for (int li = 0; li < last; ++li)
+                    layout.lineAt(li).draw(p, QPointF(drawLeft, 0));
+                const QTextLine lastLine = layout.lineAt(last);
+                const auto stretched = justifiedLastLine(layout, formats, lastLine.width());
+                if (stretched)
+                    stretched->draw(p, QPointF(drawLeft, 0));
+                else
+                    lastLine.draw(p, QPointF(drawLeft, 0));
             } else {
                 layout.draw(p, QPointF(drawLeft, 0));
             }

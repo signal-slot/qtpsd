@@ -61,6 +61,22 @@ struct Band {
     int bottom;
 };
 
+// Horizontal ink extent of the rows top..bottom
+QPair<int, int> inkExtent(const QImage &image, int top, int bottom)
+{
+    int left = image.width(), right = -1;
+    for (int y = top; y <= bottom; ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            if (isInk(line[x])) {
+                left = qMin(left, x);
+                right = qMax(right, x);
+            }
+        }
+    }
+    return {left, right};
+}
+
 // Horizontal bands of rows containing ink, i.e. text lines. Bands separated
 // by at most maxGap empty rows are merged, so descenders that the ink
 // threshold detaches from their line do not count as lines of their own.
@@ -293,6 +309,9 @@ private slots:
     void multiParagraphLineSpacing();
     void boxTextBounds();
     void boxTextAutoLeading();
+
+    void justifyAllLastLine_data();
+    void justifyAllLastLine();
 
     void dropShadow_data();
     void dropShadow();
@@ -620,6 +639,56 @@ void tst_TextLayout::boxTextAutoLeading()
     QVERIFY2(refBands.size() >= 3 && bands.size() >= 3, qPrintable(info));
     for (int i = 0; i < 3; ++i)
         QVERIFY2(qAbs(bands.at(i).top - refBands.at(i).top) <= 2, qPrintable(info));
+}
+
+void tst_TextLayout::justifyAllLastLine_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::newRow("align_justify") << u"align_justify.psd"_s;
+    QTest::newRow("justify_all") << u"justify_all.psd"_s;
+}
+
+// Justification 6 (justify all) stretches the last line of a paragraph to
+// the box width too. Photoshop's composite ends every line, the last one
+// included, at the right edge of the box; so must the rendering, whatever
+// font is substituted. Qt alone leaves the last line at its natural width.
+void tst_TextLayout::justifyAllLastLine()
+{
+    QFETCH(QString, file);
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile())
+                                 .convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!composite.isNull());
+    const QImage img = renderView(&model);
+    QCOMPARE(img.size(), composite.size());
+
+    const auto refBands = lineBands(composite);
+    const auto bands = lineBands(img);
+    QVERIFY2(refBands.size() >= 2 && bands.size() >= 2,
+             qPrintable(u"%1 / %2"_s.arg(describe(refBands), describe(bands))));
+    const auto refLast = inkExtent(composite, refBands.last().top, refBands.last().bottom);
+    const auto refFirst = inkExtent(composite, refBands.first().top, refBands.first().bottom);
+    const auto last = inkExtent(img, bands.last().top, bands.last().bottom);
+    const auto first = inkExtent(img, bands.first().top, bands.first().bottom);
+    const QString info = u"composite: first %1..%2, last %3..%4; rendered: first %5..%6, last %7..%8"_s
+        .arg(refFirst.first).arg(refFirst.second).arg(refLast.first).arg(refLast.second)
+        .arg(first.first).arg(first.second).arg(last.first).arg(last.second);
+    qDebug().noquote() << file << info << describe(refBands) << describe(bands) << composite.size();
+
+    // The composite's last line ends where the lines above it end
+    QVERIFY2(qAbs(refLast.second - refFirst.second) <= 4, qPrintable(info));
+    // So does the rendered one, and it starts at the left edge of the box
+    QVERIFY2(qAbs(last.second - first.second) <= 4, qPrintable(info));
+    QVERIFY2(qAbs(last.second - refLast.second) <= 4, qPrintable(info));
+    QVERIFY2(qAbs(last.first - refLast.first) <= 4, qPrintable(info));
 }
 
 void tst_TextLayout::dropShadow_data()
