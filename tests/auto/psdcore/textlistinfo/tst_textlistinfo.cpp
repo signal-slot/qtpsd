@@ -35,6 +35,7 @@ private slots:
     void nonListText();
     void allTextLayersMapped();
     void emptyInput();
+    void hugeRunLengths();
 
 private:
     QString zooText(const QString &name) const;
@@ -322,6 +323,22 @@ void tst_TextListInfo::emptyInput()
     QVERIFY(QPsdTextListInfo::fromTxt2({}).isEmpty());
     QVERIFY(QPsdTextListInfo::fromParser(QPsdParser()).isEmpty());
     QVERIFY(!QPsdTextListInfo().isValid());
+}
+
+// Run lengths are read from the file; values near INT64_MAX must not overflow
+// pos + length (checked by UBSan) and must still produce the paragraphs.
+void tst_TextListInfo::hugeRunLengths()
+{
+    // The text is UTF-16BE "a\rb"; a literal with embedded NULs needs its size.
+    const QByteArray txt2 =
+        "/0 << /6 << /0 [ << /0 << /5 << >> >> >> ] >> /9 << /0 [ ] >> >>\n"
+        "/1 << /1 [ << /0 << /0 (\xfe\xff\x00" "a\x00\r\x00" "b) /5 << /0 [ "
+        "<< /0 << /0 << /5 << >> >> >> /1 9223372036854775807 >> "
+        "<< /0 << /0 << /5 << >> >> >> /1 9223372036854775807 >> "
+        "<< /0 << /0 << /5 << >> >> >> /1 -5 >> ] >> >> >> ] >>"_ba;
+    const auto infos = QPsdTextListInfo::fromTxt2(txt2);
+    QCOMPARE(infos.size(), 1);
+    QCOMPARE(infos.first().paragraphs().size(), 2);
 }
 
 QTEST_MAIN(tst_TextListInfo)
