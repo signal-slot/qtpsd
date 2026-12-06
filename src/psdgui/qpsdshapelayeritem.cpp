@@ -4,6 +4,7 @@
 #include "qpsdshapelayeritem.h"
 #include "qpsdvectorstrokecontentsetting.h"
 #include "qpsdgradientsampler.h"
+#include "qpsddescriptorcolor_p.h"
 
 #include <QtCore/QtMath>
 #include <QtGui/QColor>
@@ -36,6 +37,10 @@ QColor colorFromDescriptor(const QPsdDescriptor &clrDescriptor)
         const double y = clr_.value("Ylw ").toDouble() / 100.0;
         const double k = clr_.value("Blck").toDouble() / 100.0;
         return QColor::fromCmykF(c, m, y, k);
+    } else if (clrDescriptor.classID() == "Grsc") {
+        // Grayscale colour ('Gry ' = percent of black), e.g. the solid
+        // colour fills of a grayscale document.
+        return QtPsdGui::descriptorColor(clrDescriptor);
     } else {
         const int r = clr_.value("Rd  ").toDouble();
         const int g = clr_.value("Grn ").toDouble();
