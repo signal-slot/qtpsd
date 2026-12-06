@@ -61,6 +61,8 @@ const QPsdAbstractLayerItem *tst_GradientLayer::findLayer(const QAbstractItemMod
 void tst_GradientLayer::radialGradientOverlay()
 {
     QPsdParser parser;
+    if (effectsPsd().isEmpty())
+        QSKIP("ag-psd submodule not checked out");
     parser.load(effectsPsd());
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
@@ -81,6 +83,8 @@ void tst_GradientLayer::radialGradientOverlay()
 void tst_GradientLayer::linearGradientOverlayFollowsAngle()
 {
     QPsdParser parser;
+    if (effectsPsd().isEmpty())
+        QSKIP("ag-psd submodule not checked out");
     parser.load(effectsPsd());
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
@@ -97,6 +101,8 @@ void tst_GradientLayer::linearGradientOverlayFollowsAngle()
 void tst_GradientLayer::renderedRadialOverlay()
 {
     QPsdParser parser;
+    if (effectsPsd().isEmpty())
+        QSKIP("ag-psd submodule not checked out");
     parser.load(effectsPsd());
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
