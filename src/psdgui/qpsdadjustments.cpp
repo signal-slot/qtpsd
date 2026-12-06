@@ -991,14 +991,53 @@ QList<QRgb> gradientMapLut(const QVariantMap &grdmData)
     for (const auto &s : stops) {
         const auto m = s.toMap();
         const QColor c = m.value(u"color"_s).value<QColor>();
-        if (c.isValid())
-            spec.colorStops.append({ m.value(u"location"_s).toDouble() / 4096.0, c, 0.5 });
+        if (c.isValid()) {
+            // stored as percent; a missing or zero value means the default 50%
+            const double mid = m.value(u"midpoint"_s).toDouble() / 100.0;
+            spec.colorStops.append({ m.value(u"location"_s).toDouble() / 4096.0, c,
+                                     (mid > 0.0 && mid < 1.0) ? mid : 0.5 });
+        }
     }
     spec.method = gradientMethodFromString(grdmData.value(u"method"_s).toString());
 
-    QList<QRgb> lut = sampleGradientLut(spec, 256);
-    for (QRgb &px : lut)
-        px |= 0xff000000u; // gradient maps are opaque
+    // Colours are mixed by the sampler with neutral midpoints; the position
+    // inside each segment is remapped here (midpoint, then smoothness), like
+    // the shape layer path does.
+    const auto colorStops = spec.colorStops;
+    GradientSpec colorSpec = spec;
+    for (auto &stop : colorSpec.colorStops)
+        stop.midpoint = 0.5;
+    constexpr int ColorLutSize = 4096;
+    const QList<QRgb> colorLut = sampleGradientLut(colorSpec, ColorLutSize);
+
+    // Intr: smoothness, 4096 = 100%
+    const double smoothness = grdmData.contains(u"interpolation"_s)
+            ? qBound(0.0, grdmData.value(u"interpolation"_s).toDouble() / 4096.0, 1.0) : 1.0;
+    const double ease = smoothness * (spec.method == GradientMethod::Smooth ? 0.2 : 0.5);
+
+    auto remap = [ease](double f, double midpoint) {
+        f = qBound(0.0, f, 1.0);
+        if (midpoint > 0.0 && midpoint < 1.0 && midpoint != 0.5)
+            f = f <= midpoint ? 0.5 * f / midpoint : 0.5 + 0.5 * (f - midpoint) / (1.0 - midpoint);
+        return f + ease * (f * f * (3.0 - 2.0 * f) - f);
+    };
+
+    QList<QRgb> lut;
+    lut.resize(256);
+    for (int i = 0; i < 256; ++i) {
+        const double t = i / 255.0;
+        double pos = t;
+        for (int k = 0; k + 1 < colorStops.size(); ++k) {
+            const double p0 = colorStops.at(k).position;
+            const double p1 = colorStops.at(k + 1).position;
+            if (t > p1 || p1 <= p0 || t <= p0)
+                continue;
+            pos = p0 + remap((t - p0) / (p1 - p0), colorStops.at(k).midpoint) * (p1 - p0);
+            break;
+        }
+        lut[i] = colorLut.at(qBound(0, qRound(pos * (ColorLutSize - 1)), ColorLutSize - 1))
+                | 0xff000000u; // gradient maps are opaque
+    }
     return lut;
 }
 
