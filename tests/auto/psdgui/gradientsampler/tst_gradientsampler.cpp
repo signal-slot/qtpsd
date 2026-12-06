@@ -5,6 +5,7 @@
 #include <QtPsdGui/qpsdgradientsampler.h>
 
 #include <cmath>
+#include <limits>
 
 using namespace QtPsdGui;
 
@@ -62,6 +63,7 @@ private slots:
     void unknownMethodIsClassic();
     void descriptorMap();
     void gradientStops();
+    void nonFiniteStops();
 };
 
 void tst_GradientSampler::endpoints()
@@ -182,6 +184,61 @@ void tst_GradientSampler::gradientStops()
     QCOMPARE(stops.last().first, 1.0);
     QCOMPARE(stops.first().second, QColor(Qt::black));
     QCOMPARE(stops.last().second, QColor(Qt::white));
+}
+
+void tst_GradientSampler::nonFiniteStops()
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    // A non-finite midpoint falls back to 0.5 (plain comparisons let NaN
+    // through, which put NaN into the LUT and made qRound() UB): the LUT must
+    // be identical to the same gradient with the default midpoint
+    const auto ref = sampleGradientLut(twoStops(Qt::black, Qt::white, GradientMethod::Classic), 9);
+    QCOMPARE(sampleGradientLut(twoStops(Qt::black, Qt::white, GradientMethod::Classic, nan), 9), ref);
+    QCOMPARE(sampleGradientLut(twoStops(Qt::black, Qt::white, GradientMethod::Classic, inf), 9), ref);
+
+    GradientSpec alphaNaN = twoStops(Qt::white, Qt::white, GradientMethod::Classic);
+    alphaNaN.alphaStops = { { 0.0, 0.0, nan }, { 1.0, 1.0, inf } };
+    GradientSpec alphaRef = alphaNaN;
+    for (auto &a : alphaRef.alphaStops)
+        a.midpoint = 0.5;
+    QCOMPARE(sampleGradientLut(alphaNaN, 9), sampleGradientLut(alphaRef, 9));
+    const auto alphaLut = sampleGradientLut(alphaNaN, 9);
+    QCOMPARE(qAlpha(alphaLut.at(0)), 0);
+    QCOMPARE(qAlpha(alphaLut.at(4)), 128);
+    QCOMPARE(qAlpha(alphaLut.at(8)), 255);
+
+    // Descriptor stops with non-finite Lctn or Mdpn are skipped entirely;
+    // the remaining stops sample as a plain black -> white ramp
+    auto gray = [](int v) {
+        return QVariantMap{ { u"Rd  "_s, v }, { u"Grn "_s, v }, { u"Bl  "_s, v } };
+    };
+    QVariantList clrs{
+        QVariantMap{ { u"Lctn"_s, 0 }, { u"Mdpn"_s, 50 }, { u"Clr "_s, gray(0) } },
+        QVariantMap{ { u"Lctn"_s, 2048 }, { u"Mdpn"_s, nan }, { u"Clr "_s, gray(128) } },
+        QVariantMap{ { u"Lctn"_s, inf }, { u"Mdpn"_s, 50 }, { u"Clr "_s, gray(200) } },
+        QVariantMap{ { u"Lctn"_s, 4096 }, { u"Mdpn"_s, 50 }, { u"Clr "_s, gray(255) } },
+    };
+    QVariantList trns{
+        QVariantMap{ { u"Lctn"_s, 0 }, { u"Mdpn"_s, 50 }, { u"Opct"_s, 100.0 } },
+        QVariantMap{ { u"Lctn"_s, 1024 }, { u"Mdpn"_s, nan }, { u"Opct"_s, 50.0 } },
+        QVariantMap{ { u"Lctn"_s, 2048 }, { u"Mdpn"_s, inf }, { u"Opct"_s, 50.0 } },
+        QVariantMap{ { u"Lctn"_s, 4096 }, { u"Mdpn"_s, 50 }, { u"Opct"_s, 0.0 } },
+    };
+    QVariantMap grad{ { u"Clrs"_s, clrs }, { u"Trns"_s, trns } };
+    const GradientSpec spec = gradientSpecFromDescriptor(QVariant(grad));
+    QCOMPARE(spec.colorStops.size(), 2);
+    QCOMPARE(spec.colorStops.at(0).position, 0.0);
+    QCOMPARE(spec.colorStops.at(1).position, 1.0);
+    QCOMPARE(spec.alphaStops.size(), 2);
+    QCOMPARE(spec.alphaStops.at(0).position, 0.0);
+    QCOMPARE(spec.alphaStops.at(1).position, 1.0);
+
+    const auto lut = sampleGradientLut(spec, 9);
+    QCOMPARE(lut.at(0), qRgba(0, 0, 0, 255));
+    QCOMPARE(lut.at(4), qRgba(128, 128, 128, 128));
+    QCOMPARE(lut.at(8), qRgba(255, 255, 255, 0));
 }
 
 QTEST_APPLESS_MAIN(tst_GradientSampler)

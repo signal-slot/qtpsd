@@ -10,6 +10,7 @@
 #include <QtCore/QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 
 QT_BEGIN_NAMESPACE
 
@@ -62,7 +63,10 @@ Rgb oklabToSrgb(const Oklab &c)
 // Remaps the linear segment fraction so that `midpoint` lands on 0.5.
 double applyMidpoint(double f, double midpoint)
 {
-    if (midpoint <= 0.0 || midpoint >= 1.0 || midpoint == 0.5)
+    // Written as a negated range test so that a NaN midpoint (which every
+    // plain comparison accepts) also falls back to f instead of poisoning
+    // the LUT with NaN, which qRound() would turn into UB.
+    if (!(midpoint > 0.0 && midpoint < 1.0) || midpoint == 0.5)
         return f;
     return f <= midpoint ? 0.5 * f / midpoint
                          : 0.5 + 0.5 * (f - midpoint) / (1.0 - midpoint);
@@ -180,18 +184,29 @@ GradientSpec gradientSpecFromDescriptor(const QVariant &gradVariant, const QStri
     spec.method = gradientMethodFromString(method.isEmpty() ? grad.value(u"method"_s).toString() : method);
     spec.reverse = reverse;
 
+    // Stops with non-finite locations or midpoints are skipped: they would
+    // put NaN into the LUT, where qRound() is UB and yields different values
+    // per architecture. (Opacity cannot: qBound() clamps NaN to a finite
+    // bound.)
     for (const auto &c : grad.value(u"Clrs"_s).toList()) {
         const QVariantMap stop = toMap(c);
         const QColor color = colorFromVariant(stop.value(u"Clr "_s));
         if (!color.isValid())
             continue;
-        spec.colorStops.append({ stop.value(u"Lctn"_s).toDouble() / LocationScale, color, midpointFrom(stop) });
+        const double position = stop.value(u"Lctn"_s).toDouble() / LocationScale;
+        const double midpoint = midpointFrom(stop);
+        if (!std::isfinite(position) || !std::isfinite(midpoint))
+            continue;
+        spec.colorStops.append({ position, color, midpoint });
     }
     for (const auto &t : grad.value(u"Trns"_s).toList()) {
         const QVariantMap stop = toMap(t);
-        spec.alphaStops.append({ stop.value(u"Lctn"_s).toDouble() / LocationScale,
-                                 qBound(0.0, toOpacity(stop.value(u"Opct"_s)), 1.0),
-                                 midpointFrom(stop) });
+        const double position = stop.value(u"Lctn"_s).toDouble() / LocationScale;
+        const double midpoint = midpointFrom(stop);
+        if (!std::isfinite(position) || !std::isfinite(midpoint))
+            continue;
+        spec.alphaStops.append({ position, qBound(0.0, toOpacity(stop.value(u"Opct"_s)), 1.0),
+                                 midpoint });
     }
     return spec;
 }
