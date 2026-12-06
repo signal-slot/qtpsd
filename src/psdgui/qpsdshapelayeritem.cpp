@@ -487,6 +487,10 @@ public:
     QString vscgPatternId;
     qreal vscgPatternScale = 1.0;
     qreal vscgPatternAngle = 0;
+    QString strokePatternId;
+    qreal strokePatternScale = 1.0;
+    qreal strokePatternAngle = 0;
+    QPointF strokePatternPhase;
 };
 
 QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
@@ -582,6 +586,24 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
                 const QBrush strokeBrush = brushFromSampledGradient(strokeContent, rect(), vstk.strokeStyleOpacity().value() / 100.0);
                 if (strokeBrush.style() != Qt::NoBrush)
                     d->pen.setBrush(strokeBrush);
+            }
+
+            // Pattern stroke content: the pattern image is looked up at
+            // paint time; keep its id, scale, angle and phase
+            if (strokeContent.contains("Ptrn")) {
+                const auto ptrn = strokeContent.value("Ptrn").value<QPsdDescriptor>().data();
+                d->strokePatternId = ptrn.value("Idnt").toString();
+                const auto scl = strokeContent.value("Scl ").value<QPsdUnitFloat>();
+                if (scl.unit() == QPsdUnitFloat::Percent)
+                    d->strokePatternScale = scl.value() / 100;
+                const auto angl = strokeContent.value("Angl").value<QPsdUnitFloat>();
+                if (angl.unit() == QPsdUnitFloat::Angle)
+                    d->strokePatternAngle = angl.value();
+                if (strokeContent.contains("phase")) {
+                    const auto phase = strokeContent.value("phase").value<QPsdDescriptor>().data();
+                    d->strokePatternPhase = QPointF(phase.value("Hrzn").toDouble(),
+                                                    phase.value("Vrtc").toDouble());
+                }
             }
         }
 
@@ -738,6 +760,26 @@ qreal QPsdShapeLayerItem::vscgPatternScale() const
 qreal QPsdShapeLayerItem::vscgPatternAngle() const
 {
     return d->vscgPatternAngle;
+}
+
+QString QPsdShapeLayerItem::strokePatternId() const
+{
+    return d->strokePatternId;
+}
+
+qreal QPsdShapeLayerItem::strokePatternScale() const
+{
+    return d->strokePatternScale;
+}
+
+qreal QPsdShapeLayerItem::strokePatternAngle() const
+{
+    return d->strokePatternAngle;
+}
+
+QPointF QPsdShapeLayerItem::strokePatternPhase() const
+{
+    return d->strokePatternPhase;
 }
 
 QT_END_NAMESPACE
