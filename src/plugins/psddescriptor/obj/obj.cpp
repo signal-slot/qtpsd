@@ -6,6 +6,8 @@
 
 QT_BEGIN_NAMESPACE
 
+Q_LOGGING_CATEGORY(lcQPsdDescriptorObjPlugin, "qt.psdcore.plugins.descriptor.obj")
+
 class QPsdDescriptorObjPlugin : public QPsdDescriptorPlugin
 {
     Q_OBJECT
@@ -71,6 +73,9 @@ public:
 
                 const auto nameRef = readString(source, length);
                 Q_UNUSED(nameRef);
+            } else {
+                qCWarning(lcQPsdDescriptorObjPlugin) << "unknown reference type" << type;
+                break;
             }
         }
 
