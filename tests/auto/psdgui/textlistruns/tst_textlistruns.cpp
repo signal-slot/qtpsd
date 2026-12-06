@@ -7,6 +7,7 @@
 #include <QtPsdCore/qpsdlayerinfo.h>
 #include <QtPsdCore/qpsdlayerrecord.h>
 #include <QtPsdCore/QPsdTextListInfo>
+#include <QtPsdCore/qpsdtypetoolobjectsetting.h>
 #include <QtPsdGui/QPsdTextLayerItem>
 
 using namespace Qt::StringLiterals;
@@ -123,6 +124,8 @@ private slots:
     void listRuns_data();
     void listRuns();
     void allListFilesCovered();
+    void hugeRunLengths_data();
+    void hugeRunLengths();
 };
 
 static QString zooDir()
@@ -207,6 +210,51 @@ void tst_TextListRuns::allListFilesCovered()
         QSKIP("no list_* files");
     for (const QString &f : files)
         QVERIFY2(expected.contains(QFileInfo(f).completeBaseName()), qPrintable(f + u" has no expectation"_s));
+}
+
+// Style run lengths come straight from the file. Two runs of 0x7FFFFFFF must
+// not overflow the position sum, and the runs must never cover more text
+// than there is.
+void tst_TextListRuns::hugeRunLengths_data()
+{
+    QTest::addColumn<QByteArray>("lengths");
+    QTest::newRow("int-max-twice") << QByteArray("2147483647 2147483647");
+    QTest::newRow("int-max-thrice") << QByteArray("2147483647 2147483647 2147483647");
+    QTest::newRow("beyond-int") << QByteArray("5000000000 3");
+    QTest::newRow("negative") << QByteArray("-5 2147483647");
+    QTest::newRow("valid") << QByteArray("2 3");
+}
+
+void tst_TextListRuns::hugeRunLengths()
+{
+    QFETCH(QByteArray, lengths);
+    const int runCount = lengths.split(' ').size();
+    QByteArray runs;
+    for (int i = 0; i < runCount; ++i)
+        runs += "<< /StyleSheet << /StyleSheetData << >> >> >> ";
+    const QByteArray engine =
+        "<< /EngineDict << /Editor << /Text (abcd\r) >> "
+        "/StyleRun << /RunArray [ " + runs + "] /RunLengthArray [ " + lengths + " ] >> >> "
+        "/DocumentResources << /FontSet [ ] /StyleSheetSet [ ] >> >>";
+
+    QPsdDescriptor textData;
+    textData.setData({ { "EngineData", engine } });
+    QPsdTypeToolObjectSetting tysh;
+    tysh.setTransform({ 1, 0, 0, 1, 0, 0 });
+    tysh.setTextData(textData);
+    QPsdLayerRecord record;
+    record.setAdditionalLayerInformation({ { "TySh", QVariant::fromValue(tysh) } });
+
+    QPsdTextLayerItem layer(record);
+    const auto runs_ = layer.runs();
+    QVERIFY(!runs_.isEmpty());
+    QString all;
+    for (const auto &run : runs_)
+        all += run.text;
+    // Never more text than the layer has
+    QVERIFY2(all.size() <= 5, qPrintable(all));
+    if (QByteArray(QTest::currentDataTag()) == "valid")
+        QCOMPARE(all, u"abcd\n"_s);
 }
 
 QTEST_MAIN(tst_TextListRuns)

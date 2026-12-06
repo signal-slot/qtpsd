@@ -265,7 +265,12 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         int pos = 0;
         const int runCount = qMin(runLengthArray.size(), runArray.size());
         for (int i = 0; i < runCount; i++) {
-            const int runEnd = pos + qMax(0, int(runLengthArray.at(i).toInteger()));
+            // Run lengths come from the file: add them in 64 bit and clamp
+            // to the remaining text before narrowing, so huge values cannot
+            // overflow the position.
+            const qint64 remaining = qMax<qint64>(0, text.size() - pos);
+            const qint64 length = qBound<qint64>(0, runLengthArray.at(i).toInteger(), remaining);
+            const int runEnd = pos + int(length);
             while (pos < runEnd) {
                 int pieceEnd = runEnd;
                 for (int paraStart : std::as_const(paragraphStartPositions)) {
