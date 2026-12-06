@@ -315,6 +315,21 @@ QImage QPsdGuiLayerTreeItemModel::documentAlphaMask() const
             dstLine[x] = static_cast<uchar>(qAlpha(srcLine[x]));
         }
     }
+    // A merged image without a single visible pixel is the placeholder some
+    // writers (e.g. ag-psd) store instead of a composite: it says nothing
+    // about the layers' coverage, so do not mask the render with it.
+    bool anyVisible = false;
+    for (int y = 0; y < mask.height() && !anyVisible; ++y) {
+        const uchar *line = mask.constScanLine(y);
+        for (int x = 0; x < mask.width(); ++x) {
+            if (line[x]) {
+                anyVisible = true;
+                break;
+            }
+        }
+    }
+    if (!anyVisible)
+        return QImage();
     return mask;
 }
 
