@@ -32,6 +32,8 @@ private slots:
     void groupEffects();
     void shapeStrokeEffect_data();
     void shapeStrokeEffect();
+    void bevelStyle_data();
+    void bevelStyle();
 
 private:
     void requireAgPsd();
@@ -347,6 +349,35 @@ void tst_LayerEffects::shapeStrokeEffect()
     const double score = compareImages(rendered, merged);
     qInfo().noquote() << psd << "score" << QString::number(score, 'f', 2);
     QVERIFY2(score >= 98.0, qPrintable(u"%1 scored %2%"_s.arg(psd).arg(score, 0, 'f', 2)));
+}
+
+void tst_LayerEffects::bevelStyle_data()
+{
+    QTest::addColumn<QString>("file");
+    // Outer bevel leaves the layer unchanged; stroke emboss shades only the stroke
+    QTest::newRow("outer") << u"bevel/outer"_s;
+    QTest::newRow("stroke_emboss") << u"bevel/stroke_emboss"_s;
+}
+
+void tst_LayerEffects::bevelStyle()
+{
+    QFETCH(QString, file);
+    if (m_psdZoo.isEmpty())
+        QSKIP("psd-zoo submodule is not initialized");
+    const QString psdPath = m_psdZoo + file + ".psd"_L1;
+    if (!QFileInfo::exists(psdPath))
+        QSKIP(qPrintable("missing "_L1 + psdPath));
+
+    QPsdParser parser;
+    parser.load(psdPath);
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+    const QImage merged = model.mergedImage().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!merged.isNull());
+    const QImage rendered = render(psdPath);
+    const double score = compareImages(rendered, merged);
+    qInfo().noquote() << file << "score" << QString::number(score, 'f', 2);
+    QVERIFY2(score >= 99.0, qPrintable(u"scored %1%"_s.arg(score, 0, 'f', 2)));
 }
 
 QTEST_MAIN(tst_LayerEffects)
