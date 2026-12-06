@@ -130,6 +130,40 @@ static void renderShapeInnerEffects(QPainter *p, const QPsdShapeLayerItem *layer
     }
 }
 
+// Paint a vector stroke (vstk) whose content is a pattern with that pattern:
+// scaled, rotated by the pattern angle and shifted by its phase, anchored at
+// the document origin like pattern fills. The stroke opacity, kept in the pen
+// colour's alpha, is applied to the pattern image.
+static void setStrokePatternBrush(QPen *pen, const QPsdShapeLayerItem *layer, const QPsdScene *scene)
+{
+    if (!scene)
+        return;
+    QImage patternImage = scene->patternImage(layer->strokePatternId());
+    if (patternImage.isNull())
+        return;
+    const qreal sc = layer->strokePatternScale();
+    if (sc != 1.0 && sc > 0) {
+        patternImage = patternImage.scaled(qMax(1, qRound(patternImage.width() * sc)),
+                                           qMax(1, qRound(patternImage.height() * sc)),
+                                           Qt::IgnoreAspectRatio,
+                                           Qt::SmoothTransformation);
+    }
+    const int alpha = pen->color().alpha();
+    if (alpha < 255) {
+        patternImage = patternImage.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter ip(&patternImage);
+        ip.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        ip.fillRect(patternImage.rect(), QColor(0, 0, 0, alpha));
+    }
+    QBrush brush(patternImage);
+    const QTransform transform = QPsdPatternFill::brushTransform(layer->strokePatternAngle(),
+                                                                 layer->strokePatternPhase(),
+                                                                 -QPointF(layer->rect().topLeft()));
+    if (!transform.isIdentity())
+        brush.setTransform(transform);
+    pen->setBrush(brush);
+}
+
 QPsdShapeItem::QPsdShapeItem(const QModelIndex &index, const QPsdShapeLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
     : QPsdAbstractItem(index, psdData, maskItem, group, parent)
 {}
@@ -333,7 +367,10 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             }
         }
     } else {
-        p->setPen(layer->pen());
+        QPen pen = layer->pen();
+        if (!layer->strokePatternId().isEmpty() && pen.style() != Qt::NoPen)
+            setStrokePatternBrush(&pen, layer, qobject_cast<QPsdScene *>(scene()));
+        p->setPen(pen);
         p->setBrush(layer->brush());
     }
 

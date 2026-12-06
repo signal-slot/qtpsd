@@ -32,6 +32,13 @@ public:
     qreal vscgPatternScale() const;
     qreal vscgPatternAngle() const;
 
+    // Pattern content of a vector stroke (vstk strokeStyleContent with Ptrn);
+    // the id is empty when the stroke is not a pattern stroke
+    QString strokePatternId() const;
+    qreal strokePatternScale() const;
+    qreal strokePatternAngle() const;
+    QPointF strokePatternPhase() const;
+
 private:
     class Private;
     QScopedPointer<Private> d;
