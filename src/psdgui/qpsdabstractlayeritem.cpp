@@ -679,6 +679,17 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
         const auto vms = additionalLayerInformation.value("vmsk").value<QPsdVectorMaskSetting>();
         if (!vms.disable()) {
             d->vectorMask = parseShape(vms);
+            // Vector-only shape layers (e.g. written by ag-psd) carry an empty
+            // record rect: derive the item rect from the path bounds and make
+            // the path relative to it.
+            if (d->rect.isEmpty() && !d->vectorMask.path.isEmpty()) {
+                const QRectF pb = d->vectorMask.path.boundingRect();
+                const QRect bounds(pb.topLeft().toPoint(), pb.size().toSize());
+                if (!bounds.isEmpty()) {
+                    d->rect = bounds;
+                    d->vectorMask = parseShape(vms);
+                }
+            }
         }
     }
 }
