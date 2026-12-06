@@ -53,7 +53,26 @@ QPsdLayerRecord::QPsdLayerRecord(QIODevice *source)
     }
 
     // Rectangle containing the contents of the layer. Specified as top, left, bottom, right coordinates
-    d->rect = readRectangle(source);
+    {
+        const bool psb = isPsb(source);
+        const qint64 top = readS32(source);
+        const qint64 left = readS32(source);
+        const qint64 bottom = readS32(source);
+        const qint64 right = readS32(source);
+        // The header limits a document to 30000 (PSB: 300000) pixels per side. An inverted
+        // or larger rectangle is damaged: treat the layer as empty. Some writers store an
+        // empty layer as bottom == top - 1 (or right == left - 1); that becomes an empty rectangle at the same position.
+        const qint64 maxSize = psb ? 300000 : 30000;
+        if (right - left < -1 || bottom - top < -1 || right - left > maxSize || bottom - top > maxSize) {
+            qWarning("QPsdLayerRecord: invalid layer rectangle %lld %lld %lld %lld, treated as empty",
+                     top, left, bottom, right);
+            d->rect = QRect();
+        } else {
+            // An off-by-one inverted rectangle would give width() or height() of -1.
+            d->rect = QRect(QPoint(int(left), int(top)),
+                            QSize(int(qMax<qint64>(right - left, 0)), int(qMax<qint64>(bottom - top, 0))));
+        }
+    }
 
     // Number of channels in the layer
     const auto channels = readU16(source);

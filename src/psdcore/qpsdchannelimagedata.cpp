@@ -35,15 +35,15 @@ static QByteArray undoZipPrediction(const QByteArray &input, int width, int heig
 {
     if (width <= 0 || height <= 0 || input.isEmpty() || input.size() % height != 0)
         return input;
-    const int rowBytes = input.size() / height;
+    const qsizetype rowBytes = input.size() / height;
     if (rowBytes % width != 0)
         return input;
-    const int bytesPerSample = rowBytes / width;
+    const qsizetype bytesPerSample = rowBytes / width;
     if (bytesPerSample != 1 && bytesPerSample != 2 && bytesPerSample != 4)
         return input;
 
     QByteArray output(input.size(), Qt::Uninitialized);
-    for (int y = 0; y < height; ++y) {
+    for (qsizetype y = 0; y < height; ++y) {
         const auto *src = reinterpret_cast<const uchar *>(input.constData()) + y * rowBytes;
         auto *dst = reinterpret_cast<uchar *>(output.data()) + y * rowBytes;
         switch (bytesPerSample) {
@@ -66,11 +66,11 @@ static QByteArray undoZipPrediction(const QByteArray &input, int width, int heig
             QByteArray sums(rowBytes, Qt::Uninitialized);
             auto *sum = reinterpret_cast<uchar *>(sums.data());
             uchar acc = 0;
-            for (int i = 0; i < rowBytes; ++i) {
+            for (qsizetype i = 0; i < rowBytes; ++i) {
                 acc += src[i];
                 sum[i] = acc;
             }
-            for (int x = 0; x < width; ++x) {
+            for (qsizetype x = 0; x < width; ++x) {
                 for (int k = 0; k < 4; ++k)
                     dst[x * 4 + k] = sum[k * width + x];
             }
