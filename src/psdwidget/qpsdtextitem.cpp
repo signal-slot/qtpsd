@@ -13,11 +13,27 @@
 
 QT_BEGIN_NAMESPACE
 
+namespace {
+// Glyphs of the substitute fonts may reach past the layer bounds Photoshop
+// measured; the offscreen pass for layer effects keeps this much room
+constexpr int TextOverflowMargin = 16;
+}
+
 QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
     : QPsdAbstractItem(index, psdData, maskItem, group, parent)
 {}
 
 QRectF QPsdTextItem::boundingRect() const
+{
+    const QRectF rect = textBoundingRect();
+    if (!hasLayerEffects())
+        return rect;
+    // Room for overflowing glyphs and the shadows and glows around them
+    const int extent = TextOverflowMargin + layerEffectsExtent();
+    return rect.adjusted(-extent, -extent, extent, extent);
+}
+
+QRectF QPsdTextItem::textBoundingRect() const
 {
     const auto *layer = this->layer<QPsdTextLayerItem>();
     QRectF base = QPsdAbstractItem::boundingRect();
@@ -42,6 +58,33 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 
     const auto *layer = this->layer<QPsdTextLayerItem>();
 
+    // Layer effects (drop shadow, outer glow, inner shadow, bevel) derive
+    // from the rendered text, so the text goes through an offscreen pass
+    if (hasLayerEffects()) {
+        const QRect rect = textBoundingRect().toAlignedRect().adjusted(
+            -TextOverflowMargin, -TextOverflowMargin, TextOverflowMargin, TextOverflowMargin);
+        QImage content(rect.size(), QImage::Format_ARGB32_Premultiplied);
+        if (content.isNull())
+            return;
+        // Fonts scale with the device DPI: keep the target device's
+        if (const QPaintDevice *device = painter->device()) {
+            content.setDotsPerMeterX(qRound(device->logicalDpiX() / 0.0254));
+            content.setDotsPerMeterY(qRound(device->logicalDpiY() / 0.0254));
+        }
+        content.fill(Qt::transparent);
+        {
+            QPainter cp(&content);
+            cp.setRenderHints(painter->renderHints());
+            cp.translate(-rect.topLeft());
+            if (layer->isWarped() && !layer->image().isNull())
+                cp.drawImage(QRect(QPoint(0, 0), layer->rect().size()), layer->image());
+            else
+                drawText(&cp);
+        }
+        paintContentWithEffects(painter, content, rect.topLeft());
+        return;
+    }
+
     // Warped text: the run-based layout cannot reproduce the distortion,
     // but the layer raster already contains Photoshop's warped rendering
     if (layer->isWarped() && !layer->image().isNull()) {
@@ -62,7 +105,7 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 
     if (useCustomBlend) {
         // Get the bounding rect in device coordinates to create temp image
-        const QRectF br = boundingRect();
+        const QRectF br = textBoundingRect();
         const QTransform xf = painter->combinedTransform();
         const QRect deviceRect = xf.mapRect(br).toAlignedRect();
         if (!deviceRect.isEmpty()) {
@@ -84,6 +127,41 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         // Apply both opacity and fill opacity for text content
         painter->setOpacity(layer->opacity() * layer->fillOpacity());
     }
+
+    drawText(p);
+
+    // Blend temp image back to backbuffer using custom blend mode
+    if (useCustomBlend && !tempImage.isNull()) {
+        tempPainter.end();
+        const qreal opacity = layer->opacity() * layer->fillOpacity();
+        QImage *backbuffer = dynamic_cast<QImage *>(painter->device());
+        if (backbuffer) {
+            const QTransform xf = painter->combinedTransform();
+            const QRectF br = textBoundingRect();
+            const QRect deviceRect = xf.mapRect(br).toAlignedRect();
+            const QRect clipped = deviceRect.intersected(backbuffer->rect());
+            if (!clipped.isEmpty()) {
+                QImage destRegion = backbuffer->copy(clipped).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                QImage srcRegion = tempImage.copy(
+                    clipped.x() - deviceRect.x(),
+                    clipped.y() - deviceRect.y(),
+                    clipped.width(), clipped.height()
+                ).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                QtPsdGui::customBlend(destRegion, srcRegion, blendMode, opacity);
+                painter->save();
+                painter->resetTransform();
+                painter->setCompositionMode(QPainter::CompositionMode_Source);
+                painter->setOpacity(1.0);
+                painter->drawImage(clipped.topLeft(), destRegion);
+                painter->restore();
+            }
+        }
+    }
+}
+
+void QPsdTextItem::drawText(QPainter *p) const
+{
+    const auto *layer = this->layer<QPsdTextLayerItem>();
 
     const bool isPointText = (layer->textType() == QPsdTextLayerItem::TextType::PointText);
     const bool hasParagraphFrame = !isPointText && !layer->textFrame().isEmpty();
@@ -525,34 +603,6 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 }
             } else {
                 layout.draw(p, QPointF(drawLeft, 0));
-            }
-        }
-    }
-
-    // Blend temp image back to backbuffer using custom blend mode
-    if (useCustomBlend && !tempImage.isNull()) {
-        tempPainter.end();
-        const qreal opacity = layer->opacity() * layer->fillOpacity();
-        QImage *backbuffer = dynamic_cast<QImage *>(painter->device());
-        if (backbuffer) {
-            const QTransform xf = painter->combinedTransform();
-            const QRectF br = boundingRect();
-            const QRect deviceRect = xf.mapRect(br).toAlignedRect();
-            const QRect clipped = deviceRect.intersected(backbuffer->rect());
-            if (!clipped.isEmpty()) {
-                QImage destRegion = backbuffer->copy(clipped).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                QImage srcRegion = tempImage.copy(
-                    clipped.x() - deviceRect.x(),
-                    clipped.y() - deviceRect.y(),
-                    clipped.width(), clipped.height()
-                ).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                QtPsdGui::customBlend(destRegion, srcRegion, blendMode, opacity);
-                painter->save();
-                painter->resetTransform();
-                painter->setCompositionMode(QPainter::CompositionMode_Source);
-                painter->setOpacity(1.0);
-                painter->drawImage(clipped.topLeft(), destRegion);
-                painter->restore();
             }
         }
     }

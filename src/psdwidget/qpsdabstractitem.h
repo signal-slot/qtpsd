@@ -57,6 +57,13 @@ protected:
     // Blend the effects that sit on the layer content (inner shadows, bevel
     // and emboss) into `content`, restricted to its coverage.
     void applyEffectsInside(QImage &content) const;
+    // Draw a layer rendered into `content` (at full opacity and normal
+    // blending, drawn at `topLeft` in item coordinates) together with its
+    // layer effects: the effects behind, the content shaded by the inside
+    // effects and faded by the fill opacity, all with the layer's blend
+    // mode, Blend If ranges and opacity. Below full opacity the layer and
+    // its effects fade as one unit.
+    void paintContentWithEffects(QPainter *painter, QImage content, const QPoint &topLeft) const;
     // Mask applied to the rendered subtree of a group before the group's
     // layer effects, blend mode or opacity. `content` is in device pixels
     // with its top left at `deviceOffset`; `worldTransform` maps the item's

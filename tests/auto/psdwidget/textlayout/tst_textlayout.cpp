@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 // Font-independent text layout checks against the Photoshop renderings of
-// the ag-psd corpus (docs/images/psd2png/ag-psd). The test machine usually
+// the ag-psd corpus (docs/images/psd2png/ag-psd) and against the
+// Photoshop-merged composite stored in psd-zoo documents. The test machine usually
 // lacks the fonts Photoshop used, so glyph shapes are never compared; only
 // layout properties are: the number of text lines, where each line starts
 // vertically, the ink bounds and the text colour.
@@ -20,6 +21,7 @@
 #include <QtWidgets/QStyleOptionGraphicsItem>
 #include <QtGui/QFontDatabase>
 #include <QtPsdCore/QPsdParser>
+#include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/QPsdFontMapper>
 #include <QtPsdGui/QPsdTextLayerItem>
 #include <QtPsdWidget/QPsdAbstractItem>
@@ -119,6 +121,165 @@ QColor textColor(const QImage &image)
     return QColor(int(r / n), int(g / n), int(b / n));
 }
 
+
+// Drop shadow of a text layer on a flat background, measured without
+// looking at glyph shapes. Each image is described by its own text: the text
+// coverage is estimated from the distance to the background colour, and the
+// darkening of the background around the text is fitted with that coverage
+// shifted by `offset` and blurred by a gaussian of `sigma`, scaled by
+// `strength`. Pixels on or next to the text are left out of the fit.
+struct ShadowStats {
+    int textPixels = 0;
+    int shadowPixels = 0;      // darkened by more than 5 %
+    QPoint offset;
+    qreal sigma = 0;
+    qreal strength = 0;        // darkening where the shadow is fully covered
+    qreal fit = 0;             // share of the darkening the model explains
+    qreal tint[3] = {0, 0, 0}; // share of the darkening per R, G, B channel
+
+    QString describe() const
+    {
+        return u"text %1 px, shadow %2 px, offset (%3, %4), sigma %5, strength %6, fit %7, tint (%8, %9, %10)"_s
+            .arg(textPixels).arg(shadowPixels).arg(offset.x()).arg(offset.y())
+            .arg(sigma, 0, 'f', 1).arg(strength, 0, 'f', 2).arg(fit, 0, 'f', 2)
+            .arg(tint[0], 0, 'f', 2).arg(tint[1], 0, 'f', 2).arg(tint[2], 0, 'f', 2);
+    }
+};
+
+int colorDistance(QRgb a, QRgb b)
+{
+    return qMax(qMax(qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b))), qAbs(qBlue(a) - qBlue(b)));
+}
+
+// Separable gaussian blur of a w x h field
+QList<float> gaussianBlurred(const QList<float> &field, int w, int h, qreal sigma)
+{
+    const int radius = qCeil(sigma * 3);
+    QList<float> kernel(2 * radius + 1);
+    float sum = 0;
+    for (int i = -radius; i <= radius; ++i)
+        sum += kernel[i + radius] = float(std::exp(-i * i / (2 * sigma * sigma)));
+    for (auto &k : kernel)
+        k /= sum;
+    QList<float> tmp(w * h, 0.0f);
+    QList<float> out(w * h, 0.0f);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (int i = -radius; i <= radius; ++i)
+                if (x + i >= 0 && x + i < w)
+                    tmp[y * w + x] += kernel[i + radius] * field[y * w + x + i];
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (int i = -radius; i <= radius; ++i)
+                if (y + i >= 0 && y + i < h)
+                    out[y * w + x] += kernel[i + radius] * tmp[(y + i) * w + x];
+    return out;
+}
+
+ShadowStats shadowStats(const QImage &source)
+{
+    const QImage image = source.convertToFormat(QImage::Format_RGB32);
+    const int w = image.width();
+    const int h = image.height();
+    ShadowStats s;
+    if (w == 0 || h == 0)
+        return s;
+    const QRgb bg = image.pixel(0, 0);
+
+    // Text coverage: the distance to the background relative to the text
+    // colour, i.e. the pixel farthest from the background
+    int far = 0;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            far = qMax(far, colorDistance(image.pixel(x, y), bg));
+    if (far == 0)
+        return s;
+    const int textThreshold = far * 3 / 4;
+    QList<float> coverage(w * h, 0.0f);
+    QList<bool> nearText(w * h, false);
+    constexpr int textFringe = 2;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int d = colorDistance(image.pixel(x, y), bg);
+            if (d < textThreshold)
+                continue;
+            coverage[y * w + x] = qMin(1.0f, float(d) / far);
+            ++s.textPixels;
+            for (int dy = -textFringe; dy <= textFringe; ++dy)
+                for (int dx = -textFringe; dx <= textFringe; ++dx)
+                    if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h)
+                        nearText[(y + dy) * w + x + dx] = true;
+        }
+    }
+    if (s.textPixels == 0)
+        return s;
+
+    // Darkening of the background (0-1) away from the text
+    const qreal bgChannels[3] = { qreal(qMax(1, qRed(bg))), qreal(qMax(1, qGreen(bg))), qreal(qMax(1, qBlue(bg))) };
+    QList<int> samples;
+    QList<float> darkening;
+    qreal channelSum[3] = {0, 0, 0};
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (nearText[y * w + x])
+                continue;
+            const QRgb p = image.pixel(x, y);
+            const qreal c[3] = { 1.0 - qRed(p) / bgChannels[0], 1.0 - qGreen(p) / bgChannels[1],
+                                 1.0 - qBlue(p) / bgChannels[2] };
+            const qreal r = qMax(0.0, (c[0] + c[1] + c[2]) / 3.0);
+            samples.append(y * w + x);
+            darkening.append(float(r));
+            if (r >= 0.05) {
+                ++s.shadowPixels;
+                for (int i = 0; i < 3; ++i)
+                    channelSum[i] += qMax(0.0, c[i]);
+            }
+        }
+    }
+    const qreal total = channelSum[0] + channelSum[1] + channelSum[2];
+    for (int i = 0; i < 3; ++i)
+        s.tint[i] = total > 0 ? channelSum[i] / total : 0;
+
+    // Least squares fit of strength * blur(shift(coverage)) to the darkening
+    qreal dd = 0;
+    for (float d : std::as_const(darkening))
+        dd += qreal(d) * d;
+    if (dd <= 0)
+        return s;
+    constexpr int maxShift = 8;
+    qreal bestResidual = dd;
+    for (int step = 1; step <= 12; ++step) {
+        const qreal sigma = step * 0.5;
+        const QList<float> blurred = gaussianBlurred(coverage, w, h, sigma);
+        for (int oy = -maxShift; oy <= maxShift; ++oy) {
+            for (int ox = -maxShift; ox <= maxShift; ++ox) {
+                qreal dp = 0;
+                qreal pp = 0;
+                for (qsizetype i = 0; i < samples.size(); ++i) {
+                    const int x = samples.at(i) % w - ox;
+                    const int y = samples.at(i) / w - oy;
+                    if (x < 0 || y < 0 || x >= w || y >= h)
+                        continue;
+                    const qreal pred = blurred.at(y * w + x);
+                    dp += pred * darkening.at(i);
+                    pp += pred * pred;
+                }
+                if (pp <= 0)
+                    continue;
+                const qreal residual = dd - dp * dp / pp;
+                if (residual < bestResidual) {
+                    bestResidual = residual;
+                    s.offset = QPoint(ox, oy);
+                    s.sigma = sigma;
+                    s.strength = dp / pp;
+                }
+            }
+        }
+    }
+    s.fit = 1.0 - bestResidual / dd;
+    return s;
+}
+
 } // namespace
 
 class tst_TextLayout : public QObject
@@ -133,6 +294,9 @@ private slots:
     void boxTextBounds();
     void boxTextAutoLeading();
 
+    void dropShadow_data();
+    void dropShadow();
+
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
@@ -140,11 +304,16 @@ private:
     QImage renderTextLayer(const QString &relative) const;
     void loadModel(const QString &relative, QPsdParser *parser,
                    QPsdWidgetTreeItemModel *model) const;
+    void loadModelFromPath(const QString &path, QPsdParser *parser,
+                           QPsdWidgetTreeItemModel *model) const;
+    QImage renderView(QPsdWidgetTreeItemModel *model) const;
+    void skipWithoutAgPsd() const;
     void pinFonts(const QString &path, const QPsdWidgetTreeItemModel &model,
                   const QModelIndex &parent = {}) const;
     const QPsdTextLayerItem *firstTextLayer(const QPsdWidgetTreeItemModel &model,
                                             const QModelIndex &parent = {}) const;
 
+    QString m_zooDir;
     QString m_agPsdDir;
     QString m_referenceDir;
     QString m_fontFamily;
@@ -152,12 +321,11 @@ private:
 
 void tst_TextLayout::initTestCase()
 {
+    m_zooDir = QFINDTESTDATA("../../3rdparty/psd-zoo/text/");
     m_agPsdDir = QFINDTESTDATA("../../3rdparty/ag-psd/test/");
     m_referenceDir = QFINDTESTDATA("../../../../docs/images/psd2png/ag-psd/");
-    if (m_agPsdDir.isEmpty())
-        QSKIP("ag-psd submodule not checked out");
-    if (m_referenceDir.isEmpty())
-        QSKIP("Photoshop reference images not found");
+    if (m_agPsdDir.isEmpty() && m_zooDir.isEmpty())
+        QSKIP("neither the ag-psd nor the psd-zoo submodule is checked out");
 
     const QString fontFile = QFINDTESTDATA("../../psdexporter/regression/fonts/LINESeedJP_A_OTF_Rg.otf");
     QVERIFY2(!fontFile.isEmpty(), "test font not found");
@@ -201,15 +369,30 @@ QString tst_TextLayout::psdPath(const QString &relative) const
 
 QImage tst_TextLayout::reference(const QString &relative) const
 {
+    if (m_referenceDir.isEmpty())
+        return QImage();
     QString png = relative;
     png.replace(".psd"_L1, ".png"_L1);
     return QImage(QDir(m_referenceDir).filePath(png)).convertToFormat(QImage::Format_ARGB32);
 }
 
+void tst_TextLayout::skipWithoutAgPsd() const
+{
+    if (m_agPsdDir.isEmpty())
+        QSKIP("ag-psd submodule not checked out");
+    if (m_referenceDir.isEmpty())
+        QSKIP("Photoshop reference images not found");
+}
+
 void tst_TextLayout::loadModel(const QString &relative, QPsdParser *parser,
                                QPsdWidgetTreeItemModel *model) const
 {
-    const QString path = psdPath(relative);
+    loadModelFromPath(psdPath(relative), parser, model);
+}
+
+void tst_TextLayout::loadModelFromPath(const QString &path, QPsdParser *parser,
+                                       QPsdWidgetTreeItemModel *model) const
+{
     QPsdTextLayerItem::setCurrentPsdPath(path);
     parser->load(path);
 
@@ -229,8 +412,12 @@ QImage tst_TextLayout::render(const QString &relative) const
     QPsdParser parser;
     QPsdWidgetTreeItemModel model;
     loadModel(relative, &parser, &model);
+    return renderView(&model);
+}
 
-    const QSize canvasSize = model.size();
+QImage tst_TextLayout::renderView(QPsdWidgetTreeItemModel *model) const
+{
+    const QSize canvasSize = model->size();
     if (canvasSize.isEmpty())
         return QImage();
 
@@ -238,7 +425,7 @@ QImage tst_TextLayout::render(const QString &relative) const
     view.setAttribute(Qt::WA_TranslucentBackground);
     view.resize(canvasSize.grownBy({1, 1, 1, 1}));
     view.viewport()->resize(canvasSize);
-    view.setModel(&model);
+    view.setModel(model);
 
     QImage rendered(canvasSize, QImage::Format_ARGB32);
     rendered.fill(Qt::transparent);
@@ -304,6 +491,7 @@ const QPsdTextLayerItem *tst_TextLayout::firstTextLayer(const QPsdWidgetTreeItem
 // leading and the gap 2→3 is leading + space after.
 void tst_TextLayout::carriageReturnLineBreaks()
 {
+    skipWithoutAgPsd();
     const QString file = u"read/text-carriage-return/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
@@ -339,6 +527,7 @@ void tst_TextLayout::carriageReturnLineBreaks()
 // properties.
 void tst_TextLayout::paragraphRunsFollowParagraphs()
 {
+    skipWithoutAgPsd();
     const QString path = psdPath(u"read/text-simple2/src.psd"_s);
     QPsdParser parser;
     parser.load(path);
@@ -366,6 +555,7 @@ void tst_TextLayout::paragraphRunsFollowParagraphs()
 // whatever the fallback font's own line height is.
 void tst_TextLayout::multiParagraphLineSpacing()
 {
+    skipWithoutAgPsd();
     const QString file = u"read/text-simple2/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
@@ -398,6 +588,7 @@ void tst_TextLayout::multiParagraphLineSpacing()
 // compared.
 void tst_TextLayout::boxTextBounds()
 {
+    skipWithoutAgPsd();
     const QString file = u"read-write/text-box/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
@@ -416,6 +607,7 @@ void tst_TextLayout::boxTextBounds()
 // 1.2 × 18 = 21.6 px apart, not the fallback font's line height.
 void tst_TextLayout::boxTextAutoLeading()
 {
+    skipWithoutAgPsd();
     const QString file = u"read/text-paragraph-align/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
@@ -428,6 +620,66 @@ void tst_TextLayout::boxTextAutoLeading()
     QVERIFY2(refBands.size() >= 3 && bands.size() >= 3, qPrintable(info));
     for (int i = 0; i < 3; ++i)
         QVERIFY2(qAbs(bands.at(i).top - refBands.at(i).top) <= 2, qPrintable(info));
+}
+
+void tst_TextLayout::dropShadow_data()
+{
+    QTest::addColumn<QString>("file");
+    // Bulleted list, black text on white; multiply black 60 %, 120 degrees,
+    // distance 3 px, size 3 px
+    QTest::newRow("list_bullet_with_effect") << u"list_bullet_with_effect.psd"_s;
+    // White text on dark grey; multiply black 90 %, global light (straight
+    // down in this document), distance 4 px, size 8 px
+    QTest::newRow("drop_shadow") << u"drop_shadow.psd"_s;
+}
+
+// The drop shadow of a text layer, compared with the Photoshop-merged
+// composite of the same document by its attributes only (presence, offset
+// from the text, colour, blur and darkness), so that the font substituted
+// for Photoshop's does not matter.
+void tst_TextLayout::dropShadow()
+{
+    QFETCH(QString, file);
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile());
+    QVERIFY(!composite.isNull());
+    const QImage img = renderView(&model);
+    QCOMPARE(img.size(), composite.size());
+
+    const ShadowStats ref = shadowStats(composite);
+    const ShadowStats out = shadowStats(img);
+    const QString info = u"\n  composite: %1\n  rendered:  %2"_s.arg(ref.describe(), out.describe());
+    qDebug().noquote() << file << info;
+
+    // The composite has a shadow that the model describes, and so has the
+    // rendering
+    QVERIFY2(ref.textPixels > 0 && ref.shadowPixels > 100 && ref.fit > 0.5, qPrintable(info));
+    QVERIFY2(out.textPixels > 0 && out.shadowPixels > ref.shadowPixels / 3 && out.fit > 0.5,
+             qPrintable(info));
+
+    // Offset from the text: downwards (light from above), as in the composite
+    QVERIFY2(ref.offset.y() > 0, qPrintable(info));
+    QVERIFY2(qAbs(out.offset.x() - ref.offset.x()) <= 1, qPrintable(info));
+    QVERIFY2(qAbs(out.offset.y() - ref.offset.y()) <= 1, qPrintable(info));
+
+    // Colour: the same share of darkening in each channel
+    for (int i = 0; i < 3; ++i)
+        QVERIFY2(qAbs(out.tint[i] - ref.tint[i]) <= 0.05, qPrintable(info));
+
+    // Blur and opacity: about the same spread and darkness. The shared
+    // drop shadow of QPsdAbstractItem blurs a little less than Photoshop for
+    // image layers too (one fit step of 0.5 px sigma on effect/drop_shadow),
+    // so this allows a step or two.
+    QVERIFY2(out.sigma > 0 && qAbs(out.sigma - ref.sigma) <= 1.0, qPrintable(info));
+    QVERIFY2(qAbs(out.strength - ref.strength) <= 0.25, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)

@@ -835,4 +835,57 @@ void QPsdAbstractItem::applyEffectsInside(QImage &content) const
     content = work.convertToFormat(QImage::Format_ARGB32);
 }
 
+
+void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content, const QPoint &topLeft) const
+{
+    if (content.isNull())
+        return;
+    const auto *layer = d->layer;
+    const bool inGroupMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver;
+    const auto blendMode = inGroupMode ? QPsdBlend::Normal : layer->record().blendMode();
+    const auto &blendingRanges = layer->record().layerBlendingRangesData();
+
+    // Draw `image` at `at` with the layer's blend mode, Blend If ranges and
+    // `opacity` (on top of the painter's)
+    auto drawLayerBlended = [&](const QImage &image, const QPoint &at, qreal opacity) {
+        if (!inGroupMode && psdNeedsCustomBlend(blendMode, blendingRanges)) {
+            drawCustomBlended(painter, image, QRectF(at, image.size()), blendMode,
+                              painter->opacity() * opacity, &blendingRanges);
+            return;
+        }
+        painter->save();
+        painter->setCompositionMode(inGroupMode ? groupCompositionMode()
+                                                : QtPsdGui::compositionMode(blendMode));
+        painter->setOpacity(painter->opacity() * opacity);
+        painter->drawImage(at, image);
+        painter->restore();
+    };
+
+    if (layer->opacity() >= 1.0) {
+        // Effects keep their own blend modes against the backdrop
+        paintEffectsBehind(painter, content, topLeft);
+        applyEffectsInside(content);
+        drawLayerBlended(content, topLeft, layer->fillOpacity());
+        return;
+    }
+
+    // Composite the layer with its effects at full opacity, then fade the
+    // unit with the layer opacity, as Photoshop does
+    const int extent = layerEffectsExtent();
+    QImage unit(content.size() + QSize(2 * extent, 2 * extent), QImage::Format_ARGB32_Premultiplied);
+    if (unit.isNull()) {
+        drawLayerBlended(content, topLeft, layer->opacity() * layer->fillOpacity());
+        return;
+    }
+    unit.fill(Qt::transparent);
+    {
+        QPainter up(&unit);
+        paintEffectsBehind(&up, content, QPoint(extent, extent));
+        applyEffectsInside(content);
+        up.setOpacity(layer->fillOpacity());
+        up.drawImage(extent, extent, content);
+    }
+    drawLayerBlended(unit, topLeft - QPoint(extent, extent), layer->opacity());
+}
+
 QT_END_NAMESPACE
