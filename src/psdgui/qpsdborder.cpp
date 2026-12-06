@@ -22,7 +22,6 @@ public:
         // Photoshop's stroke size is 1..250 px; the value comes from the file
         // and sizes image allocations, so reject or clamp anything else
         // (checked as a double: converting a huge one to int is undefined)
-        constexpr int MaximumSize = 250;
         const qreal sizeValue = sz__.value();
         if (!qIsFinite(sizeValue) || sizeValue < 0) {
             qWarning() << "QPsdBorder: invalid stroke size" << sizeValue << ", using 0";
