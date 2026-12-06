@@ -457,7 +457,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         p->setBrush(fillBrush);
         switch (pathInfo.type) {
         case QPsdAbstractLayerItem::PathInfo::None:
-            p->drawRect(layer->rect());
+            p->drawRect(QRect(QPoint(0, 0), layer->rect().size()));
             break;
         case QPsdAbstractLayerItem::PathInfo::Rectangle:
             p->drawRect(pathInfo.rect);
@@ -475,7 +475,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         switch (pathInfo.type) {
         case QPsdAbstractLayerItem::PathInfo::None: {
             QPainterPath clipPath;
-            clipPath.addRect(layer->rect());
+            clipPath.addRect(QRect(QPoint(0, 0), layer->rect().size()));
             p->setClipPath(clipPath, Qt::IntersectClip);
             break;
         }
@@ -508,7 +508,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         p->setBrush(Qt::NoBrush);
         switch (pathInfo.type) {
         case QPsdAbstractLayerItem::PathInfo::None:
-            p->drawRect(layer->rect());
+            p->drawRect(QRect(QPoint(0, 0), layer->rect().size()));
             break;
         case QPsdAbstractLayerItem::PathInfo::Rectangle:
             p->drawRect(pathInfo.rect);
@@ -526,7 +526,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         const auto dw = p->pen().widthF() / 2.0;
         switch (pathInfo.type) {
         case QPsdAbstractLayerItem::PathInfo::None:
-            p->drawRect(layer->rect());
+            p->drawRect(QRect(QPoint(0, 0), layer->rect().size()));
             break;
         case QPsdAbstractLayerItem::PathInfo::Rectangle:
             p->drawRect(pathInfo.rect.adjusted(-dw, -dw, dw, dw));
@@ -539,7 +539,7 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             break;
         }
     } else if (pathInfo.type == QPsdAbstractLayerItem::PathInfo::None) {
-        p->drawRect(layer->rect());
+        p->drawRect(QRect(QPoint(0, 0), layer->rect().size()));
     } else {
         // For "center" stroke (or no stroke): Qt centers stroke on path boundary by default
         drawShapePath(p, pathInfo);
