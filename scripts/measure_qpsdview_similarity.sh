@@ -173,10 +173,14 @@ fi
 
 images="${out_dir}/images"
 if [[ -z "${filter}" ]]; then
-  rm -rf "${images}/imagedata/${source_id}" "${images}/psdview/${source_id}"
+  # start clean: reference, rendering and diff images of every renderer
+  for d in "${images}"/*/; do rm -rf "${d}${source_id}"; done
 else
+  # Also drop the reference (imagedata) PNGs so they are decoded afresh, and any diffs.
   while IFS= read -r f; do
-    rm -f "${images}/psdview/${source_id}/${f%.*}.png" "${images}/psdview/${source_id}/${f%.*}_diff.png"
+    for d in "${images}"/*/; do
+      rm -f "${d}${source_id}/${f%.*}.png" "${d}${source_id}/${f%.*}_diff.png"
+    done
   done < "${selected}"
 fi
 
