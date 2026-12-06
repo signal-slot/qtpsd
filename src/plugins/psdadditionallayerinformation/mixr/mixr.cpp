@@ -13,26 +13,60 @@ class QPsdAdditionalLayerInformationMixrPlugin : public QPsdAdditionalLayerInfor
     Q_PLUGIN_METADATA(IID "org.qt-project.Qt.QPsdAdditionalLayerInformationFactoryInterface" FILE "mixr.json")
 public:
     // Channel Mixer
+    //
+    // The block starts with a version (2 bytes) and the monochrome flag (2
+    // bytes), then one record of 10 bytes per channel: the source percentages
+    // red, green and blue, an unused 2-byte field and the constant. A colour
+    // document writes one record per output channel (four records in the
+    // 44 byte blocks Photoshop writes for RGB), a monochrome one its single
+    // mixer first and zeroes after it. The record count follows from the block
+    // length, so a block of any size is read exactly and never past its end.
     QVariant parse(QIODevice *source , quint32 length) const override {
-        auto cleanup = qScopeGuard([&] {
-            if (length > 3)
-                qWarning("mixr: %u bytes remaining after parse", length);
-        });
-
-        const auto monochrome = readU16(source, &length) != 0;
-
         QVariantMap result;
+
+        // Nothing may be sized or read from a crafted length before it is
+        // checked against what the device actually holds.
+        const qint64 available = source->bytesAvailable();
+        if (qint64(length) > available) {
+            qWarning("mixr: block length %u exceeds the %lld bytes available, skipping the block",
+                     length, available);
+            source->skip(available);
+            return result;
+        }
+
+        constexpr quint32 headerSize = 2 * 2;
+        constexpr quint32 recordSize = 5 * 2;
+        if (length <= headerSize) {
+            skip(source, length, &length);
+            return result;
+        }
+
+        result.insert(u"version"_s, readU16(source, &length));
+        const bool monochrome = readU16(source, &length) != 0;
         result.insert(u"monochrome"_s, monochrome);
 
-        if (!monochrome) {
-            result.insert(u"red"_s, readMixer(source, &length));
-            result.insert(u"green"_s, readMixer(source, &length));
-            result.insert(u"blue"_s, readMixer(source, &length));
-        }
-        result.insert(u"gray"_s, readMixer(source, &length));
+        // The length bounds the record count; five is the most records a
+        // channel mixer ever writes, so the count never grows with the length.
+        const quint32 records = qMin(length / recordSize, 5u);
+        QVariantList channels;
+        for (quint32 i = 0; i < records; ++i)
+            channels.append(readMixer(source, &length));
+
+        // A trailing partial record or padding: consume it, never read past it.
+        if (length > 0)
+            skip(source, length, &length);
 
         if (monochrome) {
-            skip(source, 3 * 5 * 2, &length);
+            // A monochrome conversion writes its single mixer first.
+            if (!channels.isEmpty())
+                result.insert(u"gray"_s, channels.first().toMap());
+        } else {
+            // Keep the names the adjustment code reads. A CMYK block carries a
+            // fifth record that is consumed above but has no key here.
+            static const QString keys[4] = { u"red"_s, u"green"_s, u"blue"_s, u"gray"_s };
+            const int count = qMin(int(channels.size()), 4);
+            for (int i = 0; i < count; ++i)
+                result.insert(keys[i], channels.at(i).toMap());
         }
 
         return result;
@@ -44,6 +78,7 @@ public:
         io.open(QIODevice::WriteOnly);
         const auto map = data.toMap();
         const bool monochrome = map.value(u"monochrome"_s).toBool();
+        writeU16(&io, map.value(u"version"_s, 1).toUInt());
         writeU16(&io, monochrome ? 1 : 0);
         const auto writeMixerEntry = [&](const QString &key) {
             const auto m = map.value(key).toMap();
