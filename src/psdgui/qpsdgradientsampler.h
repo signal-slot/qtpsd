@@ -22,7 +22,8 @@ enum class GradientMethod {
     Linear,     // "Lnr ": linear light
     Perceptual, // "Perc": Oklab
     Smooth,     // "Smoo": Oklab
-    Stripes     // "Strp": TODO, currently sampled like Classic
+    Stripes     // "Strp": no mixing, each stop's colour (and opacity) is held up to
+                // the next stop, the last stop is only reached at its own position
 };
 
 // Maps a 4-character method code ("Gcls", "Lnr ", "Perc", "Smoo", "Strp")
@@ -74,6 +75,10 @@ Q_PSDGUI_EXPORT QList<QRgb> sampleGradientLut(const QVariant &grad, int size,
 // Turns a (straight alpha) LUT into a QGradient with `stopCount` (>= 2)
 // evenly spaced stops, for consumers that keep using QBrush.
 Q_PSDGUI_EXPORT QGradientStops gradientStopsFromLut(const QList<QRgb> &lut, int stopCount = 32);
+
+// QGradient stops for `spec` (straight alpha). Stripes get hard steps at the
+// stop positions; the other methods `stopCount` (>= 2) evenly spaced stops.
+Q_PSDGUI_EXPORT QGradientStops gradientStops(const GradientSpec &spec, int stopCount = 64);
 
 } // namespace QtPsdGui
 

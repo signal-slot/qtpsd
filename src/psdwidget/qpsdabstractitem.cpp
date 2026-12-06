@@ -509,13 +509,19 @@ QString QPsdAbstractItem::name() const
 
 void QPsdAbstractItem::setMask(QPainter *painter) const
 {
+    setMask(painter, true);
+}
+
+void QPsdAbstractItem::setMask(QPainter *painter, bool ownVectorMask) const
+{
     QModelIndex index = d->index;
     const auto *model = dynamic_cast<const QPsdWidgetTreeItemModel *>(index.model());
     const QPointF currentTopLeft = d->layer->rect().topLeft();
     while (index.isValid()) {
         const QPsdAbstractLayerItem *layer = model->layerItem(index);
         const auto vmask = layer->vectorMask();
-        if (vmask.type != QPsdAbstractLayerItem::PathInfo::None) {
+        if (vmask.type != QPsdAbstractLayerItem::PathInfo::None
+            && (ownVectorMask || index != d->index)) {
             // Transform the path from parent's local coordinates to current item's local coordinates
             const QPointF offset = layer->rect().topLeft() - currentTopLeft;
             QPainterPath clipPath;

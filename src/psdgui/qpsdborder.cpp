@@ -5,6 +5,8 @@
 
 QT_BEGIN_NAMESPACE
 
+using namespace Qt::Literals::StringLiterals;
+
 class QPsdBorder::Private
 {
 public:
@@ -17,7 +19,20 @@ public:
         const auto sz__ = descriptor.value("Sz  ").value<QPsdUnitFloat>();
         if (sz__.unit() != QPsdUnitFloat::Pixels)
             qWarning() << "QPsdBorder: stroke size is not in pixels, using its value as is";
-        size = sz__.value();
+        // Photoshop's stroke size is 1..250 px; the value comes from the file
+        // and sizes image allocations, so reject or clamp anything else
+        // (checked as a double: converting a huge one to int is undefined)
+        constexpr int MaximumSize = 250;
+        const qreal sizeValue = sz__.value();
+        if (!qIsFinite(sizeValue) || sizeValue < 0) {
+            qWarning() << "QPsdBorder: invalid stroke size" << sizeValue << ", using 0";
+            size = 0;
+        } else if (sizeValue > MaximumSize) {
+            qWarning() << "QPsdBorder: stroke size" << sizeValue << "exceeds" << MaximumSize << ", clamping";
+            size = MaximumSize;
+        } else {
+            size = int(sizeValue);
+        }
 
         // Position
         const auto styl = descriptor.value("Styl").value<QPsdEnum>();
@@ -66,6 +81,9 @@ public:
             if (scl_.value() > 0)
                 gradientScale = scl_.value() / 100.0;
             gradientMethod = QString::fromLatin1(descriptor.value("gradientsInterpolationMethod").value<QPsdEnum>().value());
+            // Photoshop stores the "Stripes" method as GIMs
+            if (gradientMethod == "GIMs"_L1)
+                gradientMethod = u"Strp"_s;
             gradient = QVariant::fromValue(descriptor.value("Grad").value<QPsdDescriptor>());
         } else if (pntT.value() == "Ptrn") {
             fillType = Pattern;

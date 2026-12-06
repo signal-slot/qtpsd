@@ -68,12 +68,11 @@ double applyMidpoint(double f, double midpoint)
                          : 0.5 + 0.5 * (f - midpoint) / (1.0 - midpoint);
 }
 
-// TODO(stripes): Photoshop's "Stripes" interpolation method is not
-// understood yet (being investigated separately). Implement it here; until
-// then it behaves like Classic.
+// Photoshop's "Stripes" method does not mix: the colour of a stop is held up
+// to the next stop, which takes over only at its own position
 Rgb mixStripes(const Rgb &c0, const Rgb &c1, double f)
 {
-    return { c0.r + f * (c1.r - c0.r), c0.g + f * (c1.g - c0.g), c0.b + f * (c1.b - c0.b) };
+    return f >= 1.0 ? c1 : c0;
 }
 
 Rgb mixColors(GradientMethod method, const Rgb &c0, const Rgb &c1, double f)
@@ -238,6 +237,8 @@ QList<QRgb> sampleGradientLut(const GradientSpec &spec, int size, bool premultip
                 ++a;
             if (a >= as.size() - 1 || t <= as[a].position) {
                 alpha = (a >= as.size() - 1) ? as.last().opacity : as[a].opacity;
+            } else if (spec.method == GradientMethod::Stripes) {
+                alpha = t >= as[a + 1].position ? as[a + 1].opacity : as[a].opacity;
             } else {
                 const double t0 = as[a].position, t1 = as[a + 1].position;
                 double f = (t1 > t0) ? (t - t0) / (t1 - t0) : 0.0;
@@ -272,6 +273,49 @@ QGradientStops gradientStopsFromLut(const QList<QRgb> &lut, int stopCount)
         const int index = qBound(0, qRound(pos * (lut.size() - 1)), int(lut.size()) - 1);
         stops.append({ pos, QColor::fromRgba(lut.at(index)) });
     }
+    return stops;
+}
+
+QGradientStops gradientStops(const GradientSpec &spec, int stopCount)
+{
+    if (spec.method != GradientMethod::Stripes)
+        return gradientStopsFromLut(sampleGradientLut(spec, 256), stopCount);
+    if (spec.colorStops.isEmpty())
+        return {};
+
+    // Steps between consecutive stop positions (in output order); the
+    // colour of each step is sampled in its middle, the ends carry the
+    // colour at exactly 0 and 1
+    QList<double> bounds { 0.0, 1.0 };
+    auto addBound = [&](double position) {
+        position = qBound(0.0, position, 1.0);
+        bounds.append(spec.reverse ? 1.0 - position : position);
+    };
+    for (const auto &stop : spec.colorStops)
+        addBound(stop.position);
+    for (const auto &stop : spec.alphaStops)
+        addBound(stop.position);
+    std::sort(bounds.begin(), bounds.end());
+    bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+
+    constexpr int LutSize = 4096;
+    const QList<QRgb> lut = sampleGradientLut(spec, LutSize);
+    auto colorAt = [&](double t) {
+        return QColor::fromRgba(lut.at(qBound(0, qRound(t * (LutSize - 1)), LutSize - 1)));
+    };
+    constexpr double Epsilon = 1e-5;
+    QGradientStops stops;
+    stops.append({ 0.0, colorAt(0.0) });
+    for (int i = 0; i < bounds.size() - 1; ++i) {
+        const double u0 = qMax(bounds.at(i), Epsilon);
+        const double u1 = qMin(bounds.at(i + 1), 1.0 - Epsilon);
+        if (u1 - u0 <= 2 * Epsilon)
+            continue;
+        const QColor c = colorAt((u0 + u1) / 2);
+        stops.append({ u0 + Epsilon, c });
+        stops.append({ u1 - Epsilon, c });
+    }
+    stops.append({ 1.0, colorAt(1.0) });
     return stops;
 }
 

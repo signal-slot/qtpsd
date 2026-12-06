@@ -40,6 +40,10 @@ public:
 
 protected:
     void setMask(QPainter *painter) const;
+    // Without `ownVectorMask` the layer's own vector mask is left out (for a
+    // shape layer, whose vector mask is its shape, when an effect such as an
+    // outside stroke paints beyond the shape)
+    void setMask(QPainter *painter, bool ownVectorMask) const;
 
     // Layer effects read from the layer's lmfx/lfx2 descriptor, or from the
     // legacy lrFX block when there is no descriptor: drop shadow, outer

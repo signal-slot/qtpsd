@@ -44,7 +44,7 @@ public:
     // Gradient fill (valid when fillType() == Gradient)
     QVariant gradient() const;          // the 'Grad' descriptor
     QByteArray gradientType() const;    // "Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd"
-    QString gradientMethod() const;     // "Gcls", "Lnr ", "Perc", "Smoo", "Strp" or empty
+    QString gradientMethod() const;     // "Gcls", "Lnr ", "Perc", "Smoo", "Strp" (stored as GIMs) or empty
     qreal gradientAngle() const;        // degrees
     qreal gradientScale() const;        // 1.0 = 100%
     bool isGradientReversed() const;
