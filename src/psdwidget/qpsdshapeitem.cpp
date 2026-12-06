@@ -15,14 +15,14 @@
 #include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdWidget/QPsdScene>
 
-// Brush for a gradient-filled stroke effect, laid out over the layer bounds
+// Brush for a gradient-filled stroke effect, laid out over `box`
 static QBrush strokeGradientBrush(const QPsdBorder *border, const QRectF &box)
 {
     const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
                                                           border->isGradientReversed());
     if (spec.colorStops.isEmpty() || box.isEmpty())
         return QBrush(border->color());
-    QGradientStops stops = QtPsdGui::gradientStopsFromLut(QtPsdGui::sampleGradientLut(spec, 256), 64);
+    QGradientStops stops = QtPsdGui::gradientStops(spec, 64);
     const QByteArray type = border->gradientType();
     const double a = qDegreesToRadians(border->gradientAngle());
     const double ca = std::cos(a), sa = std::sin(a);
@@ -93,6 +93,93 @@ static QImage shapeCoverage(const QPsdAbstractLayerItem::PathInfo &pathInfo,
     return mask;
 }
 
+// Outline of the shape in layer coordinates
+static QPainterPath shapeOutline(const QPsdAbstractLayerItem::PathInfo &pathInfo, const QSize &layerSize)
+{
+    QPainterPath path;
+    switch (pathInfo.type) {
+    case QPsdAbstractLayerItem::PathInfo::None:
+        path.addRect(QRectF(QPointF(0, 0), QSizeF(layerSize)));
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        path.addRect(pathInfo.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        path.addRoundedRect(pathInfo.rect, pathInfo.radius, pathInfo.radius);
+        break;
+    default:
+        path = pathInfo.path;
+        break;
+    }
+    return path;
+}
+
+// How far the stroke effect reaches outside the shape
+static qreal strokeEffectOutset(const QPsdBorder *border)
+{
+    switch (border->position()) {
+    case QPsdBorder::Outer:
+        return border->size();
+    case QPsdBorder::Center:
+        return border->size() / 2.0;
+    case QPsdBorder::Inner:
+        break;
+    }
+    return 0;
+}
+
+// Stroke layer effect (FrFX): a band of the stroke's width outside, inside
+// or centred on the shape outline, drawn over the layer's fill. A gradient
+// is laid out over the shape bounds grown by the part of the band outside.
+static void paintStrokeEffect(QPainter *p, const QPsdBorder *border, const QPainterPath &outline,
+                              const QSize &layerSize, const QBrush &patternBrush, qreal opacity)
+{
+    const qreal size = border->size();
+    if (size <= 0 || outline.isEmpty())
+        return;
+    const auto position = border->position();
+    const qreal outset = strokeEffectOutset(border);
+    const QRectF shapeBounds = outline.boundingRect();
+
+    QBrush brush(border->color());
+    if (border->fillType() == QPsdBorder::Pattern && patternBrush.style() != Qt::NoBrush)
+        brush = patternBrush;
+    else if (border->fillType() == QPsdBorder::Gradient)
+        brush = strokeGradientBrush(border, shapeBounds.adjusted(-outset, -outset, outset, outset));
+
+    // Stroke at twice the width and keep the half on the wanted side, with
+    // the shape's antialiased coverage, in an image of its own
+    // (QPsdBorder caps the size; the outline comes from the file too, so the
+    // band is limited to the layer grown by the stroke)
+    const QRectF limit = QRectF(QPointF(0, 0), QSizeF(layerSize)).adjusted(-size - 2, -size - 2, size + 2, size + 2);
+    const QRect area = shapeBounds.adjusted(-size - 2, -size - 2, size + 2, size + 2).intersected(limit).toAlignedRect();
+    if (area.isEmpty())
+        return;
+    QImage band(area.size(), QImage::Format_ARGB32_Premultiplied);
+    if (band.isNull())
+        return;
+    band.fill(Qt::transparent);
+    QPainter bp(&band);
+    bp.setRenderHint(QPainter::Antialiasing);
+    bp.translate(-area.topLeft());
+    QPen pen(brush, position == QPsdBorder::Center ? size : size * 2);
+    // The band outside a corner is rounded, inside it stays sharp
+    pen.setJoinStyle(position == QPsdBorder::Inner ? Qt::MiterJoin : Qt::RoundJoin);
+    pen.setMiterLimit(size * 4);
+    bp.strokePath(outline, pen);
+    if (position != QPsdBorder::Center) {
+        bp.setCompositionMode(position == QPsdBorder::Outer ? QPainter::CompositionMode_DestinationOut
+                                                            : QPainter::CompositionMode_DestinationIn);
+        bp.fillPath(outline, Qt::black);
+    }
+    bp.end();
+
+    p->save();
+    p->setOpacity(opacity);
+    p->drawImage(area.topLeft(), band);
+    p->restore();
+}
+
 static void renderShapeInnerEffects(QPainter *p, const QPsdShapeLayerItem *layer,
                                     const QPsdAbstractLayerItem::PathInfo &pathInfo)
 {
@@ -140,10 +227,15 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     Q_UNUSED(widget);
 
     const auto *layer = this->layer<QPsdShapeLayerItem>();
-
-    setMask(painter);
-
     const auto pathInfo = layer->pathInfo();
+    const QPsdBorder *border = layer->border() && layer->border()->isEnable() ? layer->border() : nullptr;
+
+    // The vector mask of a shape layer is its shape, which also bounds the
+    // fill; a stroke effect reaching outside the shape must not be clipped
+    // by it
+    const bool strokeOutside = border && pathInfo.type != QPsdAbstractLayerItem::PathInfo::None
+            && strokeEffectOutset(border) > 0;
+    setMask(painter, !strokeOutside);
 
     // Drop shadow rendering (from dropShadow QCborMap, e.g. Figma import)
     const auto shadow = layer->dropShadow();
@@ -234,16 +326,20 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     QPainter tempPainterObj;
     QPainter *p = painter;
 
+    // The stroke effect may reach outside the layer bounds
+    const int tempMargin = border ? qCeil(strokeEffectOutset(border)) + 1 : 0;
+
     if (needTempImage) {
-        tempImage = QImage(layer->rect().size(), QImage::Format_ARGB32);
+        tempImage = QImage(layer->rect().size().grownBy(QMargins(tempMargin, tempMargin, tempMargin, tempMargin)),
+                           QImage::Format_ARGB32);
         tempImage.fill(Qt::transparent);
         tempPainterObj.begin(&tempImage);
         tempPainterObj.setRenderHint(QPainter::Antialiasing);
+        tempPainterObj.translate(tempMargin, tempMargin);
         p = &tempPainterObj;
     }
 
     const auto *gradient = layer->gradient();
-    const auto *border = layer->border();
     const auto *patternFill = layer->patternFill();
     if (layer->hasGradientOverlay()) {
         // Per-pixel sampled overlay in layer coordinates, composited over the
@@ -260,30 +356,6 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     } else if (gradient) {
         p->setPen(Qt::NoPen);
         p->setBrush(QBrush(*gradient));
-    } else if (border) {
-        QPen borderPen(border->color(), border->size());
-        if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
-            if (auto *psdScene = qobject_cast<QPsdScene *>(scene())) {
-                const auto *pf = border->patternFill();
-                QImage patternImage = psdScene->patternImage(pf->patternID());
-                if (!patternImage.isNull()) {
-                    const qreal sc = pf->scale() / 100.0;
-                    if (sc != 1.0 && sc > 0) {
-                        patternImage = patternImage.scaled(
-                            qRound(patternImage.width() * sc),
-                            qRound(patternImage.height() * sc),
-                            Qt::IgnoreAspectRatio,
-                            Qt::SmoothTransformation);
-                    }
-                    QBrush patternBrush(patternImage);
-                    patternBrush.setTransform(pf->brushTransform(-QPointF(layer->rect().topLeft())));
-                    borderPen.setBrush(patternBrush);
-                }
-            }
-        }
-        if (border->fillType() == QPsdBorder::Gradient)
-            borderPen.setBrush(strokeGradientBrush(border, layer->rect()));
-        p->setPen(borderPen);
     } else if (patternFill) {
         auto *psdScene = qobject_cast<QPsdScene *>(scene());
         if (psdScene) {
@@ -511,6 +583,35 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     // for both the direct and the temp-image path.
     renderShapeInnerEffects(p, layer, pathInfo);
 
+    // The stroke effect goes over the fill and the inner effects
+    if (border) {
+        QBrush patternBrush(Qt::NoBrush);
+        if (border->fillType() == QPsdBorder::Pattern && border->patternFill()) {
+            if (auto *psdScene = qobject_cast<QPsdScene *>(scene())) {
+                const auto *pf = border->patternFill();
+                QImage patternImage = psdScene->patternImage(pf->patternID());
+                if (!patternImage.isNull()) {
+                    const qreal sc = pf->scale() / 100.0;
+                    if (sc != 1.0 && sc > 0) {
+                        patternImage = patternImage.scaled(
+                            qRound(patternImage.width() * sc),
+                            qRound(patternImage.height() * sc),
+                            Qt::IgnoreAspectRatio,
+                            Qt::SmoothTransformation);
+                    }
+                    patternBrush = QBrush(patternImage);
+                    patternBrush.setTransform(pf->brushTransform(-QPointF(layer->rect().topLeft())));
+                }
+            }
+        }
+        // Fill opacity does not apply to layer effects. Inside the temp image
+        // the layer's opacity (and, there, its fill opacity) comes when the
+        // image is drawn
+        const qreal strokeOpacity = border->opacity()
+                * (needTempImage ? 1.0 : abstractLayer()->opacity());
+        paintStrokeEffect(p, border, shapeOutline(pathInfo, layer->rect().size()), layer->rect().size(), patternBrush, strokeOpacity);
+    }
+
     // Apply raster layer mask and/or custom blend, then draw result
     if (needTempImage) {
         tempPainterObj.end();
@@ -525,8 +626,8 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             for (int y = 0; y < tempImage.height(); ++y) {
                 QRgb *scanLine = reinterpret_cast<QRgb *>(tempImage.scanLine(y));
                 for (int x = 0; x < tempImage.width(); ++x) {
-                    const int maskX = (layerRect.x() + x) - maskRect.x();
-                    const int maskY = (layerRect.y() + y) - maskRect.y();
+                    const int maskX = (layerRect.x() + x - tempMargin) - maskRect.x();
+                    const int maskY = (layerRect.y() + y - tempMargin) - maskRect.y();
 
                     int maskValue = defaultColor;
                     if (maskX >= 0 && maskX < layerMask.width()
@@ -547,10 +648,10 @@ void QPsdShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         if (useCustomBlend) {
             const qreal opacity = abstractLayer()->opacity() * abstractLayer()->fillOpacity();
             drawCustomBlended(painter, tempImage,
-                              QRectF(QPointF(0, 0), QSizeF(tempImage.size())),
+                              QRectF(QPointF(-tempMargin, -tempMargin), QSizeF(tempImage.size())),
                               blendMode, opacity, &blendingRanges);
         } else {
-            painter->drawImage(0, 0, tempImage);
+            painter->drawImage(-tempMargin, -tempMargin, tempImage);
         }
     }
 }

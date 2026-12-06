@@ -6,6 +6,8 @@
 // effects documents are rendered headless and compared with the Photoshop
 // renderings committed under docs/images/psd2png/ag-psd using the same
 // perceptual metric as tst_psdexporter_similarity::compareImages.
+// The stroke effect on shape layers is checked against the Photoshop-merged
+// composite stored in psd-zoo files.
 
 #include <QtTest/QtTest>
 #include <QtGui/QImage>
@@ -28,19 +30,29 @@ private slots:
     void effectRegions_data();
     void effectRegions();
     void groupEffects();
+    void shapeStrokeEffect_data();
+    void shapeStrokeEffect();
 
 private:
+    void requireAgPsd();
     static QImage render(const QString &filePath);
     static double compareImages(const QImage &img1, const QImage &img2);
 
     QString m_agPsd;
     QString m_references;
+    QString m_psdZoo;
 };
 
 void tst_LayerEffects::initTestCase()
 {
     m_agPsd = QFINDTESTDATA("../../3rdparty/ag-psd/test/");
     m_references = QFINDTESTDATA("../../../../docs/images/psd2png/ag-psd/");
+    m_psdZoo = QFINDTESTDATA("../../3rdparty/psd-zoo/");
+}
+
+// The ag-psd based checks skip on their own, so that the psd-zoo ones still run
+void tst_LayerEffects::requireAgPsd()
+{
     if (m_agPsd.isEmpty() || !QFileInfo::exists(m_agPsd + "read/effects/src.psd"_L1))
         QSKIP("ag-psd submodule is not initialized");
     if (m_references.isEmpty())
@@ -177,6 +189,9 @@ void tst_LayerEffects::similarity_data()
 
 void tst_LayerEffects::similarity()
 {
+    requireAgPsd();
+    if (QTest::currentTestResolved()) // skipped in requireAgPsd()
+        return;
     QFETCH(QString, psd);
     QFETCH(double, minimum);
 
@@ -226,6 +241,9 @@ void tst_LayerEffects::effectRegions_data()
 
 void tst_LayerEffects::effectRegions()
 {
+    requireAgPsd();
+    if (QTest::currentTestResolved()) // skipped in requireAgPsd()
+        return;
     QFETCH(QRect, region);
     QFETCH(double, minimum);
 
@@ -244,6 +262,9 @@ void tst_LayerEffects::effectRegions()
 
 void tst_LayerEffects::groupEffects()
 {
+    requireAgPsd();
+    if (QTest::currentTestResolved()) // skipped in requireAgPsd()
+        return;
     // A drop shadow on a group, lit by the document's global light. There
     // is no Photoshop rendering of this file; its merged image is.
     const QString psdPath = m_agPsd + "read/group-drop-shadows/src.psd"_L1;
@@ -264,6 +285,68 @@ void tst_LayerEffects::groupEffects()
     const QRgb right = rendered.pixel(720, 300);
     QVERIFY2(qAlpha(right) > 128 && qBlue(right) > qRed(right) + 64,
              qPrintable(u"no shadow right of the rectangle: #%1"_s.arg(right, 8, 16, QChar(u'0'))));
+}
+
+void tst_LayerEffects::shapeStrokeEffect_data()
+{
+    QTest::addColumn<QString>("psd");
+    QTest::addColumn<QList<QPoint>>("points");
+
+    // An ellipse or rectangle shape (fill #F0F0F0, edge at x = 40 and 160 on
+    // row 100) with a stroke effect. Points on the band, just beside it and
+    // inside the fill; scores before the fix are noted.
+    // Outside 12 px, smooth red to blue gradient laid out over the stroked
+    // bounds (red at x = 28, blue at x = 172)                      (68.78)
+    QTest::newRow("effect/stroke_gradient_smooth")
+            << u"effect/stroke_gradient_smooth"_s
+            << QList<QPoint>{ {29, 100}, {34, 100}, {38, 100}, {45, 100}, {100, 100},
+                              {150, 100}, {162, 100}, {170, 100}, {175, 100}, {25, 100} };
+    // Inside 16 px, two-stop red to blue stripes at 45 degrees: solid red
+    // (the last stop is reached only at the very end)               (62.82)
+    QTest::newRow("effect/stroke_gradient_stripes")
+            << u"effect/stroke_gradient_stripes"_s
+            << QList<QPoint>{ {42, 100}, {54, 100}, {58, 100}, {100, 100}, {100, 42},
+                              {142, 100}, {146, 100}, {158, 100}, {158, 158}, {36, 100} };
+    // Outside 16 px, pattern at an angle                            (89.07)
+    QTest::newRow("effect/stroke_pattern_angle")
+            << u"effect/stroke_pattern_angle"_s
+            << QList<QPoint>{ {30, 100}, {37, 100}, {45, 100}, {100, 100}, {100, 30},
+                              {165, 100}, {170, 100}, {100, 170}, {20, 100} };
+}
+
+void tst_LayerEffects::shapeStrokeEffect()
+{
+    QFETCH(QString, psd);
+    QFETCH(QList<QPoint>, points);
+
+    if (m_psdZoo.isEmpty())
+        QSKIP("psd-zoo submodule is not initialized");
+    const QString psdPath = m_psdZoo + psd + ".psd"_L1;
+    if (!QFileInfo::exists(psdPath))
+        QSKIP(qPrintable("missing "_L1 + psdPath));
+
+    // Truth is the composite Photoshop stored in the file
+    QPsdParser parser;
+    parser.load(psdPath);
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+    const QImage merged = model.mergedImage().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!merged.isNull());
+    const QImage rendered = render(psdPath);
+    QCOMPARE(rendered.size(), merged.size());
+
+    for (const QPoint &pt : std::as_const(points)) {
+        const QRgb want = merged.pixel(pt);
+        const QRgb got = rendered.pixel(pt);
+        const int diff = qMax(qMax(qAbs(qRed(want) - qRed(got)), qAbs(qGreen(want) - qGreen(got))),
+                              qMax(qAbs(qBlue(want) - qBlue(got)), qAbs(qAlpha(want) - qAlpha(got))));
+        QVERIFY2(diff <= 24, qPrintable(u"(%1, %2): #%3, Photoshop #%4"_s.arg(pt.x()).arg(pt.y())
+                                            .arg(got, 8, 16, QChar(u'0')).arg(want, 8, 16, QChar(u'0'))));
+    }
+
+    const double score = compareImages(rendered, merged);
+    qInfo().noquote() << psd << "score" << QString::number(score, 'f', 2);
+    QVERIFY2(score >= 98.0, qPrintable(u"%1 scored %2%"_s.arg(psd).arg(score, 0, 'f', 2)));
 }
 
 QTEST_MAIN(tst_LayerEffects)
