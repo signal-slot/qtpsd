@@ -288,8 +288,7 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 Q_ASSERT(hrzn.unit() == QPsdUnitFloat::Percent);
                 const auto vrtc = ofst.value("Vrtc").value<QPsdUnitFloat>();
                 Q_ASSERT(vrtc.unit() == QPsdUnitFloat::Percent);
-                \
-                    const auto opct = grfl.value("Opct").value<QPsdUnitFloat>();
+                const auto opct = grfl.value("Opct").value<QPsdUnitFloat>();
                 Q_ASSERT(opct.unit() == QPsdUnitFloat::Percent);
                 d->gradientOpacity = opct.value() / 100.0;
 
