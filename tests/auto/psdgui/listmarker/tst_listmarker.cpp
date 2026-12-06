@@ -25,6 +25,9 @@ private slots:
     void prefixAndSuffix();
     void negativeIndex();
     void defaults();
+    void bulletShapeGeometry_data();
+    void bulletShapeGeometry();
+    void bulletShapeScalesWithEm();
 };
 
 void tst_ListMarker::bulletKind_data()
@@ -276,6 +279,58 @@ void tst_ListMarker::defaults()
     QVERIFY(style.prefix.isEmpty());
     QVERIFY(style.suffix.isEmpty());
     QCOMPARE(style.minDigits, 0);
+}
+
+void tst_ListMarker::bulletShapeGeometry_data()
+{
+    QTest::addColumn<QChar>("bullet");
+    QTest::addColumn<bool>("bold");
+    QTest::addColumn<int>("kind");
+    QTest::addColumn<qreal>("size");   // at em 100
+    QTest::addColumn<qreal>("stroke");
+
+    const int none = int(BulletShapeKind::None);
+    QTest::newRow("dot") << QChar(0x2022) << false << int(BulletShapeKind::Dot) << 21.5 << 0.0;
+    QTest::newRow("dot bold") << QChar(0x2022) << true << int(BulletShapeKind::Dot) << 24.5 << 0.0;
+    QTest::newRow("square") << QChar(0x25AA) << false << int(BulletShapeKind::Square) << 21.5 << 0.0;
+    QTest::newRow("ring") << QChar(0x25E6) << false << int(BulletShapeKind::Ring) << 26.0 << 4.5;
+    QTest::newRow("white circle") << QChar(0x25CB) << false << int(BulletShapeKind::Ring) << 26.0 << 4.5;
+    QTest::newRow("hyphen") << QChar(u'-') << false << none << 0.0 << 0.0;
+    QTest::newRow("digit") << QChar(u'1') << false << none << 0.0 << 0.0;
+}
+
+void tst_ListMarker::bulletShapeGeometry()
+{
+    QFETCH(QChar, bullet);
+    QFETCH(bool, bold);
+    QFETCH(int, kind);
+    QFETCH(qreal, size);
+    QFETCH(qreal, stroke);
+
+    const auto shape = bulletShape(bullet, 100, bold);
+    QCOMPARE(int(shape.kind), kind);
+    QVERIFY(qAbs(shape.size - size) < 1e-9);
+    QVERIFY(qAbs(shape.stroke - stroke) < 1e-9);
+    if (kind != int(BulletShapeKind::None))
+        QVERIFY(shape.dy < 0); // above the baseline
+}
+
+void tst_ListMarker::bulletShapeScalesWithEm()
+{
+    // The geometry depends on the em size only, linearly
+    for (const QChar c : {QChar(u'\u2022'), QChar(u'\u25AA'), QChar(u'\u25E6')}) {
+        const auto a = bulletShape(c, 20);
+        const auto b = bulletShape(c, 24);
+        QVERIFY(qAbs(a.size * 24 - b.size * 20) < 1e-9);
+        QVERIFY(qAbs(a.stroke * 24 - b.stroke * 20) < 1e-9);
+        QVERIFY(qAbs(a.dy * 24 - b.dy * 20) < 1e-9);
+        QVERIFY(qAbs(a.dx * 24 - b.dx * 20) < 1e-9);
+    }
+    // Bold text gets a larger dot, other bullets are unaffected
+    QVERIFY(bulletShape(QChar(u'\u2022'), 24, true).size > bulletShape(QChar(u'\u2022'), 24, false).size);
+    QCOMPARE(bulletShape(QChar(u'\u25AA'), 24, true).size, bulletShape(QChar(u'\u25AA'), 24, false).size);
+    // Sizes at 24 px as measured on the Photoshop composite (list_bullet)
+    QVERIFY(qAbs(bulletShape(QChar(u'\u2022'), 24).size - 4.9) < 0.5);
 }
 
 QTEST_GUILESS_MAIN(tst_ListMarker)

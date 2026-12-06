@@ -5,6 +5,7 @@
 
 #include <QtCore/QHash>
 #include <QtGui/QGuiApplication>
+#include <QtPsdGui/qpsdlistmarker.h>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
 #include <QtGui/QTextLayout>
@@ -129,6 +130,8 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         QString listMarker;     // drawn before the line; paragraph start only
         QFont listMarkerFont;
         QColor listMarkerColor;
+        QtPsdGui::BulletShape listBulletShape; // kind None: draw listMarker as text
+        qreal listBulletAdvance = 0;           // advance of "•" in the marker font
     };
 
     const auto softLineBreaks = layer->softLineBreaks();
@@ -175,10 +178,17 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                     if (run.listBullet) {
                         // Photoshop draws the deeper-tier bullets (U+25AA,
                         // U+25E6) about as wide as "•"; fallback fonts
-                        // have them much wider, so scale them down.
+                        // have them much wider, so scale them down. This
+                        // sets the width of the marker column; the shapes
+                        // themselves are drawn as vectors.
                         const QChar defaultBullet(u'\u2022');
                         const QFontMetricsF mfm(line.listMarkerFont);
                         const qreal bulletAdvance = mfm.horizontalAdvance(defaultBullet);
+                        const bool bold = run.fauxBold || run.font.bold()
+                            || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
+                        line.listBulletShape = QtPsdGui::bulletShape(line.listMarker.at(0),
+                                                                      run.listMarkerFont.pointSizeF(), bold);
+                        line.listBulletAdvance = bulletAdvance;
                         const qreal markerAdvance = mfm.horizontalAdvance(line.listMarker);
                         if (markerAdvance > bulletAdvance && bulletAdvance > 0)
                             line.listMarkerFont.setPointSizeF(line.listMarkerFont.pointSizeF() * bulletAdvance / markerAdvance);
@@ -296,9 +306,33 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         if (line.listMarker.isEmpty() || !line.startsParagraph)
             return;
         const auto g = listGeometry.value(line.listId);
+        const QPointF origin(textStartX - g.textX + g.markerX, baseline);
+        if (line.listBulletShape.kind != QtPsdGui::BulletShapeKind::None) {
+            // Centred in the marker column, at a fixed height over the baseline
+            const auto &shape = line.listBulletShape;
+            const QPointF c(origin.x() + line.listBulletAdvance / 2 + shape.dx, origin.y() + shape.dy);
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
+                p->setPen(QPen(line.listMarkerColor, shape.stroke));
+                p->setBrush(Qt::NoBrush);
+                const qreal d = shape.size - shape.stroke;
+                p->drawEllipse(QRectF(c.x() - d / 2, c.y() - d / 2, d, d));
+            } else {
+                p->setPen(Qt::NoPen);
+                p->setBrush(line.listMarkerColor);
+                const QRectF r(c.x() - shape.size / 2, c.y() - shape.size / 2, shape.size, shape.size);
+                if (shape.kind == QtPsdGui::BulletShapeKind::Dot)
+                    p->drawEllipse(r);
+                else
+                    p->drawRect(r);
+            }
+            p->restore();
+            return;
+        }
         p->setFont(line.listMarkerFont);
         p->setPen(line.listMarkerColor);
-        p->drawText(QPointF(textStartX - g.textX + g.markerX, baseline), line.listMarker);
+        p->drawText(origin, line.listMarker);
     };
 
     // Vertical advance from the previous line's baseline to this line's

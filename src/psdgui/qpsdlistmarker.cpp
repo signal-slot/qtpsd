@@ -100,6 +100,37 @@ QString markerText(const ListMarkerStyle &style, int index)
     return style.prefix + body + style.suffix;
 }
 
+BulletShape bulletShape(QChar bullet, qreal emSize, bool bold)
+{
+    // Calibrated against the Photoshop composites of psd-zoo text/list_bullet*
+    BulletShape shape;
+    switch (bullet.unicode()) {
+    case 0x2022:
+        shape.kind = BulletShapeKind::Dot;
+        shape.size = emSize * (bold ? 0.245 : 0.215);
+        shape.dx = 0;
+        shape.dy = -0.367 * emSize;
+        break;
+    case 0x25AA:
+        shape.kind = BulletShapeKind::Square;
+        shape.size = emSize * 0.215;
+        shape.dx = -0.03 * emSize;
+        shape.dy = -0.30 * emSize;
+        break;
+    case 0x25E6:
+    case 0x25CB:
+        shape.kind = BulletShapeKind::Ring;
+        shape.size = emSize * 0.26;
+        shape.stroke = emSize * 0.045;
+        shape.dx = -0.05 * emSize;
+        shape.dy = -0.325 * emSize;
+        break;
+    default:
+        return shape;
+    }
+    return shape;
+}
+
 } // namespace QtPsdGui
 
 QT_END_NAMESPACE
