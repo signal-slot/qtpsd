@@ -9,6 +9,8 @@
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 
+#include <QtPsdCore/QPsdTextListInfo>
+
 QT_BEGIN_NAMESPACE
 
 class Q_PSDGUI_EXPORT QPsdTextLayerItem : public QPsdAbstractLayerItem
@@ -42,6 +44,19 @@ public:
         qreal endIndent = 0;        // scaled points
         qreal spaceBefore = 0;      // scaled points
         qreal spaceAfter = 0;       // scaled points
+
+        // List item properties of the run's paragraph (bulleted / numbered
+        // lists, read from the document's Txt2 engine data). Photoshop
+        // draws the marker at the paragraph's start (or at the enclosing
+        // list's position for nested lists) and indents every line of the
+        // paragraph by the widest marker of the list plus listGap.
+        int listLevel = -1;         // list tier, -1 = not a list item
+        int listId = -1;            // items of one list share the id (unique in the layer)
+        int listParentId = -1;      // id of the enclosing list, -1 for a top-level list
+        bool listBullet = false;    // the marker is a bullet glyph
+        QString listMarker;         // marker text; only on the paragraph's first run
+        QFont listMarkerFont;       // marker font; size in document px like font
+        qreal listGap = 0;          // space between marker column and text (px)
     };
     enum class TextType {
         PointText,
@@ -49,6 +64,9 @@ public:
     };
 
     QPsdTextLayerItem(const QPsdLayerRecord &record);
+    // listInfo: the layer's list definitions (QPsdTextListInfo::fromParser());
+    // its paragraphs are matched to the layer's paragraphs by index.
+    QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTextListInfo &listInfo);
     QPsdTextLayerItem();
     ~QPsdTextLayerItem() override;
     Type type() const override { return Text; }

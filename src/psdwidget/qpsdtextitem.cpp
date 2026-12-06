@@ -3,6 +3,7 @@
 
 #include "qpsdtextitem.h"
 
+#include <QtCore/QHash>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
@@ -120,6 +121,14 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         qreal firstLineIndent = 0;
         qreal startIndent = 0;
         qreal endIndent = 0;
+        // List item (see QPsdTextLayerItem::Run::listLevel)
+        int listId = -1;
+        int listParentId = -1;
+        bool listBullet = false;
+        qreal listGap = 0;
+        QString listMarker;     // drawn before the line; paragraph start only
+        QFont listMarkerFont;
+        QColor listMarkerColor;
     };
 
     const auto softLineBreaks = layer->softLineBreaks();
@@ -149,9 +158,32 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         else
             runLeading = QFontMetricsF(font).height();
 
-        auto contribute = [&](Line &line) {
+        auto contribute = [&](Line &line, bool runStart) {
             line.leading = qMax(line.leading, runLeading);
             if (!line.hasProps) {
+                line.listId = run.listId;
+                line.listParentId = run.listParentId;
+                line.listBullet = run.listBullet;
+                line.listGap = run.listGap;
+                if (runStart && line.startsParagraph && !run.listMarker.isEmpty()) {
+                    line.listMarker = run.listMarker;
+                    line.listMarkerFont = run.listMarkerFont;
+                    line.listMarkerFont.setPointSizeF(run.listMarkerFont.pointSizeF() / dpiScale);
+                    line.listMarkerFont.setStyleStrategy(QFont::PreferTypoLineMetrics);
+                    line.listMarkerFont.setHintingPreference(QFont::PreferNoHinting);
+                    line.listMarkerColor = run.color;
+                    if (run.listBullet) {
+                        // Photoshop draws the deeper-tier bullets (U+25AA,
+                        // U+25E6) about as wide as "•"; fallback fonts
+                        // have them much wider, so scale them down.
+                        const QChar defaultBullet(u'\u2022');
+                        const QFontMetricsF mfm(line.listMarkerFont);
+                        const qreal bulletAdvance = mfm.horizontalAdvance(defaultBullet);
+                        const qreal markerAdvance = mfm.horizontalAdvance(line.listMarker);
+                        if (markerAdvance > bulletAdvance && bulletAdvance > 0)
+                            line.listMarkerFont.setPointSizeF(line.listMarkerFont.pointSizeF() * bulletAdvance / markerAdvance);
+                    }
+                }
                 line.hasProps = true;
                 line.alignment = run.alignment;
                 line.spaceBefore = run.spaceBefore;
@@ -176,7 +208,7 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
             }
             const bool lineBreakFollows = partIndex + 1 < parts.size();
             if (!part.isEmpty() || lineBreakFollows)
-                contribute(currentLine);
+                contribute(currentLine, partIndex == 0);
             textPos += part.size();
             if (part.isEmpty())
                 continue;
@@ -225,6 +257,50 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         }
     }
 
+    // List geometry, in Photoshop's way: the item text of a list starts at
+    // the widest marker of the list plus the gap; the marker sits at the
+    // paragraph start for a top-level list. A nested list's marker sits
+    // where the enclosing list's text starts for bullets, one gap further
+    // than the enclosing marker for numbered lists (psd-zoo
+    // text/list_bullet_three_tiers, list_numbered_nested_alpha).
+    struct ListGeometry {
+        qreal widest = 0;
+        qreal markerX = 0;   // marker offset from the paragraph start
+        qreal textX = 0;     // text offset from the paragraph start
+        bool bullet = false;
+        bool placed = false;
+    };
+    QHash<int, ListGeometry> listGeometry;
+    for (const auto &line : std::as_const(lines)) {
+        if (line.listId < 0)
+            continue;
+        auto &g = listGeometry[line.listId];
+        g.bullet = line.listBullet;
+        if (!line.listMarker.isEmpty())
+            g.widest = qMax(g.widest, QFontMetricsF(line.listMarkerFont).horizontalAdvance(line.listMarker));
+    }
+    for (const auto &line : std::as_const(lines)) {
+        if (line.listId < 0 || listGeometry[line.listId].placed)
+            continue;
+        auto &g = listGeometry[line.listId];
+        const auto parent = listGeometry.constFind(line.listParentId);
+        if (parent != listGeometry.constEnd() && parent->placed)
+            g.markerX = parent->markerX + line.listGap + (parent->bullet ? parent->widest : 0);
+        g.textX = g.markerX + g.widest + line.listGap;
+        g.placed = true;
+    }
+    auto listTextX = [&](const Line &line) -> qreal {
+        return line.listId < 0 ? 0 : listGeometry.value(line.listId).textX;
+    };
+    auto drawListMarker = [&](const Line &line, qreal textStartX, qreal baseline) {
+        if (line.listMarker.isEmpty() || !line.startsParagraph)
+            return;
+        const auto g = listGeometry.value(line.listId);
+        p->setFont(line.listMarkerFont);
+        p->setPen(line.listMarkerColor);
+        p->drawText(QPointF(textStartX - g.textX + g.markerX, baseline), line.listMarker);
+    };
+
     // Vertical advance from the previous line's baseline to this line's
     // baseline: the line's leading plus paragraph spacing at paragraph
     // boundaries.
@@ -265,6 +341,10 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 x = anchorX - lineWidth / 2;
             else if (hAlign == Qt::AlignRight)
                 x = anchorX - lineWidth;
+            // List items: the text moves right by the marker column, also
+            // for centered text (psd-zoo text/list_bullet_centered)
+            x += listTextX(line);
+            drawListMarker(line, x, baselineY);
 
             for (const auto &chunk : line.chunks) {
                 p->setFont(chunk.font);
@@ -375,7 +455,7 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 QTextLine textLine = layout.createLine();
                 if (!textLine.isValid())
                     break;
-                qreal indentLeft = line.startIndent;
+                qreal indentLeft = line.startIndent + listTextX(line);
                 if (firstLineOfParagraph)
                     indentLeft += line.firstLineIndent;
                 textLine.setLineWidth(qMax<qreal>(0, drawWidth - indentLeft - line.endIndent));
@@ -387,6 +467,12 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 firstLineOfParagraph = false;
             }
             layout.endLayout();
+
+            if (line.startsParagraph && layout.lineCount() > 0) {
+                const QTextLine firstTextLine = layout.lineAt(0);
+                drawListMarker(line, drawLeft + firstTextLine.naturalTextRect().left(),
+                               firstTextLine.y() + firstTextLine.ascent());
+            }
 
             if (firstChunk.fauxItalic) {
                 for (int li = 0; li < layout.lineCount(); ++li) {

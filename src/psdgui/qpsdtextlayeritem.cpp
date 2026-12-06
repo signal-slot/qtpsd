@@ -3,6 +3,7 @@
 
 #include "qpsdtextlayeritem.h"
 #include "qpsdfontmapper.h"
+#include "qpsdlistmarker.h"
 
 #include <QtCore/QCborMap>
 #include <QtGui/QFontInfo>
@@ -11,6 +12,8 @@
 #include <QtPsdCore/QPsdTypeToolObjectSetting>
 #include <QtPsdCore/QPsdEngineDataParser>
 #include <QtPsdCore/QPsdEnum>
+
+#include <algorithm>
 
 QT_BEGIN_NAMESPACE
 
@@ -31,7 +34,88 @@ public:
     bool warped = false;
 };
 
+namespace {
+// Photoshop's gap between the widest marker of a list and the item text,
+// in text units: 18 at every font size in psd-zoo text/list_* (24, 20 and
+// 18 px text), measured on the Photoshop-merged composites.
+constexpr qreal listMarkerGap = 18.0;
+
+// List data of one paragraph, derived from QPsdTextListInfo.
+struct ListParagraph {
+    int level = -1;     // -1 = not a list item
+    int id = -1;
+    int parentId = -1;
+    bool bullet = false;
+    QString marker;
+};
+
+QtPsdGui::ListMarkerStyle markerStyle(const QPsdTextListInfo::ListStyle &style, int level)
+{
+    QtPsdGui::ListMarkerStyle ret;
+    switch (style.kind) {
+    case QPsdTextListInfo::Kind::Decimal: ret.kind = QtPsdGui::ListMarkerKind::Decimal; break;
+    case QPsdTextListInfo::Kind::UpperAlpha: ret.kind = QtPsdGui::ListMarkerKind::UpperAlpha; break;
+    case QPsdTextListInfo::Kind::LowerAlpha: ret.kind = QtPsdGui::ListMarkerKind::LowerAlpha; break;
+    case QPsdTextListInfo::Kind::UpperRoman: ret.kind = QtPsdGui::ListMarkerKind::UpperRoman; break;
+    case QPsdTextListInfo::Kind::LowerRoman: ret.kind = QtPsdGui::ListMarkerKind::LowerRoman; break;
+    default: ret.kind = QtPsdGui::ListMarkerKind::Bullet; break;
+    }
+    ret.bullet = style.bullet.isEmpty() ? QChar(u'\u2022') : style.bullet.at(0);
+    // The default bullet list draws deeper tiers with other glyphs
+    // (psd-zoo text/list_nested, list_bullet_three_tiers).
+    if (ret.kind == QtPsdGui::ListMarkerKind::Bullet && ret.bullet == QChar(u'\u2022')) {
+        static const QChar tiers[] = { QChar(u'\u2022'), QChar(u'\u25AA'), QChar(u'\u25E6') };
+        ret.bullet = tiers[level % 3];
+    }
+    ret.start = style.startValue;
+    ret.prefix = style.prefix;
+    ret.suffix = style.suffix;
+    ret.minDigits = style.minimumDigits > 1 ? style.minimumDigits : 0;
+    return ret;
+}
+
+QList<ListParagraph> listParagraphs(const QPsdTextListInfo &listInfo)
+{
+    QList<ListParagraph> ret;
+    if (!listInfo.isValid() || !listInfo.hasListItems())
+        return ret;
+    constexpr int maxLevel = 10;
+    int currentId[maxLevel];
+    std::fill(std::begin(currentId), std::end(currentId), -1);
+    int nextId = 0;
+    const auto paragraphs = listInfo.paragraphs();
+    for (const auto &paragraph : paragraphs) {
+        ListParagraph lp;
+        const auto style = listInfo.listStyle(paragraph);
+        if (paragraph.isListItem && paragraph.itemIndex >= 0
+            && style.kind != QPsdTextListInfo::Kind::None) {
+            const int level = qBound(0, paragraph.level, maxLevel - 1);
+            // Item 0 starts a list; later items continue the open list of
+            // their level. Starting or continuing a list closes deeper ones.
+            if (paragraph.itemIndex == 0 || currentId[level] < 0)
+                currentId[level] = nextId++;
+            for (int l = level + 1; l < maxLevel; ++l)
+                currentId[l] = -1;
+            lp.level = level;
+            lp.id = currentId[level];
+            lp.parentId = level > 0 ? currentId[level - 1] : -1;
+            lp.bullet = style.kind == QPsdTextListInfo::Kind::Bullet;
+            lp.marker = QtPsdGui::markerText(markerStyle(style, level), paragraph.itemIndex);
+        } else {
+            // A plain paragraph ends all open lists
+            std::fill(std::begin(currentId), std::end(currentId), -1);
+        }
+        ret.append(lp);
+    }
+    return ret;
+}
+} // namespace
+
 QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
+    : QPsdTextLayerItem(record, QPsdTextListInfo())
+{}
+
+QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTextListInfo &listInfo)
     : QPsdAbstractLayerItem(record)
     , d(new Private)
 {
@@ -99,6 +183,15 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
             d->softLineBreaks.append(i);
     }
     const auto text = QString(rawText).replace("\r"_L1, "\n"_L1);
+
+    // Paragraphs of the text ('\r'-separated) in order; the list info's
+    // paragraphs are matched by index (the Txt2 text may differ from it).
+    QList<int> textParagraphStarts { 0 };
+    for (qsizetype i = 0; i < rawText.size(); ++i) {
+        if (rawText.at(i) == u'\r')
+            textParagraphStarts.append(int(i + 1));
+    }
+    const QList<ListParagraph> listParas = listParagraphs(listInfo);
     const auto styleRun = engineDict.value("StyleRun"_L1).toMap();
     const auto runArray = styleRun.value("RunArray"_L1).toArray();
     const auto runLengthArray = styleRun.value("RunLengthArray"_L1).toArray();
@@ -179,6 +272,13 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
                     if (paraStart > pos && paraStart < pieceEnd)
                         pieceEnd = paraStart;
                 }
+                if (!listParas.isEmpty()) {
+                    // Every list paragraph needs its own first run for its marker
+                    for (int paraStart : std::as_const(textParagraphStarts)) {
+                        if (paraStart > pos && paraStart < pieceEnd)
+                            pieceEnd = paraStart;
+                    }
+                }
                 pieces.append({i, pieceEnd - pos});
                 pos = pieceEnd;
             }
@@ -255,6 +355,30 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
         // Photoshop does, independent of the fallback font's metrics.
         run.autoLeading = paraProps.autoLeadingRatio > 0 ? paraProps.autoLeadingRatio : 1.2;
 
+        // List item of the run's paragraph
+        if (!listParas.isEmpty()) {
+            const auto it = std::upper_bound(textParagraphStarts.cbegin(), textParagraphStarts.cend(), start);
+            const int paragraphIndex = int(it - textParagraphStarts.cbegin()) - 1;
+            if (paragraphIndex >= 0 && paragraphIndex < listParas.size()
+                && listParas.at(paragraphIndex).level >= 0) {
+                const auto &lp = listParas.at(paragraphIndex);
+                run.listLevel = lp.level;
+                run.listId = lp.id;
+                run.listParentId = lp.parentId;
+                run.listBullet = lp.bullet;
+                run.listGap = listMarkerGap * transform.m22();
+                if (start == textParagraphStarts.at(paragraphIndex))
+                    run.listMarker = lp.marker;
+                if (lp.bullet) {
+                    // Photoshop draws bullets in Times New Roman
+                    run.listMarkerFont = QPsdFontMapper::instance()->resolveFont("TimesNewRomanPSMT"_L1, s_currentPsdPath);
+                    run.listMarkerFont.setPointSizeF(run.font.pointSizeF());
+                } else {
+                    run.listMarkerFont = run.font;
+                }
+            }
+        }
+
         const int runLength = piece.length;
         // replace 0x03 (ETX) to newline for Shift+Enter in Photoshop
         // https://community.adobe.com/t5/photoshop-ecosystem-discussions/replacing-quot-shift-enter-quot-aka-etx-aka-lt-0x03-gt-aka-end-of-transmission-character-within-text/td-p/12517124
@@ -328,7 +452,11 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
                 && previousRun.horizontalScale == run.horizontalScale && previousRun.verticalScale == run.verticalScale
                 && previousRun.firstLineIndent == run.firstLineIndent && previousRun.startIndent == run.startIndent
                 && previousRun.endIndent == run.endIndent
-                && previousRun.spaceBefore == run.spaceBefore && previousRun.spaceAfter == run.spaceAfter) {
+                && previousRun.spaceBefore == run.spaceBefore && previousRun.spaceAfter == run.spaceAfter
+                && run.listMarker.isEmpty() && previousRun.listLevel == run.listLevel
+                && previousRun.listId == run.listId && previousRun.listParentId == run.listParentId
+                && previousRun.listBullet == run.listBullet && previousRun.listGap == run.listGap
+                && previousRun.listMarkerFont == run.listMarkerFont) {
                 previousRun.text += run.text;
             } else {
                 runs.append(previousRun);
