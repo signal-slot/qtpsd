@@ -254,6 +254,15 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                     QString::fromLatin1(grfl.value("gs99").value<QPsdEnum>().value()),
                     grfl.value("Rvrs").toBool());
                 overlay.enabled = !overlay.spec.colorStops.isEmpty();
+                // Smoothness (Intr, 0..4096, 100% when absent): Classic
+                // gradients and those without a method are eased between
+                // their stops by a Hermite spline (the sampler ignores the
+                // weight for the other methods)
+                {
+                    const auto grad = grfl.value("Grad").value<QPsdDescriptor>().data();
+                    const double intr = grad.contains("Intr") ? grad.value("Intr").toDouble() : 4096.0;
+                    overlay.spec.easeWeight = QtPsdGui::gradientEaseWeight(overlay.spec.method, intr);
+                }
                 const auto type = grfl.value("Type").value<QPsdEnum>().value();
                 if (!type.isEmpty())
                     overlay.type = type;

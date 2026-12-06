@@ -210,6 +210,61 @@ GradientSpec gradientSpecFromDescriptor(const QVariant &gradVariant, const QStri
     return spec;
 }
 
+double gradientEaseWeight(GradientMethod method, double interpolation)
+{
+    if (!(interpolation > 0.0)) // also rejects NaN
+        return 0.0;
+    const double smoothness = qMin(interpolation, LocationScale) / LocationScale;
+    return (method == GradientMethod::Smooth ? 0.2 : 0.5) * smoothness;
+}
+
+QColor easedClassicGradientColor(const QList<GradientColorStop> &stops, double t, double weight)
+{
+    const int n = int(stops.size());
+    if (n == 0)
+        return QColor();
+    if (n == 1 || !(t > stops.first().position)) // also NaN t
+        return stops.first().color;
+
+    // Segment as in sampleGradientLut(): at a stop's own position the
+    // segment ending there is used, which yields the stop's colour
+    int idx = 0;
+    while (idx < n - 1 && stops[idx + 1].position < t)
+        ++idx;
+    if (idx >= n - 1)
+        return stops.last().color;
+
+    const double t0 = stops[idx].position, t1 = stops[idx + 1].position;
+    const double s = (t1 > t0) ? qBound(0.0, (t - t0) / (t1 - t0), 1.0) : 0.0;
+    // Blend between the linear mix (weight 0) and the spline (weight 0.5)
+    const double blend = (weight > 0.0) ? 2.0 * qMin(weight, 0.5) : 0.0;
+
+    // Hermite basis
+    const double s2 = s * s, s3 = s2 * s;
+    const double h00 = 2 * s3 - 3 * s2 + 1;
+    const double h10 = s3 - 2 * s2 + s;
+    const double h01 = -2 * s3 + 3 * s2;
+    const double h11 = s3 - s2;
+
+    auto channel = [&](auto get) {
+        auto p = [&](int i) { return get(stops[i].color); };
+        auto tangent = [&](int i) {
+            if (i == 0)
+                return (p(1) - p(0)) / 2;
+            if (i == n - 1)
+                return (p(n - 1) - p(n - 2)) / 2;
+            return (p(i + 1) - p(i - 1)) / 2;
+        };
+        const double p0 = p(idx), p1 = p(idx + 1);
+        const double hermite = h00 * p0 + h10 * tangent(idx) + h01 * p1 + h11 * tangent(idx + 1);
+        const double lerp = p0 + s * (p1 - p0);
+        return qBound(0.0, lerp + blend * (hermite - lerp), 1.0);
+    };
+    return QColor::fromRgbF(float(channel([](const QColor &c) { return double(c.redF()); })),
+                            float(channel([](const QColor &c) { return double(c.greenF()); })),
+                            float(channel([](const QColor &c) { return double(c.blueF()); })));
+}
+
 QList<QRgb> sampleGradientLut(const GradientSpec &spec, int size, bool premultiplied)
 {
     size = qMax(size, 2);
@@ -231,7 +286,10 @@ QList<QRgb> sampleGradientLut(const GradientSpec &spec, int size, bool premultip
         while (idx < cs.size() - 1 && cs[idx + 1].position < t)
             ++idx;
         Rgb out;
-        if (idx >= cs.size() - 1) {
+        if (spec.method == GradientMethod::Classic && spec.easeWeight > 0.0) {
+            const QColor c = easedClassicGradientColor(cs, t, spec.easeWeight);
+            out = {c.redF(), c.greenF(), c.blueF()};
+        } else if (idx >= cs.size() - 1) {
             const QColor &c = cs.last().color;
             out = {c.redF(), c.greenF(), c.blueF()};
         } else {
