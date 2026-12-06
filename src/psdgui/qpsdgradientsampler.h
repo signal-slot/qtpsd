@@ -47,6 +47,11 @@ struct GradientSpec {
     QList<GradientAlphaStop> alphaStops; // empty = fully opaque
     GradientMethod method = GradientMethod::Classic;
     bool reverse = false;
+    // Weight of the smoothness ease of Classic gradients (see
+    // gradientEaseWeight()); 0 mixes linearly. When > 0, sampleGradientLut()
+    // takes the colours of a Classic spec from easedClassicGradientColor()
+    // (colour midpoints are then not applied). Other methods ignore it.
+    double easeWeight = 0.0;
 };
 
 // Builds a GradientSpec from a 'Grad' descriptor map (Clrs / Trns lists with
@@ -57,6 +62,23 @@ struct GradientSpec {
 Q_PSDGUI_EXPORT GradientSpec gradientSpecFromDescriptor(const QVariant &grad,
                                                         const QString &method = QString(),
                                                         bool reverse = false);
+
+// Weight of Photoshop's gradient smoothness ease:
+// (Smooth ? 0.2 : 0.5) * interpolation / 4096, where `interpolation` is the
+// 'Intr' value of the gradient (0..4096, clamped). Non-finite input yields 0.
+Q_PSDGUI_EXPORT double gradientEaseWeight(GradientMethod method, double interpolation);
+
+// Colour at `t` (0..1) of a Classic gradient (gamma-encoded sRGB, stops in
+// file order), eased between the stops by a cubic Hermite spline per channel.
+// The tangent at inner stop i is (P[i+1] - P[i-1]) / 2, at the end stops
+// (P[1] - P[0]) / 2 and (P[n-1] - P[n-2]) / 2. `weight` (see
+// gradientEaseWeight(), clamped to 0..0.5) blends the linear mix (0) with the
+// spline (0.5): result = lerp + 2 * weight * (hermite - lerp). With two stops
+// this is s + 2 * weight * 0.5 * s * (1 - s) * (2s - 1) for the segment
+// fraction s. Colour midpoints are not applied. Returns an invalid QColor if
+// `stops` is empty.
+Q_PSDGUI_EXPORT QColor easedClassicGradientColor(const QList<GradientColorStop> &stops,
+                                                 double t, double weight);
 
 // Samples the gradient into `size` (>= 2) evenly spaced entries covering
 // positions 0..1 inclusive. Colors are interpolated per `spec.method`

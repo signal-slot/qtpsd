@@ -59,6 +59,11 @@ private slots:
     void midpointShifts();
     void transparency();
     void reverse();
+    void easeWeight();
+    void easedTwoStopClosedForm();
+    void easedThreeStopContinuity();
+    void easeSmoothnessZeroIsLinear();
+    void easedLut();
     void unknownMethodIsClassic();
     void descriptorMap();
     void gradientStops();
@@ -144,6 +149,134 @@ void tst_GradientSampler::reverse()
     const auto rev = sampleGradientLut(s, 64);
     for (int i = 0; i < 64; ++i)
         QCOMPARE(rev.at(i), fwd.at(63 - i));
+}
+
+// Photoshop's smoothness weight: (Smooth ? 0.2 : 0.5) * Intr / 4096
+void tst_GradientSampler::easeWeight()
+{
+    QCOMPARE(gradientEaseWeight(GradientMethod::Classic, 4096), 0.5);
+    QCOMPARE(gradientEaseWeight(GradientMethod::Classic, 2048), 0.25);
+    QCOMPARE(gradientEaseWeight(GradientMethod::Classic, 0), 0.0);
+    QCOMPARE(gradientEaseWeight(GradientMethod::Smooth, 4096), 0.2);
+    QCOMPARE(gradientEaseWeight(GradientMethod::Classic, 100000), 0.5);
+    QCOMPARE(gradientEaseWeight(GradientMethod::Classic, -5), 0.0);
+    QCOMPARE(gradientEaseWeight(GradientMethod::Classic, std::nan("")), 0.0);
+}
+
+// Two stops: lerp + 2 * weight * 0.5 * s * (1 - s) * (2s - 1) per channel,
+// i.e. s + 0.5 * s * (1 - s) * (2s - 1) at full smoothness
+void tst_GradientSampler::easedTwoStopClosedForm()
+{
+    const QColor c0(10, 200, 30), c1(250, 20, 130);
+    const QList<GradientColorStop> stops { { 0.2, c0, 0.5 }, { 0.8, c1, 0.5 } };
+    for (const double weight : { 0.5, 0.25, 0.2 }) {
+        for (int i = 0; i <= 20; ++i) {
+            const double t = i / 20.0;
+            const double s = std::clamp((t - 0.2) / 0.6, 0.0, 1.0);
+            const double f = s + 2 * weight * 0.5 * s * (1 - s) * (2 * s - 1);
+            const QColor c = easedClassicGradientColor(stops, t, weight);
+            QVERIFY(c.isValid());
+            const double expected[3] = { c0.redF() + f * (c1.redF() - c0.redF()),
+                                         c0.greenF() + f * (c1.greenF() - c0.greenF()),
+                                         c0.blueF() + f * (c1.blueF() - c0.blueF()) };
+            const double actual[3] = { c.redF(), c.greenF(), c.blueF() };
+            for (int k = 0; k < 3; ++k)
+                QVERIFY2(std::abs(actual[k] - expected[k]) < 1e-4,
+                         qPrintable(u"w=%1 t=%2 channel %3: %4 vs %5"_s
+                                    .arg(weight).arg(t).arg(k).arg(actual[k]).arg(expected[k])));
+        }
+    }
+    // Black to white at full smoothness: 10% -> 0.064, 50% -> 0.5, 90% -> 0.936
+    const QList<GradientColorStop> bw { { 0.0, Qt::black, 0.5 }, { 1.0, Qt::white, 0.5 } };
+    QVERIFY(std::abs(easedClassicGradientColor(bw, 0.1, 0.5).redF() - 0.064) < 1e-4);
+    QVERIFY(std::abs(easedClassicGradientColor(bw, 0.5, 0.5).redF() - 0.5) < 1e-4);
+    QVERIFY(std::abs(easedClassicGradientColor(bw, 0.9, 0.5).redF() - 0.936) < 1e-4);
+    QVERIFY(!easedClassicGradientColor({}, 0.5, 0.5).isValid());
+}
+
+// Three stops: the spline passes through every stop, is continuous across
+// the inner stop and, with evenly spaced stops, has the same slope on both
+// sides of it; the inner tangent is (P2 - P0) / 2
+void tst_GradientSampler::easedThreeStopContinuity()
+{
+    const double p[3] = { 0.1, 0.9, 0.3 }; // red channel of the stops
+    const QList<GradientColorStop> stops {
+        { 0.0, QColor::fromRgbF(p[0], 0, 0), 0.5 },
+        { 0.5, QColor::fromRgbF(p[1], 0, 0), 0.5 },
+        { 1.0, QColor::fromRgbF(p[2], 0, 0), 0.5 } };
+    const double w = 0.5;
+    auto red = [&](double t) { return easedClassicGradientColor(stops, t, w).redF(); };
+
+    for (int i = 0; i < 3; ++i)
+        QVERIFY(std::abs(red(stops[i].position) - p[i]) < 1e-4);
+
+    const double eps = 1e-4;
+    QVERIFY(std::abs(red(0.5 - eps) - red(0.5 + eps)) < 1e-3);
+    const double h = 0.002;
+    const double left = (red(0.5) - red(0.5 - h)) / h;
+    const double right = (red(0.5 + h) - red(0.5)) / h;
+    QVERIFY2(std::abs(left - right) < 0.05, qPrintable(u"slopes %1 / %2"_s.arg(left).arg(right)));
+    // The slope at the inner stop is the tangent (P2 - P0) / 2 per segment
+    // (segment width 0.5 in t)
+    QVERIFY(std::abs((left + right) / 2 - (p[2] - p[0]) / 2 / 0.5) < 0.05);
+
+    // Hermite value inside the first segment, written out independently
+    const double s = 0.3;
+    const double m0 = (p[1] - p[0]) / 2, m1 = (p[2] - p[0]) / 2;
+    const double hermite = (2 * s * s * s - 3 * s * s + 1) * p[0] + (s * s * s - 2 * s * s + s) * m0
+            + (-2 * s * s * s + 3 * s * s) * p[1] + (s * s * s - s * s) * m1;
+    QVERIFY(std::abs(red(0.5 * s) - hermite) < 1e-4);
+    // Second segment ends with the end tangent (P2 - P1) / 2
+    const double m2 = (p[2] - p[1]) / 2;
+    const double hermite2 = (2 * s * s * s - 3 * s * s + 1) * p[1] + (s * s * s - 2 * s * s + s) * m1
+            + (-2 * s * s * s + 3 * s * s) * p[2] + (s * s * s - s * s) * m2;
+    QVERIFY(std::abs(red(0.5 + 0.5 * s) - std::clamp(hermite2, 0.0, 1.0)) < 1e-4);
+}
+
+// Smoothness 0 gives the plain linear mix
+void tst_GradientSampler::easeSmoothnessZeroIsLinear()
+{
+    const QList<GradientColorStop> stops {
+        { 0.0, QColor(0, 255, 40), 0.5 }, { 0.3, QColor(200, 10, 90), 0.5 }, { 1.0, QColor(30, 60, 250), 0.5 } };
+    const double w = gradientEaseWeight(GradientMethod::Classic, 0);
+    for (int i = 0; i <= 50; ++i) {
+        const double t = i / 50.0;
+        const int seg = t <= 0.3 ? 0 : 1;
+        const double t0 = stops[seg].position, t1 = stops[seg + 1].position;
+        const double s = (t - t0) / (t1 - t0);
+        const QColor a = stops[seg].color, b = stops[seg + 1].color;
+        const QColor c = easedClassicGradientColor(stops, t, w);
+        QVERIFY(std::abs(c.redF() - (a.redF() + s * (b.redF() - a.redF()))) < 1e-4);
+        QVERIFY(std::abs(c.greenF() - (a.greenF() + s * (b.greenF() - a.greenF()))) < 1e-4);
+        QVERIFY(std::abs(c.blueF() - (a.blueF() + s * (b.blueF() - a.blueF()))) < 1e-4);
+    }
+    // And the LUT of a Classic spec with weight 0 is the unchanged linear one
+    GradientSpec spec;
+    spec.colorStops = stops;
+    const auto linear = sampleGradientLut(spec, 64);
+    spec.easeWeight = w;
+    QCOMPARE(sampleGradientLut(spec, 64), linear);
+}
+
+// sampleGradientLut() eases Classic specs by easeWeight, other methods not
+void tst_GradientSampler::easedLut()
+{
+    GradientSpec spec = twoStops(Qt::black, Qt::white, GradientMethod::Classic);
+    spec.easeWeight = 0.5;
+    const auto lut = sampleGradientLut(spec, 11);
+    for (int i = 0; i <= 10; ++i) {
+        const double s = i / 10.0;
+        const int expected = qRound(255.0 * (s + 0.5 * s * (1 - s) * (2 * s - 1)));
+        QVERIFY(std::abs(qRed(lut.at(i)) - expected) <= 1);
+    }
+    QCOMPARE(qRed(lut.at(1)), 16); // 0.064 * 255
+    spec.reverse = true;
+    QCOMPARE(qRed(sampleGradientLut(spec, 11).at(9)), 16);
+
+    GradientSpec perceptual = twoStops(Qt::red, Qt::blue, GradientMethod::Perceptual);
+    const auto plain = sampleGradientLut(perceptual, 32);
+    perceptual.easeWeight = 0.5;
+    QCOMPARE(sampleGradientLut(perceptual, 32), plain);
 }
 
 void tst_GradientSampler::unknownMethodIsClassic()
