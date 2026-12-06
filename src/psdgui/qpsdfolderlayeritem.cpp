@@ -54,7 +54,16 @@ QPsdFolderLayerItem::QPsdFolderLayerItem(const QPsdLayerRecord &record, bool ope
         const auto rght = artboardRect.value("Rght").toDouble();
         const auto left = artboardRect.value("Left").toDouble();
         const auto top_ = artboardRect.value("Top ").toDouble();
-        d->artboardRect = QRect(qRound(left), qRound(top_), qRound(rght - left), qRound(btom - top_));
+        // Crafted files may carry NaN/inf/huge doubles; a float-to-int conversion
+        // out of range is undefined, so treat non-finite rects as absent and clamp.
+        if (qIsFinite(left) && qIsFinite(top_) && qIsFinite(rght) && qIsFinite(btom)) {
+            constexpr double limit = 300000.0;
+            const int l = qRound(qBound(-limit, left, limit));
+            const int t = qRound(qBound(-limit, top_, limit));
+            const int r = qRound(qBound(-limit, rght, limit));
+            const int b = qRound(qBound(-limit, btom, limit));
+            d->artboardRect = QRect(l, t, r - l, b - t);
+        }
 
         d->artboardPresetName = artb.value("artboardPresetName").toString();
 
