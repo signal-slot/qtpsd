@@ -46,7 +46,9 @@ public:
             NotOr, // Subtract
             And,   // Intersect
         };
-        Operation operation;
+        // Defaults to Or (Photoshop's "combine"/add) when a path record carries
+        // no operation or one outside 0..3.
+        Operation operation = Or;
         FillRule fillRule = EvenOdd;
         enum Type {
             Rectangle,
