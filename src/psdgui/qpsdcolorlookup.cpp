@@ -79,7 +79,7 @@ bool parseFloats(const QList<QByteArray> &toks, int count, float *out)
     for (int i = 0; i < count; ++i) {
         bool ok = false;
         out[i] = toks.at(i).toFloat(&ok);
-        if (!ok || !std::isfinite(out[i]))
+        if (!ok || !std::isfinite(out[i]) || std::fabs(out[i]) > 1e6f)
             return false;
     }
     return true;
@@ -419,7 +419,7 @@ QRgb ColorLookup::apply(QRgb color) const
         return color;
     float rgb[3] = { qRed(color) / 255.f, qGreen(color) / 255.f, qBlue(color) / 255.f };
     apply(rgb);
-    auto to8 = [](float v) { return int(std::lround(std::clamp(v, 0.f, 1.f) * 255.f)); };
+    auto to8 = [](float v) { if (std::isnan(v)) return 0; return int(std::lround(std::clamp(v, 0.f, 1.f) * 255.f)); };
     return qRgba(to8(rgb[0]), to8(rgb[1]), to8(rgb[2]), qAlpha(color));
 }
 

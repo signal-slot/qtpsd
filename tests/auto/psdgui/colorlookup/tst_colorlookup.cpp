@@ -78,6 +78,7 @@ private slots:
     void cubeInvalid_data();
     void cubeInvalid();
     void threeDL();
+    void cubeHugeValues();
     void layerInformationMap();
     void layerInformationEmpty();
     void adjustmentLayer();
@@ -179,6 +180,17 @@ void tst_ColorLookup::cubeInvalid()
     QCOMPARE(lut.status(), ColorLookup::Status::Invalid);
     QVERIFY(!lut.errorString().isEmpty());
     QCOMPARE(lut.apply(qRgb(1, 2, 3)), qRgb(1, 2, 3));
+}
+
+void tst_ColorLookup::cubeHugeValues()
+{
+    QByteArray text = "LUT_3D_SIZE 2\n";
+    for (int i = 0; i < 8; ++i)
+        text += (i & 1) ? "3e38 -3e38 3e38\n" : "-3e38 3e38 -3e38\n";
+    const ColorLookup lut = ColorLookup::fromCube(text);
+    QVERIFY(lut.status() != ColorLookup::Status::Ok);
+    QVERIFY(!lut.errorString().isEmpty());
+    QCOMPARE(lut.apply(qRgb(10, 128, 250)), qRgb(10, 128, 250));
 }
 
 void tst_ColorLookup::threeDL()
