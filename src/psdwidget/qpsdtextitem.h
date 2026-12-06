@@ -18,6 +18,12 @@ public:
 
 protected:
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
+
+private:
+    // The layer bounds, united with the paragraph frame of box text
+    QRectF textBoundingRect() const;
+    // Draw the text runs in item coordinates with the current painter state
+    void drawText(QPainter *p) const;
 };
 
 QT_END_NAMESPACE
