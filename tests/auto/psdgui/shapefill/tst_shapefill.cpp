@@ -26,6 +26,7 @@ class tst_ShapeFill : public QObject
 private slots:
     void fillWithoutPixelCache_data();
     void fillWithoutPixelCache();
+    void smoothGradientAlphaRamp();
 };
 
 namespace {
@@ -123,6 +124,35 @@ void tst_ShapeFill::fillWithoutPixelCache()
     QVERIFY2(qAbs(overWhite(qRed(v)) - qRed(e)) <= Tolerance, qPrintable(message));
     QVERIFY2(qAbs(overWhite(qGreen(v)) - qGreen(e)) <= Tolerance, qPrintable(message));
     QVERIFY2(qAbs(overWhite(qBlue(v)) - qBlue(e)) <= Tolerance, qPrintable(message));
+}
+
+// A Smooth ("Smoo") gradient fades with a quadratic alpha ramp, not a linear
+// one: Photoshop's composite of constant colour (0,120,255) going from 100% to
+// 0% opacity is about 0.08 opaque at 30% of the way from the transparent end,
+// 0.235 at 48% and 0.85 at 90% (linear would give 0.3, 0.48 and 0.9).
+void tst_ShapeFill::smoothGradientAlphaRamp()
+{
+    const QString path = QFINDTESTDATA("../../3rdparty/psd-zoo/fill/gradient_interp_smooth_transparency.psd");
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+
+    const QImage view = renderView(path);
+    bool hasAlpha = false;
+    const QImage expected = decodeImageData(path, &hasAlpha);
+    QVERIFY(!view.isNull());
+    QCOMPARE(view.size(), expected.size());
+
+    // The file has an opaque white backdrop, so compare the red channel
+    // (255 * (1 - alpha) for the blue-ish fill) with the composite's. A
+    // linear ramp is off by more than 40 levels at these rows.
+    const int x = view.width() / 2;
+    for (const double fraction : {0.12, 0.30, 0.48, 0.60, 0.72, 0.90}) {
+        const int y = qBound(0, qRound(fraction * (view.height() - 1)), view.height() - 1);
+        const int v = qRed(view.pixel(x, y));
+        const int e = qRed(expected.pixel(x, y));
+        const QString message = u"red %1 vs composite %2 at y=%3"_s.arg(v).arg(e).arg(y);
+        QVERIFY2(qAbs(v - e) <= 8, qPrintable(message));
+    }
 }
 
 QTEST_MAIN(tst_ShapeFill)

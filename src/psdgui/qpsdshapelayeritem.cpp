@@ -171,6 +171,15 @@ SampledGradient sampleGradient(const QHash<QByteArray, QVariant> &content, qreal
             if (result.stripes || a1.position <= a0.position)
                 return (t < a1.position || a1.position <= a0.position) ? a0.opacity : a1.opacity;
             const double f = remap((t - a0.position) / (a1.position - a0.position), a1.midpoint);
+            // Photoshop's Smooth ramp is quadratic in the distance from the
+            // more transparent stop (measured: 0.08 at 30%, 0.235 at 48%,
+            // 0.55 at 72%, 0.85 at 90%); the other methods are linear
+            if (spec.method == GradientMethod::Smooth) {
+                const double u = a0.opacity <= a1.opacity ? f : 1.0 - f;
+                const double lo = qMin(a0.opacity, a1.opacity);
+                const double hi = qMax(a0.opacity, a1.opacity);
+                return lo + (hi - lo) * u * u;
+            }
             return a0.opacity + f * (a1.opacity - a0.opacity);
         }
         return alphaStops.last().opacity;
