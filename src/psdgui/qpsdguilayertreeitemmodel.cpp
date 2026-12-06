@@ -84,6 +84,10 @@ public:
     QByteArray iccProfile;
     QImage mergedImage;
     QHash<QString, QImage> patterns;
+    // Document-wide text engine data (global Txt2), parsed on first use
+    QByteArray textEngineDataBlock;
+    QCborMap textEngineData;
+    bool textEngineDataParsed = false;
 };
 
 QPsdGuiLayerTreeItemModel::Private::Private(const QPsdGuiLayerTreeItemModel *model) : q(model)
@@ -121,7 +125,15 @@ QPsdAbstractLayerItem *QPsdGuiLayerTreeItemModel::Private::layerItemObject(const
             };
 
             if (additionalLayerInformation.contains("TySh")) {
-                item = new QPsdTextLayerItem(*layerRecord);
+                auto *textItem = new QPsdTextLayerItem(*layerRecord);
+                if (!textEngineDataBlock.isEmpty()) {
+                    if (!textEngineDataParsed) {
+                        textEngineData = QPsdTextLayerItem::parseDocumentEngineData(textEngineDataBlock);
+                        textEngineDataParsed = true;
+                    }
+                    textItem->setDocumentEngineData(textEngineData);
+                }
+                item = textItem;
             } else if (additionalLayerInformation.contains("vscg") || additionalLayerInformation.contains("SoCo") || additionalLayerInformation.contains("PtFl") || additionalLayerInformation.contains("GdFl")) {
                 item = new QPsdShapeLayerItem(*layerRecord);
             } else {
@@ -221,6 +233,10 @@ void QPsdGuiLayerTreeItemModel::fromParser(const QPsdParser &parser)
 
     const auto layerAndMaskInformation = parser.layerAndMaskInformation();
     const auto additionalLayerInformation = layerAndMaskInformation.additionalLayerInformation();
+
+    d->textEngineDataBlock = additionalLayerInformation.value("Txt2").toByteArray();
+    d->textEngineData = QCborMap();
+    d->textEngineDataParsed = false;
 
     if (additionalLayerInformation.contains("lnk2")) {
         const auto lnk2 = additionalLayerInformation.value("lnk2").value<QPsdLinkedLayer>();
