@@ -27,6 +27,7 @@ private slots:
     void fillWithoutPixelCache_data();
     void fillWithoutPixelCache();
     void smoothGradientAlphaRamp();
+    void classicGradientEase();
 };
 
 namespace {
@@ -152,6 +153,42 @@ void tst_ShapeFill::smoothGradientAlphaRamp()
         const int e = qRed(expected.pixel(x, y));
         const QString message = u"red %1 vs composite %2 at y=%3"_s.arg(v).arg(e).arg(y);
         QVERIFY2(qAbs(v - e) <= 8, qPrintable(message));
+    }
+}
+
+// A gradient fill without an interpolation method (rendered like Classic) is
+// eased by its smoothness (Intr 4096 = 100%), as are the other methods:
+// each segment position f becomes f + 0.5 * (smoothstep(f) - f). fill/
+// gradient_linear.psd is a black to white linear gradient from bottom to top
+// with Intr 4096 and no method; a linear ramp is 10 to 13 levels too dark at
+// 10% to 30% from the top of Photoshop's composite and as much too bright at
+// 70% to 90%.
+void tst_ShapeFill::classicGradientEase()
+{
+    const QString path = QFINDTESTDATA("../../3rdparty/psd-zoo/fill/gradient_linear.psd");
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+
+    const QImage view = renderView(path);
+    bool hasAlpha = false;
+    const QImage expected = decodeImageData(path, &hasAlpha);
+    QVERIFY(!view.isNull());
+    QCOMPARE(view.size(), expected.size());
+
+    const int x = view.width() / 2;
+    const int h = view.height();
+    for (const double fraction : {0.1, 0.2, 0.3, 0.5, 0.7, 0.9}) {
+        const int y = qRound(fraction * h);
+        const int v = qGreen(view.pixel(x, y));
+        const int e = qGreen(expected.pixel(x, y));
+        // Pixel centre, measured from the white (top) end of the gradient
+        const double u = (y + 0.5) / h;
+        const double eased = u + 0.5 * (u * u * (3.0 - 2.0 * u) - u);
+        const int model = qRound(255.0 * (1.0 - eased));
+        const QString message = u"green %1 vs composite %2 and half-ease %3 at y=%4"_s
+                .arg(v).arg(e).arg(model).arg(y);
+        QVERIFY2(qAbs(v - e) <= 3, qPrintable(message));
+        QVERIFY2(qAbs(v - model) <= 3, qPrintable(message));
     }
 }
 

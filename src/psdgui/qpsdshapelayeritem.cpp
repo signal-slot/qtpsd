@@ -350,9 +350,10 @@ QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, cons
     return Qt::NoBrush;
 }
 
-// Whether a gradient is rendered through the sampler: only when it carries
-// an interpolation method other than Classic. Classic gradients and older
-// files without a method keep the QGradient path, so they render as before.
+// Whether a vector stroke gradient is rendered through the sampler: only
+// when it carries an interpolation method other than Classic. Classic
+// gradients and older files without a method keep the QGradient path.
+// (Gradient fills always use the sampler, see brushFromGdFl().)
 bool usesSampledGradient(const QHash<QByteArray, QVariant> &content)
 {
     if (!content.contains(GradientMethodKey.toByteArray()))
@@ -364,11 +365,18 @@ bool usesSampledGradient(const QHash<QByteArray, QVariant> &content)
 QBrush brushFromGdFl(const QVariant &gdflVariant, const QRectF &rect)
 {
     const auto gdfl = gdflVariant.value<QPsdDescriptor>().data();
-    if (usesSampledGradient(gdfl)) {
-        const QBrush brush = brushFromSampledGradient(gdfl, rect);
-        if (brush.style() != Qt::NoBrush)
-            return brush;
-    }
+    // Every gradient fill goes through the sampler, also Classic ("Gcls")
+    // ones and those of files without an interpolation method (mixed in
+    // gamma-encoded sRGB like Classic): Photoshop eases them by the
+    // smoothness (Intr) too, which a QGradient's linear ramp cannot do.
+    // Measured on psd-zoo fill/gradient_linear.psd (black to white, no
+    // method, Intr 4096): Photoshop's column at 10/20/30/50/70/90% is
+    // 239/216/189/128/66/16, the eased sampler gives 238/216/189/127/65/16,
+    // the linear ramp gave 229/203/178/127/76/25.
+    // Noise gradients have no colour stops and fall back to the code below.
+    const QBrush sampled = brushFromSampledGradient(gdfl, rect);
+    if (sampled.style() != Qt::NoBrush)
+        return sampled;
     const auto grad = gdfl.value("Grad").value<QPsdDescriptor>().data();
     const auto intr = grad.contains("Intr") ? grad.value("Intr").toDouble() : 4096.0;
 
