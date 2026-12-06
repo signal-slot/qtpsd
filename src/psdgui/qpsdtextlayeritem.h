@@ -6,8 +6,10 @@
 
 #include <QtPsdGui/qpsdabstractlayeritem.h>
 
+#include <QtCore/QCborMap>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
+#include <QtGui/QPainterPath>
 
 #include <QtPsdCore/QPsdTextListInfo>
 
@@ -22,6 +24,12 @@ public:
         QString originalFontName;  // Original font name from PSD (e.g., "MyriadPro-Bold")
         QColor color;
         Qt::Alignment alignment = Qt::AlignVCenter;
+        // Horizontal alignment of the last line of a justified paragraph
+        // (alignment contains Qt::AlignJustify): Photoshop's "Justify Last
+        // Left/Centered/Right" give AlignLeft/AlignHCenter/AlignRight,
+        // "Justify All" gives AlignJustify. Point text, which never wraps,
+        // aligns every line this way.
+        Qt::Alignment lastLineAlignment = Qt::AlignLeft;
         qreal lineHeight = -1;  // px; -1 = auto leading (see autoLeading)
         // Auto leading ratio used when lineHeight is -1: the line advance is
         // autoLeading × font size (Photoshop's "Auto" leading, 1.2 by default).
@@ -88,6 +96,24 @@ public:
     // For ParagraphText, this is the box that defines wrapping area
     // For PointText, returns an empty rect
     QRectF textFrame() const;
+
+    // Type on a path: the path the text runs along, in document
+    // coordinates (empty when the text is not on a path), and the part of
+    // it the text occupies, as distances along the path from its start.
+    // Glyphs sit with their baseline on the path; glyphs that do not fit
+    // before textPathEnd() are hidden, as in Photoshop.
+    QPainterPath textPath() const;
+    qreal textPathStart() const;
+    qreal textPathEnd() const;
+    void setTextPath(const QPainterPath &path, qreal start, qreal end);
+
+    // The path of type on a path is not in the layer's own EngineData but
+    // in the document-wide text engine data (the global "Txt2" additional
+    // layer information). parseDocumentEngineData() parses that block once
+    // per document; setDocumentEngineData() picks this layer's text frame
+    // (by the TextIndex of its type tool data) and sets textPath().
+    static QCborMap parseDocumentEngineData(const QByteArray &txt2);
+    void setDocumentEngineData(const QCborMap &documentEngineData);
 
     // Positions, as indices into the concatenated text of runs(), of the '\n'
     // characters that are forced line breaks inside a paragraph (Shift+Enter,

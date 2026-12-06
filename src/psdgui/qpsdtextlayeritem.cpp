@@ -5,6 +5,7 @@
 #include "qpsdfontmapper.h"
 #include "qpsdlistmarker.h"
 
+#include <QtCore/QCborArray>
 #include <QtCore/QCborMap>
 #include <QtGui/QFontInfo>
 #include <QtGui/QFontDatabase>
@@ -32,6 +33,12 @@ public:
     QPointF textOrigin; // Text baseline anchor (tx, ty from transform)
     QList<qsizetype> softLineBreaks;
     bool warped = false;
+    // Type on a path
+    QTransform transform; // text space -> document
+    int textIndex = -1;   // TextIndex of the type tool data
+    QPainterPath textPath;
+    qreal textPathStart = 0;
+    qreal textPathEnd = 0;
 };
 
 namespace {
@@ -109,6 +116,24 @@ QList<ListParagraph> listParagraphs(const QPsdTextListInfo &listInfo)
     }
     return ret;
 }
+
+// Length of the first t (0..1) of the cubic p0 c1 c2 p1 (de Casteljau split)
+qreal partialCubicLength(const QPointF &p0, const QPointF &c1, const QPointF &c2,
+                         const QPointF &p1, qreal t)
+{
+    if (t <= 0)
+        return 0;
+    t = qMin<qreal>(t, 1);
+    const QPointF a = p0 + (c1 - p0) * t;
+    const QPointF b = c1 + (c2 - c1) * t;
+    const QPointF c = c2 + (p1 - c2) * t;
+    const QPointF ab = a + (b - a) * t;
+    const QPointF bc = b + (c - b) * t;
+    const QPointF abc = ab + (bc - ab) * t;
+    QPainterPath part(p0);
+    part.cubicTo(a, ab, abc);
+    return part.length();
+}
 } // namespace
 
 QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
@@ -138,12 +163,17 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
     const auto textData = tysh.textData();
     const auto transformParam = tysh.transform();
     // Use identity matrix as default if transform parameters are missing or incomplete
+    bool hasTextIndex = false;
+    const int textIndex = textData.data().value("TextIndex").toInt(&hasTextIndex);
+    if (hasTextIndex)
+        d->textIndex = textIndex;
     const QTransform transform = (transformParam.size() >= 6)
         ? QTransform(
             transformParam[0], transformParam[1],
             transformParam[2], transformParam[3],
             transformParam[4], transformParam[5])
         : QTransform();
+    d->transform = transform;
 
     // Store text origin (tx, ty) - this is the baseline anchor for point text
     if (transformParam.size() >= 6) {
@@ -203,6 +233,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
 
     struct ParagraphProps {
         Qt::Alignment alignment = Qt::AlignLeft;
+        Qt::Alignment lastLineAlignment = Qt::AlignLeft;
         qreal autoLeadingRatio = 1.2;
         qreal firstLineIndent = 0;
         qreal startIndent = 0;
@@ -222,11 +253,17 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             const auto props = paragraphSheet.value("Properties"_L1).toMap();
 
             if (props.contains("Justification"_L1)) {
+                // 0 left, 1 right, 2 center, 3-6 justify with the last
+                // line left, right, centred or justified too
                 switch (props.value("Justification"_L1).toInteger()) {
                 case 0: pp.alignment = Qt::AlignLeft; break;
                 case 1: pp.alignment = Qt::AlignRight; break;
                 case 2: pp.alignment = Qt::AlignHCenter; break;
-                default: pp.alignment = Qt::AlignJustify; break; // 3-6: justify variants
+                case 3: pp.alignment = Qt::AlignJustify; pp.lastLineAlignment = Qt::AlignLeft; break;
+                case 4: pp.alignment = Qt::AlignJustify; pp.lastLineAlignment = Qt::AlignRight; break;
+                case 5: pp.alignment = Qt::AlignJustify; pp.lastLineAlignment = Qt::AlignHCenter; break;
+                case 6: pp.alignment = Qt::AlignJustify; pp.lastLineAlignment = Qt::AlignJustify; break;
+                default: break;
                 }
             }
             if (props.contains("AutoLeading"_L1))
@@ -387,6 +424,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
 
         // Set alignment and paragraph properties
         run.alignment = paraProps.alignment;
+        run.lastLineAlignment = paraProps.lastLineAlignment;
         run.firstLineIndent = paraProps.firstLineIndent;
         run.startIndent = paraProps.startIndent;
         run.endIndent = paraProps.endIndent;
@@ -428,6 +466,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
     if (d->runs.isEmpty() && !text.isEmpty()) {
         appendFallbackRun(text);
         d->runs.last().alignment = findParagraphProps(0).alignment | Qt::AlignVCenter;
+        d->runs.last().lastLineAlignment = findParagraphProps(0).lastLineAlignment;
         d->runs.last().autoLeading = findParagraphProps(0).autoLeadingRatio;
     }
 
@@ -444,6 +483,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
                 continue;
             }
             if (previousRun.font.toString() == run.font.toString() && previousRun.color == run.color && previousRun.alignment == run.alignment
+                && previousRun.lastLineAlignment == run.lastLineAlignment
                 && previousRun.lineHeight == run.lineHeight && previousRun.autoLeading == run.autoLeading
                 && previousRun.fauxBold == run.fauxBold && previousRun.fauxItalic == run.fauxItalic
                 && previousRun.underline == run.underline && previousRun.strikethrough == run.strikethrough
@@ -535,6 +575,123 @@ QRectF QPsdTextLayerItem::textFrame() const {
 QList<qsizetype> QPsdTextLayerItem::softLineBreaks() const
 {
     return d->softLineBreaks;
+}
+
+QPainterPath QPsdTextLayerItem::textPath() const
+{
+    return d->textPath;
+}
+
+qreal QPsdTextLayerItem::textPathStart() const
+{
+    return d->textPathStart;
+}
+
+qreal QPsdTextLayerItem::textPathEnd() const
+{
+    return d->textPathEnd;
+}
+
+void QPsdTextLayerItem::setTextPath(const QPainterPath &path, qreal start, qreal end)
+{
+    d->textPath = path;
+    d->textPathStart = start;
+    d->textPathEnd = end;
+}
+
+QCborMap QPsdTextLayerItem::parseDocumentEngineData(const QByteArray &txt2)
+{
+    // The block is the body of a dictionary without the enclosing << >>
+    // and may be followed by zero padding.
+    QByteArray body = txt2;
+    while (!body.isEmpty() && (body.back() == '\0' || QChar::fromLatin1(body.back()).isSpace()))
+        body.chop(1);
+    if (body.isEmpty())
+        return {};
+    QPsdEngineDataParser::ParseError error;
+    const auto map = QPsdEngineDataParser::parseEngineData(QByteArrayLiteral("<<") + body + QByteArrayLiteral(">>"), &error);
+    if (error)
+        return {};
+    return map;
+}
+
+void QPsdTextLayerItem::setDocumentEngineData(const QCborMap &documentEngineData)
+{
+    // ResourceDict (/0) -> TextFrameSet (/8) -> frames (/0), one per text
+    // object in TextIndex order; a frame's /0 is its path: /1 /0 the
+    // control points (p0 c1 c2 p1 per cubic segment, 8 numbers, in text
+    // space) and /2 the frame data: /0 type (0 point, 1 box, 2 path),
+    // /6 the text range in segment parameters (segment index + t) and
+    // /11 /0 whether the text is flipped to the other side of the path.
+    if (d->textIndex < 0)
+        return;
+    const auto frames = documentEngineData.value("0"_L1).toMap()
+                            .value("8"_L1).toMap()
+                            .value("0"_L1).toArray();
+    if (d->textIndex >= frames.size())
+        return;
+    const auto path = frames.at(d->textIndex).toMap().value("0"_L1).toMap();
+    const auto data = path.value("2"_L1).toMap();
+    if (data.value("0"_L1).toInteger() != 2)
+        return;
+    const auto values = path.value("1"_L1).toMap().value("0"_L1).toArray();
+    const qsizetype segmentCount = values.size() / 8;
+    if (segmentCount < 1)
+        return;
+
+    QList<QPointF> points;
+    for (qsizetype i = 0; i < segmentCount * 8; i += 2) {
+        const QPointF pt(values.at(i).toDouble(), values.at(i + 1).toDouble());
+        if (!qIsFinite(pt.x()) || !qIsFinite(pt.y()))
+            return;
+        points.append(d->transform.map(pt));
+    }
+
+    QPainterPath painterPath(points.at(0));
+    QList<qreal> segmentLengths;
+    for (qsizetype s = 0; s < segmentCount; ++s) {
+        const auto *p = points.constData() + s * 4;
+        if (s > 0 && p[0] != painterPath.currentPosition())
+            painterPath.lineTo(p[0]);
+        painterPath.cubicTo(p[1], p[2], p[3]);
+        segmentLengths.append(partialCubicLength(p[0], p[1], p[2], p[3], 1));
+    }
+
+    // Distance along the path at the segment parameter u
+    auto lengthAt = [&](qreal u) -> qreal {
+        u = qBound<qreal>(0, u, segmentCount);
+        qreal length = 0;
+        qsizetype s = 0;
+        for (; s < segmentCount && u >= s + 1; ++s)
+            length += segmentLengths.at(s);
+        if (s < segmentCount) {
+            const auto *p = points.constData() + s * 4;
+            length += partialCubicLength(p[0], p[1], p[2], p[3], u - s);
+        }
+        return length;
+    };
+
+    const qreal total = painterPath.length();
+    qreal start = 0;
+    qreal end = total;
+    const auto range = data.value("6"_L1).toArray();
+    if (range.size() >= 2) {
+        const qreal from = range.at(0).toDouble();
+        const qreal to = range.at(1).toDouble();
+        if (qIsFinite(from) && qIsFinite(to) && from >= 0 && to > from) {
+            start = lengthAt(from);
+            end = lengthAt(to);
+        }
+    }
+
+    const bool reversed = data.value("11"_L1).toMap().value("0"_L1).toBool();
+    if (reversed) {
+        painterPath = painterPath.toReversed();
+        const qreal reversedStart = total - end;
+        end = total - start;
+        start = reversedStart;
+    }
+    setTextPath(painterPath, start, end);
 }
 
 void QPsdTextLayerItem::setRuns(const QList<Run> &runs)
