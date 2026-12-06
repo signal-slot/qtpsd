@@ -32,7 +32,7 @@ static QByteArray zeros(int n) { return QByteArray(n, '\0'); }
 static QByteArray be16(quint16 v) { QByteArray b; put16(b, v); return b; }
 static QByteArray be32(quint32 v) { QByteArray b; put32(b, v); return b; }
 
-static QByteArray buildPsd(const QByteArray &key, const QByteArray &payload)
+static QByteArray buildPsd(const QByteArray &key, const QByteArray &payload, qint64 declaredLength = -1)
 {
     QByteArray psd("8BPS");
     put16(psd, 1);
@@ -47,7 +47,7 @@ static QByteArray buildPsd(const QByteArray &key, const QByteArray &payload)
 
     QByteArray ali("8BIM");
     ali += key;
-    put32(ali, payload.size());
+    put32(ali, declaredLength < 0 ? quint32(payload.size()) : quint32(declaredLength));
     ali += payload;
 
     QByteArray record;
@@ -87,6 +87,10 @@ class tst_PluginRobustness2 : public QObject
 private slots:
     void parse_data();
     void parse();
+    void oversize_data();
+    void oversize();
+private:
+    void run(const QByteArray &psd);
 };
 
 void tst_PluginRobustness2::parse_data()
@@ -125,25 +129,51 @@ void tst_PluginRobustness2::parse_data()
     QTest::newRow("vogk-descriptor-version") << QByteArray("vogk") << (be32(1) + be32(9) + zeros(16));
 }
 
+void tst_PluginRobustness2::oversize_data()
+{
+    QTest::addColumn<QByteArray>("key");
+    QTest::addColumn<QByteArray>("payload");
+    QTest::addColumn<qint64>("declared");
+
+    // declared block length larger than the data that follows (truncated block)
+    QTest::newRow("data-truncated") << QByteArray("Txt2") << zeros(16) << qint64(0x7ffffff0);
+    QTest::newRow("data-wrapped") << QByteArray("Txt2") << zeros(16) << qint64(0xfffffff0);
+    QTest::newRow("levl-truncated") << QByteArray("levl") << (be16(2) + zeros(40)) << qint64(0x278);
+    QTest::newRow("levl-wrapped") << QByteArray("levl") << (be16(2) + zeros(40)) << qint64(0xfffffff0);
+}
+
+void tst_PluginRobustness2::oversize()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, payload);
+    QFETCH(qint64, declared);
+    run(buildPsd(key, payload, declared));
+}
+
 void tst_PluginRobustness2::parse()
 {
     QFETCH(QByteArray, key);
     QFETCH(QByteArray, payload);
+    run(buildPsd(key, payload));
+}
 
+void tst_PluginRobustness2::run(const QByteArray &data)
+{
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString path = dir.filePath(u"bad.psd"_s);
     QFile f(path);
     QVERIFY(f.open(QIODevice::WriteOnly));
-    f.write(buildPsd(key, payload));
+    f.write(data);
     f.close();
 
     QProcess child;
     child.setProcessChannelMode(QProcess::MergedChannels);
     child.start(QCoreApplication::applicationFilePath(), {u"--parse"_s, path});
     QVERIFY(child.waitForFinished(30000));
+    const QByteArray output = child.readAll();
     QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
-             child.readAll().constData());
+             output.constData());
 }
 
 int main(int argc, char **argv)

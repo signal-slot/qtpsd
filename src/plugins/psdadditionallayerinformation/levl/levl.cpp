@@ -20,6 +20,14 @@ public:
                 qWarning("levl: %u bytes remaining after parse", length);
         });
 
+        if (length > source->bytesAvailable()) {
+            qWarning("levl: block length %u exceeds the %lld bytes available, skipping block",
+                     length, qint64(source->bytesAvailable()));
+            source->skip(source->bytesAvailable());
+            length = 0;
+            return QVariant();
+        }
+
         if (length != 0x0278) {
             qWarning("levl: unexpected block length %u, skipping block", length);
             return QVariant();
@@ -39,6 +47,12 @@ public:
         const auto blue = readLevels(source, &length);
 
         // has many unknown data.. (590 bytes)
+        if (length > source->bytesAvailable()) {
+            qWarning("levl: %u trailing bytes exceed the %lld available, skipping block",
+                     length, qint64(source->bytesAvailable()));
+            length = 0;
+            return QVariant();
+        }
         const auto unknownData = readByteArray(source, length, &length);
 
         QVariantMap result;
