@@ -130,8 +130,13 @@ public:
     // Parse PostScript name into family and style components
     static QPair<QString, QString> parsePostScriptName(const QString &name);
 
-    // Try to find matching font from available families
-    QFont findMatchingFont(const QString &family, const QString &style) const;
+    // Whether a family (ignoring case and spaces) is installed
+    bool isFamilyAvailable(const QString &family) const;
+
+    // Try to find matching font from available families. When matchFound is
+    // given, it reports whether any installed family was selected.
+    QFont findMatchingFont(const QString &family, const QString &style,
+                           bool *matchFound = nullptr) const;
 
     // Automatic font resolution using improved algorithm
     QFont autoResolveFont(const QString &fontName) const;
@@ -167,6 +172,116 @@ static QString normalizeFontName(const QString &name)
         }
     }
     return result;
+}
+
+// Generic font categories used when the requested family is not installed.
+// Qt resolves these family names at paint time on every platform, so asking
+// for the closest category keeps text metrics near the original font.
+enum class GenericCategory {
+    Sans,
+    Serif,
+    Monospace
+};
+
+static QString genericFamilyName(GenericCategory category)
+{
+    switch (category) {
+    case GenericCategory::Serif:
+        return "serif"_L1;
+    case GenericCategory::Monospace:
+        return "monospace"_L1;
+    case GenericCategory::Sans:
+        break;
+    }
+    return "sans-serif"_L1;
+}
+
+// Vendor tokens that terminate many PostScript names without carrying
+// family or style information ("ArialMT", "CourierNewPSMT", "...PS", ...).
+static const QStringList &vendorTokens()
+{
+    static const QStringList tokens = {
+        "MT"_L1, "PSMT"_L1, "PS"_L1, "PSK"_L1, "OTF"_L1, "TTF"_L1
+    };
+    return tokens;
+}
+
+// Drop trailing vendor tokens from a parsed family name,
+// e.g. "Courier New PSMT" -> "Courier New".
+static QString stripVendorTokens(const QString &family)
+{
+    QStringList parts = family.split(u' ', Qt::SkipEmptyParts);
+    while (parts.size() > 1
+           && vendorTokens().contains(parts.last(), Qt::CaseInsensitive)) {
+        parts.removeLast();
+    }
+    return parts.join(u' ');
+}
+
+// The generic category whose metrics are closest to a family.
+static GenericCategory categoryForFamily(const QString &family)
+{
+    static const QStringList serifFamilies = {
+        "timesnewroman"_L1, "times"_L1, "georgia"_L1, "garamond"_L1,
+        "bookantiqua"_L1, "palatino"_L1, "baskerville"_L1, "minion"_L1,
+        "cambria"_L1, "constantia"_L1, "batang"_L1, "gungsuh"_L1, "serif"_L1
+    };
+    static const QStringList monospaceFamilies = {
+        "couriernewps"_L1, "couriernew"_L1, "courierps"_L1, "courier"_L1,
+        "consolas"_L1, "andalemono"_L1, "monaco"_L1, "menlo"_L1,
+        "robotomono"_L1, "sourcecodepro"_L1, "ibmplexmono"_L1,
+        "notosansmono"_L1, "notoserifmono"_L1, "dejavusansmono"_L1,
+        "liberationmono"_L1, "firamono"_L1, "jetbrainsmono"_L1,
+        "ubuntumono"_L1, "monospace"_L1, "mono"_L1
+    };
+
+    const QString name = normalizeFontName(family);
+    for (const QString &serif : serifFamilies) {
+        if (name.startsWith(serif))
+            return GenericCategory::Serif;
+    }
+    for (const QString &monospace : monospaceFamilies) {
+        if (name.startsWith(monospace))
+            return GenericCategory::Monospace;
+    }
+    return GenericCategory::Sans;
+}
+
+// PostScript names whose style is encoded inside the family token rather
+// than a "-Style" suffix, as produced by Monotype and Adobe fonts. These
+// occur throughout the ag-psd corpus and typical Photoshop documents.
+struct KnownFontInfo {
+    const char *postScriptName; // normalized: lowercase, alphanumeric only
+    const char *family;         // family to request, empty for the generic category
+    QFont::Weight weight;
+    bool italic;
+    GenericCategory category;
+};
+
+static const KnownFontInfo *lookupKnownFont(const QString &fontName)
+{
+    static const KnownFontInfo knownFonts[] = {
+        { "arialmt",                       "Arial",           QFont::Normal, false, GenericCategory::Sans },
+        { "arialboldmt",                   "Arial",           QFont::Bold,   false, GenericCategory::Sans },
+        { "arialitalicmt",                 "Arial",           QFont::Normal, true,  GenericCategory::Sans },
+        { "arialbolditalicmt",             "Arial",           QFont::Bold,   true,  GenericCategory::Sans },
+        { "arialblack",                    "Arial Black",     QFont::Black,  false, GenericCategory::Sans },
+        { "couriernewpsmt",                "Courier New",     QFont::Normal, false, GenericCategory::Monospace },
+        { "couriernewpsboldmt",            "Courier New",     QFont::Bold,   false, GenericCategory::Monospace },
+        { "couriernewpsitalicmt",          "Courier New",     QFont::Normal, true,  GenericCategory::Monospace },
+        { "couriernewpsbolditalicmt",      "Courier New",     QFont::Bold,   true,  GenericCategory::Monospace },
+        { "timesnewromanpsmt",             "Times New Roman", QFont::Normal, false, GenericCategory::Serif },
+        { "timesnewromanpsboldmt",         "Times New Roman", QFont::Bold,   false, GenericCategory::Serif },
+        { "timesnewromanpsitalicmt",       "Times New Roman", QFont::Normal, true,  GenericCategory::Serif },
+        { "timesnewromanpsbolditalicmt",   "Times New Roman", QFont::Bold,   true,  GenericCategory::Serif },
+    };
+
+    const QString key = normalizeFontName(fontName);
+    for (const KnownFontInfo &info : knownFonts) {
+        if (key == QLatin1String(info.postScriptName))
+            return &info;
+    }
+    return nullptr;
 }
 
 // Extract style keywords from font name
@@ -263,40 +378,119 @@ QPair<QString, QString> QPsdFontMapper::Private::parsePostScriptName(const QStri
     return qMakePair(expandedFamily.simplified(), style);
 }
 
-// Set QFont weight and italic from a style string like "Bold", "SemiBoldItalic", etc.
-// This ensures font properties are correct even when the font isn't installed.
+// Set QFont weight and italic from a style string like "Bold",
+// "SemiBoldItalic", "BoldItalicMT" or an Adobe style code like "It",
+// "BolIt", "SemBdIt". This ensures font properties are correct even when
+// the font isn't installed.
 static void applyStyleToFont(QFont &font, const QString &style)
 {
     if (style.isEmpty())
         return;
 
-    const QString lower = style.toLower();
+    QString s = normalizeFontName(style);
+    if (s.isEmpty())
+        return;
+
+    // Drop vendor tokens that add no style information ("BoldMT" -> "bold").
+    static const QStringList vendorSuffixes = {
+        "psmt"_L1, "mt"_L1, "ps"_L1, "otf"_L1, "ttf"_L1
+    };
+    bool trimmed = true;
+    while (trimmed) {
+        trimmed = false;
+        for (const QString &suffix : vendorSuffixes) {
+            if (s.size() > suffix.size() && s.endsWith(suffix)) {
+                s.chop(suffix.size());
+                trimmed = true;
+            }
+        }
+    }
+
+    // Italic / Oblique, including Adobe codes ("It", "BolIt", "BdIt").
+    if (s == "bi"_L1) {
+        s = "bold"_L1;
+        font.setItalic(true);
+    } else if (s.endsWith("italic"_L1) || s.endsWith("oblique"_L1)) {
+        font.setItalic(true);
+        s.chop(s.endsWith("oblique"_L1) ? 7 : 6);
+    } else if (s.endsWith("it"_L1) || s.endsWith("ob"_L1)) {
+        font.setItalic(true);
+        s.chop(2);
+    }
+
+    if (s.isEmpty())
+        return;
+
+    // Exact style codes first (Adobe uses short ones), then keyword scans.
+    static const QHash<QString, QFont::Weight> weights = {
+        { "regular"_L1, QFont::Normal }, { "reg"_L1, QFont::Normal },
+        { "rg"_L1, QFont::Normal }, { "std"_L1, QFont::Normal },
+        { "roman"_L1, QFont::Normal },
+        { "bold"_L1, QFont::Bold }, { "bd"_L1, QFont::Bold },
+        { "bol"_L1, QFont::Bold },
+        { "semibold"_L1, QFont::DemiBold }, { "demibold"_L1, QFont::DemiBold },
+        { "sembol"_L1, QFont::DemiBold }, { "demibol"_L1, QFont::DemiBold },
+        { "sb"_L1, QFont::DemiBold }, { "db"_L1, QFont::DemiBold },
+        { "extrabold"_L1, QFont::ExtraBold }, { "ultrabold"_L1, QFont::ExtraBold },
+        { "eb"_L1, QFont::ExtraBold }, { "xb"_L1, QFont::ExtraBold },
+        { "black"_L1, QFont::Black }, { "blk"_L1, QFont::Black },
+        { "bk"_L1, QFont::Black }, { "heavy"_L1, QFont::Black },
+        { "hv"_L1, QFont::Black },
+        { "medium"_L1, QFont::Medium }, { "med"_L1, QFont::Medium },
+        { "md"_L1, QFont::Medium },
+        { "ultralight"_L1, QFont::ExtraLight }, { "extralight"_L1, QFont::ExtraLight },
+        { "light"_L1, QFont::Light }, { "lg"_L1, QFont::Light },
+        { "lt"_L1, QFont::Light },
+        { "thin"_L1, QFont::Thin }, { "th"_L1, QFont::Thin }
+    };
+    if (weights.contains(s)) {
+        font.setWeight(weights.value(s));
+        return;
+    }
 
     // Weight (check longest matches first)
-    if (lower.contains("extrabold"_L1) || lower.contains("ultrabold"_L1))
+    if (s.contains("extrabold"_L1) || s.contains("ultrabold"_L1))
         font.setWeight(QFont::ExtraBold);
-    else if (lower.contains("semibold"_L1) || lower.contains("demibold"_L1))
+    else if (s.contains("semibold"_L1) || s.contains("demibold"_L1))
         font.setWeight(QFont::DemiBold);
-    else if (lower.contains("bold"_L1))
+    else if (s.contains("bold"_L1))
         font.setWeight(QFont::Bold);
-    else if (lower.contains("black"_L1) || lower.contains("heavy"_L1))
+    else if (s.contains("black"_L1) || s.contains("heavy"_L1))
         font.setWeight(QFont::Black);
-    else if (lower.contains("medium"_L1))
+    else if (s.contains("medium"_L1))
         font.setWeight(QFont::Medium);
-    else if (lower.contains("ultralight"_L1))
-        font.setWeight(QFont::Thin);
-    else if (lower.contains("light"_L1))
+    else if (s.contains("ultralight"_L1))
+        font.setWeight(QFont::ExtraLight);
+    else if (s.contains("light"_L1))
         font.setWeight(QFont::Light);
-    else if (lower.contains("thin"_L1))
+    else if (s.contains("thin"_L1))
         font.setWeight(QFont::Thin);
-
-    // Italic / Oblique
-    if (lower.contains("italic"_L1) || lower.contains("oblique"_L1))
-        font.setItalic(true);
 }
 
-QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QString &style) const
+bool QPsdFontMapper::Private::isFamilyAvailable(const QString &family) const
 {
+    if (availableFamilies.contains(family))
+        return true;
+
+    QString familyNoSpaces = family;
+    familyNoSpaces.remove(' '_L1);
+    for (const QString &availableFamily : availableFamilies) {
+        if (availableFamily.compare(family, Qt::CaseInsensitive) == 0)
+            return true;
+        QString availableNoSpaces = availableFamily;
+        availableNoSpaces.remove(' '_L1);
+        if (availableNoSpaces.compare(familyNoSpaces, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QString &style,
+                                                bool *matchFound) const
+{
+    if (matchFound)
+        *matchFound = false;
+
     QFont font;
 
     // 1. Try exact match: "Family Style" as family name
@@ -305,6 +499,8 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
         if (availableFamilies.contains(familyWithStyle)) {
             font.setFamily(familyWithStyle);
             font.setStyleName(style);
+            if (matchFound)
+                *matchFound = true;
             return font;
         }
     }
@@ -315,6 +511,8 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
         if (!style.isEmpty()) {
             font.setStyleName(style);
         }
+        if (matchFound)
+            *matchFound = true;
         return font;
     }
 
@@ -325,6 +523,8 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
             if (!style.isEmpty()) {
                 font.setStyleName(style);
             }
+            if (matchFound)
+                *matchFound = true;
             return font;
         }
     }
@@ -340,6 +540,8 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
             if (!style.isEmpty()) {
                 font.setStyleName(style);
             }
+            if (matchFound)
+                *matchFound = true;
             return font;
         }
     }
@@ -354,6 +556,8 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
             if (!style.isEmpty()) {
                 font.setStyleName(style);
             }
+            if (matchFound)
+                *matchFound = true;
             return font;
         }
     }
@@ -434,6 +638,8 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
         if (!style.isEmpty()) {
             font.setStyleName(style);
         }
+        if (matchFound)
+            *matchFound = true;
         return font;
     }
 
@@ -451,6 +657,25 @@ QFont QPsdFontMapper::Private::autoResolveFont(const QString &fontName) const
     QFont font(fontName);
     if (QFontInfo(font).exactMatch()) {
         return font;
+    }
+
+    // Well known PostScript names carry their style inside vendor tokens
+    // ("ArialMT", "CourierNewPS-BoldMT") instead of a "-Style" suffix.
+    if (const KnownFontInfo *known = lookupKnownFont(fontName)) {
+        const QString family = QString::fromLatin1(known->family);
+        QFont knownFont;
+        if (family.isEmpty()) {
+            knownFont.setFamily(genericFamilyName(known->category));
+        } else if (isFamilyAvailable(family)) {
+            knownFont.setFamily(family);
+        } else {
+            // Keep the real family first (exporters write it out) and attach
+            // the closest generic family as the rendering fallback.
+            knownFont.setFamilies({ family, genericFamilyName(known->category) });
+        }
+        knownFont.setWeight(known->weight);
+        knownFont.setItalic(known->italic);
+        return knownFont;
     }
 
     // Check if we have a PostScript name to family mapping
@@ -482,9 +707,23 @@ QFont QPsdFontMapper::Private::autoResolveFont(const QString &fontName) const
 
     // Parse the PostScript name and find matching font
     auto [family, style] = parsePostScriptName(fontName);
+    family = stripVendorTokens(family);
 
     // Find matching font using fuzzy matching
-    return findMatchingFont(family, style);
+    bool matched = false;
+    QFont matchedFont = findMatchingFont(family, style, &matched);
+    if (matched)
+        return matchedFont;
+
+    // Nothing installed is close: keep the derived family first (exporters
+    // write it out) and attach the generic family of the closest category,
+    // so that rendered metrics stay near the original font.
+    QFont fallback;
+    fallback.setFamilies({ family, genericFamilyName(categoryForFamily(family)) });
+    if (!style.isEmpty()) {
+        fallback.setStyleName(style);
+    }
+    return fallback;
 }
 
 QPsdFontMapper::QPsdFontMapper()
