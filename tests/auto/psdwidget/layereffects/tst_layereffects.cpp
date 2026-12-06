@@ -28,6 +28,8 @@ private slots:
     void effectRegions_data();
     void effectRegions();
     void groupEffects();
+    void bevelStyle_data();
+    void bevelStyle();
 
 private:
     static QImage render(const QString &filePath);
@@ -264,6 +266,33 @@ void tst_LayerEffects::groupEffects()
     const QRgb right = rendered.pixel(720, 300);
     QVERIFY2(qAlpha(right) > 128 && qBlue(right) > qRed(right) + 64,
              qPrintable(u"no shadow right of the rectangle: #%1"_s.arg(right, 8, 16, QChar(u'0'))));
+}
+
+void tst_LayerEffects::bevelStyle_data()
+{
+    QTest::addColumn<QString>("file");
+    // Outer bevel leaves the layer unchanged; stroke emboss shades only the stroke
+    QTest::newRow("outer") << u"bevel/outer.psd"_s;
+    QTest::newRow("stroke_emboss") << u"bevel/stroke_emboss.psd"_s;
+}
+
+void tst_LayerEffects::bevelStyle()
+{
+    QFETCH(QString, file);
+    const QString dir = QFINDTESTDATA("../../3rdparty/psd-zoo/");
+    if (dir.isEmpty() || !QFileInfo::exists(dir + file))
+        QSKIP("psd-zoo submodule is not initialized");
+    const QString psdPath = dir + file;
+    QPsdParser parser;
+    parser.load(psdPath);
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+    const QImage merged = model.mergedImage();
+    QVERIFY(!merged.isNull());
+    const QImage rendered = render(psdPath);
+    const double score = compareImages(rendered, merged);
+    qInfo().noquote() << file << "score" << QString::number(score, 'f', 2);
+    QVERIFY2(score >= 99.0, qPrintable(u"scored %1%"_s.arg(score, 0, 'f', 2)));
 }
 
 QTEST_MAIN(tst_LayerEffects)

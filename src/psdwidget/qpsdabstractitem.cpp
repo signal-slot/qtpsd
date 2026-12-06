@@ -27,6 +27,7 @@ namespace {
 struct LayerEffect
 {
     enum Kind { DropShadow, InnerShadow, OuterGlow, Bevel };
+    enum BevelStyle { OuterBevel, InnerBevel, Emboss, PillowEmboss, StrokeEmboss };
     Kind kind = DropShadow;
     QColor color = Qt::black;
     QPsdBlend::Mode blendMode = QPsdBlend::Mode::Normal;
@@ -47,6 +48,7 @@ struct LayerEffect
     bool up = true;
     bool smooth = true;
     bool useGlobalLight = false;
+    BevelStyle bevelStyle = InnerBevel;
 };
 
 qreal unitValue(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue = 0.0)
@@ -121,6 +123,15 @@ LayerEffect parseDescriptorEffect(LayerEffect::Kind kind, const QHash<QByteArray
         e.depth = unitValue(fx, "srgR", 100.0) / 100.0;
         e.soften = unitValue(fx, "Sftn");
         e.up = enumValue(fx, "bvlD") != "Out ";
+        const auto style = enumValue(fx, "bvlS");
+        if (style == "OtrB")
+            e.bevelStyle = LayerEffect::OuterBevel;
+        else if (style == "Embs")
+            e.bevelStyle = LayerEffect::Emboss;
+        else if (style == "PlEb")
+            e.bevelStyle = LayerEffect::PillowEmboss;
+        else if (style == "strokeEmboss")
+            e.bevelStyle = LayerEffect::StrokeEmboss;
         e.smooth = enumValue(fx, "bvlT") != "PrBL" && enumValue(fx, "bvlT") != "Slmt";
         return e;
     }
@@ -249,6 +260,13 @@ QList<LayerEffect> parseLayerEffectsRaw(const QPsdAbstractLayerItem *layer)
             e.depth = qMax(0.01, legacyValue(qint32(bevel.strength())) / 100.0);
             e.up = !bevel.upOrDown();
             e.useGlobalLight = bevel.useGlobalAngle();
+            switch (bevel.bevelStyle()) {
+            case 1: e.bevelStyle = LayerEffect::OuterBevel; break;
+            case 3: e.bevelStyle = LayerEffect::Emboss; break;
+            case 4: e.bevelStyle = LayerEffect::PillowEmboss; break;
+            case 5: e.bevelStyle = LayerEffect::StrokeEmboss; break;
+            default: e.bevelStyle = LayerEffect::InnerBevel; break;
+            }
             effects.append(e);
         }
     }
@@ -781,7 +799,11 @@ void QPsdAbstractItem::applyEffectsInside(QImage &content) const
         } else if (e.kind == LayerEffect::Bevel) {
             // Height map rising from the edge over `size` pixels, lit from
             // the light angle and altitude
-            const qreal size = qMax(1.0, e.size);
+            // Only the inner bevel and the inner half of an emboss are drawn
+            if (e.bevelStyle == LayerEffect::OuterBevel || e.bevelStyle == LayerEffect::StrokeEmboss)
+                continue;
+            const bool centred = e.bevelStyle == LayerEffect::Emboss || e.bevelStyle == LayerEffect::PillowEmboss;
+            const qreal size = qMax(1.0, centred ? e.size / 2 : e.size);
             auto alphaAt = [&](int x, int y) { return int(coverage.at(x, y) * 255.0f); };
             const auto dist = psdDistanceFromEdge(w, h, alphaAt);
             Field height(w, h);
