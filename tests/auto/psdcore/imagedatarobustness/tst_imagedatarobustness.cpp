@@ -6,8 +6,18 @@
 #include <QtPsdCore/QPsdImageData>
 #include <QtTest/QtTest>
 
-#ifdef Q_OS_UNIX
-#include <sys/resource.h>
+// ASan reserves a huge address space, so an RLIMIT_AS cap would break it.
+#if defined(__SANITIZE_ADDRESS__)
+#  define QTPSD_ASAN 1
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define QTPSD_ASAN 1
+#  endif
+#endif
+
+#if defined(Q_OS_LINUX) && !defined(QTPSD_ASAN)
+#  define QTPSD_LIMIT_ADDRESS_SPACE 1
+#  include <sys/resource.h>
 #endif
 
 // Reproducers are loaded in a child process (this executable with
@@ -40,10 +50,17 @@ void tst_ImageDataRobustness::reproducers_data()
 
 static int childMain(const QString &path)
 {
-#ifdef Q_OS_UNIX
-    // Bound memory so that a huge allocation fails instead of exhausting the machine.
-    struct rlimit rl = { rlim_t(1) << 30, rlim_t(1) << 30 };
-    setrlimit(RLIMIT_AS, &rl);
+#ifdef QTPSD_LIMIT_ADDRESS_SPACE
+    // Soft-cap the address space (generous: 4 GiB) so that a corrupt size
+    // field fails the allocation instead of exhausting the machine.
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_AS, &rl) == 0) {
+        const rlim_t cap = rlim_t(4) << 30;
+        if (rl.rlim_max == RLIM_INFINITY || rl.rlim_max > cap) {
+            rl.rlim_cur = cap;
+            setrlimit(RLIMIT_AS, &rl);
+        }
+    }
 #endif
     QPsdParser parser;
     parser.load(path);
