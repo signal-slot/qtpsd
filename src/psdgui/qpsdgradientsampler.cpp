@@ -171,7 +171,7 @@ GradientMethod gradientMethodFromString(const QString &method)
         return GradientMethod::Perceptual;
     if (method == "Smoo"_L1)
         return GradientMethod::Smooth;
-    if (method == "Strp"_L1)
+    if (method == "Strp"_L1 || method == "GIMs"_L1)
         return GradientMethod::Stripes;
     return GradientMethod::Classic;
 }
