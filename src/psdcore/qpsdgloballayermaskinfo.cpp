@@ -60,7 +60,7 @@ QPsdGlobalLayerMaskInfo::QPsdGlobalLayerMaskInfo(QIODevice *source)
     }
 
     // Overlay color space (undocumented) followed by 4 * 2 byte color components
-    d->colorSpace.setId(static_cast<QPsdColorSpace::Id>(readU16(source)));
+    d->colorSpace.setId(QPsdColorSpace::idFromValue(readU16(source)));
     d->colorSpace.color().raw.value1 = readU16(source);
     d->colorSpace.color().raw.value2 = readU16(source);
     d->colorSpace.color().raw.value3 = readU16(source);
