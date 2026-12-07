@@ -94,20 +94,35 @@ QByteArray QPsdAbstractImage::readRLE(QIODevice *source, int height, quint32 *le
     const bool psb = isPsb(source);
     QList<qint64> byteCounts;
     for (int y = 0; y < height; y++) {
+        if (source->bytesAvailable() < (psb ? 4 : 2))
+            return ret; // the row counts are cut short
         byteCounts.append(psb ? qint64(readU32(source, length)) : qint64(readS16(source, length)));
     }
     for (qint64 byteCount : byteCounts) {
-        EnsureSeek es(source, byteCount);
-        while (es.bytesAvailable() > 0) {
-            auto size = readS8(source, length);
+        if (byteCount < 0)
+            byteCount = 0;
+        // A row never extends past the end of the data.
+        const qint64 avail = source->bytesAvailable();
+        if (byteCount > avail)
+            byteCount = avail;
+        const qint64 rowEnd = source->pos() + byteCount;
+        while (source->pos() < rowEnd) {
+            const qint64 left = rowEnd - source->pos();
+            const auto size = readS8(source, length);
             if (size == -128) {
                 // ignore size == -128 for padding
             } else if (size < 0) {
+                if (left < 2)
+                    return ret;
                 ret.append(-size + 1, readByteArray(source, 1, length).at(0));
-            } else if (size >= 0) {
+            } else {
+                if (left < size + 2)
+                    return ret; // literal run extends past the row
                 ret.append(readByteArray(source, size + 1, length));
             }
         }
+        if (source->pos() != rowEnd && !source->seek(rowEnd))
+            return ret;
     }
     return ret;
 }
