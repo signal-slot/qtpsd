@@ -265,6 +265,9 @@ QList<QRgb> sampleGradientLut(const GradientSpec &spec, int size, bool premultip
         const int r = qBound(0, qRound(out.r * 255.0), 255);
         const int g = qBound(0, qRound(out.g * 255.0), 255);
         const int b = qBound(0, qRound(out.b * 255.0), 255);
+        // A GradientSpec built by hand may carry a non-finite opacity;
+        // clamp before qRound(), which is UB for NaN and Inf
+        alpha = qBound(0.0, alpha, 1.0);
         const int ai = qBound(0, qRound(alpha * 255.0), 255);
         lut[i] = premultiplied ? qPremultiply(qRgba(r, g, b, ai)) : qRgba(r, g, b, ai);
     }
