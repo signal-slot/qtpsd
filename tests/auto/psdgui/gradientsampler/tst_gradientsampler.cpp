@@ -68,6 +68,7 @@ private slots:
     void unknownMethodIsClassic();
     void descriptorMap();
     void gradientStops();
+    void descriptorColorClasses();
     void nonFiniteStops();
     void nonFiniteValues_data();
     void nonFiniteValues();
@@ -310,6 +311,19 @@ void tst_GradientSampler::descriptorMap()
     QCOMPARE(lut.at(2), qRgba(255, 255, 255, 0));
     QCOMPARE(qAlpha(lut.at(1)), 128);
     QCOMPARE(qRed(lut.at(1)), 128);
+}
+
+void tst_GradientSampler::descriptorColorClasses()
+{
+    // Lab and grayscale stop colours must not come out black
+    QVariantMap lab{ { u"Lmnc"_s, 100.0 }, { u"A   "_s, 0.0 }, { u"B   "_s, 0.0 } };
+    QVariantMap gry{ { u"Gry "_s, 0.0 } };
+    QVariantMap c0{ { u"Lctn"_s, 0 }, { u"Mdpn"_s, 50 }, { u"Clr "_s, lab } };
+    QVariantMap c1{ { u"Lctn"_s, 4096 }, { u"Mdpn"_s, 50 }, { u"Clr "_s, gry } };
+    QVariantMap grad{ { u"Clrs"_s, QVariantList{ c0, c1 } } };
+    const auto lut = sampleGradientLut(QVariant(grad), 2);
+    QCOMPARE(lut.at(0), qRgba(255, 255, 255, 255));
+    QCOMPARE(lut.at(1), qRgba(255, 255, 255, 255));
 }
 
 void tst_GradientSampler::gradientStops()
