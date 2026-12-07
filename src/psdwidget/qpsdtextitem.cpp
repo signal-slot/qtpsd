@@ -8,6 +8,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtGui/QPainter>
+#include <QtGui/QRawFont>
 #include <QtGui/QScreen>
 #include <QtGui/QTextLayout>
 #include <QtGui/QWindow>
@@ -85,6 +86,28 @@ std::unique_ptr<QTextLayout> justifiedLastLine(const QTextLayout &layout,
     auto out = build(extra);
     out->lineAt(0).setPosition(last.position());
     return out;
+}
+
+// Photoshop puts the first baseline of paragraph (box) text one ascent below
+// the frame top, where the ascent is the height of the "d" glyph (as in
+// Adobe's "Ascent" first-baseline offset): ascenders touch the top edge of
+// the box. The glyph outline is used rather than the vertical metrics of the
+// font file, which differ between versions of the same font (and from the
+// file Photoshop used). Returns that height in pixels, or -1 when the font
+// has no "d".
+qreal ascenderHeight(const QFont &font)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (!raw.isValid() || raw.unitsPerEm() <= 0)
+        return -1;
+    const QList<quint32> glyphs = raw.glyphIndexesForString(QStringLiteral("d"));
+    if (glyphs.size() != 1 || glyphs.first() == 0)
+        return -1;
+    // Measured at one unit per pixel, so grid fitting does not round it
+    const qreal pixelSize = raw.pixelSize();
+    raw.setPixelSize(raw.unitsPerEm());
+    const qreal height = -raw.boundingRect(glyphs.first()).top() * pixelSize / raw.unitsPerEm();
+    return height > 0 ? height : -1;
 }
 
 }
@@ -599,9 +622,11 @@ void QPsdTextItem::drawText(QPainter *p) const
             drawWidth = layer->bounds().isEmpty() ? layer->rect().width() : layer->bounds().width();
         }
 
-        // The first baseline sits one cap height below the frame top, so
-        // capitals start at the top edge of the box.
-        qreal baselineY = drawTop + fm.capHeight();
+        // The first baseline sits one ascender height below the frame top,
+        // like Photoshop's; without a "d" glyph, one cap height puts the
+        // capitals at the top edge.
+        const qreal ascent = ascenderHeight(primaryFont);
+        qreal baselineY = drawTop + (ascent > 0 ? ascent : fm.capHeight());
         bool firstVisualLine = true;
         for (int i = 0; i < lines.size(); ++i) {
             const auto &line = lines.at(i);
