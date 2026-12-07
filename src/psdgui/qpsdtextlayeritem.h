@@ -6,8 +6,10 @@
 
 #include <QtPsdGui/qpsdabstractlayeritem.h>
 
+#include <QtCore/QCborMap>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
+#include <QtGui/QPainterPath>
 
 #include <QtPsdCore/QPsdTextListInfo>
 
@@ -25,6 +27,12 @@ public:
         // Justification 6 (justify all): the last line of the paragraph is
         // stretched to the full width too (Qt::AlignJustify leaves it alone).
         bool justifyAll = false;
+        // Horizontal alignment of the last line of a justified paragraph
+        // (alignment contains Qt::AlignJustify and justifyAll is false):
+        // Qt::AlignLeft, Qt::AlignRight or Qt::AlignHCenter for Photoshop's
+        // "Justify Last Left / Right / Centered" (Justification 3, 4, 5).
+        // Point text, which never wraps, aligns every line this way.
+        Qt::Alignment lastLineAlignment = Qt::AlignLeft;
         qreal lineHeight = -1;  // px; -1 = auto leading (see autoLeading)
         // Auto leading ratio used when lineHeight is -1: the line advance is
         // autoLeading × font size (Photoshop's "Auto" leading, 1.2 by default).
@@ -91,6 +99,29 @@ public:
     // For ParagraphText, this is the box that defines wrapping area
     // For PointText, returns an empty rect
     QRectF textFrame() const;
+
+    // Type on a path: the path the text runs along, in document
+    // coordinates (empty when the text is not on a path), and the part of
+    // it the text occupies, as distances along the path from its start.
+    // Glyphs sit with their baseline on the path; glyphs that do not fit
+    // before textPathEnd() are hidden, as in Photoshop.
+    QPainterPath textPath() const;
+    qreal textPathStart() const;
+    qreal textPathEnd() const;
+    void setTextPath(const QPainterPath &path, qreal start, qreal end);
+
+    // The path of type on a path is not in the layer's own EngineData but
+    // in the document-wide text engine data (the global "Txt2" additional
+    // layer information). parseDocumentEngineData() parses that block once
+    // per document; setDocumentEngineData() looks up this layer's text
+    // frame and sets textPath() when the frame is a path. The text object
+    // is found by the TextIndex of the layer's type tool data, and its
+    // frame through the frame reference the text object stores, which
+    // textFrameIndex() resolves (-1 when missing or out of range): frames
+    // are not stored in TextIndex order.
+    static QCborMap parseDocumentEngineData(const QByteArray &txt2);
+    static int textFrameIndex(const QCborMap &documentEngineData, int textIndex);
+    void setDocumentEngineData(const QCborMap &documentEngineData);
 
     // Positions, as indices into the concatenated text of runs(), of the '\n'
     // characters that are forced line breaks inside a paragraph (Shift+Enter,

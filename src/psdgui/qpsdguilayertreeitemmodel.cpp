@@ -18,6 +18,8 @@
 #include <QtPsdCore/QPsdColorModeData>
 #include <QtPsdCore/QPsdDescriptor>
 
+#include <QtCore/QCborMap>
+
 #include <QtGui/QPainter>
 #include <QtGui/QPolygonF>
 
@@ -131,6 +133,10 @@ public:
     QHash<QString, QImage> patterns;
     // List definitions of the text layers, keyed by layer id (lyid)
     QHash<quint32, QPsdTextListInfo> textListInfos;
+    // Document-wide text engine data (global Txt2), parsed on first use
+    QByteArray textEngineDataBlock;
+    QCborMap textEngineData;
+    bool textEngineDataParsed = false;
 };
 
 QPsdGuiLayerTreeItemModel::Private::Private(const QPsdGuiLayerTreeItemModel *model) : q(model)
@@ -169,7 +175,15 @@ QPsdAbstractLayerItem *QPsdGuiLayerTreeItemModel::Private::layerItemObject(const
 
             if (additionalLayerInformation.contains("TySh")) {
                 const auto layerId = additionalLayerInformation.value("lyid").value<quint32>();
-                item = new QPsdTextLayerItem(*layerRecord, textListInfos.value(layerId));
+                auto *textItem = new QPsdTextLayerItem(*layerRecord, textListInfos.value(layerId));
+                if (!textEngineDataBlock.isEmpty()) {
+                    if (!textEngineDataParsed) {
+                        textEngineData = QPsdTextLayerItem::parseDocumentEngineData(textEngineDataBlock);
+                        textEngineDataParsed = true;
+                    }
+                    textItem->setDocumentEngineData(textEngineData);
+                }
+                item = textItem;
             } else if (additionalLayerInformation.contains("vscg") || additionalLayerInformation.contains("SoCo") || additionalLayerInformation.contains("PtFl") || additionalLayerInformation.contains("GdFl")) {
                 item = new QPsdShapeLayerItem(linearSolidColorToSrgb(*layerRecord));
             } else {
@@ -287,6 +301,10 @@ void QPsdGuiLayerTreeItemModel::fromParser(const QPsdParser &parser)
         for (const auto layerId : std::as_const(ambiguous))
             d->textListInfos.remove(layerId);
     }
+
+    d->textEngineDataBlock = parser.layerAndMaskInformation().additionalLayerInformation().value("Txt2").toByteArray();
+    d->textEngineData = QCborMap();
+    d->textEngineDataParsed = false;
 
     QPsdLayerTreeItemModel::fromParser(parser);
 
