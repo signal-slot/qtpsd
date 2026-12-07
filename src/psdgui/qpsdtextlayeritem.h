@@ -26,6 +26,7 @@ public:
         Qt::Alignment alignment = Qt::AlignVCenter;
         // Justification 6 (justify all): the last line of the paragraph is
         // stretched to the full width too (Qt::AlignJustify leaves it alone).
+        // Justified lines are stretched as justifiedSpacing() describes.
         bool justifyAll = false;
         // Horizontal alignment of the last line of a justified paragraph
         // (alignment contains Qt::AlignJustify and justifyAll is false):
@@ -33,6 +34,10 @@ public:
         // "Justify Last Left / Right / Centered" (Justification 3, 4, 5).
         // Point text, which never wraps, aligns every line this way.
         Qt::Alignment lastLineAlignment = Qt::AlignLeft;
+        // Word spacing limit of a justified line, as a ratio of the space
+        // width (the last value of the paragraph's WordSpacing, 133% by
+        // default). See justifiedSpacing().
+        qreal maxWordSpacing = 1.33;
         qreal lineHeight = -1;  // px; -1 = auto leading (see autoLeading)
         // Auto leading ratio used when lineHeight is -1: the line advance is
         // autoLeading × font size (Photoshop's "Auto" leading, 1.2 by default).
@@ -73,6 +78,32 @@ public:
         PointText,
         ParagraphText
     };
+
+    // Horizontal alignment of a paragraph for Photoshop's Justification
+    // value: 0 left, 1 right, 2 centre, 3 to 6 justified (Qt::AlignJustify)
+    // with the last line left (3), right (4), centred (5) or justified too
+    // (6, justifyAll). Unknown values are justified with the last line left.
+    struct ParagraphAlignment {
+        Qt::Alignment alignment = Qt::AlignLeft;
+        Qt::Alignment lastLineAlignment = Qt::AlignLeft;
+        bool justifyAll = false;
+    };
+    static ParagraphAlignment paragraphAlignment(int justification);
+
+    // How a justified line is stretched by `extra` pixels, as Photoshop
+    // does: when the word spaces (natural advances summing to `spaceWidth`)
+    // can take it within maxWordSpacing times their width, only they widen;
+    // otherwise the spaces keep their width and all of it is spread evenly
+    // over the `gaps` gaps between the line's characters (spaces included)
+    // as letter spacing, as is a line without spaces. wordSpacing is the
+    // extra width per pixel of space advance, letterSpacing the extra width
+    // per gap.
+    struct JustifiedSpacing {
+        qreal wordSpacing = 0;
+        qreal letterSpacing = 0;
+    };
+    static JustifiedSpacing justifiedSpacing(qreal extra, qreal spaceWidth, int gaps,
+                                             qreal maxWordSpacing = 1.33);
 
     QPsdTextLayerItem(const QPsdLayerRecord &record);
     // listInfo: the layer's list definitions (QPsdTextListInfo::fromParser());

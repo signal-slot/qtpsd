@@ -20,19 +20,23 @@ namespace {
 // measured; the offscreen pass for layer effects keeps this much room
 constexpr int TextOverflowMargin = 16;
 
-// Justify-all: Qt never stretches the last line of a paragraph, Photoshop does
-// for justification 6. Rebuild that line (its characters minus trailing
-// blanks) with the missing width spread over its word gaps, or between the
-// glyphs when it is a single word. The result is positioned like the line it
-// replaces; the caller draws it.
-std::unique_ptr<QTextLayout> justifiedLastLine(const QTextLayout &layout,
-                                               const QList<QTextLayout::FormatRange> &formats,
-                                               qreal lineWidth)
+// Justified lines: Qt spreads all of the missing width over the word gaps of
+// a justified line and never stretches the last line of a paragraph.
+// Photoshop widens the word gaps only within the paragraph's word spacing
+// limit and otherwise spreads the width between all glyphs
+// (QPsdTextLayerItem::justifiedSpacing()), and stretches the last line too
+// for justification 6. Rebuild line `index` of `layout` (its characters minus
+// trailing blanks) that way to `lineWidth`. The result is positioned like the
+// line it replaces; the caller draws it. nullptr when there is nothing to
+// stretch.
+std::unique_ptr<QTextLayout> justifiedLine(const QTextLayout &layout,
+                                           const QList<QTextLayout::FormatRange> &formats,
+                                           int index, qreal lineWidth, qreal maxWordSpacing)
 {
-    const QTextLine last = layout.lineAt(layout.lineCount() - 1);
+    const QTextLine source = layout.lineAt(index);
     const QString text = layout.text();
-    int start = last.textStart();
-    int end = start + last.textLength();
+    int start = source.textStart();
+    int end = start + source.textLength();
     while (end > start && text.at(end - 1).isSpace())
         --end;
     if (end - start < 2)
@@ -47,28 +51,43 @@ std::unique_ptr<QTextLayout> justifiedLastLine(const QTextLayout &layout,
         return QTextCharFormat();
     };
 
-    qreal spaces = 0;
-    for (const QChar c : sub)
-        spaces += c.isSpace() ? 1 : 0;
+    // Natural advance of the spaces and number of gaps between characters
+    qreal spaceWidth = 0;
+    int characters = 0;
+    for (int i = 0; i < sub.size(); ++i) {
+        if (sub.at(i).isLowSurrogate())
+            continue;
+        ++characters;
+        if (sub.at(i).isSpace())
+            spaceWidth += QFontMetricsF(formatAt(start + i).font()).horizontalAdvance(sub.at(i));
+    }
+    const int gaps = characters - 1;
 
-    auto build = [&](qreal extra) {
+    auto build = [&](const QPsdTextLayerItem::JustifiedSpacing &spacing) {
         auto out = std::make_unique<QTextLayout>(sub, layout.font());
         QTextOption option;
         option.setWrapMode(QTextOption::NoWrap);
         out->setTextOption(option);
-        // One range per character keeps the formats exact where spacing is added
+        // Consecutive characters with the same format share a range, so
+        // shaping (kerning) only breaks at the spaces. Letter spacing is
+        // added after every glyph; after the last one it is outside the line.
         QList<QTextLayout::FormatRange> ranges;
         for (int i = 0; i < sub.size(); ++i) {
+            QTextCharFormat format = formatAt(start + i);
+            if (spacing.letterSpacing > 0) {
+                format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+                format.setFontLetterSpacing(spacing.letterSpacing);
+            }
+            if (spacing.wordSpacing > 0 && sub.at(i).isSpace())
+                format.setFontWordSpacing(spacing.wordSpacing * QFontMetricsF(format.font()).horizontalAdvance(sub.at(i)));
+            if (!ranges.isEmpty() && ranges.last().format == format) {
+                ++ranges.last().length;
+                continue;
+            }
             QTextLayout::FormatRange r;
             r.start = i;
             r.length = 1;
-            r.format = formatAt(start + i);
-            if (extra > 0 && spaces > 0 && sub.at(i).isSpace())
-                r.format.setFontWordSpacing(r.format.fontWordSpacing() + extra / spaces);
-            else if (extra > 0 && spaces == 0 && i + 1 < sub.size()) {
-                r.format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-                r.format.setFontLetterSpacing(r.format.fontLetterSpacing() + extra / (sub.size() - 1));
-            }
+            r.format = format;
             ranges.append(r);
         }
         out->setFormats(ranges);
@@ -79,12 +98,13 @@ std::unique_ptr<QTextLayout> justifiedLastLine(const QTextLayout &layout,
         return out;
     };
 
-    auto natural = build(0);
+    auto natural = build({});
     const qreal extra = lineWidth - natural->lineAt(0).naturalTextWidth();
-    if (extra <= 0)
+    const auto spacing = QPsdTextLayerItem::justifiedSpacing(extra, spaceWidth, gaps, maxWordSpacing);
+    if (spacing.wordSpacing <= 0 && spacing.letterSpacing <= 0)
         return nullptr;
-    auto out = build(extra);
-    out->lineAt(0).setPosition(last.position());
+    auto out = build(spacing);
+    out->lineAt(0).setPosition(source.position());
     return out;
 }
 
@@ -306,6 +326,7 @@ void QPsdTextItem::drawText(QPainter *p) const
         Qt::Alignment alignment = Qt::AlignLeft;
         bool justifyAll = false;
         Qt::Alignment lastLineAlignment = Qt::AlignLeft;
+        qreal maxWordSpacing = 1.33;
         qreal spaceBefore = 0;
         qreal spaceAfter = 0;
         qreal firstLineIndent = 0;
@@ -387,6 +408,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 line.alignment = run.alignment;
                 line.justifyAll = run.justifyAll;
                 line.lastLineAlignment = run.lastLineAlignment;
+                line.maxWordSpacing = run.maxWordSpacing;
                 line.spaceBefore = run.spaceBefore;
                 line.spaceAfter = run.spaceAfter;
                 line.firstLineIndent = run.firstLineIndent;
@@ -806,29 +828,28 @@ void QPsdTextItem::drawText(QPainter *p) const
                                firstTextLine.y() + firstTextLine.ascent());
             }
 
-            if (firstChunk.fauxItalic) {
-                for (int li = 0; li < layout.lineCount(); ++li) {
-                    const QTextLine textLine = layout.lineAt(li);
-                    const qreal lineBaseline = textLine.y() + textLine.ascent();
-                    p->save();
-                    p->translate(drawLeft, lineBaseline);
+            for (int li = 0; li < layout.lineCount(); ++li) {
+                const QTextLine textLine = layout.lineAt(li);
+                // Every line of a justified paragraph is stretched but the
+                // last one, which only justify-all (6) stretches too
+                std::unique_ptr<QTextLayout> stretched;
+                if (hAlign == Qt::AlignJustify
+                    && (li + 1 < layout.lineCount() || (line.justifyAll && line.endsParagraph))) {
+                    stretched = justifiedLine(layout, formats, li, textLine.width(), line.maxWordSpacing);
+                }
+                const qreal lineBaseline = textLine.y() + textLine.ascent();
+                p->save();
+                p->translate(drawLeft, 0);
+                if (firstChunk.fauxItalic) {
+                    p->translate(0, lineBaseline);
                     p->shear(fauxItalicShear, 0);
                     p->translate(0, -lineBaseline);
-                    textLine.draw(p, QPointF(0, 0));
-                    p->restore();
                 }
-            } else if (line.justifyAll && line.endsParagraph && layout.lineCount() > 0) {
-                const int last = layout.lineCount() - 1;
-                for (int li = 0; li < last; ++li)
-                    layout.lineAt(li).draw(p, QPointF(drawLeft, 0));
-                const QTextLine lastLine = layout.lineAt(last);
-                const auto stretched = justifiedLastLine(layout, formats, lastLine.width());
                 if (stretched)
-                    stretched->draw(p, QPointF(drawLeft, 0));
+                    stretched->lineAt(0).draw(p, QPointF(0, 0));
                 else
-                    lastLine.draw(p, QPointF(drawLeft, 0));
-            } else {
-                layout.draw(p, QPointF(drawLeft, 0));
+                    textLine.draw(p, QPointF(0, 0));
+                p->restore();
             }
         }
     }
