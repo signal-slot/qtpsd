@@ -245,14 +245,6 @@ QString checkConsistency(const Parsed &p, qsizetype inputSize)
     return {};
 }
 
-// A copy cut after the compression method of the Image Data but before its
-// end: QPsdAbstractImage::readRLE() cannot cope with it (see
-// truncatedImageDataRle()), so the in-process sweeps leave these offsets out.
-bool inImageDataRle(const Synthetic &s, qsizetype n)
-{
-    return n >= s.boundaries.at(3) + 2 && n < s.bytes.size();
-}
-
 quint32 headerU32(const QByteArray &file, int offset)
 {
     return qFromBigEndian<quint32>(file.constData() + offset);
@@ -333,13 +325,10 @@ void tst_PsbParse::truncatedAtEveryOffset()
     const Synthetic s = makeSynthetic();
     QVERIFY(s.bytes.size() > 100);
 
-    // Every offset, since the file is small (except the Image Data RLE
-    // region, see inImageDataRle()), and a few random cuts of altered copies
+    // Every offset, since the file is small, and a few random cuts of altered copies
     // for good measure: bytes of the section lengths are changed first.
     QElapsedTimer timer;
     for (qsizetype n = 0; n < s.bytes.size(); ++n) {
-        if (inImageDataRle(s, n))
-            continue; // see truncatedImageDataRle()
         timer.restart();
         const Parsed p = parseBuffer(s.bytes.left(n));
         QVERIFY2(timer.elapsed() < ParseTimeLimitMs, qPrintable(u"cut at %1 took too long"_s.arg(n)));
@@ -357,8 +346,6 @@ void tst_PsbParse::truncatedAtEveryOffset()
     QRandomGenerator rng(0x5eed);
     for (int i = 0; i < 300; ++i) {
         const qsizetype cut = qsizetype(rng.bounded(quint32(s.bytes.size() + 1)));
-        if (inImageDataRle(s, cut))
-            continue;
         timer.restart();
         const Parsed p = parseBuffer(s.bytes.left(cut));
         QVERIFY2(timer.elapsed() < ParseTimeLimitMs, qPrintable(u"cut %1 took too long"_s.arg(cut)));
@@ -373,7 +360,7 @@ void tst_PsbParse::truncatedAtSectionBoundaries()
     for (const qsizetype boundary : s.boundaries) {
         for (const qsizetype delta : {-1, 0, 1}) {
             const qsizetype n = boundary + delta;
-            if (n < 0 || n > s.bytes.size() || inImageDataRle(s, n))
+            if (n < 0 || n > s.bytes.size())
                 continue;
             const Parsed p = parseBuffer(s.bytes.left(n));
             const QString problem = checkConsistency(p, n);
@@ -405,10 +392,8 @@ void tst_PsbParse::truncatedImageDataRle_data()
 // The parser must survive RLE data that ends early or a row count that is too
 // large. (The first QTest::addRow cases cut the Image Data section; the
 // row-count cases change the count of the first row of a layer channel.)
-// It does not: readRLE() keeps looping at the end of the device without
-// consuming anything, and appends to its result for ever (an assert fails in
-// debug builds when a repeat run is cut off). The cut files are therefore
-// parsed in a child process that is given two seconds.
+// The cut files are parsed in a child process that is given two seconds, so a
+// loop that never ends is reported as a failure instead of hanging the test.
 void tst_PsbParse::truncatedImageDataRle()
 {
     QFETCH(int, cut);
@@ -425,7 +410,6 @@ void tst_PsbParse::truncatedImageDataRle()
         child.kill();
     child.waitForFinished();
     const bool survived = finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0;
-    QEXPECT_FAIL("", "QPsdAbstractImage::readRLE() never ends when the RLE data is cut short or a row count is absurd (PSD and PSB)", Abort);
     QVERIFY(survived);
 }
 
