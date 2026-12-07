@@ -291,7 +291,8 @@ QByteArray QPsdAbstractImage::toImage(QPsdFileHeader::ColorMode colorMode) const
                 // Fallback: single-channel data treated as grayscale CMYK
                 const auto data = imageData();
                 for (quint32 i = 0; i < size; i++) {
-                    quint8 value = static_cast<quint8>(data[i]);
+                    // missing bytes count as zero
+                    quint8 value = i < quint32(data.size()) ? static_cast<quint8>(data[i]) : 0;
                     quint8 cmykValue = value ? 0 : 255;
                     ret.append(cmykValue);  // C
                     ret.append(cmykValue);  // M

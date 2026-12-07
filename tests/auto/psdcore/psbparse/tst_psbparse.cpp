@@ -266,6 +266,7 @@ private slots:
     void truncatedImageDataRle_data();
     void truncatedImageDataRle();
     void childParse();
+    void shortChannelToImage();
     void hugeLengthFields_data();
     void hugeLengthFields();
     void invalidLayerRect_data();
@@ -411,6 +412,26 @@ void tst_PsbParse::truncatedImageDataRle()
     child.waitForFinished();
     const bool survived = finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0;
     QVERIFY(survived);
+}
+
+// A channel image without any channel data (what a cut RLE stream leaves
+// behind) converted as 8-bit CMYK takes the single-channel fallback of
+// toImage(). It must not index the empty buffer and still return one CMYK
+// pixel (4 bytes) per image pixel.
+void tst_PsbParse::shortChannelToImage()
+{
+    QPsdFileHeader header;
+    header.setWidth(3);
+    header.setHeight(2);
+    header.setDepth(8);
+    header.setColorMode(QPsdFileHeader::CMYK);
+    QPsdChannelImageData image;
+    image.setHeader(header);
+    image.setWidth(3);
+    image.setHeight(2);
+    image.setOpacity(255);
+    const QByteArray out = image.toImage(QPsdFileHeader::CMYK);
+    QCOMPARE(out.size(), qsizetype(3 * 2 * 4));
 }
 
 void tst_PsbParse::childParse()
