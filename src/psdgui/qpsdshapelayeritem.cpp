@@ -41,6 +41,8 @@ QColor colorFromDescriptor(const QPsdDescriptor &clrDescriptor)
         // Grayscale colour ('Gry ' = percent of black), e.g. the solid
         // colour fills of a grayscale document.
         return QtPsdGui::descriptorColor(clrDescriptor);
+    } else if (clrDescriptor.classID() == "LbCl") {
+        return QtPsdGui::descriptorColor(clrDescriptor);
     } else {
         const int r = clr_.value("Rd  ").toDouble();
         const int g = clr_.value("Grn ").toDouble();
