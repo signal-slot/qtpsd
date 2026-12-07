@@ -1,6 +1,7 @@
 // Copyright (C) 2024 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
+#include "qpsddescriptorcolor_p.h"
 #include "qpsdborder.h"
 
 QT_BEGIN_NAMESPACE
@@ -91,11 +92,9 @@ public:
             fillType = Solid;
         }
         // Color
-        const auto clr_ = descriptor.value("Clr ").value<QPsdDescriptor>().data();
-        const auto rd__ = clr_.value("Rd  ").toDouble();
-        const auto grn_ = clr_.value("Grn ").toDouble();
-        const auto bl__ = clr_.value("Bl  ").toDouble();
-        color = QColor::fromRgbF(rd__ / 255.0, grn_ / 255.0, bl__ / 255.0);
+        color = QtPsdGui::descriptorColor(descriptor.value("Clr "));
+        if (!color.isValid())
+            color = Qt::black;
 
     }
 

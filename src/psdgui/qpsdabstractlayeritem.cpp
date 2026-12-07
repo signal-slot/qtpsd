@@ -1,6 +1,7 @@
 // Copyright (C) 2024 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
+#include "qpsddescriptorcolor_p.h"
 #include "qpsdabstractlayeritem.h"
 #include "qpsdborder.h"
 #include "qpsdpatternfill.h"
@@ -330,17 +331,9 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                     Q_ASSERT(type.type() == "Clry");
                     const auto lctn = clrt.value("Lctn").toInt();
                     const auto clrDescriptor = clrt.value("Clr ").value<QPsdDescriptor>();
-                    const auto clr_ = clrDescriptor.data();
-                    QColor color;
-                    if (clrDescriptor.classID() == "CMYC") {
-                        const double c = clr_.value("Cyn ").toDouble() / 100.0;
-                        const double m = clr_.value("Mgnt").toDouble() / 100.0;
-                        const double y = clr_.value("Ylw ").toDouble() / 100.0;
-                        const double k = clr_.value("Blck").toDouble() / 100.0;
-                        color = QColor::fromCmykF(c, m, y, k);
-                    } else {
-                        color = QColor::fromRgb(clr_.value("Rd  ").toInt(), clr_.value("Grn ").toInt(), clr_.value("Bl  ").toInt());
-                    }
+                    QColor color = QtPsdGui::descriptorColor(clrDescriptor);
+                    if (!color.isValid())
+                        color = Qt::black;
                     const auto mdpn = clrt.value("Mdpn").toInt();
                     Q_UNUSED(mdpn);
                     colors.append({ lctn, color });
@@ -477,11 +470,10 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
             transferMap.insert("points"_L1, transfer);
             dropShadow.insert("transfer"_L1, transferMap);
 
-            const auto clr_ = drsh.value("Clr ").value<QPsdDescriptor>().data();
-            const auto rd__ = clr_.value("Rd  ").toDouble();
-            const auto grn_ = clr_.value("Grn ").toDouble();
-            const auto bl__ = clr_.value("Bl  ").toDouble();
-            dropShadow.insert("color"_L1, QColor::fromRgbF(rd__ / 255.0, grn_ / 255.0, bl__ / 255.0).name());
+            QColor shadowColor = QtPsdGui::descriptorColor(drsh.value("Clr "));
+            if (!shadowColor.isValid())
+                shadowColor = Qt::black;
+            dropShadow.insert("color"_L1, shadowColor.name());
 
             const auto anta = drsh.value("AntA").toBool();
             dropShadow.insert("antialias"_L1, anta);
@@ -513,10 +505,8 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
         }
 
         auto descriptorColor = [](const QHash<QByteArray, QVariant> &data) -> QColor {
-            const auto clr_ = data.value("Clr ").value<QPsdDescriptor>().data();
-            return QColor::fromRgbF(clr_.value("Rd  ").toDouble() / 255.0,
-                                    clr_.value("Grn ").toDouble() / 255.0,
-                                    clr_.value("Bl  ").toDouble() / 255.0);
+            const QColor c = QtPsdGui::descriptorColor(data.value("Clr "));
+            return c.isValid() ? c : QColor(Qt::black);
         };
 
         // Color overlay

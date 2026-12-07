@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "qpsdgradientsampler.h"
+#include "qpsddescriptorcolor_p.h"
 
 #include <QtPsdCore/qpsddescriptor.h>
 #include <QtPsdCore/qpsdunitfloat.h>
@@ -133,23 +134,7 @@ QColor colorFromVariant(const QVariant &v)
 {
     if (v.metaType() == QMetaType::fromType<QColor>())
         return v.value<QColor>();
-    const bool isDescriptor = v.metaType() == QMetaType::fromType<QPsdDescriptor>();
-    const QByteArray classId = isDescriptor ? v.value<QPsdDescriptor>().classID() : QByteArray();
-    const QVariantMap m = toMap(v);
-    if (classId == "CMYC" || m.contains(u"Cyn "_s))
-        return QColor::fromCmykF(qBound(0.0, m.value(u"Cyn "_s).toDouble() / 100.0, 1.0),
-                                 qBound(0.0, m.value(u"Mgnt"_s).toDouble() / 100.0, 1.0),
-                                 qBound(0.0, m.value(u"Ylw "_s).toDouble() / 100.0, 1.0),
-                                 qBound(0.0, m.value(u"Blck"_s).toDouble() / 100.0, 1.0));
-    if (m.contains(u"Rd  "_s))
-        return QColor::fromRgbF(qBound(0.0, m.value(u"Rd  "_s).toDouble() / 255.0, 1.0),
-                                qBound(0.0, m.value(u"Grn "_s).toDouble() / 255.0, 1.0),
-                                qBound(0.0, m.value(u"Bl  "_s).toDouble() / 255.0, 1.0));
-    if (m.contains(u"Gry "_s)) {
-        const double g = qBound(0.0, m.value(u"Gry "_s).toDouble() / 255.0, 1.0);
-        return QColor::fromRgbF(g, g, g);
-    }
-    return QColor();
+    return descriptorColor(v);
 }
 
 double midpointFrom(const QVariantMap &m)

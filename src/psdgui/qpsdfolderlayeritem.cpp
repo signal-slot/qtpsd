@@ -1,6 +1,7 @@
 // Copyright (C) 2024 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
+#include "qpsddescriptorcolor_p.h"
 #include "qpsdfolderlayeritem.h"
 
 QT_BEGIN_NAMESPACE
@@ -81,11 +82,8 @@ QPsdFolderLayerItem::QPsdFolderLayerItem(const QPsdLayerRecord &record, bool ope
             d->artboardBackground = Qt::transparent;
             break;
         case 4: {
-            const auto clr = descriptorMap(artb.value("Clr "));
-            const auto rd__ = clr.value("Rd  ").toDouble();
-            const auto grn_ = clr.value("Grn ").toDouble();
-            const auto bl__ = clr.value("Bl  ").toDouble();
-            d->artboardBackground = QColor::fromRgbF(rd__ / 255.0, grn_ / 255.0, bl__ / 255.0);
+            QColor bg = QtPsdGui::descriptorColor(artb.value("Clr "));
+            d->artboardBackground = bg.isValid() ? bg : QColor(Qt::black);
             break; }
         }
     }
