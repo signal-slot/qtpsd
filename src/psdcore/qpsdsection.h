@@ -30,17 +30,34 @@ public:
 protected:
     void setErrorString(const QString &errorString);
 
+    // Subtracts size from *length without letting it wrap around. Warns and
+    // clamps to 0 when the block is shorter than the reader expects.
+    static void consumeLength(quint32 *length, quint64 size) {
+        if (!length)
+            return;
+        if (size > *length) {
+            qWarning("QPsdSection: read of %llu bytes exceeds the %u bytes left in the block",
+                     static_cast<unsigned long long>(size), *length);
+            *length = 0;
+        } else {
+            *length -= static_cast<quint32>(size);
+        }
+    }
+
     static void skip(QIODevice *source, quint32 size, quint32 *length = nullptr) {
-        if (length)
-            *length -= size;
+        consumeLength(length, size);
         source->skip(size);
     }
 
     template<typename T>
     static T read(QIODevice *source, quint32 *length = nullptr) {
         QByteArray data = source->read(sizeof(T));
-        if (length)
-            *length -= sizeof(T);
+        consumeLength(length, sizeof(T));
+        if (data.size() < qsizetype(sizeof(T))) {
+            qWarning("QPsdSection: unexpected end of data (wanted %zu bytes, got %lld)",
+                     sizeof(T), qlonglong(data.size()));
+            data.append(QByteArray(sizeof(T) - data.size(), '\0'));
+        }
         return qFromBigEndian<T>(data.constData());
     }
 
@@ -78,8 +95,12 @@ protected:
     template<typename T>
     static T readLE(QIODevice *source, quint32 *length = nullptr) {
         QByteArray data = source->read(sizeof(T));
-        if (length)
-            *length -= sizeof(T);
+        consumeLength(length, sizeof(T));
+        if (data.size() < qsizetype(sizeof(T))) {
+            qWarning("QPsdSection: unexpected end of data (wanted %zu bytes, got %lld)",
+                     sizeof(T), qlonglong(data.size()));
+            data.append(QByteArray(sizeof(T) - data.size(), '\0'));
+        }
         return qFromLittleEndian<T>(data.constData());
     }
 
@@ -228,7 +249,10 @@ protected:
         }
 
         qint64 bytesAvailable() const {
-            return _pos - _io->pos();
+            if (_io->atEnd())
+                return 0;
+            const qint64 left = _pos - _io->pos();
+            return left > 0 ? left : 0;
         }
 
         qint32 paddingSize() const {
