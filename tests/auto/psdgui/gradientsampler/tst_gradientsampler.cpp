@@ -69,6 +69,8 @@ private slots:
     void descriptorMap();
     void gradientStops();
     void nonFiniteStops();
+    void nonFiniteValues_data();
+    void nonFiniteValues();
 };
 
 void tst_GradientSampler::endpoints()
@@ -372,6 +374,90 @@ void tst_GradientSampler::nonFiniteStops()
     QCOMPARE(lut.at(0), qRgba(0, 0, 0, 255));
     QCOMPARE(lut.at(4), qRgba(128, 128, 128, 128));
     QCOMPARE(lut.at(8), qRgba(255, 255, 255, 0));
+}
+
+void tst_GradientSampler::nonFiniteValues_data()
+{
+    QTest::addColumn<int>("what");
+    QTest::newRow("nan-color-position") << 0;
+    QTest::newRow("inf-color-position") << 1;
+    QTest::newRow("nan-opacity") << 2;
+    QTest::newRow("inf-opacity") << 3;
+    QTest::newRow("nan-alpha-position") << 4;
+    QTest::newRow("nan-color-component") << 5;
+    QTest::newRow("inf-color-component") << 6;
+    QTest::newRow("no-valid-color-stop") << 7;
+    QTest::newRow("no-valid-alpha-stop") << 8;
+}
+
+void tst_GradientSampler::nonFiniteValues()
+{
+    QFETCH(int, what);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    auto gray = [](double v) {
+        return QVariantMap{ { u"Rd  "_s, v }, { u"Grn "_s, v }, { u"Bl  "_s, v } };
+    };
+    auto cstop = [&](double loc, const QVariantMap &c) {
+        return QVariantMap{ { u"Lctn"_s, loc }, { u"Mdpn"_s, 50 }, { u"Clr "_s, c } };
+    };
+    auto tstop = [](double loc, double o) {
+        return QVariantMap{ { u"Lctn"_s, loc }, { u"Mdpn"_s, 50 }, { u"Opct"_s, o } };
+    };
+    QVariantList clrs{ cstop(0, gray(0)), cstop(4096, gray(255)) };
+    QVariantList trns{ tstop(0, 100), tstop(4096, 100) };
+
+    // Hand-built specs reach the sampler without the descriptor filter
+    GradientSpec direct = twoStops(Qt::black, Qt::white, GradientMethod::Classic);
+    direct.alphaStops = { { 0.0, 1.0, 0.5 }, { 1.0, 1.0, 0.5 } };
+    bool useDirect = false;
+
+    switch (what) {
+    case 0: clrs.insert(1, cstop(nan, gray(100))); break;
+    case 1: clrs.insert(1, cstop(inf, gray(100))); break;
+    case 2: trns.insert(1, tstop(2048, nan)); break;
+    case 3: trns.insert(1, tstop(2048, inf)); break;
+    case 4: trns.insert(1, tstop(nan, 10)); break;
+    case 5: clrs[1] = cstop(4096, gray(nan)); break;
+    case 6: clrs[1] = cstop(4096, gray(inf)); break;
+    case 7: clrs = { cstop(nan, gray(0)), cstop(inf, gray(0)) }; break;
+    case 8: trns = { tstop(nan, 10), tstop(inf, 10) }; break;
+    }
+    if (what == 2 || what == 3) {
+        useDirect = true;
+        direct.alphaStops[1].opacity = what == 2 ? nan : inf;
+    }
+    if (what == 0 || what == 1 || what == 4) {
+        useDirect = true;
+        direct.colorStops[1].position = what == 1 ? inf : nan;
+        direct.alphaStops[1].position = what == 4 ? nan : 1.0;
+    }
+
+    QList<GradientSpec> specs { gradientSpecFromDescriptor(QVariant(QVariantMap{
+        { u"Clrs"_s, clrs }, { u"Trns"_s, trns } })) };
+    if (useDirect)
+        specs.append(direct);
+    for (const auto &spec : specs) {
+        for (auto method : { GradientMethod::Classic, GradientMethod::Linear,
+                             GradientMethod::Smooth, GradientMethod::Stripes }) {
+            GradientSpec s = spec;
+            s.method = method;
+            const auto lut = sampleGradientLut(s, 17);
+            QCOMPARE(lut.size(), 17);
+            const auto stops = QtPsdGui::gradientStops(s, 8);
+            for (const auto &st : stops)
+                QVERIFY(std::isfinite(st.first) && st.second.isValid());
+            if (what == 7) {
+                // No valid colour stop: a fully transparent LUT, no stops
+                QVERIFY(s.colorStops.isEmpty());
+                for (QRgb c : lut)
+                    QCOMPARE(c, qRgba(0, 0, 0, 0));
+            }
+            if (what == 8)
+                QVERIFY(s.alphaStops.isEmpty());
+        }
+    }
 }
 
 QTEST_APPLESS_MAIN(tst_GradientSampler)
