@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <QtTest/QtTest>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtPsdCore/QPsdFileHeader>
@@ -16,76 +18,116 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-// Similarity floor for the non-text psd-zoo files added by psd-zoo commits
-// fe32dda and 4ac396b (fill, effect, shape, document, adjustment; without the
+// Similarity floors for the psd-zoo files added by psd-zoo commits fe32dda and
+// 4ac396b (adjustment, document, effect, fill, shape and text; without the
 // proprietary clarity/grain filters). QPsdView's rendering is compared with the
-// Photoshop-merged composite ("Image Data") stored in the same file. Each floor
-// is the score measured on Linux (offscreen) minus 2.0 points, rounded down, so
-// antialiasing differences on other platforms do not fail the test. The scores
-// were measured at qtpsd 8b804d8f with scripts/measure_qpsdview_similarity.sh,
-// which gives the same values as this test; re-measure the same way and raise a
-// floor when rendering of that file improves.
-struct Floor {
-    const char *file;
-    int floor; // percent
+// Photoshop-merged composite ("Image Data") stored in the same file.
+//
+// A row is either
+//   ScoreFloor - the similarity must reach the row's floor, or
+//   RenderOnly - the file must open and render to a non-null image of the
+//                document size; the score is reported but not asserted.
+//
+// A ScoreFloor floor is the score measured on Linux (offscreen) minus 2.0
+// points, rounded down, so antialiasing differences on other platforms do not
+// fail the test. The scores were measured with scripts/measure_qpsdview_similarity.sh
+// --build-dir build/check, which gives the same values as this test; re-measure
+// the same way and raise a floor when rendering of that file improves.
+//
+// A row becomes RenderOnly when its score depends mainly on glyph rasterisation:
+// the fonts installed on Windows and macOS differ from the ones on Linux, so the
+// score is a property of the machine and not of the renderer. The text layers are
+// still checked for crashes, asserts and an empty rendering. Text is judged by its
+// layout attributes in the text tests, not by a similarity score here.
+enum class RowCheck {
+    ScoreFloor,
+    RenderOnly,
 };
 
-static const Floor kFloors[] = {
-    // file, floor  // score measured at the time the floor was set
-    {"adjustment/color_lookup.psd", 98}, // 100.000
-    {"adjustment/dehaze_negative.psd", 98}, // 100.000
-    {"adjustment/dehaze_positive.psd", 97}, // 99.994
-    {"adjustment/gradient_map_perceptual.psd", 98}, // 100.000
-    {"document/artboard_bg_black.psd", 98}, // 100.000
-    {"document/artboard_bg_custom_color.psd", 98}, // 100.000
-    {"document/artboard_bg_transparent.psd", 98}, // 100.000
-    {"document/artboard_bg_white.psd", 98}, // 100.000
-    {"document/artboard_different_backgrounds.psd", 98}, // 100.000
-    {"document/artboard_with_text_and_adjustment.psd", 98}, // 100.000
-    {"document/artboards_grid_four.psd", 98}, // 100.000
-    {"document/artboards_three_sizes.psd", 98}, // 100.000
-    {"document/artboards_two.psd", 98}, // 100.000
-    {"document/frame_ellipse.psd", 98}, // 100.000
-    {"document/frame_hidden.psd", 98}, // 100.000
-    {"document/frame_inside_artboard.psd", 98}, // 100.000
-    {"document/frame_overlapping_canvas_edge.psd", 98}, // 100.000
-    {"document/frame_rect.psd", 98}, // 100.000
-    {"document/frame_two.psd", 98}, // 100.000
-    {"effect/gradient_overlay_classic.psd", 98}, // 100.000
-    {"effect/gradient_overlay_linear.psd", 98}, // 100.000
-    {"effect/gradient_overlay_perceptual.psd", 98}, // 100.000
-    {"effect/gradient_overlay_perceptual_radial.psd", 98}, // 100.000
-    {"effect/gradient_overlay_smooth.psd", 98}, // 100.000
-    {"effect/gradient_overlay_stripes.psd", 98}, // 100.000
-    {"effect/pattern_overlay_angle.psd", 98}, // 100.000
-    {"effect/stroke_gradient_smooth.psd", 98}, // 100.000
-    {"effect/stroke_gradient_stripes.psd", 98}, // 100.000
-    {"effect/stroke_pattern_angle.psd", 97}, // 99.998
-    {"fill/gradient_interp_all_stacked.psd", 98}, // 100.000
-    {"fill/gradient_interp_classic.psd", 98}, // 100.000
-    {"fill/gradient_interp_classic_midpoint.psd", 98}, // 100.000
-    {"fill/gradient_interp_linear.psd", 98}, // 100.000
-    {"fill/gradient_interp_linear_reverse_dither.psd", 98}, // 100.000
-    {"fill/gradient_interp_perceptual.psd", 98}, // 100.000
-    {"fill/gradient_interp_perceptual_angle.psd", 98}, // 100.000
-    {"fill/gradient_interp_perceptual_diamond.psd", 98}, // 100.000
-    {"fill/gradient_interp_perceptual_radial.psd", 98}, // 100.000
-    {"fill/gradient_interp_perceptual_reflected.psd", 98}, // 100.000
-    {"fill/gradient_interp_perceptual_scale_offset.psd", 98}, // 100.000
-    {"fill/gradient_interp_smooth.psd", 98}, // 100.000
-    {"fill/gradient_interp_smooth_transparency.psd", 98}, // 100.000
-    {"fill/gradient_interp_stripes.psd", 98}, // 100.000
-    {"fill/gradient_interp_stripes_five.psd", 98}, // 100.000
-    {"fill/gradient_interp_stripes_radial.psd", 98}, // 100.000
-    {"fill/pattern_angle_0.psd", 98}, // 100.000
-    {"fill/pattern_angle_30.psd", 97}, // 99.997
-    {"fill/pattern_angle_45_scale_50.psd", 97}, // 99.999
-    {"fill/pattern_angle_negative_scale_200.psd", 98}, // 100.000
-    {"shape/gradient_fill_perceptual.psd", 97}, // 99.999
-    {"shape/gradient_fill_stripes.psd", 98}, // 100.000
-    {"shape/pattern_fill_angle.psd", 98}, // 100.000
-    {"shape/stroke_gradient_perceptual.psd", 98}, // 100.000
-    {"shape/stroke_pattern_angle.psd", 97}, // 99.998
+struct Row {
+    const char *file;
+    RowCheck check;
+    int floor; // percent; only read for RowCheck::ScoreFloor
+};
+
+static const Row kRows[] = {
+    // file, check, floor  // score measured at the time the floor was set
+    {"adjustment/color_lookup.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"adjustment/dehaze_negative.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"adjustment/dehaze_positive.psd", RowCheck::ScoreFloor, 97}, // 99.995
+    {"adjustment/gradient_map_perceptual.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboard_bg_black.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboard_bg_custom_color.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboard_bg_transparent.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboard_bg_white.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboard_different_backgrounds.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    // The "Card" text layer covers about 1% of the content pixels; a different
+    // font changes its glyph ink by about as much as the 2.0-point margin allows.
+    {"document/artboard_with_text_and_adjustment.psd", RowCheck::RenderOnly, 0}, // 100.000
+    {"document/artboards_grid_four.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboards_three_sizes.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/artboards_two.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/frame_ellipse.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/frame_hidden.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/frame_inside_artboard.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/frame_overlapping_canvas_edge.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/frame_rect.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"document/frame_two.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/gradient_overlay_classic.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/gradient_overlay_linear.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/gradient_overlay_perceptual.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/gradient_overlay_perceptual_radial.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/gradient_overlay_smooth.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/gradient_overlay_stripes.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/pattern_overlay_angle.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/stroke_gradient_smooth.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/stroke_gradient_stripes.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"effect/stroke_pattern_angle.psd", RowCheck::ScoreFloor, 97}, // 99.993
+    {"fill/gradient_interp_all_stacked.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_classic.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_classic_midpoint.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_linear.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_linear_reverse_dither.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_perceptual.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_perceptual_angle.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_perceptual_diamond.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_perceptual_radial.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_perceptual_reflected.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_perceptual_scale_offset.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_smooth.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_smooth_transparency.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_stripes.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_stripes_five.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/gradient_interp_stripes_radial.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/pattern_angle_0.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"fill/pattern_angle_30.psd", RowCheck::ScoreFloor, 97}, // 99.997
+    {"fill/pattern_angle_45_scale_50.psd", RowCheck::ScoreFloor, 97}, // 99.999
+    {"fill/pattern_angle_negative_scale_200.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"shape/gradient_fill_perceptual.psd", RowCheck::ScoreFloor, 97}, // 99.999
+    {"shape/gradient_fill_stripes.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"shape/pattern_fill_angle.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"shape/stroke_gradient_perceptual.psd", RowCheck::ScoreFloor, 98}, // 100.000
+    {"shape/stroke_pattern_angle.psd", RowCheck::ScoreFloor, 97}, // 99.998
+    {"text/list_alpha_lower.psd", RowCheck::RenderOnly, 0}, // 94.32 on Linux
+    {"text/list_alpha_upper.psd", RowCheck::RenderOnly, 0}, // 93.62 on Linux
+    {"text/list_bullet.psd", RowCheck::RenderOnly, 0}, // 97.23 on Linux
+    {"text/list_bullet_bold_font.psd", RowCheck::RenderOnly, 0}, // 95.78 on Linux
+    {"text/list_bullet_centered.psd", RowCheck::RenderOnly, 0}, // 97.42 on Linux
+    {"text/list_bullet_colored.psd", RowCheck::RenderOnly, 0}, // 99.50 on Linux
+    {"text/list_bullet_paragraph_box.psd", RowCheck::RenderOnly, 0}, // 95.69 on Linux
+    {"text/list_bullet_three_tiers.psd", RowCheck::RenderOnly, 0}, // 97.97 on Linux
+    {"text/list_bullet_with_effect.psd", RowCheck::RenderOnly, 0}, // 99.35 on Linux
+    {"text/list_mixed_with_plain.psd", RowCheck::RenderOnly, 0}, // 97.12 on Linux
+    {"text/list_nested.psd", RowCheck::RenderOnly, 0}, // 97.89 on Linux
+    {"text/list_numbered.psd", RowCheck::RenderOnly, 0}, // 94.27 on Linux
+    {"text/list_numbered_long.psd", RowCheck::RenderOnly, 0}, // 98.72 on Linux
+    {"text/list_numbered_mixed_fonts.psd", RowCheck::RenderOnly, 0}, // 96.50 on Linux
+    {"text/list_numbered_nested_alpha.psd", RowCheck::RenderOnly, 0}, // 95.88 on Linux
+    {"text/list_numbered_paragraph_box.psd", RowCheck::RenderOnly, 0}, // 96.05 on Linux
+    {"text/list_numbered_zero_prefix.psd", RowCheck::RenderOnly, 0}, // 95.31 on Linux
+    {"text/list_roman_lower.psd", RowCheck::RenderOnly, 0}, // 94.32 on Linux
+    {"text/list_roman_upper.psd", RowCheck::RenderOnly, 0}, // 93.60 on Linux
+    {"text/list_two_layers.psd", RowCheck::RenderOnly, 0}, // 96.51 on Linux
 };
 
 class tst_NewZooFloor : public QObject
@@ -97,7 +139,7 @@ private slots:
     void similarity();
 
 private:
-    QString m_zoo;
+    QDir m_zoo;
 };
 
 static QImage renderPsdView(const QPsdParser &parser)
@@ -162,9 +204,12 @@ static double compareImages(const QImage &img1, const QImage &img2)
         const double diff = cmax - cmin;
         double h = 0.0;
         if (diff > 0.0) {
-            if (cmax == rf)
+            // Pick the dominant channel by index instead of comparing the values:
+            // an exact float equality on converted colours is fragile.
+            const int dominant = (rf >= gf && rf >= bf) ? 0 : ((gf >= bf) ? 1 : 2);
+            if (dominant == 0)
                 h = 60.0 * fmod((gf - bf) / diff, 6.0);
-            else if (cmax == gf)
+            else if (dominant == 1)
                 h = 60.0 * ((bf - rf) / diff + 2.0);
             else
                 h = 60.0 * ((rf - gf) / diff + 4.0);
@@ -236,35 +281,71 @@ static double compareImages(const QImage &img1, const QImage &img2)
     return 100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent));
 }
 
+static QString sizeToString(const QSize &size)
+{
+    return u"%1x%2"_s.arg(size.width()).arg(size.height());
+}
+
 void tst_NewZooFloor::initTestCase()
 {
-    m_zoo = QFINDTESTDATA("../../3rdparty/psd-zoo/document/");
-    if (m_zoo.isEmpty() || !QFile::exists(m_zoo + "artboards_two.psd"_L1))
+    // The probe lives in <psd-zoo>/document; the rows are relative to <psd-zoo>.
+    const QString probe = QFINDTESTDATA("../../3rdparty/psd-zoo/document/artboards_two.psd");
+    if (probe.isEmpty() || !QFile::exists(probe)) {
         QSKIP("psd-zoo submodule is not available");
-    m_zoo = QDir::cleanPath(m_zoo + "/.."_L1) + u'/';
+        return;
+    }
+    QDir root(QFileInfo(probe).absolutePath());
+    QVERIFY2(root.cdUp(), qPrintable(u"cannot reach the psd-zoo root from %1"_s
+                                     .arg(QFileInfo(probe).absolutePath())));
+    m_zoo = root;
+    QVERIFY2(QFile::exists(m_zoo.filePath("document/artboards_two.psd"_L1)),
+             qPrintable(u"psd-zoo document directory not found under %1"_s.arg(m_zoo.path())));
 }
 
 void tst_NewZooFloor::similarity_data()
 {
     QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("check");
     QTest::addColumn<int>("floor");
-    for (const auto &f : kFloors)
-        QTest::newRow(f.file) << QString::fromLatin1(f.file) << f.floor;
+    for (const auto &row : kRows)
+        QTest::newRow(row.file) << QString::fromLatin1(row.file)
+                                << static_cast<int>(row.check) << row.floor;
 }
 
 void tst_NewZooFloor::similarity()
 {
     QFETCH(QString, file);
+    QFETCH(int, check);
     QFETCH(int, floor);
 
+    const QString path = m_zoo.filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(u"%1: file not found"_s.arg(file)));
+
     QPsdParser parser;
-    parser.load(m_zoo + file);
+    parser.load(path);
+    const QSize docSize = parser.fileHeader().size();
+    QVERIFY2(!docSize.isEmpty(), qPrintable(u"%1: no PSD file header"_s.arg(file)));
+
     const QImage composite = compositeImage(parser);
     QVERIFY2(!composite.isNull(), "no Image Data composite");
+    QVERIFY2(composite.size() == docSize,
+             qPrintable(u"%1: composite is %2, not the document size %3"_s
+                        .arg(file).arg(sizeToString(composite.size())).arg(sizeToString(docSize))));
+
     const QImage rendered = renderPsdView(parser);
     QVERIFY2(!rendered.isNull(), "QPsdView rendering is empty");
+    QVERIFY2(rendered.size() == docSize,
+             qPrintable(u"%1: rendering is %2, not the document size %3"_s
+                        .arg(file).arg(sizeToString(rendered.size())).arg(sizeToString(docSize))));
 
+    // The score is always reported, but only a ScoreFloor row asserts it: the
+    // score of a text layer depends on the fonts installed on the machine.
     const double score = compareImages(composite, rendered);
+    if (check != static_cast<int>(RowCheck::ScoreFloor)) {
+        qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3)
+                          << "(render-only, no floor)";
+        return;
+    }
     qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3);
     QVERIFY2(score >= floor, qPrintable(u"%1: similarity %2 < floor %3"_s
                                             .arg(file).arg(score, 0, 'f', 2).arg(floor)));
