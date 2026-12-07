@@ -288,6 +288,8 @@ void tst_GradientSampler::unknownMethodIsClassic()
     QCOMPARE(gradientMethodFromString(u"zzzz"_s), GradientMethod::Classic);
     QCOMPARE(gradientMethodFromString(u"Smoo"_s), GradientMethod::Smooth);
     QCOMPARE(gradientMethodFromString(u"Lnr "_s), GradientMethod::Linear);
+    QCOMPARE(gradientMethodFromString(u"Strp"_s), GradientMethod::Stripes);
+    QCOMPARE(gradientMethodFromString(u"GIMs"_s), GradientMethod::Stripes);
     const auto a = sampleGradientLut(twoStops(Qt::black, Qt::white, GradientMethod::Classic), 16);
     GradientSpec s = twoStops(Qt::black, Qt::white, gradientMethodFromString(u"zzzz"_s));
     QCOMPARE(sampleGradientLut(s, 16), a);
