@@ -266,7 +266,12 @@ bool QPsdWriter::write(QIODevice *device) const
         lmiBuf.open(QIODevice::WriteOnly);
 
         const auto &layerInfo = d->layerAndMaskInformation.layerInfo();
-        const auto &records = layerInfo.records();
+        // 16-bit and 32-bit documents keep their layer records in the
+        // top-level Lr16 / Lr32 block, which is re-emitted verbatim below;
+        // writing the records here as well would store the layers twice.
+        const auto &topLevelAli = d->layerAndMaskInformation.additionalLayerInformation();
+        const bool layersInTopLevelAli = topLevelAli.contains("Lr16") || topLevelAli.contains("Lr32");
+        const auto records = layersInTopLevelAli ? QList<QPsdLayerRecord>() : layerInfo.records();
         const auto &channelImageDataList = layerInfo.channelImageData();
 
         // --- Layer Info sub-section ---
