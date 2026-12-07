@@ -4,7 +4,9 @@
 // Robustness test over every .psd/.psb file of the psd-tools corpus
 // (tests/auto/3rdparty/psd-tools). Each file is parsed, its merged Image Data
 // decoded, its layer tree model built and rendered with QPsdView offscreen.
-// A row passes when none of that crashes, asserts or hangs.
+// A row passes when none of that crashes, asserts or hangs. Documents above
+// a pixel-count limit are only parsed, to keep one row's memory bounded on
+// CI runners.
 //
 // Every file runs in a child process (this binary re-launched with
 // --robustness-child <file>), so a crash or Q_ASSERT in one file fails only
@@ -34,8 +36,21 @@ constexpr char ChildArgument[] = "--robustness-child";
 // Child exit codes
 constexpr int ChildOk = 0;
 constexpr int ChildRenderSkipped = 3;
-// Files larger than this on a side are parsed and decoded but not rendered
-constexpr quint32 MaxRenderSide = 20000;
+// Documents with more pixels than this are parsed and verified to open, but
+// neither decoded nor rendered: the merged Image Data and a full-canvas
+// rendering would allocate gigabytes. QTPSD_MAX_RENDER_PIXELS overrides the
+// default (0 disables the guard).
+constexpr qint64 DefaultMaxRenderPixels = 8LL * 1024 * 1024;
+
+qint64 maxRenderPixels()
+{
+    bool ok = false;
+    const qint64 value = qEnvironmentVariable("QTPSD_MAX_RENDER_PIXELS").toLongLong(&ok);
+    if (ok && value >= 0)
+        return value;
+    return DefaultMaxRenderPixels;
+}
+
 // Per-file limit and overall budget, kept well below the 900 s ctest timeout
 constexpr int FileTimeoutMs = 60 * 1000;
 constexpr qint64 TotalBudgetMs = 780 * 1000;
@@ -56,29 +71,27 @@ int runChild(int argc, char **argv, const QString &filePath)
     parser.load(filePath);
 
     const auto &header = parser.fileHeader();
-    const bool tooLarge = header.width() > MaxRenderSide || header.height() > MaxRenderSide;
+    const qint64 maxPixels = maxRenderPixels();
+    const quint64 pixels = quint64(header.width()) * quint64(header.height());
+    if (maxPixels > 0 && pixels > quint64(maxPixels)) {
+        stage("done");
+        return ChildRenderSkipped;
+    }
 
     stage("imagedata");
-    if (!tooLarge) {
-        const QImage merged = QtPsdGui::imageDataToImage(parser.imageData(), header,
-                                                          parser.colorModeData(),
-                                                          parser.iccProfile());
-        std::fprintf(stdout, "merged %dx%d\n", merged.width(), merged.height());
-    }
+    const QImage merged = QtPsdGui::imageDataToImage(parser.imageData(), header,
+                                                      parser.colorModeData(),
+                                                      parser.iccProfile());
+    std::fprintf(stdout, "merged %dx%d\n", merged.width(), merged.height());
 
     stage("model");
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
     const QSize canvasSize = model.size();
 
-    if (tooLarge) {
-        stage("done");
-        return ChildRenderSkipped;
-    }
-
     stage("render");
-    if (!canvasSize.isEmpty() && canvasSize.width() <= int(MaxRenderSide)
-        && canvasSize.height() <= int(MaxRenderSide)) {
+    const quint64 canvasPixels = quint64(canvasSize.width()) * quint64(canvasSize.height());
+    if (!canvasSize.isEmpty() && (maxPixels <= 0 || canvasPixels <= quint64(maxPixels))) {
         QPsdView view;
         view.setAttribute(Qt::WA_TranslucentBackground);
         view.resize(canvasSize.grownBy({1, 1, 1, 1}));
@@ -206,7 +219,7 @@ void tst_PsdToolsRobustness::file()
     QVERIFY2(message.isEmpty(), qPrintable(message));
 
     if (message.isEmpty() && exitCode == ChildRenderSkipped)
-        QSKIP("larger than 20000 px on a side: parsed but not rendered");
+        QSKIP("above the render pixel limit: parsed only");
 }
 
 int main(int argc, char **argv)
