@@ -161,12 +161,18 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                 return {};
             }
         } else if (depth == 32) {
-            // Convert 32-bit float grayscale to 16-bit
+            // Convert 32-bit float grayscale to 16-bit. The loop below reads one
+            // 4-byte float per pixel, so the buffer has to hold all of them, and
+            // the QImage has to have allocated, before either is dereferenced.
             if (static_cast<size_t>(data.size()) < static_cast<size_t>(w) * h * 4) {
-                qWarning() << Q_FUNC_INFO << "image data too short or invalid";
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
                 return {};
             }
             image = QImage(w, h, QImage::Format_Grayscale16);
+            if (image.isNull()) {
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image allocation failed";
+                return {};
+            }
             const auto src = reinterpret_cast<const float *>(data.constData());
             auto dst = reinterpret_cast<quint16 *>(image.bits());
             const auto pixelCount = w * h;
@@ -239,13 +245,19 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                 }
             }
         } else if (depth == 32) {
-            // Convert 32-bit float RGB to 16-bit for display using RGBA64 format
+            // Convert 32-bit float RGB to 16-bit for display using RGBA64 format.
+            // Both loops below read 3 or 4 4-byte floats per pixel, so the buffer
+            // has to hold all of them before either runs.
             if (static_cast<size_t>(data.size()) < static_cast<size_t>(w) * h * (imageData.hasAlpha() ? 16 : 12)) {
-                qWarning() << Q_FUNC_INFO << "image data too short or invalid";
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
                 return {};
             }
             if (imageData.hasAlpha()) {
                 image = QImage(w, h, QImage::Format_RGBA64);
+                if (image.isNull()) {
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image allocation failed";
+                    return {};
+                }
                 const auto src = reinterpret_cast<const float *>(data.constData());
                 auto dst = reinterpret_cast<quint16 *>(image.bits());
                 for (quint32 y = 0; y < h; ++y) {
@@ -262,6 +274,10 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                 }
             } else {
                 image = QImage(w, h, QImage::Format_RGBX64);
+                if (image.isNull()) {
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image allocation failed";
+                    return {};
+                }
                 const auto src = reinterpret_cast<const float *>(data.constData());
                 auto dst = reinterpret_cast<quint16 *>(image.bits());
                 for (quint32 y = 0; y < h; ++y) {
