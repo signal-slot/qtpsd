@@ -35,7 +35,7 @@ static const Floor kFloors[] = {
     {"adjustment/color_lookup.psd", 98}, // 100.000
     {"adjustment/dehaze_negative.psd", 98}, // 100.000
     {"adjustment/dehaze_positive.psd", 97}, // 99.994
-    {"adjustment/gradient_map_perceptual.psd", 97}, // 99.932
+    {"adjustment/gradient_map_perceptual.psd", 98}, // 100.000
     {"document/artboard_bg_black.psd", 98}, // 100.000
     {"document/artboard_bg_custom_color.psd", 98}, // 100.000
     {"document/artboard_bg_transparent.psd", 98}, // 100.000
@@ -58,9 +58,9 @@ static const Floor kFloors[] = {
     {"effect/gradient_overlay_smooth.psd", 98}, // 100.000
     {"effect/gradient_overlay_stripes.psd", 98}, // 100.000
     {"effect/pattern_overlay_angle.psd", 98}, // 100.000
-    {"effect/stroke_gradient_smooth.psd", 66}, // 68.778
-    {"effect/stroke_gradient_stripes.psd", 60}, // 62.819
-    {"effect/stroke_pattern_angle.psd", 87}, // 89.065
+    {"effect/stroke_gradient_smooth.psd", 98}, // 100.000
+    {"effect/stroke_gradient_stripes.psd", 98}, // 100.000
+    {"effect/stroke_pattern_angle.psd", 97}, // 99.998
     {"fill/gradient_interp_all_stacked.psd", 98}, // 100.000
     {"fill/gradient_interp_classic.psd", 98}, // 100.000
     {"fill/gradient_interp_classic_midpoint.psd", 98}, // 100.000
@@ -85,7 +85,7 @@ static const Floor kFloors[] = {
     {"shape/gradient_fill_stripes.psd", 98}, // 100.000
     {"shape/pattern_fill_angle.psd", 98}, // 100.000
     {"shape/stroke_gradient_perceptual.psd", 98}, // 100.000
-    {"shape/stroke_pattern_angle.psd", 7}, // 9.125
+    {"shape/stroke_pattern_angle.psd", 97}, // 99.998
 };
 
 class tst_NewZooFloor : public QObject
