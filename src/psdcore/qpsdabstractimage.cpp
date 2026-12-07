@@ -107,6 +107,8 @@ QByteArray QPsdAbstractImage::readRLE(QIODevice *source, int height, quint32 *le
             byteCount = avail;
         const qint64 rowEnd = source->pos() + byteCount;
         while (source->pos() < rowEnd) {
+            if (source->atEnd() || (length && *length == 0))
+                return ret;
             const qint64 left = rowEnd - source->pos();
             const auto size = readS8(source, length);
             if (size == -128) {
@@ -114,11 +116,17 @@ QByteArray QPsdAbstractImage::readRLE(QIODevice *source, int height, quint32 *le
             } else if (size < 0) {
                 if (left < 2)
                     return ret;
-                ret.append(-size + 1, readByteArray(source, 1, length).at(0));
+                const QByteArray b = readByteArray(source, 1, length);
+                if (b.isEmpty())
+                    return ret;
+                ret.append(-size + 1, b.at(0));
             } else {
                 if (left < size + 2)
                     return ret; // literal run extends past the row
-                ret.append(readByteArray(source, size + 1, length));
+                const QByteArray b = readByteArray(source, size + 1, length);
+                if (b.isEmpty())
+                    return ret;
+                ret.append(b);
             }
         }
         if (source->pos() != rowEnd && !source->seek(rowEnd))
