@@ -47,6 +47,7 @@ QPsdLayerMaskAdjustmentLayerData::QPsdLayerMaskAdjustmentLayerData(QIODevice *so
     auto length = readU32(source);
     if (length == 0)
         return;
+    const bool psb = isPsb(source);
     d->rawData = source->peek(length);
     EnsureSeek es(source, length);
 
@@ -81,11 +82,21 @@ QPsdLayerMaskAdjustmentLayerData::QPsdLayerMaskAdjustmentLayerData(QIODevice *so
     };
     auto rectangle = [&]() -> QRect {
         // Top, left, bottom, right
-        const qint32 top = s32();
-        const qint32 left = s32();
-        const qint32 bottom = s32();
-        const qint32 right = s32();
-        return QRect(QPoint(left, top), QPoint(right - 1, bottom - 1));
+        const qint64 top = s32();
+        const qint64 left = s32();
+        const qint64 bottom = s32();
+        const qint64 right = s32();
+        // The header limits a document to 30000 (PSB: 300000) pixels per side. An inverted
+        // or larger rectangle is damaged: treat it as empty. An off-by-one inverted
+        // rectangle (right == left - 1) becomes an empty one at the same position.
+        const qint64 maxSize = psb ? 300000 : 30000;
+        if (right - left < -1 || bottom - top < -1 || right - left > maxSize || bottom - top > maxSize) {
+            qWarning("QPsdLayerMaskAdjustmentLayerData: invalid mask rectangle %lld %lld %lld %lld, treated as empty",
+                     top, left, bottom, right);
+            return QRect();
+        }
+        return QRect(QPoint(int(left), int(top)),
+                     QSize(int(qMax<qint64>(right - left, 0)), int(qMax<qint64>(bottom - top, 0))));
     };
     // Size in bytes of the mask parameters block for a given parameters byte
     auto parametersSize = [](quint8 mp) -> qsizetype {
