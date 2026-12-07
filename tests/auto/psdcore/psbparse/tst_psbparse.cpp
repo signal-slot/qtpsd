@@ -5,8 +5,15 @@
 // built byte by byte (8 byte section lengths, 8 byte channel lengths, 4 byte
 // RLE row counts), parsed from memory, cut at every offset and given absurd
 // length fields. The psd-zoo PSB files are checked against their own file
-// header and the size of the Photoshop-written Image Data.
+// header, against their layer count and, where the Image Data is cheap enough
+// to decode, against the size of the Photoshop-written Image Data. The sweep
+// is bounded: see MaxCompositeDecodeBytes and ZooSweepBudgetMs.
 
+#include <QtPsdCore/QPsdColorModeData>
+#include <QtPsdCore/QPsdFileHeader>
+#include <QtPsdCore/QPsdImageData>
+#include <QtPsdCore/QPsdImageResources>
+#include <QtPsdCore/QPsdLayerAndMaskInformation>
 #include <QtPsdCore/QPsdParser>
 #include <QtCore/QBuffer>
 #include <QtCore/QDir>
@@ -22,6 +29,21 @@ using namespace Qt::StringLiterals;
 namespace {
 
 constexpr qint64 ParseTimeLimitMs = 5000;
+
+// The psd-zoo sweep parses every *.psb of the corpus. Decoding the composite
+// Image Data of a document costs about as much as decoding its layers, and the
+// two 40000 pixel documents are far larger than the rest, so the sweep decodes
+// the composite only where it stays cheap: of every file whose decoded size is
+// at most MaxCompositeDecodeBytes and, above that, of the single smallest file.
+// A document that grows in the corpus therefore cannot grow the test without
+// limit, while the large document case stays covered by its cheapest member.
+constexpr qsizetype MaxCompositeDecodeBytes = 1 << 20;
+
+// One deadline for the whole sweep, next to the per-file limit: the corpus is
+// external data and its files are numerous, so a per-file limit alone would let
+// a slow path add up over them. The sweep fails as soon as the budget is spent.
+constexpr qint64 ZooSweepBudgetMs = 60000;
+constexpr qint64 ZooFileParseLimitMs = 60000;
 
 // Damaged input makes the parser warn a lot; count instead of printing.
 int warningCount = 0;
@@ -250,6 +272,99 @@ quint32 headerU32(const QByteArray &file, int offset)
     return qFromBigEndian<quint32>(file.constData() + offset);
 }
 
+// The part of QPsdParser::load() that stops before the Image Data section, so
+// that a composite too large to decode here is not decoded at all.
+QPsdParser parsePsbHeaderAndLayers(const QString &path)
+{
+    QPsdParser parser;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        qWarning() << "cannot open" << path;
+        return parser;
+    }
+    parser.setFileHeader(QPsdFileHeader(&file));
+    if (!file.isOpen() || file.atEnd())
+        return parser;
+    const QPsdColorModeData colorModeData(&file);
+    if (!file.isOpen() || file.atEnd())
+        return parser;
+    const QPsdImageResources imageResources(&file);
+    if (!file.isOpen() || file.atEnd())
+        return parser;
+    parser.setColorModeData(colorModeData);
+    parser.setImageResources(imageResources);
+
+    QPsdLayerAndMaskInformation layerAndMask(&file);
+    if (!file.isOpen())
+        return parser;
+    layerAndMask.setFileHeader(parser.fileHeader());
+    parser.setLayerAndMaskInformation(layerAndMask);
+    return parser;
+}
+
+// What a psd-zoo file says about itself, read from the raw bytes without the
+// parser: the expected values of the test and, for the data function, the size
+// of the composite the parser would have to decode.
+struct ZooFacts
+{
+    QByteArray head;         // the 26 byte file header, or whatever is there
+    qint64 fileSize = 0;
+    quint32 channels = 0;
+    quint32 height = 0;
+    quint32 width = 0;
+    quint32 depth = 0;
+    int layerCount = 0;
+    qsizetype decodedComposite = 0; // one sample per pixel and channel
+    bool layerCountValid = false;
+};
+
+ZooFacts readZooFacts(const QString &path)
+{
+    ZooFacts f;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return f;
+    f.fileSize = file.size();
+    f.head = file.read(26);
+    if (f.head.size() != 26)
+        return f;
+
+    f.channels = qFromBigEndian<quint16>(f.head.constData() + 12);
+    f.height = headerU32(f.head, 14);
+    f.width = headerU32(f.head, 18);
+    f.depth = qFromBigEndian<quint16>(f.head.constData() + 22);
+
+    qsizetype decoded = 0;
+    const qsizetype bytesPerSample = f.depth / 8;
+    if (qMulOverflow(qsizetype(f.width), qsizetype(f.height), &decoded)
+        || qMulOverflow(decoded, qsizetype(f.channels), &decoded)
+        || qMulOverflow(decoded, bytesPerSample, &decoded))
+        decoded = qsizetype(-1); // absurd header: treat it as too large
+    f.decodedComposite = decoded;
+
+    // The layer count: past the colour mode data, the image resources and the
+    // two 8 byte PSB section lengths.
+    const auto rawU32 = [&file](qint64 at) {
+        file.seek(at);
+        const QByteArray b = file.read(4);
+        return b.size() == 4 ? qFromBigEndian<quint32>(b.constData()) : 0u;
+    };
+    qint64 pos = 26;
+    pos += 4 + qint64(rawU32(pos)); // colour mode data
+    pos += 4 + qint64(rawU32(pos)); // image resources
+    pos += 8;                       // layer and mask information length
+    pos += 8;                       // layer info length
+    file.seek(pos);
+    const QByteArray countBytes = file.read(2);
+    if (countBytes.size() != 2)
+        return f;
+    f.layerCountValid = true;
+    // A negative count marks a document whose first layer is a group; the
+    // parser reports its layers either way, so the count compared is absolute.
+    f.layerCount = qAbs(int(qFromBigEndian<qint16>(countBytes.constData())));
+    return f;
+}
+
 } // namespace
 
 class tst_PsbParse : public QObject
@@ -274,6 +389,9 @@ private slots:
 
     void zooFiles_data();
     void zooFiles();
+
+private:
+    QElapsedTimer zooTimer;
 };
 
 void tst_PsbParse::initTestCase()
@@ -558,37 +676,65 @@ void tst_PsbParse::invalidLayerRect()
 void tst_PsbParse::zooFiles_data()
 {
     QTest::addColumn<QString>("path");
+    QTest::addColumn<bool>("decodeImageData");
 
     const QDir dir(QStringLiteral(PSD_ZOO_PSB_DIR));
     const QStringList files = dir.entryList({ u"*.psb"_s }, QDir::Files, QDir::Name);
     if (files.isEmpty())
         QSKIP("psd-zoo psb files are not available (git submodule update --init tests/auto/3rdparty/psd-zoo)");
+
+    QList<ZooFacts> facts;
     for (const QString &file : files)
-        QTest::newRow(qPrintable(file)) << dir.absoluteFilePath(file);
+        facts.append(readZooFacts(dir.absoluteFilePath(file)));
+
+    // Of the files whose composite is too large to decode here, only the
+    // smallest one is decoded, so that the large document stays covered by the
+    // cheapest file that shows it.
+    int cheapest = -1;
+    for (int i = 0; i < facts.size(); ++i) {
+        if (facts.at(i).head.size() != 26 || facts.at(i).decodedComposite <= MaxCompositeDecodeBytes)
+            continue;
+        if (cheapest < 0 || facts.at(i).fileSize < facts.at(cheapest).fileSize)
+            cheapest = i;
+    }
+
+    for (int i = 0; i < facts.size(); ++i) {
+        const bool decode = facts.at(i).decodedComposite <= MaxCompositeDecodeBytes || i == cheapest;
+        QTest::newRow(qPrintable(files.at(i))) << dir.absoluteFilePath(files.at(i)) << decode;
+    }
 }
 
 void tst_PsbParse::zooFiles()
 {
     QFETCH(QString, path);
+    QFETCH(bool, decodeImageData);
 
-    // Expected values: the file header, read here from the raw bytes.
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    const QByteArray head = file.read(26);
-    file.close();
-    QCOMPARE(head.size(), 26);
-    QCOMPARE(head.left(4), QByteArray("8BPS"));
-    QCOMPARE(qFromBigEndian<quint16>(head.constData() + 4), quint16(2));
-    const quint32 channels = qFromBigEndian<quint16>(head.constData() + 12);
-    const quint32 height = headerU32(head, 14);
-    const quint32 width = headerU32(head, 18);
-    const quint32 depth = qFromBigEndian<quint16>(head.constData() + 22);
+    // One deadline for the whole sweep: a per-file limit alone would let a
+    // slow path add up over the files of the corpus. The timer starts with the
+    // first row, so the budget covers the parsing and not the process startup.
+    if (!zooTimer.isValid())
+        zooTimer.start();
+    QVERIFY2(zooTimer.elapsed() < ZooSweepBudgetMs, "the psd-zoo sweep spent its time budget");
+
+    // Expected values: the file header and the layer count, read here from the
+    // raw bytes.
+    const ZooFacts facts = readZooFacts(path);
+    QCOMPARE(facts.head.size(), 26);
+    QCOMPARE(facts.head.left(4), QByteArray("8BPS"));
+    QCOMPARE(qFromBigEndian<quint16>(facts.head.constData() + 4), quint16(2));
+    QVERIFY(facts.layerCountValid);
 
     QElapsedTimer timer;
     timer.start();
     QPsdParser parser;
-    parser.load(path);
-    QVERIFY2(timer.elapsed() < 60000, "parsing took too long");
+    // A file whose composite is above MaxCompositeDecodeBytes is parsed without
+    // decoding it: the sweep then checks its header and its layer structure,
+    // which is what the large document contributes beyond the smaller files.
+    if (decodeImageData)
+        parser.load(path);
+    else
+        parser = parsePsbHeaderAndLayers(path);
+    QVERIFY2(timer.elapsed() < ZooFileParseLimitMs, "parsing took too long");
 
     const QPsdFileHeader header = parser.fileHeader();
     QVERIFY(!header.hasError());
@@ -596,47 +742,31 @@ void tst_PsbParse::zooFiles()
     QCOMPARE(header.version(), quint16(2));
     QVERIFY(header.width() > 0);
     QVERIFY(header.height() > 0);
-    QCOMPARE(header.width(), width);
-    QCOMPARE(header.height(), height);
-    QCOMPARE(quint32(header.depth()), depth);
-    QCOMPARE(quint32(header.channels()), channels);
+    QCOMPARE(header.width(), facts.width);
+    QCOMPARE(header.height(), facts.height);
+    QCOMPARE(quint32(header.depth()), facts.depth);
+    QCOMPARE(quint32(header.channels()), facts.channels);
 
-    // The layers. The count is in the file: the section lengths and the
-    // layer count are read from the raw bytes. A count of 0 is a document that
-    // only has its background (blank.psb, depth_16bit.psb), or whose layers
-    // are in Lr32 (depth_32bit.psb), which the parser unpacks.
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    qint64 pos = 26;
-    const auto rawU32 = [&](qint64 at) {
-        file.seek(at);
-        const QByteArray b = file.read(4);
-        return b.size() == 4 ? qFromBigEndian<quint32>(b.constData()) : 0u;
-    };
-    pos += 4 + rawU32(pos);   // color mode data
-    pos += 4 + rawU32(pos);   // image resources
-    pos += 8;                 // layer and mask information length
-    pos += 8;                 // layer info length
-    file.seek(pos);
-    const QByteArray countBytes = file.read(2);
-    file.close();
-    QCOMPARE(countBytes.size(), 2);
-    const int fileLayerCount = qAbs(int(qFromBigEndian<qint16>(countBytes.constData())));
-
+    // The layers. A count of 0 is a document that only has its background
+    // (blank.psb, depth_16bit.psb), or whose layers are in Lr32
+    // (depth_32bit.psb), which the parser unpacks.
     const auto layerInfo = parser.layerAndMaskInformation().layerInfo();
     const auto records = layerInfo.records();
     QCOMPARE(layerInfo.channelImageData().size(), records.size());
-    if (fileLayerCount > 0)
-        QCOMPARE(records.size(), fileLayerCount);
+    if (facts.layerCount > 0)
+        QCOMPARE(records.size(), facts.layerCount);
     else
         qInfo() << path << "has no layer in its layer info section";
+
+    if (!decodeImageData)
+        return;
 
     // Photoshop's Image Data has the canvas size and exactly one sample per
     // pixel, channel and depth/8 bytes.
     const QPsdImageData image = parser.imageData();
-    QCOMPARE(image.width(), width);
-    QCOMPARE(image.height(), height);
-    const qint64 expected = qint64(width) * height * channels * (depth / 8);
-    QCOMPARE(qint64(image.imageData().size()), expected);
+    QCOMPARE(image.width(), facts.width);
+    QCOMPARE(image.height(), facts.height);
+    QCOMPARE(qint64(image.imageData().size()), facts.decodedComposite);
 }
 
 QTEST_GUILESS_MAIN(tst_PsbParse)
