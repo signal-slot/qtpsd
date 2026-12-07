@@ -135,7 +135,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                     }
                 }
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__ << "Expected" << expectedSize << "got" << data.size();
+                qWarning() << Q_FUNC_INFO << __LINE__ << "Expected" << expectedSize << "got" << data.size() << "image data too short or invalid";
+                return {};
             }
         }
         break;
@@ -147,7 +148,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h) {
                 memcpy(image.bits(), data.constData(), w * h);
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__;
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                return {};
             }
         } else if (depth == 16) {
             // Create QImage that owns its data
@@ -155,10 +157,15 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h * 2) {
                 memcpy(image.bits(), data.constData(), w * h * 2);
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__;
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                return {};
             }
         } else if (depth == 32) {
             // Convert 32-bit float grayscale to 16-bit
+            if (static_cast<size_t>(data.size()) < static_cast<size_t>(w) * h * 4) {
+                qWarning() << Q_FUNC_INFO << "image data too short or invalid";
+                return {};
+            }
             image = QImage(w, h, QImage::Format_Grayscale16);
             const auto src = reinterpret_cast<const float *>(data.constData());
             auto dst = reinterpret_cast<quint16 *>(image.bits());
@@ -177,7 +184,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                 if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h * 4) {
                     memcpy(image.bits(), data.constData(), w * h * 4);
                 } else {
-                    qFatal() << Q_FUNC_INFO << __LINE__;
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                    return {};
                 }
             } else {
                 image = QImage(w, h, QImage::Format_BGR888);
@@ -189,7 +197,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                         memcpy(image.scanLine(y), src + y * srcBytesPerLine, srcBytesPerLine);
                     }
                 } else {
-                    qFatal() << Q_FUNC_INFO << __LINE__;
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                    return {};
                 }
             }
         } else if (depth == 16) {
@@ -207,7 +216,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                         src += 4;
                     }
                 } else {
-                    qFatal() << Q_FUNC_INFO << __LINE__;
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                    return {};
                 }
             } else {
                 image = QImage(w, h, QImage::Format_RGBX64);
@@ -224,11 +234,16 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                         src += 3;
                     }
                 } else {
-                    qFatal() << Q_FUNC_INFO << __LINE__ << "Expected" << expectedSize << "got" << data.size();
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "Expected" << expectedSize << "got" << data.size() << "image data too short or invalid";
+                    return {};
                 }
             }
         } else if (depth == 32) {
             // Convert 32-bit float RGB to 16-bit for display using RGBA64 format
+            if (static_cast<size_t>(data.size()) < static_cast<size_t>(w) * h * (imageData.hasAlpha() ? 16 : 12)) {
+                qWarning() << Q_FUNC_INFO << "image data too short or invalid";
+                return {};
+            }
             if (imageData.hasAlpha()) {
                 image = QImage(w, h, QImage::Format_RGBA64);
                 const auto src = reinterpret_cast<const float *>(data.constData());
@@ -281,7 +296,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                     }
                 }
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__;
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                return {};
             }
         }
         break;
@@ -305,7 +321,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                         dst[i * 3 + 2] = pal[index + 512]; // B
                     }
                 } else {
-                    qFatal() << Q_FUNC_INFO << __LINE__;
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                    return {};
                 }
             } else {
                 // No palette data or invalid size, fall back to grayscale
@@ -313,7 +330,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                 if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h) {
                     memcpy(image.bits(), data.constData(), w * h);
                 } else {
-                    qFatal() << Q_FUNC_INFO << __LINE__;
+                    qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                    return {};
                 }
             }
         }
@@ -327,7 +345,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
                 for (quint32 y = 0; y < h; ++y)
                     memcpy(image.scanLine(y), data.constData() + size_t(y) * w * 3, size_t(w) * 3);
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__;
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                return {};
             }
         }
         break;
@@ -339,7 +358,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h) {
                 memcpy(image.bits(), data.constData(), w * h);
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__;
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                return {};
             }
         }
         break;
@@ -351,13 +371,15 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h) {
                 memcpy(image.bits(), data.constData(), w * h);
             } else {
-                qFatal() << Q_FUNC_INFO << __LINE__;
+                qWarning() << Q_FUNC_INFO << __LINE__ << "image data too short or invalid";
+                return {};
             }
         }
         break;
 
     default:
-        qFatal() << fileHeader.colorMode() << "not supported";
+        qWarning() << fileHeader.colorMode() << "not supported";
+        return {};
     }
 
     // The QImage now owns its data, so we can return it directly
