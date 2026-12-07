@@ -14,6 +14,26 @@
 
 using namespace Qt::Literals::StringLiterals;
 
+namespace {
+
+// Documents with more pixels than this are parsed and verified to open, but
+// not rendered and compared, so a ctest run stays within a CI runner's
+// memory. The similarity measurement (QTPSD_VIEW_OUTPUT_PATH) is not guarded
+// and renders every file; QTPSD_MAX_RENDER_PIXELS overrides the default
+// (0 disables the guard everywhere).
+constexpr qint64 DefaultMaxRenderPixels = 8LL * 1024 * 1024;
+
+qint64 maxRenderPixelsFromEnvironment(qint64 defaultValue)
+{
+    bool ok = false;
+    const qint64 value = qEnvironmentVariable("QTPSD_MAX_RENDER_PIXELS").toLongLong(&ok);
+    if (ok && value >= 0)
+        return value;
+    return defaultValue;
+}
+
+} // namespace
+
 class tst_QPsdView : public QObject
 {
     Q_OBJECT
@@ -29,13 +49,14 @@ private:
     };
 
     void addPsdFiles();
-    QImage renderPsdView(const QString &filePath);
+    QImage renderPsdView(const QPsdParser &parser);
     QString detectSource(const QString &psdPath) const;
     QString sourceRelativePath(const QString &psdPath, const QString &sourceId) const;
 
     bool m_saveImages = false;
     QString m_outputBaseDir;
     int m_limit = 0;
+    qint64 m_maxRenderPixels = 0; // 0 = render every document
     QList<SourceInfo> m_sources;
 };
 
@@ -86,6 +107,10 @@ void tst_QPsdView::initTestCase()
     bool limitOk = false;
     const int limit = qEnvironmentVariable("QTPSD_VIEW_LIMIT").toInt(&limitOk);
     m_limit = (limitOk && limit > 0) ? limit : 0;
+
+    // Saving images means a similarity measurement: every document must be
+    // rendered and scored, so the guard is off unless set explicitly.
+    m_maxRenderPixels = maxRenderPixelsFromEnvironment(m_saveImages ? 0 : DefaultMaxRenderPixels);
 }
 
 void tst_QPsdView::addPsdFiles()
@@ -125,11 +150,8 @@ void tst_QPsdView::addPsdFiles()
     }
 }
 
-QImage tst_QPsdView::renderPsdView(const QString &filePath)
+QImage tst_QPsdView::renderPsdView(const QPsdParser &parser)
 {
-    QPsdParser parser;
-    parser.load(filePath);
-
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
 
@@ -192,10 +214,28 @@ void tst_QPsdView::generateImages()
 {
     QFETCH(QString, psd);
 
-    QImage viewRendering = renderPsdView(psd);
+    QPsdParser parser;
+    parser.load(psd);
+
+    if (m_maxRenderPixels > 0) {
+        // Above the pixel limit the document is only parsed and verified to
+        // open without crashing; rendering and comparing it would allocate
+        // more than a CI runner should hand to one test row.
+        const auto header = parser.fileHeader();
+        const quint64 pixels = quint64(header.width()) * quint64(header.height());
+        if (pixels > quint64(m_maxRenderPixels)) {
+            QVERIFY2(header.width() > 0 && header.height() > 0,
+                     qPrintable(QString("Failed to open: %1").arg(psd)));
+            QSKIP(qPrintable(QString("Document of %1 x %2 px exceeds the render limit of %3 px; "
+                                      "parsed only")
+                                 .arg(header.width())
+                                 .arg(header.height())
+                                 .arg(m_maxRenderPixels)));
+        }
+    }
+
+    QImage viewRendering = renderPsdView(parser);
     if (viewRendering.isNull()) {
-        QPsdParser parser;
-        parser.load(psd);
         const auto header = parser.fileHeader();
         const QSize canvasSize(header.width(), header.height());
         if (!canvasSize.isEmpty()) {
