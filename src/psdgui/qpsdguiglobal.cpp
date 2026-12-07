@@ -315,7 +315,8 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             // Lab color is converted to RGB in toImage()
             image = QImage(w, h, QImage::Format_RGB888);
             if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h * 3) {
-                memcpy(image.bits(), data.constData(), w * h * 3);
+                for (quint32 y = 0; y < h; ++y)
+                    memcpy(image.scanLine(y), data.constData() + size_t(y) * w * 3, size_t(w) * 3);
             } else {
                 qFatal() << Q_FUNC_INFO << __LINE__;
             }
