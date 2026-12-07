@@ -196,7 +196,16 @@ QImage imageDataToImage(const QPsdAbstractImage &imageData, const QPsdFileHeader
             if (imageData.hasAlpha()) {
                 image = QImage(w, h, QImage::Format_RGBA64);
                 if (!image.isNull() && static_cast<size_t>(data.size()) >= static_cast<size_t>(w) * h * 8) {
-                    memcpy(image.bits(), data.constData(), w * h * 8);
+                    // toImage() yields B,G,R,A per pixel; RGBA64 expects R,G,B,A
+                    const quint16* src = reinterpret_cast<const quint16*>(data.constData());
+                    quint16* dst = reinterpret_cast<quint16*>(image.bits());
+                    for (quint32 i = 0; i < w * h; ++i) {
+                        *dst++ = src[2]; // R
+                        *dst++ = src[1]; // G
+                        *dst++ = src[0]; // B
+                        *dst++ = src[3]; // A
+                        src += 4;
+                    }
                 } else {
                     qFatal() << Q_FUNC_INFO << __LINE__;
                 }
