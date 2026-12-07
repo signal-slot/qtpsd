@@ -23,7 +23,10 @@ Measure options:
                       bash glob <x>, or is listed in the file <x> (one relative path
                       per line). Selected files are run one test row at a time and
                       only their TSV lines are updated; the other lines are kept
-                      from the previous run. Without --filter everything is run.
+                      from the previous run. If --out has no TSV yet, it is seeded
+                      from the default output directory's TSV; without either one
+                      the run stops with an error. Without --filter everything is
+                      run.
   --timeout <sec>     Per test-binary / per-file timeout (default: 3600 / 300)
 
 Output: <out>/qpsdview_scores.tsv  (relative path <TAB> score in percent | FAIL | MISSING)
@@ -135,6 +138,29 @@ mkdir -p "${out_dir}/logs"
 out_dir="$(cd -- "${out_dir}" && pwd)"
 source_root="${repo_root}/tests/auto/3rdparty/psd-zoo"
 source_id="psd-zoo"
+
+# A filtered run keeps the score lines of the files it does not re-measure from
+# the TSV already in --out. When --out has no TSV yet, seed it from the default
+# output directory's TSV (the result of a previous full run), so a filtered run
+# into a fresh directory still yields a TSV covering every file. If neither
+# exists, the lines kept from the previous run have no source: stop.
+default_out_dir="${build_dir}/similarity/${source_id}"
+if [[ -n "${filter}" && ! -f "${out_dir}/qpsdview_scores.tsv" ]]; then
+  seed_tsv="${default_out_dir}/qpsdview_scores.tsv"
+  if [[ "${out_dir}" != "${default_out_dir}" && -f "${seed_tsv}" ]]; then
+    echo "== no TSV in --out, seeding ${out_dir}/qpsdview_scores.tsv from ${seed_tsv} =="
+    cp "${seed_tsv}" "${out_dir}/qpsdview_scores.tsv"
+  else
+    echo "Error: --filter re-measures only the selected files and keeps the other" >&2
+    echo "score lines from a previous full run, but neither" >&2
+    echo "  ${out_dir}/qpsdview_scores.tsv" >&2
+    echo "nor" >&2
+    echo "  ${seed_tsv}" >&2
+    echo "exists. Run the script without --filter first (into --out, or into the" >&2
+    echo "default output directory ${default_out_dir})." >&2
+    exit 1
+  fi
+fi
 
 image_data_test="${build_dir}/tests/auto/psdgui/image_data_to_image/tst_image_data_to_image"
 psdview_test="${build_dir}/tests/auto/psdwidget/qpsdview/tst_qpsdview"
