@@ -1003,6 +1003,22 @@ QList<QRgb> gradientMapLut(const QVariantMap &grdmData)
     }
     spec.method = gradientMethodFromString(grdmData.value(u"method"_s).toString());
 
+    // Intr: smoothness, 4096 = 100%
+    const double interpolation = grdmData.contains(u"interpolation"_s)
+            ? grdmData.value(u"interpolation"_s).toDouble() : 4096.0;
+
+    if (spec.method == GradientMethod::Classic) {
+        // Classic: Photoshop's Hermite ease across all stops.
+        const double weight = gradientEaseWeight(spec.method, interpolation);
+        QList<QRgb> lut;
+        lut.resize(256);
+        for (int i = 0; i < 256; ++i) {
+            const QColor c = easedClassicGradientColor(spec.colorStops, i / 255.0, weight);
+            lut[i] = (c.isValid() ? c.rgb() : qRgb(0, 0, 0)) | 0xff000000u;
+        }
+        return lut;
+    }
+
     // Colours are mixed by the sampler with neutral midpoints; the position
     // inside each segment is remapped here (midpoint, then smoothness), like
     // the shape layer path does.
@@ -1013,9 +1029,7 @@ QList<QRgb> gradientMapLut(const QVariantMap &grdmData)
     constexpr int ColorLutSize = 4096;
     const QList<QRgb> colorLut = sampleGradientLut(colorSpec, ColorLutSize);
 
-    // Intr: smoothness, 4096 = 100%
-    const double smoothness = grdmData.contains(u"interpolation"_s)
-            ? qBound(0.0, grdmData.value(u"interpolation"_s).toDouble() / 4096.0, 1.0) : 1.0;
+    const double smoothness = qBound(0.0, interpolation / 4096.0, 1.0);
     const double ease = smoothness * (spec.method == GradientMethod::Smooth ? 0.2 : 0.5);
 
     auto remap = [ease](double f, double midpoint) {
