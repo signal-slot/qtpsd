@@ -30,25 +30,10 @@ using namespace Qt::StringLiterals;
 namespace {
 QColor colorFromDescriptor(const QPsdDescriptor &clrDescriptor)
 {
-    const auto clr_ = clrDescriptor.data();
-    if (clrDescriptor.classID() == "CMYC") {
-        const double c = clr_.value("Cyn ").toDouble() / 100.0;
-        const double m = clr_.value("Mgnt").toDouble() / 100.0;
-        const double y = clr_.value("Ylw ").toDouble() / 100.0;
-        const double k = clr_.value("Blck").toDouble() / 100.0;
-        return QColor::fromCmykF(c, m, y, k);
-    } else if (clrDescriptor.classID() == "Grsc") {
-        // Grayscale colour ('Gry ' = percent of black), e.g. the solid
-        // colour fills of a grayscale document.
-        return QtPsdGui::descriptorColor(clrDescriptor);
-    } else if (clrDescriptor.classID() == "LbCl") {
-        return QtPsdGui::descriptorColor(clrDescriptor);
-    } else {
-        const int r = clr_.value("Rd  ").toDouble();
-        const int g = clr_.value("Grn ").toDouble();
-        const int b = clr_.value("Bl  ").toDouble();
-        return QColor(r, g, b);
-    }
+    const QColor color = QtPsdGui::descriptorColor(clrDescriptor);
+    // Unknown colour classes used to fall through to an RGB read of absent
+    // keys, i.e. black.
+    return color.isValid() ? color : QColor(0, 0, 0);
 }
 Qt::PenCapStyle strokeStyleLineCapTypeToQt(const QPsdEnum &data)
 {
