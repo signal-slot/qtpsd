@@ -87,7 +87,19 @@ std::unique_ptr<QTextLayout> justifiedLastLine(const QTextLayout &layout,
     return out;
 }
 
+// Horizontal alignment of a line that is the last of its paragraph
+template <typename Chunk>
+Qt::Alignment pointTextAlignment(const Chunk &chunk)
+{
+    auto align = static_cast<Qt::Alignment>(chunk.alignment & Qt::AlignHorizontal_Mask);
+    if (align == Qt::AlignJustify) {
+        align = static_cast<Qt::Alignment>(chunk.lastLineAlignment & Qt::AlignHorizontal_Mask);
+        if (align == Qt::AlignJustify)
+            align = Qt::AlignLeft;
+    }
+    return align;
 }
+} // namespace
 
 QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
     : QPsdAbstractItem(index, psdData, maskItem, group, parent)
@@ -249,6 +261,7 @@ void QPsdTextItem::drawText(QPainter *p) const
         QString text;
         Qt::Alignment alignment;
         bool justifyAll = false;
+        Qt::Alignment lastLineAlignment = Qt::AlignLeft;
         qreal width;
         qreal baselineShift = 0;
         qreal horizontalScale = 1.0;
@@ -383,6 +396,7 @@ void QPsdTextItem::drawText(QPainter *p) const
             chunk.text = part;
             chunk.alignment = run.alignment;
             chunk.justifyAll = run.justifyAll;
+            chunk.lastLineAlignment = run.lastLineAlignment;
 
             // Apply allCaps text transform
             if (run.fontCaps == 2)
@@ -503,7 +517,81 @@ void QPsdTextItem::drawText(QPainter *p) const
     // Photoshop faux italic: shear regular glyphs by ~12°
     constexpr qreal fauxItalicShear = -0.2126; // tan(12°)
 
-    if (isPointText) {
+    const QPainterPath textPath = layer->textPath();
+    if (!textPath.isEmpty()) {
+        // Type on a path: glyphs follow the path one by one, each centred
+        // on its position along the path, baseline on the path and rotated
+        // to the path's direction there. The text fills the range from
+        // textPathStart() to textPathEnd(); glyphs beyond its end are
+        // overflow and are not drawn.
+        const QPainterPath path = textPath.translated(-QPointF(layer->rect().topLeft()));
+        const qreal pathLength = path.length();
+        const qreal rangeStart = qBound<qreal>(0, layer->textPathStart(), pathLength);
+        const qreal rangeEnd = qBound<qreal>(rangeStart, layer->textPathEnd(), pathLength);
+        const qreal rangeLength = rangeEnd - rangeStart;
+
+        // Only the first line: text on a path does not wrap
+        const Line *pathLine = nullptr;
+        for (const auto &line : std::as_const(lines)) {
+            if (!line.chunks.isEmpty()) {
+                pathLine = &line;
+                break;
+            }
+        }
+        if (pathLine && pathLength > 0) {
+            qreal lineWidth = 0;
+            for (const auto &chunk : pathLine->chunks)
+                lineWidth += chunk.width;
+            const auto hAlign = pointTextAlignment(pathLine->chunks.first());
+            qreal x = 0;
+            if (lineWidth < rangeLength) {
+                if (hAlign == Qt::AlignHCenter)
+                    x = (rangeLength - lineWidth) / 2;
+                else if (hAlign == Qt::AlignRight)
+                    x = rangeLength - lineWidth;
+            }
+
+            bool overflow = false;
+            for (const auto &chunk : pathLine->chunks) {
+                const QFontMetricsF metrics(chunk.font);
+                p->setFont(chunk.font);
+                p->setPen(chunk.color);
+                // Advances from prefix widths keep the font's kerning
+                qreal previousPrefix = 0;
+                for (qsizetype i = 0; i < chunk.text.size() && !overflow; ++i) {
+                    qsizetype next = i + 1;
+                    if (chunk.text.at(i).isHighSurrogate() && next < chunk.text.size())
+                        ++next;
+                    const QString glyph = chunk.text.mid(i, next - i);
+                    const qreal prefix = metrics.horizontalAdvance(chunk.text.left(next));
+                    const qreal advance = (prefix - previousPrefix) * chunk.horizontalScale;
+                    previousPrefix = prefix;
+                    i = next - 1;
+                    if (x + advance > rangeLength + 0.5) {
+                        overflow = true;
+                        break;
+                    }
+                    const qreal centre = rangeStart + x + advance / 2;
+                    x += advance;
+                    if (glyph.trimmed().isEmpty())
+                        continue;
+                    const qreal percent = path.percentAtLength(qMin(centre, pathLength));
+                    p->save();
+                    p->translate(path.pointAtPercent(percent));
+                    p->rotate(-path.angleAtPercent(percent));
+                    p->translate(-advance / 2, -chunk.baselineShift);
+                    if (chunk.fauxItalic)
+                        p->shear(fauxItalicShear, 0);
+                    if (chunk.horizontalScale != 1.0)
+                        p->scale(chunk.horizontalScale, 1.0);
+                    p->drawText(QPointF(0, 0), glyph);
+                    p->restore();
+                }
+                if (overflow)
+                    break;
+            }
+        }
+    } else if (isPointText) {
         // Point text: textOrigin is the baseline anchor of the first line
         const qreal anchorX = layer->textOrigin().x() - layer->rect().left();
         qreal baselineY = layer->textOrigin().y() - layer->rect().top();
@@ -520,8 +608,9 @@ void QPsdTextItem::drawText(QPainter *p) const
             for (const auto &chunk : line.chunks)
                 lineWidth += chunk.width;
 
-            // Position based on alignment
-            const auto hAlign = static_cast<Qt::Alignment>(line.chunks.first().alignment & Qt::AlignHorizontal_Mask);
+            // Position based on alignment. Point text never wraps, so every
+            // line of a justified paragraph is aligned like its last line.
+            const auto hAlign = pointTextAlignment(line.chunks.first());
             qreal x = anchorX;
             if (hAlign == Qt::AlignHCenter)
                 x = anchorX - lineWidth / 2;
@@ -639,6 +728,11 @@ void QPsdTextItem::drawText(QPainter *p) const
             layout.setTextOption(textOption);
             layout.setFormats(formats);
 
+            // Photoshop's justification variants differ in the last line
+            // of the paragraph, which Qt leaves unjustified at the left.
+            const bool justified = hAlign == Qt::AlignJustify;
+            const auto lastLineAlign = static_cast<Qt::Alignment>(firstChunk.lastLineAlignment & Qt::AlignHorizontal_Mask);
+
             layout.beginLayout();
             bool firstLineOfParagraph = line.startsParagraph;
             while (true) {
@@ -648,11 +742,20 @@ void QPsdTextItem::drawText(QPainter *p) const
                 qreal indentLeft = line.startIndent + listTextX(line);
                 if (firstLineOfParagraph)
                     indentLeft += line.firstLineIndent;
-                textLine.setLineWidth(qMax<qreal>(0, drawWidth - indentLeft - line.endIndent));
+                const qreal lineWidth = qMax<qreal>(0, drawWidth - indentLeft - line.endIndent);
+                textLine.setLineWidth(lineWidth);
                 if (!firstVisualLine)
                     baselineY += line.leading;
+                qreal shift = 0;
+                if (justified && textLine.textStart() + textLine.textLength() >= lineText.size()) {
+                    const qreal free = lineWidth - textLine.naturalTextWidth();
+                    if (lastLineAlign == Qt::AlignRight)
+                        shift = free;
+                    else if (lastLineAlign == Qt::AlignHCenter)
+                        shift = free / 2;
+                }
                 // Photoshop places baselines on whole pixels
-                textLine.setPosition(QPointF(indentLeft, std::round(baselineY) - textLine.ascent()));
+                textLine.setPosition(QPointF(indentLeft + shift, std::round(baselineY) - textLine.ascent()));
                 firstVisualLine = false;
                 firstLineOfParagraph = false;
             }
