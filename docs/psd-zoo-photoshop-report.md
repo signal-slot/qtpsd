@@ -1,6 +1,6 @@
 # PSD Photoshop Similarity Report
 
-Generated: 2026-08-14T14:30:30
+Generated: 2026-12-07T13:48:41
 
 Compares **PSD composite image** (Photoshop's pre-composited Image Data section) vs **Photoshop rendering of round-trip PSD** (PNG screenshots).
 

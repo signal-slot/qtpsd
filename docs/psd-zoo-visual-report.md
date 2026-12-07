@@ -1,6 +1,6 @@
 # PSD Writer Visual Round-Trip Report
 
-Generated: 2026-08-14T14:30:30
+Generated: 2026-12-07T13:48:41
 
 Reconstruction mode: `useRawBytes=false` (all data written from parsed fields)
 
