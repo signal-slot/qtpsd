@@ -15,6 +15,7 @@
 #include <QtPsdCore/QPsdEnum>
 
 #include <algorithm>
+#include <cmath>
 
 QT_BEGIN_NAMESPACE
 
@@ -136,8 +137,48 @@ QList<ListParagraph> listParagraphs(const QPsdTextListInfo &listInfo)
 }
 } // namespace
 
+QPsdTextLayerItem::ParagraphAlignment QPsdTextLayerItem::paragraphAlignment(int justification)
+{
+    ParagraphAlignment ret;
+    switch (justification) {
+    case 0: ret.alignment = Qt::AlignLeft; break;
+    case 1: ret.alignment = Qt::AlignRight; break;
+    case 2: ret.alignment = Qt::AlignHCenter; break;
+    case 4: ret.alignment = Qt::AlignJustify; ret.lastLineAlignment = Qt::AlignRight; break;
+    case 5: ret.alignment = Qt::AlignJustify; ret.lastLineAlignment = Qt::AlignHCenter; break;
+    case 6: ret.alignment = Qt::AlignJustify; ret.justifyAll = true; break;
+    default: ret.alignment = Qt::AlignJustify; break; // 3 and unknown values
+    }
+    return ret;
+}
+
+QPsdTextLayerItem::JustifiedSpacing QPsdTextLayerItem::justifiedSpacing(qreal extra, qreal spaceWidth, int gaps,
+                                                                        qreal maxWordSpacing)
+{
+    JustifiedSpacing ret;
+    if (!(extra > 0) || !std::isfinite(extra))
+        return ret;
+    // psd-zoo text/align_justify and text/justify_all (WordSpacing
+    // [.8 1.0 1.33], LetterSpacing [0 0 0]) need more than 133% word
+    // spacing on every line. In the Photoshop composite the spaces then keep
+    // their natural width and all glyphs move apart by the same amount,
+    // across spaces too (a least-squares fit of the glyph positions on the
+    // last line of justify_all gives 6.29 px per gap and -0.03 px per
+    // space). A line that fits within the word spacing limit is stretched
+    // at its spaces only.
+    qreal wordExtra = 0;
+    if (spaceWidth > 0) {
+        const qreal limit = spaceWidth * qMax<qreal>(0, maxWordSpacing - 1.0);
+        wordExtra = (gaps <= 0 || extra <= limit) ? extra : 0;
+        ret.wordSpacing = wordExtra / spaceWidth;
+    }
+    if (gaps > 0)
+        ret.letterSpacing = (extra - wordExtra) / gaps;
+    return ret;
+}
+
 QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record)
-    : QPsdTextLayerItem(record, QPsdTextListInfo())
+    :QPsdTextLayerItem(record, QPsdTextListInfo())
 {}
 
 QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTextListInfo &listInfo)
@@ -235,6 +276,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         Qt::Alignment alignment = Qt::AlignLeft;
         bool justifyAll = false;
         Qt::Alignment lastLineAlignment = Qt::AlignLeft;
+        qreal maxWordSpacing = 1.33;
         qreal autoLeadingRatio = 1.2;
         qreal firstLineIndent = 0;
         qreal startIndent = 0;
@@ -254,18 +296,20 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             const auto props = paragraphSheet.value("Properties"_L1).toMap();
 
             if (props.contains("Justification"_L1)) {
-                // 0 left, 1 right, 2 center; 3-6 justify with the last
-                // line left, right, centred or justified too
-                switch (props.value("Justification"_L1).toInteger()) {
-                case 0: pp.alignment = Qt::AlignLeft; break;
-                case 1: pp.alignment = Qt::AlignRight; break;
-                case 2: pp.alignment = Qt::AlignHCenter; break;
-                case 4: pp.alignment = Qt::AlignJustify; pp.lastLineAlignment = Qt::AlignRight; break;
-                case 5: pp.alignment = Qt::AlignJustify; pp.lastLineAlignment = Qt::AlignHCenter; break;
-                default: pp.alignment = Qt::AlignJustify; break; // 3, 6 (see justifyAll)
+                const auto mode = QPsdTextLayerItem::paragraphAlignment(
+                    int(qBound(qint64(-1), props.value("Justification"_L1).toInteger(), qint64(7))));
+                pp.alignment = mode.alignment;
+                pp.lastLineAlignment = mode.lastLineAlignment;
+                pp.justifyAll = mode.justifyAll;
+            }
+            {
+                const auto wordSpacing = props.value("WordSpacing"_L1).toArray();
+                if (wordSpacing.size() == 3) {
+                    const qreal maxWordSpacing = wordSpacing.at(2).toDouble();
+                    if (std::isfinite(maxWordSpacing) && maxWordSpacing > 0 && maxWordSpacing < 100)
+                        pp.maxWordSpacing = maxWordSpacing;
                 }
             }
-            pp.justifyAll = props.value("Justification"_L1).toInteger() == 6;
             if (props.contains("AutoLeading"_L1))
                 pp.autoLeadingRatio = props.value("AutoLeading"_L1).toDouble();
             pp.firstLineIndent = props.value("FirstLineIndent"_L1).toDouble() * transform.m22();
@@ -431,6 +475,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         run.alignment = paraProps.alignment;
         run.justifyAll = paraProps.justifyAll;
         run.lastLineAlignment = paraProps.lastLineAlignment;
+        run.maxWordSpacing = paraProps.maxWordSpacing;
         run.firstLineIndent = paraProps.firstLineIndent;
         run.startIndent = paraProps.startIndent;
         run.endIndent = paraProps.endIndent;
@@ -474,6 +519,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         d->runs.last().alignment = findParagraphProps(0).alignment | Qt::AlignVCenter;
         d->runs.last().justifyAll = findParagraphProps(0).justifyAll;
         d->runs.last().lastLineAlignment = findParagraphProps(0).lastLineAlignment;
+        d->runs.last().maxWordSpacing = findParagraphProps(0).maxWordSpacing;
         d->runs.last().autoLeading = findParagraphProps(0).autoLeadingRatio;
     }
 
@@ -491,6 +537,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             }
             if (previousRun.font.toString() == run.font.toString() && previousRun.color == run.color && previousRun.alignment == run.alignment && previousRun.justifyAll == run.justifyAll
                 && previousRun.lastLineAlignment == run.lastLineAlignment
+                && previousRun.maxWordSpacing == run.maxWordSpacing
                 && previousRun.lineHeight == run.lineHeight && previousRun.autoLeading == run.autoLeading
                 && previousRun.fauxBold == run.fauxBold && previousRun.fauxItalic == run.fauxItalic
                 && previousRun.underline == run.underline && previousRun.strikethrough == run.strikethrough
