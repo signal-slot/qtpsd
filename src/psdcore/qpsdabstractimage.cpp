@@ -97,15 +97,27 @@ QByteArray QPsdAbstractImage::readRLE(QIODevice *source, int height, quint32 *le
         byteCounts.append(psb ? qint64(readU32(source, length)) : qint64(readS16(source, length)));
     }
     for (qint64 byteCount : byteCounts) {
+        if (source->atEnd() || (length && *length == 0))
+            break;
+        // Never trust a row byte count beyond the data that is really there.
+        byteCount = qBound<qint64>(0, byteCount, qMax<qint64>(source->size() - source->pos(), 0));
+        if (length)
+            byteCount = qMin<qint64>(byteCount, *length);
         EnsureSeek es(source, byteCount);
-        while (es.bytesAvailable() > 0) {
+        while (es.bytesAvailable() > 0 && !source->atEnd() && (!length || *length > 0)) {
             auto size = readS8(source, length);
             if (size == -128) {
                 // ignore size == -128 for padding
             } else if (size < 0) {
-                ret.append(-size + 1, readByteArray(source, 1, length).at(0));
+                const QByteArray b = readByteArray(source, 1, length);
+                if (b.isEmpty())
+                    break;
+                ret.append(-size + 1, b.at(0));
             } else if (size >= 0) {
-                ret.append(readByteArray(source, size + 1, length));
+                const QByteArray b = readByteArray(source, size + 1, length);
+                if (b.isEmpty())
+                    break;
+                ret.append(b);
             }
         }
     }

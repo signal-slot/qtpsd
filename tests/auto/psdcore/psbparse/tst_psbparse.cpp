@@ -425,7 +425,6 @@ void tst_PsbParse::truncatedImageDataRle()
         child.kill();
     child.waitForFinished();
     const bool survived = finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0;
-    QEXPECT_FAIL("", "QPsdAbstractImage::readRLE() never ends when the RLE data is cut short or a row count is absurd (PSD and PSB)", Abort);
     QVERIFY(survived);
 }
 
