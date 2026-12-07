@@ -7,6 +7,7 @@
 #include <QtWidgets/QApplication>
 #include <QtPsdCore/QPsdParser>
 #include <QtPsdGui/qpsdguiglobal.h>
+#include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 
@@ -28,6 +29,7 @@ private slots:
     void fillWithoutPixelCache();
     void smoothGradientAlphaRamp();
     void classicGradientEase();
+    void classicGradientThreeStops();
 };
 
 namespace {
@@ -190,6 +192,52 @@ void tst_ShapeFill::classicGradientEase()
         QVERIFY2(qAbs(v - e) <= 3, qPrintable(message));
         QVERIFY2(qAbs(v - model) <= 3, qPrintable(message));
     }
+}
+
+// Classic gradients with three or more stops are eased by a Hermite spline
+// across all stops, not by a smoothstep per pair. The synthetic part checks
+// the colours the fill path takes from the shared helper (black, orange, blue
+// at 0, 50%, 100%) against a hand-computed Hermite value; the psd-zoo part compares a real three-stop
+// fill with Photoshop's composite.
+void tst_ShapeFill::classicGradientThreeStops()
+{
+    using namespace QtPsdGui;
+    const QList<GradientColorStop> stops = {
+        {0.0, QColor(0, 0, 0), 0.5},
+        {0.5, QColor(255, 128, 0), 0.5},
+        {1.0, QColor(0, 0, 255), 0.5},
+    };
+    QCOMPARE(easedClassicGradientColor(stops, 0.5, 0.5).rgb(), QColor(255, 128, 0).rgb());
+    // Without ease the mix is linear; with full weight the red channel
+    // follows the Hermite spline
+    const QColor linear = easedClassicGradientColor(stops, 0.25, 0.0);
+    QVERIFY(qAbs(linear.red() - 128) <= 1);
+    const QColor eased = easedClassicGradientColor(stops, 0.25, 0.5);
+    const double s = 0.5;
+    const double p0 = 0.0, p1 = 255.0, m1 = (0.0 - 0.0) / 2.0, m0 = (p1 - p0) / 2.0;
+    const double h = (2 * s * s * s - 3 * s * s + 1) * p0 + (s * s * s - 2 * s * s + s) * m0
+            + (-2 * s * s * s + 3 * s * s) * p1 + (s * s * s - s * s) * m1;
+    QVERIFY2(qAbs(eased.red() - qRound(h)) <= 1,
+             qPrintable(u"red %1 vs hermite %2"_s.arg(eased.red()).arg(h)));
+
+    const QString path = QFINDTESTDATA("../../3rdparty/psd-zoo/fill/gradient_three_stops.psd");
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QImage view = renderView(path);
+    bool hasAlpha = false;
+    const QImage expected = decodeImageData(path, &hasAlpha);
+    QVERIFY(!view.isNull());
+    QCOMPARE(view.size(), expected.size());
+    int maxError = 0;
+    for (int y = 0; y < view.height(); y += 3) {
+        for (int x = 0; x < view.width(); x += 3) {
+            const QRgb a = view.pixel(x, y);
+            const QRgb b = expected.pixel(x, y);
+            maxError = qMax(maxError, qMax(qAbs(qRed(a) - qRed(b)),
+                                           qMax(qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b)))));
+        }
+    }
+    QVERIFY2(maxError <= 2, qPrintable(u"max channel error %1"_s.arg(maxError)));
 }
 
 QTEST_MAIN(tst_ShapeFill)

@@ -141,6 +141,12 @@ SampledGradient sampleGradient(const QHash<QByteArray, QVariant> &content, qreal
     constexpr int ColorLutSize = 4096;
     const QList<QRgb> colorLut = sampleGradientLut(colorSpec, ColorLutSize);
 
+    // Classic gradients are eased by the shared Hermite spline across all
+    // stops (colour midpoints are not applied); the other methods ease
+    // each segment on its own
+    const bool hermiteEase = !result.stripes && spec.method == GradientMethod::Classic && ease > 0.0;
+    const double easeWeight = gradientEaseWeight(spec.method, smoothness * 4096.0);
+
     auto remap = [&](double f, double midpoint) {
         f = gradientMidpoint(qBound(0.0, f, 1.0), midpoint);
         return f + ease * (f * f * (3.0 - 2.0 * f) - f);
@@ -156,6 +162,8 @@ SampledGradient sampleGradient(const QHash<QByteArray, QVariant> &content, qreal
                 continue;
             if (result.stripes || p1 <= p0)
                 return (t < p1 || p1 <= p0) ? colorStops.at(i).color.rgb() : colorStops.at(i + 1).color.rgb();
+            if (hermiteEase)
+                return easedClassicGradientColor(colorStops, t, easeWeight).rgb();
             const double f = remap((t - p0) / (p1 - p0), colorStops.at(i + 1).midpoint);
             const double pos = p0 + f * (p1 - p0);
             return colorLut.at(qBound(0, qRound(pos * (ColorLutSize - 1)), ColorLutSize - 1));
