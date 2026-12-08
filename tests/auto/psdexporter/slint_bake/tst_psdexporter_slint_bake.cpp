@@ -211,6 +211,7 @@ private slots:
     void exportBaked_data();
     void exportBaked();
     void overlayKeepsNativeLayers();
+    void bakedFolderSkipsDescendants();
 
 private:
     QPsdExporterPlugin *plugin = nullptr;
@@ -311,7 +312,8 @@ void tst_PsdExporterSlintBake::exportBaked()
     const Caps caps = slintCapabilities();
     int expectedBaked = 0;
     int nativeLeaves = 0;
-    std::function<void(const QModelIndex &, bool)> walk = [&](const QModelIndex &parent, bool underBake) {
+    std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
+        constexpr bool underBake = false;
         for (int r = 0; r < model.rowCount(parent); ++r) {
             const QModelIndex index = model.index(r, 0, parent);
             const auto *item = model.layerItem(index);
@@ -353,10 +355,12 @@ void tst_PsdExporterSlintBake::exportBaked()
                        && item->type() != QPsdAbstractLayerItem::Folder && !item->rect().isEmpty()) {
                 ++nativeLeaves;
             }
-            walk(index, underBake || (decision.bake && !result.isNull()));
+            // A baked folder's image holds its descendants: they are skipped
+            if (!(decision.bake && !result.isNull()))
+                walk(index);
         }
     };
-    walk({}, false);
+    walk({});
 
     QCOMPARE(bakedNodes.size(), expectedBaked);
     if (minBaked == 0)
@@ -416,6 +420,58 @@ void tst_PsdExporterSlintBake::overlayKeepsNativeLayers()
     }
     QVERIFY2(nonBakedPngs + slint.count("Rectangle {"_L1) + slint.count("Text {"_L1) >= native,
              "a non-baked layer has no native element");
+}
+
+// A baked folder's image already holds its descendants, so none of them gets
+// its own element or baked image
+void tst_PsdExporterSlintBake::bakedFolderSkipsDescendants()
+{
+    const QStringList files = { u"group/blend_multiply.psd"_s, u"group/blend_mode.psd"_s,
+                                u"group/nested_groups_blend.psd"_s };
+    const Caps caps = slintCapabilities();
+    int checked = 0;
+    for (const QString &file : files) {
+        auto doc = load(file);
+        const auto &model = doc->model;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QPsdExporterPlugin::ExportConfig config;
+        config.targetSize = model.size();
+        QVERIFY(plugin->exportTo(&model, dir.path(), config));
+        QFile f(dir.filePath(u"MainWindow.slint"_s));
+        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString slint = QString::fromUtf8(f.readAll());
+
+        QStringList expected; // baked file stems, in baked-folder order
+        QStringList skipped;  // descendants of baked folders
+        std::function<void(const QModelIndex &, bool)> walk = [&](const QModelIndex &parent, bool under) {
+            for (int r = 0; r < model.rowCount(parent); ++r) {
+                const QModelIndex index = model.index(r, 0, parent);
+                const auto *item = model.layerItem(index);
+                const bool bake = !under && QPsdLayerBake::decide(&model, index, caps).bake
+                    && !QPsdLayerBake::bake(&model, index, caps).isNull();
+                const QString stem = QPsdLayerBake::bakedFileName(item->name(), item->id()).chopped(4);
+                if (under)
+                    skipped << stem;
+                else if (bake)
+                    expected << stem;
+                walk(index, under || (bake && item->type() == QPsdAbstractLayerItem::Folder));
+            }
+        };
+        walk({}, false);
+
+        // Exactly the layers outside baked folders are baked
+        QCOMPARE(slint.count("_baked"_L1), int(expected.size()));
+        for (const QString &stem : std::as_const(expected))
+            QVERIFY2(slint.contains(u"images/%1"_s.arg(stem)), qPrintable(file + u' ' + stem));
+        for (const QString &stem : std::as_const(skipped)) {
+            QVERIFY2(!slint.contains(u"images/%1"_s.arg(stem)), qPrintable(file + u' ' + stem));
+            ++checked;
+        }
+        // No hidden stand-in for the skipped subtree
+        QVERIFY2(!slint.contains("visible: false"_L1) || skipped.isEmpty(), qPrintable(file));
+    }
+    QVERIFY2(checked > 0, "no descendant of a baked folder was checked");
 }
 
 QTEST_MAIN(tst_PsdExporterSlintBake)

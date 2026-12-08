@@ -1105,9 +1105,8 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
 // opacity 1 and without masks or effects (they are part of the composite).
 //
 // - A baked folder becomes a Rectangle at the folder's own rect holding the
-//   baked Image; its subtree is still emitted natively inside a hidden
-//   (visible: false) Rectangle, so no layer element or id disappears but
-//   nothing is drawn twice.
+//   baked Image. The baked Image already holds every descendant, so the
+//   subtree is skipped: no descendant is emitted or baked again.
 // - An adjustment layer changes the pixels below it. Its coverage is
 //   everything below it up to the nearest isolated group (the whole canvas
 //   at top level), so its baked Image covers the layers below it with the
@@ -1138,16 +1137,6 @@ bool QPsdExporterSlintPlugin::outputBaked(const QModelIndex &index, Element *ele
         outputRect(folderRect, element, true);
         outputRect(result.rect.translated(-item->rect().topLeft()), &image);
 
-        Element hidden;
-        hidden.type = "Rectangle"_L1;
-        outputRect(QRect(QPoint(0, 0), folderRect.size()), &hidden, true);
-        hidden.properties.insert("visible", false);
-        for (int i = model()->rowCount(index) - 1; i >= 0; i--) {
-            if (!traverseTree(model()->index(i, 0, index), &hidden, imports, exports, std::nullopt))
-                return false;
-        }
-        if (!hidden.children.isEmpty())
-            element->children.append(hidden);
         element->children.append(image);
         return true;
     }
