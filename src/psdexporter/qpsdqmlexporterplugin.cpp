@@ -7,7 +7,9 @@
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
 #include <QtCore/QQueue>
+#include <QtCore/QtMath>
 
+#include <cmath>
 #include <optional>
 
 #include <QtGui/QBrush>
@@ -19,7 +21,9 @@
 
 #include <QtPsdCore/qpsdblend.h>
 #include <QtPsdCore/QPsdDescriptor>
+#include <QtPsdCore/QPsdEngineDataParser>
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/QPsdTypeToolObjectSetting>
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/qpsdadjustments.h>
@@ -1390,6 +1394,119 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
     m_needsAdjustmentShader = true;
 }
 
+namespace {
+// Photoshop's faux italic slants the regular glyphs about the baseline by
+// about 14 degrees (measured against Photoshop-merged composites)
+constexpr qreal fauxItalicShear = 0.25;
+// Photoshop's faux bold strokes the glyphs and widens every advance by
+// about 2.5% of the font size
+constexpr qreal fauxBoldAdvance = 0.025;
+
+// Tracking (1/1000 em) of each run of the layer, read from its EngineData.
+// QPsdTextLayerItem keeps the tracking in the run's font only when
+// ligatures are off. Empty when the layer has no EngineData (e.g. Figma
+// imports) or it cannot be read.
+QList<qreal> runTrackings(const QPsdTextLayerItem *text)
+{
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    const auto engineDataData = tysh.textData().data().value("EngineData").toByteArray();
+    if (engineDataData.isEmpty())
+        return {};
+    QPsdEngineDataParser::ParseError parseError;
+    const auto engineData = QPsdEngineDataParser::parseEngineData(engineDataData, &parseError);
+    if (parseError)
+        return {};
+    const auto styleSheetSet = engineData.value("DocumentResources"_L1).toMap().value("StyleSheetSet"_L1).toArray();
+    const qreal baseTracking = styleSheetSet.isEmpty()
+        ? 0
+        : styleSheetSet.first().toMap().value("StyleSheetData"_L1).toMap().value("Tracking"_L1).toDouble();
+    const auto styleRun = engineData.value("EngineDict"_L1).toMap().value("StyleRun"_L1).toMap();
+    const auto runArray = styleRun.value("RunArray"_L1).toArray();
+    const auto runLengthArray = styleRun.value("RunLengthArray"_L1).toArray();
+
+    // Style runs as (end position, tracking)
+    QList<std::pair<qint64, qreal>> styleRuns;
+    qint64 end = 0;
+    const qsizetype count = std::min(runArray.size(), runLengthArray.size());
+    for (qsizetype i = 0; i < count; ++i) {
+        end += std::max<qint64>(0, runLengthArray.at(i).toInteger());
+        const auto data = runArray.at(i).toMap().value("StyleSheet"_L1).toMap().value("StyleSheetData"_L1).toMap();
+        const qreal tracking = data.contains("Tracking"_L1) ? data.value("Tracking"_L1).toDouble() : baseTracking;
+        styleRuns.append({ end, std::isfinite(tracking) ? tracking : 0 });
+    }
+
+    // The runs of the item cover the text in order: take the tracking of
+    // the style run each of them starts in
+    QList<qreal> ret;
+    qint64 position = 0;
+    for (const auto &run : text->runs()) {
+        qreal tracking = 0;
+        for (const auto &[styleEnd, styleTracking] : std::as_const(styleRuns)) {
+            if (position < styleEnd) {
+                tracking = styleTracking;
+                break;
+            }
+        }
+        ret.append(tracking);
+        position += run.text.size();
+    }
+    return ret;
+}
+
+// Transform of the text (type tool) to the document, without translation
+QTransform textTransform(const QPsdTextLayerItem *text)
+{
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    const auto t = tysh.transform();
+    if (t.size() < 6)
+        return {};
+    return QTransform(t[0], t[1], t[2], t[3], 0, 0);
+}
+
+// Font metrics of a run at the pixel size the Text gets, in whole pixels.
+// Hinted font engines (FreeType with fontconfig on Linux) round the ascent
+// and descent up to whole pixels; unhinted ones (FreeType on macOS) report
+// them unrounded. Round them up here, so the generated geometry does not
+// depend on the engine.
+struct RunMetrics
+{
+    explicit RunMetrics(const QFont &font) : fm(font) {}
+    qreal ascent() const { return std::ceil(fm.ascent() - 1.0 / 64); }
+    qreal descent() const { return std::ceil(fm.descent() - 1.0 / 64); }
+    qreal lineSpacing() const { return std::round(fm.lineSpacing()); }
+    qreal horizontalAdvance(const QString &text) const { return std::round(fm.horizontalAdvance(text)); }
+    QFontMetricsF fm;
+};
+
+RunMetrics runMetrics(const QPsdTextLayerItem::Run &run)
+{
+    QFont font = run.font;
+    font.setPixelSize(std::max(1, qRound(run.font.pointSizeF())));
+    return RunMetrics(font);
+}
+
+// Photoshop's line advance of a run: the leading set in Photoshop, or the
+// auto leading ratio times the font size
+qreal runLeading(const QPsdTextLayerItem::Run &run)
+{
+    if (run.lineHeight > 0)
+        return run.lineHeight;
+    if (run.autoLeading > 0)
+        return run.autoLeading * run.font.pointSizeF();
+    return runMetrics(run).lineSpacing();
+}
+
+QString qmlString(const QString &text)
+{
+    QString escaped = text;
+    escaped.replace(u'\\', "\\\\"_L1);
+    escaped.replace(u'"', "\\\""_L1);
+    escaped.replace(u'\n', "\\n"_L1);
+    escaped.remove(u'\r');
+    return escaped;
+}
+} // namespace
+
 bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const
 {
     const QPsdTextLayerItem *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
@@ -1425,9 +1542,310 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         element->properties.insert("color", "\"#000000\"");
         return true;
     }
+    // Qt Quick point text: lay it out as Photoshop does. Qt for MCUs, whose
+    // Text has no font.family (nor renderType, style, transforms or fixed
+    // line heights), and paragraph text keep the layout below.
+    const bool isParagraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
+    if (supportsFontFamily() && !isParagraph) {
+        const QList<qreal> trackings = runTrackings(text);
+
+        // The text of each run, with the whitespace around the whole text
+        // trimmed (but not the spaces between runs)
+        struct Span {
+            QPsdTextLayerItem::Run run;
+            std::optional<qreal> tracking;
+            QString text;
+        };
+        QList<Span> spans;
+        for (qsizetype i = 0; i < runs.size(); ++i) {
+            std::optional<qreal> tracking;
+            if (trackings.size() == runs.size())
+                tracking = trackings.at(i);
+            spans.append({ runs.at(i), tracking, runs.at(i).text });
+        }
+        while (spans.size() > 1 && spans.first().text.trimmed().isEmpty())
+            spans.removeFirst();
+        while (spans.size() > 1 && spans.last().text.trimmed().isEmpty())
+            spans.removeLast();
+        {
+            QString &first = spans.first().text;
+            qsizetype i = 0;
+            while (i < first.size() && first.at(i).isSpace())
+                i++;
+            first.remove(0, i);
+            QString &last = spans.last().text;
+            i = last.size();
+            while (i > 0 && last.at(i - 1).isSpace())
+                i--;
+            last.truncate(i);
+        }
+
+        // Properties of a Text for a span. originX and baseline are the
+        // point (in the Text) horizontal and vertical scale and faux italic
+        // keep in place.
+        auto applySpan = [&](Element *textElement, const Span &span, qreal originX, qreal baseline) {
+            const auto &run = span.run;
+            const qreal fontSize = run.font.pointSizeF();
+            textElement->properties.insert("renderType", "Text.NativeRendering"_L1);
+            textElement->properties.insert("font.family", u"\"%1\""_s.arg(run.font.family()));
+            textElement->properties.insert("font.pixelSize", std::round(fontSize * fontScaleFactor));
+            // Faux bold keeps the face: Photoshop strokes its glyphs
+            const int weight = run.font.weight();
+            if (weight == QFont::Bold)
+                textElement->properties.insert("font.bold", true);
+            else if (weight != QFont::Normal && weight != 0)
+                textElement->properties.insert("font.weight", weight);
+            // Faux italic slants the upright glyphs (see the transform below)
+            if (run.font.italic())
+                textElement->properties.insert("font.italic", true);
+            if (run.underline)
+                textElement->properties.insert("font.underline", true);
+            if (run.strikethrough)
+                textElement->properties.insert("font.strikeout", true);
+            if (run.fontCaps == 1)
+                textElement->properties.insert("font.capitalization", "Font.SmallCaps"_L1);
+            else if (run.fontCaps == 2)
+                textElement->properties.insert("font.capitalization", "Font.AllUppercase"_L1);
+
+            qreal letterSpacing = 0;
+            if (span.tracking) {
+                letterSpacing = *span.tracking / 1000.0 * fontSize;
+            } else if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
+                letterSpacing = run.font.letterSpacing();
+            } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
+                // Figma importer stores 100+value; Qt default is 0
+                const qreal ls = run.font.letterSpacing();
+                if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
+                    letterSpacing = ls - 100.0;
+            }
+            if (run.fauxBold)
+                letterSpacing += fauxBoldAdvance * fontSize;
+            if (qAbs(letterSpacing) > 0.01)
+                textElement->properties.insert("font.letterSpacing", letterSpacing * fontScaleFactor);
+
+            const QString color = colorOrBinding(textLayer, u"fill"_s, run.color, imports);
+            textElement->properties.insert("color", color);
+            if (run.fauxBold) {
+                textElement->properties.insert("style", "Text.Outline"_L1);
+                textElement->properties.insert("styleColor", color);
+            }
+
+            const qreal hs = run.horizontalScale > 0 ? run.horizontalScale : 1.0;
+            const qreal vs = run.verticalScale > 0 ? run.verticalScale : 1.0;
+            const qreal shear = (run.fauxItalic && !run.font.italic()) ? fauxItalicShear : 0.0;
+            const qreal ox = originX * horizontalScale;
+            const qreal oy = baseline * verticalScale;
+            if (shear != 0) {
+                // Scale about (ox, oy), then slant about the baseline
+                Element transform;
+                transform.type = "transform: Matrix4x4";
+                transform.properties.insert("matrix", u"Qt.matrix4x4(%1, %2, 0, %3, 0, %4, 0, %5, 0, 0, 1, 0, 0, 0, 0, 1)"_s
+                    .arg(hs).arg(-shear * vs).arg(ox - hs * ox + shear * vs * oy).arg(vs).arg(oy - vs * oy));
+                textElement->children.append(transform);
+            } else if (hs != 1.0 || vs != 1.0) {
+                Element transform;
+                transform.type = "transform: Scale";
+                if (hs != 1.0) {
+                    transform.properties.insert("xScale", hs);
+                    if (ox != 0)
+                        transform.properties.insert("origin.x", ox);
+                }
+                if (vs != 1.0) {
+                    transform.properties.insert("yScale", vs);
+                    transform.properties.insert("origin.y", oy);
+                }
+                textElement->children.append(transform);
+            }
+        };
+
+        const auto &firstRun = spans.first().run;
+        const Qt::Alignment hAlign = firstRun.alignment & Qt::AlignHorizontal_Mask;
+        const QRectF bounds = text->bounds();
+
+        if (spans.size() == 1) {
+            const auto &span = spans.first();
+            const auto &run = span.run;
+            const RunMetrics fm = runMetrics(run);
+            const qreal leading = runLeading(run);
+            const int lineCount = span.text.count(u'\n') + 1;
+            const qreal hs = run.horizontalScale > 0 ? run.horizontalScale : 1.0;
+
+            // Rotated (or skewed) text: QPsdTextLayerItem sizes the runs by
+            // the vertical scale of the transform only. Lay the text out at
+            // its real size and rotate it about the text origin.
+            const QTransform tm = textTransform(text);
+            if ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01) {
+                const qreal sizeFactor = std::sqrt(qAbs(tm.determinant())) / tm.m22();
+                Span rotatedSpan = span;
+                auto &rotatedRun = rotatedSpan.run;
+                rotatedRun.font.setPointSizeF(run.font.pointSizeF() * sizeFactor);
+                if (rotatedRun.lineHeight > 0)
+                    rotatedRun.lineHeight *= sizeFactor;
+                rotatedRun.baselineShift *= sizeFactor;
+                const RunMetrics rfm = runMetrics(rotatedRun);
+                const qreal rleading = runLeading(rotatedRun);
+                qreal width = 0;
+                for (const auto &line : span.text.split(u'\n'))
+                    width = std::max(width, rfm.horizontalAdvance(line));
+                const qreal height = rfm.ascent() + rfm.descent() + (lineCount - 1) * rleading;
+                qreal originX = 0;
+                if (hAlign == Qt::AlignRight)
+                    originX = width;
+                else if (hAlign == Qt::AlignHCenter)
+                    originX = width / 2;
+                // The point of the Text that lands on the text origin
+                const QPointF pivot(originX, rfm.ascent() + rotatedRun.baselineShift);
+                const qreal angle = std::atan2(tm.m12(), tm.m11());
+                const QPointF rotatedPivot(pivot.x() * std::cos(angle) - pivot.y() * std::sin(angle),
+                                           pivot.x() * std::sin(angle) + pivot.y() * std::cos(angle));
+                const QRectF rect(text->textOrigin() - rotatedPivot, QSizeF(width, height));
+
+                element->type = "Text";
+                if (!outputBase(textIndex, element, imports, rect.toRect()))
+                    return false;
+                element->properties.insert("text", formatText(qmlString(span.text)));
+                element->properties.insert("horizontalAlignment",
+                    horizontalAlignmentString(run.alignment, {"Text.AlignLeft"_L1, "Text.AlignRight"_L1, "Text.AlignHCenter"_L1, "Text.AlignJustify"_L1}));
+                element->properties.insert("verticalAlignment", "Text.AlignTop"_L1);
+                if (lineCount > 1) {
+                    element->properties.insert("lineHeightMode", "Text.FixedHeight"_L1);
+                    element->properties.insert("lineHeight", rleading * fontScaleFactor);
+                }
+                element->properties.insert("transformOrigin", "Item.TopLeft"_L1);
+                element->properties.insert("rotation", qRadiansToDegrees(angle));
+                applySpan(element, rotatedSpan, originX, rfm.ascent());
+                return true;
+            }
+
+            // The first baseline lies at the text origin. A single line
+            // keeps the box of computeTextBounds(); further lines follow
+            // at Photoshop's line advance.
+            QRectF rect = computeTextBounds(text);
+            if (lineCount > 1)
+                rect.setHeight(fm.ascent() + fm.descent() + (lineCount - 1) * leading);
+            // The Text gets the unscaled width; the transform stretches it
+            // around the alignment edge
+            if (hs != 1.0) {
+                const qreal width = rect.width() / hs;
+                if (hAlign == Qt::AlignRight)
+                    rect.setLeft(rect.right() - width);
+                else if (hAlign == Qt::AlignHCenter)
+                    rect.setLeft(rect.center().x() - width / 2);
+                rect.setWidth(width);
+            }
+            rect.translate(0, -run.baselineShift);
+
+            element->type = "Text";
+            if (!outputBase(textIndex, element, imports, rect.toRect()))
+                return false;
+            element->properties.insert("text", formatText(qmlString(span.text)));
+            element->properties.insert("horizontalAlignment",
+                horizontalAlignmentString(run.alignment, {"Text.AlignLeft"_L1, "Text.AlignRight"_L1, "Text.AlignHCenter"_L1, "Text.AlignJustify"_L1}));
+            if (lineCount > 1) {
+                element->properties.insert("lineHeightMode", "Text.FixedHeight"_L1);
+                element->properties.insert("lineHeight", leading * fontScaleFactor);
+                element->properties.insert("verticalAlignment", "Text.AlignTop"_L1);
+            } else {
+                const auto vAlign = verticalAlignmentString(run.alignment, {"Text.AlignTop"_L1, "Text.AlignBottom"_L1, "Text.AlignVCenter"_L1});
+                if (!vAlign.isEmpty())
+                    element->properties.insert("verticalAlignment", vAlign);
+            }
+            qreal originX = 0;
+            if (hAlign == Qt::AlignRight)
+                originX = rect.width();
+            else if (hAlign == Qt::AlignHCenter)
+                originX = rect.width() / 2;
+            applySpan(element, span, originX, fm.ascent());
+            // No clip on Text — the bbox is a layout hint, not a render
+            // bound; clipping crops descenders when Qt's metrics differ
+            // slightly from Photoshop's.
+            return true;
+        }
+
+        // Point text with several runs: one row of Texts per line, aligned
+        // on the text origin as Photoshop aligns the line, the Texts of a
+        // row sharing the line's baseline
+        struct Line {
+            QList<Span> spans;
+            qreal leading = 0;
+            qreal ascent = 0;
+            qreal descent = 0;
+        };
+        QList<Line> lines(1);
+        for (const auto &span : std::as_const(spans)) {
+            const QStringList pieces = span.text.split(u'\n');
+            for (qsizetype i = 0; i < pieces.size(); ++i) {
+                if (i > 0)
+                    lines.append(Line {});
+                Line &line = lines.last();
+                const RunMetrics fm = runMetrics(span.run);
+                line.leading = std::max(line.leading, runLeading(span.run));
+                line.ascent = std::max(line.ascent, fm.ascent());
+                line.descent = std::max(line.descent, fm.descent());
+                if (!pieces.at(i).isEmpty())
+                    line.spans.append({ span.run, span.tracking, pieces.at(i) });
+            }
+        }
+        // Baseline of each line below the first one
+        QList<qreal> baselines;
+        qreal baseline = 0;
+        qreal maxAscent = 0;
+        for (qsizetype i = 0; i < lines.size(); ++i) {
+            if (i > 0)
+                baseline += lines.at(i).leading;
+            baselines.append(baseline);
+            maxAscent = std::max(maxAscent, lines.at(i).ascent);
+        }
+
+        element->type = "Item";
+        const QRectF rect(bounds.x(), text->textOrigin().y() - maxAscent,
+                          bounds.width(), maxAscent + baseline + lines.last().descent);
+        if (!outputBase(textIndex, element, imports, rect.toRect()))
+            return false;
+
+        for (qsizetype i = 0; i < lines.size(); ++i) {
+            const auto &line = lines.at(i);
+            if (line.spans.isEmpty())
+                continue;
+            Element row;
+            row.type = "Row";
+            switch (line.spans.first().run.alignment & Qt::AlignHorizontal_Mask) {
+            case Qt::AlignRight:
+                row.properties.insert("anchors.right", "parent.right"_L1);
+                break;
+            case Qt::AlignHCenter:
+                row.properties.insert("anchors.horizontalCenter", "parent.horizontalCenter"_L1);
+                break;
+            default:
+                break;
+            }
+            if (baselines.at(i) != 0)
+                row.properties.insert("y", baselines.at(i) * verticalScale);
+            for (const auto &span : line.spans) {
+                Element textElement;
+                textElement.type = "Text";
+                textElement.properties.insert("text", formatText(qmlString(span.text)));
+                // Baseline at maxAscent in the row
+                textElement.properties.insert("y", u"%1 - baselineOffset"_s
+                    .arg((maxAscent - span.run.baselineShift) * verticalScale));
+                const qreal hs = span.run.horizontalScale > 0 ? span.run.horizontalScale : 1.0;
+                // The Row places the Texts by their width: give them the
+                // scaled one
+                if (hs != 1.0)
+                    textElement.properties.insert("width", u"implicitWidth * %1"_s.arg(hs));
+                applySpan(&textElement, span, 0, runMetrics(span.run).ascent());
+                row.children.append(textElement);
+            }
+            element->children.append(row);
+        }
+        return true;
+    }
+
     if (runs.size() == 1) {
         const auto run = runs.first();
         element->type = "Text";
+        if (supportsFontFamily())
+            element->properties.insert("renderType", "Text.NativeRendering"_L1);
         QRect rect = computeTextBounds(text);
         if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText) {
             // WordWrap (not Wrap) so a label that just barely overflows the
@@ -1492,8 +1910,6 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         if (!outputBase(textIndex, element, imports, multiRect))
             return false;
 
-        const bool isParagraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
-
         Element column;
         column.type = "Column";
         if (isParagraph) {
@@ -1524,6 +1940,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 }
                 Element textElement;
                 textElement.type = "Text";
+                if (supportsFontFamily())
+                    textElement.properties.insert("renderType", "Text.NativeRendering"_L1);
                 textElement.properties.insert("text", formatText(text));
                 if (supportsFontFamily())
                     textElement.properties.insert("font.family", u"\"%1\""_s.arg(run.font.family()));
