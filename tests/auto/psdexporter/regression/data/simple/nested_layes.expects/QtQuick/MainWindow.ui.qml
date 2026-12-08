@@ -64,10 +64,12 @@ Item {
             Text {
                 color: "#ff000000"
                 font.family: "Source Han Sans"
+                font.letterSpacing: 3
                 font.pixelSize: 30
                 font.weight: 500
                 height: 49
                 horizontalAlignment: Text.AlignHCenter
+                renderType: Text.NativeRendering
                 text: "Example1"
                 verticalAlignment: Text.AlignVCenter
                 width: 160
@@ -123,10 +125,12 @@ Item {
             Text {
                 color: "#ff000000"
                 font.family: "Source Han Sans"
+                font.letterSpacing: 3
                 font.pixelSize: 30
                 font.weight: 500
                 height: 49
                 horizontalAlignment: Text.AlignHCenter
+                renderType: Text.NativeRendering
                 text: "Example1"
                 verticalAlignment: Text.AlignVCenter
                 width: 160
