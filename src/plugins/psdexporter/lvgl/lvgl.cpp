@@ -412,6 +412,10 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
 
+    // Gradient strokes are left alone (no plain border)
+    const bool hasPen = shape->pen().style() != Qt::NoPen
+        && !(shape->pen().brush().gradient());
+
     auto outputGradientOrSolid = [&](Element *el) {
         const QGradient *g = effectiveGradient(shape);
         if (g) {
@@ -424,8 +428,18 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             el->attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
             el->attributes.insert("style_bg_opa", QString::number(color.alpha()));
         }
-        // Remove default LVGL theme border for fill/shape elements
-        el->attributes.insert("style_border_width", "0");
+        else
+            el->attributes.insert("style_bg_opa", "0");
+        // Remove default LVGL theme border unless the shape has a pen
+        if (hasPen) {
+            const qreal bw = computeStrokeWidth(shape->pen(), unitScale);
+            el->attributes.insert("style_border_width", QString::number(qRound(bw)));
+            el->attributes.insert("style_border_color",
+                u"0x%1"_s.arg(shape->pen().color().rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+            el->attributes.insert("style_border_opa", QString::number(shape->pen().color().alpha()));
+        } else {
+            el->attributes.insert("style_border_width", "0");
+        }
     };
 
     // A layer mask cannot be expressed with a plain filled object
@@ -447,8 +461,25 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         break; }
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
     case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: {
+        // A non-square ellipse is detected as a rounded rectangle whose radius
+        // reaches half the smaller side; lv_obj radius would draw a stadium,
+        // so use the layer raster instead.
+        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
+            && path.radius * 2 >= qMin(path.rect.width(), path.rect.height())
+            && path.rect.width() != path.rect.height()) {
+            if (!outputShapeImage(shape, shapeIndex, element))
+                return false;
+            break;
+        }
         element->type = "lv_obj";
-        if (!outputBase(shapeIndex, element))
+        QRect outer;
+        if (hasPen) {
+            const qreal dw = computeStrokeWidth(shape->pen(), unitScale);
+            // path.rect is relative to the layer rect
+            outer = adjustRectForStroke(path.rect, shape->strokeAlignment(), dw)
+                        .translated(shape->rect().topLeft()).toAlignedRect();
+        }
+        if (!outputBase(shapeIndex, element, outer))
             return false;
 
         outputGradientOrSolid(element);
