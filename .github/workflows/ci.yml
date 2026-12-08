@@ -73,3 +73,33 @@ jobs:
           QT_QPA_PLATFORM: 'offscreen'
         run: |
           ctest --output-on-failure --timeout 1800 -E tst_psdexporter_similarity
+
+  # Unity builds merge sources into one translation unit, so duplicate names
+  # in anonymous namespaces across files only show up there. Qt's qt-cmake
+  # turns this on by default for some developers; keep it covered.
+  unity-build:
+    name: Unity build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: 'recursive'
+
+      - name: Install Qt
+        uses: Jurplel/install-qt-action@v4
+        with:
+          version: '6.10.2'
+          arch: linux_gcc_64
+          archives: 'qtbase icu'
+          tools: 'tools_cmake tools_ninja'
+          cache: true
+          setup-python: 'true'
+          install-deps: 'true'
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_BUILD_TYPE=Debug -DQT_BUILD_TESTS=ON -DQT_UNITY_BUILD=ON -DQT_UNITY_BUILD_BATCH_SIZE=32
+
+      - name: Build
+        run: cmake --build build --parallel
