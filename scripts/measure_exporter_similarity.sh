@@ -405,3 +405,26 @@ for item in "${summary[@]}"; do
   printf '         partially baked: %s, fully baked: %s\n' \
     "$(grep -c $'\tpartial$' "${btsv}" || true)" "$(grep -c $'\tbaked$' "${btsv}" || true)"
 done
+
+# Bake summary per exporter: partial_baked = export directories with images/*_baked.*,
+# merged = export directories with images/merged.png (counted independently), over the
+# files listed in <exporter>_scores.tsv (so --filter runs keep earlier files).
+bake_summary="${out_dir}/bake_summary.tsv"
+: > "${bake_summary}"
+for item in "${summary[@]}"; do
+  IFS='|' read -r e tsv _ <<< "${item}"
+  pb=0; mg=0
+  while IFS=$'\t' read -r f _; do
+    d="${exports_dir}/${f%.*}"
+    case "$e" in
+      slint) d="${d}/Slint/images" ;;
+      lvgl) d="${d}/LVGL/images" ;;
+      qtquick) d="${d}/QtQuick/images" ;;
+      flutter) d="${d}/Flutter/assets/images" ;;
+    esac
+    compgen -G "${d}/*_baked.*" > /dev/null && pb=$((pb + 1))
+    [[ -f "${d}/merged.png" ]] && mg=$((mg + 1))
+  done < "${tsv}"
+  printf '%s\tpartial_baked=%d\tmerged=%d\n' "${e}" "${pb}" "${mg}" >> "${bake_summary}"
+  printf '%s: partial_baked=%d merged=%d\n' "${e}" "${pb}" "${mg}"
+done
