@@ -11,6 +11,7 @@ qt_internal_add_module(PsdExporter
         qpsdexporterplugin.h qpsdexporterplugin.cpp
         qpsdqmlexporterplugin.h qpsdqmlexporterplugin.cpp
         qpsdimagestore.h qpsdimagestore.cpp
+        qpsdlayerbake.h qpsdlayerbake.cpp
         qpsdexportertreeitemmodel.h qpsdexportertreeitemmodel.cpp
     INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}
