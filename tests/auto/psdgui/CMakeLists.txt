@@ -4,6 +4,7 @@
 add_subdirectory(image_data_to_image)
 add_subdirectory(listmarker)
 add_subdirectory(gradientsampler)
+add_subdirectory(textantialias)
 add_subdirectory(gradientoverlay)
 add_subdirectory(patternrender)
 add_subdirectory(colormodes)
