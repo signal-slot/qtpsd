@@ -18,14 +18,18 @@ class MainWindow extends StatelessWidget {
               children: [
                 Text(
                   "", 
+                  overflow: TextOverflow.visible,
+                  softWrap: false,
                   textAlign: TextAlign.center,
+                  textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: false),
                   textScaler: TextScaler.linear(1),
                   style: TextStyle(
                     color: Color.fromARGB(255, 0, 0, 0),
                     fontFamily: "Source Han Sans",
                     fontSize: 50,
-                    fontVariations: [FontVariation.weight(600)],
-                    height: 1,
+                    fontVariations: [FontVariation.weight(500)],
+                    fontWeight: FontWeight.w500,
+                    height: 1.75,
                   ),
                 ),
                 Positioned(
@@ -53,18 +57,22 @@ class MainWindow extends StatelessWidget {
                 Positioned(
                   height: 12,
                   left: 30,
-                  top: 6,
+                  top: 6.40024,
                   width: 239,
                   child: Text(
                     "shooting", 
+                    overflow: TextOverflow.visible,
+                    softWrap: false,
                     textAlign: TextAlign.center,
+                    textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: false),
                     textScaler: TextScaler.linear(1),
                     style: TextStyle(
                       color: Color.fromARGB(255, 0, 0, 0),
                       fontFamily: "Source Han Sans",
                       fontSize: 50,
-                      fontVariations: [FontVariation.weight(600)],
-                      height: 1,
+                      fontVariations: [FontVariation.weight(500)],
+                      fontWeight: FontWeight.w500,
+                      height: 0.24,
                     ),
                   ),
                 ),

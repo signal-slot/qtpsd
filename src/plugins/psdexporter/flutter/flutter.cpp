@@ -6,13 +6,16 @@
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
+#include <QtCore/QtEndian>
 #include <QtCore/QQueue>
 
+#include <algorithm>
 #include <optional>
 
 #include <QtGui/QBrush>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QPen>
+#include <QtGui/QRawFont>
 
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
@@ -86,8 +89,12 @@ private:
     bool outputPositioned(const QModelIndex &index, Element *element) const;
     bool outputPositionedTextBounds(const QModelIndex &index, Element *element) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    Element textStyle(const QPsdTextLayerItem::Run &run) const;
     bool outputTextElement(const QPsdTextLayerItem::Run run, const QString &text, Element *element) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
+    static QString dartString(const QString &text);
+    static qreal firstBaselineOffset(const QPsdTextLayerItem *text);
+    static qreal textTopShift(const QPsdTextLayerItem *text);
     bool outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const;
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
@@ -245,7 +252,13 @@ bool QPsdExporterFlutterPlugin::traverseElement(QTextStream &out, const Element 
     out << element->type << "(\n";
     level++;
 
-    if (element->noNamedParam.isValid() && element->noNamedParam.typeId() != QMetaType::Void) {
+    if (element->noNamedParam.typeId() == qMetaTypeId<Element>()) {
+        // e.g. the TextSpan of Text.rich
+        const Element param = element->noNamedParam.value<Element>();
+        out << indentString(level);
+        traverseElement(out, &param, level, true);
+        out << ",\n";
+    } else if (element->noNamedParam.isValid() && element->noNamedParam.typeId() != QMetaType::Void) {
         out << indentString(level) << valueAsText(element->noNamedParam) << ", \n";
     }
 
@@ -455,7 +468,10 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
     const auto *item = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
     // Warped text is exported as the layer raster; position it by the layer
     // rect so the Positioned box matches the image dimensions
-    QRect rect = item->isWarped() ? item->rect() : computeTextBounds(item);
+    QRectF rect = item->isWarped() ? item->rect() : computeTextBounds(item);
+    // Place the first baseline where Photoshop has it
+    if (!item->isWarped())
+        rect.translate(0, textTopShift(item));
     if (model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
         auto parentIndex = indexMergeMap.key(index);
         while (parentIndex.isValid()) {
@@ -498,35 +514,178 @@ bool QPsdExporterFlutterPlugin::outputFolder(const QModelIndex &folderIndex, Ele
     return true;
 }
 
+QString QPsdExporterFlutterPlugin::dartString(const QString &text)
+{
+    QString escaped;
+    escaped.reserve(text.size() + 2);
+    escaped += u'"';
+    for (const QChar c : text) {
+        switch (c.unicode()) {
+        case u'\\': escaped += "\\\\"_L1; break;
+        case u'"': escaped += "\\\""_L1; break;
+        case u'$': escaped += "\\$"_L1; break;
+        case u'\n': escaped += "\\n"_L1; break;
+        case u'\r': escaped += "\\r"_L1; break;
+        case u'\t': escaped += "\\t"_L1; break;
+        default:
+            if (c.unicode() < 0x20)
+                escaped += u"\\u{%1}"_s.arg(uint(c.unicode()), 0, 16);
+            else
+                escaped += c;
+        }
+    }
+    escaped += u'"';
+    return escaped;
+}
+
+namespace {
+// Ascent Flutter lays the first line out with. Skia takes it from the hhea
+// table (FreeType's face ascender) unless the OS/2 table sets
+// USE_TYPO_METRICS, while Qt may use the OS/2 values, which differ by more
+// than 10% of the font size for fonts like Roboto.
+qreal flutterAscent(const QFont &font, qreal pixelSize)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (pixelSize <= 0 || !raw.isValid() || raw.unitsPerEm() <= 0)
+        return -1;
+    const qreal scale = pixelSize / raw.unitsPerEm();
+    auto int16At = [](const QByteArray &table, int offset) -> std::optional<qint16> {
+        if (table.size() < offset + 2)
+            return std::nullopt;
+        return qFromBigEndian<qint16>(table.constData() + offset);
+    };
+    const QByteArray os2 = raw.fontTable("OS/2");
+    const auto fsSelection = int16At(os2, 62);
+    const auto typoAscender = int16At(os2, 68);
+    if (fsSelection && typoAscender && (quint16(*fsSelection) & 0x80))
+        return *typoAscender * scale;
+    const auto hheaAscender = int16At(raw.fontTable("hhea"), 4);
+    if (hheaAscender && *hheaAscender != 0)
+        return *hheaAscender * scale;
+    if (typoAscender && *typoAscender != 0)
+        return *typoAscender * scale;
+    raw.setPixelSize(pixelSize);
+    return raw.ascent();
+}
+
+// Height of the ascenders (the "d" glyph, or the cap height without one),
+// measured at one unit per pixel so grid fitting does not round it
+qreal ascenderHeight(const QFont &font, qreal pixelSize)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (pixelSize <= 0 || !raw.isValid() || raw.unitsPerEm() <= 0)
+        return -1;
+    raw.setPixelSize(raw.unitsPerEm());
+    const qreal scale = pixelSize / raw.unitsPerEm();
+    const QList<quint32> glyphs = raw.glyphIndexesForString(u"d"_s);
+    qreal height = -1;
+    if (glyphs.size() == 1 && glyphs.first() != 0)
+        height = -raw.boundingRect(glyphs.first()).top() * scale;
+    if (height <= 0)
+        height = raw.capHeight() * scale;
+    return height;
+}
+
+// Largest Flutter ascent and ascender height of the runs on the first line
+std::pair<qreal, qreal> firstLineMetrics(const QPsdTextLayerItem *text)
+{
+    qreal ascent = -1;
+    qreal ascender = -1;
+    bool started = false;
+    for (const auto &run : text->runs()) {
+        const QString runText = started ? run.text : run.text.trimmed();
+        if (runText.isEmpty() && !started)
+            continue;
+        started = true;
+        const qreal size = run.font.pointSizeF();
+        ascent = std::max(ascent, flutterAscent(run.font, size));
+        ascender = std::max(ascender, ascenderHeight(run.font, size));
+        if (runText.contains(u'\n'))
+            break;
+    }
+    return { ascent, ascender };
+}
+} // namespace
+
+qreal QPsdExporterFlutterPlugin::firstBaselineOffset(const QPsdTextLayerItem *text)
+{
+    return firstLineMetrics(text).first;
+}
+
+qreal QPsdExporterFlutterPlugin::textTopShift(const QPsdTextLayerItem *text)
+{
+    // Flutter puts the first baseline one ascent below the top of the Text
+    const auto [ascent, ascender] = firstLineMetrics(text);
+    if (ascent <= 0)
+        return 0;
+    // Photoshop puts that of paragraph (box) text one ascender height below
+    // the box top: ascenders touch the top edge
+    if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText)
+        return ascender > 0 ? ascender - ascent : 0;
+    // and that of point text at the text origin
+    return text->textOrigin().y() - ascent - computeTextBounds(text).y();
+}
+
+QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QPsdTextLayerItem::Run &run) const
+{
+    Element style;
+    style.type = "TextStyle";
+    const qreal fontSize = run.font.pointSizeF();
+    style.properties.insert("fontFamily", dartString(run.font.family()));
+    style.properties.insert("fontSize", fontSize * fontScaleFactor);
+
+    // QFont weights are CSS weights (100-900) as are Flutter's. Faux bold
+    // asks for bold: Flutter emboldens the face when the family has none.
+    int weight = run.font.weight();
+    if (weight <= 0)
+        weight = QFont::Normal;
+    if (run.fauxBold)
+        weight = std::max(weight, int(QFont::Bold));
+    weight = std::clamp((weight + 50) / 100 * 100, 100, 900);
+    style.properties.insert("fontWeight", u"FontWeight.w%1"_s.arg(weight));
+    style.properties.insert("fontVariations", u"[FontVariation.weight(%1)]"_s.arg(weight));
+    // Flutter slants the face when the family has no italic
+    if (run.font.italic() || run.fauxItalic)
+        style.properties.insert("fontStyle", "FontStyle.italic"_L1);
+    if (run.fontCaps == 1)
+        style.properties.insert("fontFeatures", "[FontFeature.enable('smcp')]"_L1);
+
+    style.properties.insert("color", colorValue(run.color));
+    if (run.underline && run.strikethrough)
+        style.properties.insert("decoration", "TextDecoration.combine([TextDecoration.underline, TextDecoration.lineThrough])"_L1);
+    else if (run.underline)
+        style.properties.insert("decoration", "TextDecoration.underline"_L1);
+    else if (run.strikethrough)
+        style.properties.insert("decoration", "TextDecoration.lineThrough"_L1);
+
+    // Same reading of the font's letter spacing as the Slint exporter
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        const qreal ls = run.font.letterSpacing();
+        if (qAbs(ls) > 0.01)
+            style.properties.insert("letterSpacing", ls * fontScaleFactor);
+    } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
+        const qreal ls = run.font.letterSpacing();
+        if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
+            style.properties.insert("letterSpacing", (ls - 100.0) / 100.0 * fontSize * fontScaleFactor);
+    }
+
+    // Line advance: the leading set in Photoshop, or the paragraph's auto
+    // leading ratio times the font size. Without a height, Flutter would
+    // use the font's own line height.
+    if (fontSize > 0) {
+        if (run.lineHeight > 0)
+            style.properties.insert("height", run.lineHeight / fontSize);
+        else if (run.autoLeading > 0)
+            style.properties.insert("height", run.autoLeading);
+    }
+    return style;
+}
+
 bool QPsdExporterFlutterPlugin::outputTextElement(const QPsdTextLayerItem::Run run, const QString &text, Element *element) const
 {
     element->type = "Text";
-    element->noNamedParam = u"\"%1\""_s.arg(text.trimmed());
-
-    Element textStyleElement;
-    textStyleElement.type = "TextStyle";
-    textStyleElement.properties.insert("fontFamily",  u"\"%1\""_s.arg(run.font.family()));
-    textStyleElement.properties.insert("fontSize", run.font.pointSizeF() * fontScaleFactor);
-    textStyleElement.properties.insert("height", 1.0);
-    int weight = (run.font.bold() || run.fauxBold) ? 800 : 600;
-    textStyleElement.properties.insert("fontVariations", u"[FontVariation.weight(%1)]"_s.arg(weight));
-    if (run.fauxItalic)
-        textStyleElement.properties.insert("fontStyle", "FontStyle.italic"_L1);
-    textStyleElement.properties.insert("color", colorValue(run.color));
-    if (run.underline && run.strikethrough)
-        textStyleElement.properties.insert("decoration", "TextDecoration.combine([TextDecoration.underline, TextDecoration.lineThrough])"_L1);
-    else if (run.underline)
-        textStyleElement.properties.insert("decoration", "TextDecoration.underline"_L1);
-    else if (run.strikethrough)
-        textStyleElement.properties.insert("decoration", "TextDecoration.lineThrough"_L1);
-    
-    element->properties.insert("textAlign"_L1,
-        horizontalAlignmentString(run.alignment, {"TextAlign.left"_L1, "TextAlign.right"_L1, "TextAlign.center"_L1, "TextAlign.justify"_L1}));
-
-    //TODO alignment vertical
-
-    element->properties.insert("style", QVariant::fromValue(textStyleElement));
-    element->properties.insert("textScaler"_L1, "TextScaler.linear(1)"_L1);
+    element->noNamedParam = dartString(text);
+    element->properties.insert("style", QVariant::fromValue(textStyle(run)));
     return true;
 }
 
@@ -547,45 +706,189 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
         }
     }
 
+    const bool isParagraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
     const auto runs = text->runs();
 
-    Element columnElem;
-    columnElem.type = "Column";
+    // The text of each run, with the whitespace around the whole text
+    // trimmed (but not the spaces between runs)
+    struct Span {
+        QPsdTextLayerItem::Run run;
+        QString text;
+    };
+    QList<Span> spans;
+    for (const auto &run : runs) {
+        QString runText = run.text;
+        if (run.fontCaps == 2)
+            runText = runText.toUpper();
+        spans.append({ run, runText });
+    }
+    while (!spans.isEmpty()) {
+        QString &first = spans.first().text;
+        qsizetype i = 0;
+        while (i < first.size() && first.at(i).isSpace())
+            i++;
+        first.remove(0, i);
+        if (!first.isEmpty())
+            break;
+        if (spans.size() == 1)
+            break;
+        spans.removeFirst();
+    }
+    while (!spans.isEmpty()) {
+        QString &last = spans.last().text;
+        qsizetype i = last.size();
+        while (i > 0 && last.at(i - 1).isSpace())
+            i--;
+        last.truncate(i);
+        if (!last.isEmpty())
+            break;
+        if (spans.size() == 1)
+            break;
+        spans.removeLast();
+    }
 
-    if (runs.size() == 1) {
-        auto run = runs.first();
-        outputTextElement(run, run.text.trimmed().replace("\n", "\\n"), element);
-    } else {
-        Element rowElem;
-        rowElem.type = "Row";
-
-        for (const auto &run : runs) {
-            auto texts = run.text.trimmed().split("\n");
-            bool first = true;
-            for (const auto &textLine : texts) {
-                if (first) {
-                    first = false;
-                } else {
-                    if (rowElem.children.size() == 1) {
-                        columnElem.children.append(rowElem.children.at(0));
-                    } else {
-                        columnElem.children.append(rowElem);
-                    }
-                    rowElem.children.clear();
-                }
-
-                Element textElement;
-                outputTextElement(run, textLine, &textElement);
-                rowElem.children.append(textElement);
+    // Flutter aligns a whole Text, Photoshop each paragraph: paragraphs
+    // with another alignment than the one before start a new Text
+    struct Group {
+        Qt::Alignment alignment;
+        QList<Span> spans;
+    };
+    QList<Group> groups;
+    bool paragraphStart = true;
+    for (const auto &span : std::as_const(spans)) {
+        qsizetype from = 0;
+        while (from < span.text.size() || (from == 0 && span.text.isEmpty())) {
+            qsizetype to = span.text.indexOf(u'\n', from);
+            to = to < 0 ? span.text.size() : to + 1;
+            const QString piece = span.text.mid(from, to - from);
+            const Qt::Alignment alignment = span.run.alignment & Qt::AlignHorizontal_Mask;
+            if (groups.isEmpty() || (paragraphStart && alignment != groups.last().alignment))
+                groups.append(Group { alignment, {} });
+            auto &groupSpans = groups.last().spans;
+            // Runs that only differ in what Flutter cannot express share a span
+            if (!groupSpans.isEmpty()
+                && textStyle(groupSpans.last().run).properties == textStyle(span.run).properties) {
+                groupSpans.last().text += piece;
+            } else {
+                groupSpans.append({ span.run, piece });
             }
+            paragraphStart = piece.endsWith(u'\n');
+            from = to;
+            if (span.text.isEmpty())
+                break;
         }
+    }
+    for (auto &group : groups) {
+        // The line break before the next group ends this Text
+        if (groups.size() > 1 && group.spans.last().text.endsWith(u'\n')) {
+            group.spans.last().text.chop(1);
+            if (group.spans.last().text.isEmpty() && group.spans.size() > 1)
+                group.spans.removeLast();
+        }
+        // Empty runs (e.g. a trailing one in another font) add nothing
+        if (group.spans.size() > 1)
+            group.spans.removeIf([](const Span &span) { return span.text.isEmpty(); });
+    }
 
-        if (rowElem.children.size() == 1) {
-            columnElem.children.append(rowElem.children.at(0));
+    QList<Element> texts;
+    for (qsizetype i = 0; i < groups.size(); i++) {
+        const auto &group = groups.at(i);
+        Element textElement;
+        bool hasHeight = false;
+        if (group.spans.size() == 1) {
+            outputTextElement(group.spans.first().run, group.spans.first().text, &textElement);
+            hasHeight = textElement.properties.value("style").value<Element>().properties.contains("height");
         } else {
-            columnElem.children.append(rowElem);
+            // One paragraph layout for all runs, so they share baselines,
+            // lines and wrapping
+            Element rootSpan;
+            rootSpan.type = "TextSpan";
+            for (const auto &span : group.spans) {
+                Element child;
+                child.type = "TextSpan";
+                child.properties.insert("text", dartString(span.text));
+                const Element style = textStyle(span.run);
+                hasHeight = hasHeight || style.properties.contains("height");
+                child.properties.insert("style", QVariant::fromValue(style));
+                rootSpan.children.append(child);
+            }
+            textElement.type = "Text.rich";
+            textElement.noNamedParam = QVariant::fromValue(rootSpan);
         }
-        *element = columnElem;
+        textElement.properties.insert("textAlign"_L1,
+            horizontalAlignmentString(group.alignment, {"TextAlign.left"_L1, "TextAlign.right"_L1, "TextAlign.center"_L1, "TextAlign.justify"_L1}));
+        textElement.properties.insert("textScaler"_L1, "TextScaler.linear(1)"_L1);
+        // Point text never wraps; paragraph text wraps in its box
+        if (!isParagraph)
+            textElement.properties.insert("softWrap"_L1, false);
+        // The box is a layout hint, not a clip: Flutter's metrics differ
+        // slightly from Photoshop's
+        textElement.properties.insert("overflow"_L1, "TextOverflow.visible"_L1);
+        if (hasHeight) {
+            // The line height sets the advance between baselines only: the
+            // first baseline stays one ascent below the top, as the box
+            // is computed
+            const bool first = i == 0;
+            const bool last = i == groups.size() - 1;
+            textElement.properties.insert("textHeightBehavior"_L1,
+                u"TextHeightBehavior(applyHeightToFirstAscent: %1, applyHeightToLastDescent: %2)"_s
+                    .arg(first ? "false"_L1 : "true"_L1, last ? "false"_L1 : "true"_L1));
+        }
+        texts.append(textElement);
+    }
+
+    if (texts.isEmpty()) {
+        element->type = "Text";
+        element->noNamedParam = dartString(QString());
+        return true;
+    }
+    if (texts.size() == 1) {
+        *element = texts.first();
+    } else {
+        Element column;
+        column.type = "Column";
+        column.properties.insert("crossAxisAlignment", "CrossAxisAlignment.stretch"_L1);
+        column.properties.insert("mainAxisSize", "MainAxisSize.min"_L1);
+        column.children = texts;
+        // Lets the paragraphs overflow the box like a single Text does
+        element->type = "OverflowBox";
+        element->properties.insert("alignment", "Alignment.topCenter"_L1);
+        element->properties.insert("minHeight", 0);
+        element->properties.insert("maxHeight", "double.infinity"_L1);
+        element->properties.insert("child", QVariant::fromValue(column));
+    }
+
+    // Horizontal and vertical scale of the characters, when every run has
+    // the same: Photoshop scales the glyphs from the line's alignment edge
+    // and the baseline; the box already has the scaled size
+    if (!spans.isEmpty()) {
+        const auto &firstRun = spans.first().run;
+        const bool sameScale = std::all_of(spans.cbegin(), spans.cend(), [&](const Span &span) {
+            return qFuzzyCompare(span.run.horizontalScale, firstRun.horizontalScale)
+                && qFuzzyCompare(span.run.verticalScale, firstRun.verticalScale);
+        });
+        const qreal scaleX = firstRun.horizontalScale;
+        const qreal scaleY = firstRun.verticalScale;
+        if (sameScale && scaleX > 0 && scaleY > 0
+            && (!qFuzzyCompare(scaleX, 1.0) || !qFuzzyCompare(scaleY, 1.0))) {
+            const QRect bounds = computeTextBounds(text);
+            qreal originX = 0;
+            switch (static_cast<Qt::Alignment>(groups.first().alignment)) {
+            case Qt::AlignHCenter: originX = bounds.width() / 2.0; break;
+            case Qt::AlignRight: originX = bounds.width(); break;
+            default: break;
+            }
+            const qreal originY = firstBaselineOffset(text);
+            Element transform;
+            transform.type = "Transform.scale";
+            transform.properties.insert("alignment", "Alignment.topLeft"_L1);
+            transform.properties.insert("origin", u"Offset(%1, %2)"_s
+                .arg(originX * horizontalScale).arg(std::max(0.0, originY) * verticalScale));
+            transform.properties.insert("scaleX", scaleX);
+            transform.properties.insert("scaleY", scaleY);
+            transform.properties.insert("child", QVariant::fromValue(*element));
+            *element = transform;
+        }
     }
 
     return true;
