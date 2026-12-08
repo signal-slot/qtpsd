@@ -13,6 +13,7 @@
 #include <QtPsdCore/QPsdVectorMaskSetting>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
+#include <QtPsdGui/private/qpsdeffectraster_p.h>
 #include <QtPsdWidget/QPsdScene>
 
 #include <algorithm>
@@ -65,29 +66,15 @@ static void renderShapeInnerEffects(QPainter *p, const QPsdShapeLayerItem *layer
         return;
 
     const QImage mask = shapeCoverage(pathInfo, layer->rect(), size);
-    const int w = size.width();
-    const int h = size.height();
-    auto alphaAt = [&](int x, int y) -> int {
-        return qAlpha(reinterpret_cast<const QRgb *>(mask.constScanLine(y))[x]);
-    };
-    auto blend = [&](const QCborMap &params, const QVector<float> &field) {
-        const QImage fx = psdEffectColorImage(w, h, QColor(params.value(QLatin1String("color")).toString()),
-                                              field, params.value(QLatin1String("opacity")).toDouble(1.0), alphaAt);
+    auto blend = [&](const QCborMap &params, const QImage &fx) {
         drawCustomBlended(p, fx, QRectF(QPointF(0, 0), QSizeF(size)),
-                          QPsdBlend::from(params.value(QLatin1String("mode")).toString().toLatin1()), 1.0);
+                          QtPsdGui::effectBlendMode(params), 1.0);
     };
 
-    if (!satin.isEmpty()) {
-        blend(satin, psdSatinField(w, h, satin.value(QLatin1String("angle")).toDouble(),
-                                   satin.value(QLatin1String("distance")).toDouble(),
-                                   satin.value(QLatin1String("size")).toDouble(),
-                                   satin.value(QLatin1String("invert")).toBool(), alphaAt));
-    }
-    if (!glow.isEmpty()) {
-        blend(glow, psdInnerGlowField(psdDistanceFromEdge(w, h, alphaAt),
-                                      glow.value(QLatin1String("size")).toDouble(),
-                                      glow.value(QLatin1String("center")).toBool()));
-    }
+    if (!satin.isEmpty())
+        blend(satin, QtPsdGui::satinImage(mask, satin));
+    if (!glow.isEmpty())
+        blend(glow, QtPsdGui::innerGlowImage(mask, glow));
 }
 
 // Paint a vector stroke (vstk) whose content is a pattern with that pattern:

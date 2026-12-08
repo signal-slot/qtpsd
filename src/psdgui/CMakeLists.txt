@@ -22,6 +22,7 @@ qt_internal_add_module(PsdGui
         qpsdguilayertreeitemmodel.h qpsdguilayertreeitemmodel.cpp
         qpsdlistmarker.h qpsdlistmarker.cpp
         qpsddescriptorcolor_p.h qpsddescriptorcolor.cpp
+        qpsdeffectraster_p.h qpsdeffectraster.cpp
     INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}
     PUBLIC_LIBRARIES

@@ -12,6 +12,7 @@
 #include <QtGui/QPainter>
 #include <QtPsdCore/QPsdOglwEffect>
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdGui/private/qpsdeffectraster_p.h>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdWidget/QPsdScene>
@@ -147,35 +148,8 @@ void QPsdImageItem::paintLayer(QPainter *painter, qreal layerOpacity, bool isola
     {
         const QCborMap satinParams = layer->satin();
         const QCborMap glowParams = layer->innerGlow();
-        if ((!satinParams.isEmpty() || !glowParams.isEmpty()) && !image.isNull()) {
-            QImage work = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-            const int w = work.width();
-            const int h = work.height();
-            auto alphaAt = [&](int x, int y) -> int {
-                return qAlpha(reinterpret_cast<const QRgb *>(work.constScanLine(y))[x]);
-            };
-            auto blendEffect = [&](const QCborMap &params, const QVector<float> &field) {
-                const QImage fx = psdEffectColorImage(w, h, QColor(params.value(QLatin1String("color")).toString()),
-                                                      field, params.value(QLatin1String("opacity")).toDouble(1.0), alphaAt)
-                                      .convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                QtPsdGui::customBlend(work, fx,
-                                      QPsdBlend::from(params.value(QLatin1String("mode")).toString().toLatin1()), 1.0);
-            };
-            if (!satinParams.isEmpty()) {
-                blendEffect(satinParams,
-                            psdSatinField(w, h, satinParams.value(QLatin1String("angle")).toDouble(),
-                                          satinParams.value(QLatin1String("distance")).toDouble(),
-                                          satinParams.value(QLatin1String("size")).toDouble(),
-                                          satinParams.value(QLatin1String("invert")).toBool(), alphaAt));
-            }
-            if (!glowParams.isEmpty()) {
-                blendEffect(glowParams,
-                            psdInnerGlowField(psdDistanceFromEdge(w, h, alphaAt),
-                                              glowParams.value(QLatin1String("size")).toDouble(),
-                                              glowParams.value(QLatin1String("center")).toBool()));
-            }
-            image = work.convertToFormat(QImage::Format_ARGB32);
-        }
+        if ((!satinParams.isEmpty() || !glowParams.isEmpty()) && !image.isNull())
+            image = QtPsdGui::applyInnerEffects(image, satinParams, glowParams);
     }
 
     const auto effects = layer->effects();
