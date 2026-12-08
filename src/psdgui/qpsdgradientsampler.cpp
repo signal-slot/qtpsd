@@ -20,7 +20,7 @@ using namespace QtPsdGui;
 
 namespace {
 
-struct Rgb {
+struct SrgbColor {
     qreal r, g, b;
 };
 
@@ -39,7 +39,7 @@ qreal linearToSrgb(qreal c)
     return c <= 0.0031308 ? c * 12.92 : 1.055 * qPow(c, 1.0 / 2.4) - 0.055;
 }
 
-Oklab srgbToOklab(const Rgb &c)
+Oklab srgbToOklab(const SrgbColor &c)
 {
     const qreal r = srgbToLinear(c.r), g = srgbToLinear(c.g), b = srgbToLinear(c.b);
     const qreal l = qPow(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b, 1.0 / 3.0);
@@ -50,7 +50,7 @@ Oklab srgbToOklab(const Rgb &c)
              0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s };
 }
 
-Rgb oklabToSrgb(const Oklab &c)
+SrgbColor oklabToSrgb(const Oklab &c)
 {
     const qreal l_ = c.L + 0.3963377774 * c.a + 0.2158037573 * c.b;
     const qreal m_ = c.L - 0.1055613458 * c.a - 0.0638541728 * c.b;
@@ -75,12 +75,12 @@ double applyMidpoint(double f, double midpoint)
 
 // Photoshop's "Stripes" method does not mix: the colour of a stop is held up
 // to the next stop, which takes over only at its own position
-Rgb mixStripes(const Rgb &c0, const Rgb &c1, double f)
+SrgbColor mixStripes(const SrgbColor &c0, const SrgbColor &c1, double f)
 {
     return f >= 1.0 ? c1 : c0;
 }
 
-Rgb mixColors(GradientMethod method, const Rgb &c0, const Rgb &c1, double f)
+SrgbColor mixColors(GradientMethod method, const SrgbColor &c0, const SrgbColor &c1, double f)
 {
     switch (method) {
     case GradientMethod::Perceptual:
@@ -270,7 +270,7 @@ QList<QRgb> sampleGradientLut(const GradientSpec &spec, int size, bool premultip
         int idx = 0;
         while (idx < cs.size() - 1 && cs[idx + 1].position < t)
             ++idx;
-        Rgb out;
+        SrgbColor out;
         if (spec.method == GradientMethod::Classic && spec.easeWeight > 0.0) {
             const QColor c = easedClassicGradientColor(cs, t, spec.easeWeight);
             out = {c.redF(), c.greenF(), c.blueF()};
