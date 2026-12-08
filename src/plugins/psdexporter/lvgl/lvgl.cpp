@@ -16,6 +16,7 @@
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
 
+#include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdGui/QPsdBorder>
 
 QT_BEGIN_NAMESPACE
@@ -77,6 +78,9 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
+    bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
+    void bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const;
+    void wrapBorder(const QPsdBorder *border, Element *element) const;
 
     QString generateGradientName(const QString &layerName) const;
     GradientDef makeGradientDef(const QString &name, const QGradient *gradient) const;
@@ -168,12 +172,10 @@ bool QPsdExporterLvglPlugin::outputBase(const QModelIndex &index, Element *eleme
         rect = rectBounds;
     }
 
-    const qreal opacity = item->opacity();
-    const qreal fillOpacity = item->fillOpacity();
-    const qreal combinedOpacity = opacity * fillOpacity;
-    if (combinedOpacity < 1.0) {
-        element->attributes.insert("style_opa", QString::number(qRound(combinedOpacity * 255)));
-    }
+    // Fill opacity is baked into the layer image when effects are present,
+    // so only the opacity that remains to be applied at display time is set.
+    if (const auto opac = displayOpacity(item))
+        element->attributes.insert("style_opa", QString::number(qRound(*opac * 255)));
 
     outputRect(rect, element);
     return true;
@@ -241,6 +243,26 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         case QPsdAbstractLayerItem::Folder: {
             if (!id.isEmpty()) {
                 outputFolder(index, &element, exports);
+            } else if (displayOpacity(item).has_value() || !hint.visible || !item->isVisible()) {
+                // Opacity and visibility apply to the group as a whole, so
+                // the group needs a container of its own.
+                element.type = "lv_obj";
+                outputBase(index, &element);
+                if (item->rect().isEmpty()) {
+                    // Children are positioned in canvas coordinates and LVGL
+                    // clips them to the container, so span the canvas.
+                    outputRect(QRect(QPoint(0, 0), canvasSize()), &element);
+                }
+                element.attributes.insert("style_bg_opa", "0");
+                element.attributes.insert("style_border_width", "0");
+                element.attributes.insert("style_pad_all", "0");
+                element.attributes.insert("style_radius", "0");
+                element.attributes.insert("scrollbar_mode", "off");
+                if (const auto opac = displayOpacity(item)) {
+                    element.attributes.remove("style_opa");
+                    element.attributes.insert("style_opa_layered", QString::number(qRound(*opac * 255)));
+                }
+                outputFolder(index, &element, exports);
             } else {
                 outputFolder(index, parent, exports);
                 return true;
@@ -262,7 +284,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (element.type.isEmpty())
             return true;
 
-        if (!hint.visible)
+        if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
 
         const QString lvBlend = lvglBlendMode(item->record().blendMode());
@@ -280,7 +302,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
                 touchArea.attributes.insert("style_border_width", "0");
                 touchArea.attributes.insert("style_shadow_width", "0");
                 touchArea.attributes.insert("style_pad_all", "0"); // Important: no padding to avoid child clipping
-                if (!hint.visible)
+                if (!hint.visible || !item->isVisible())
                     touchArea.attributes.insert("hidden", "true");
                 element.id = QString();
                 // Child position should be relative to parent (0,0)
@@ -324,7 +346,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (element.type.isEmpty())
             return true;
 
-        if (!hint.visible)
+        if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
         if (!id.isEmpty() && hint.properties.contains("visible"))
             exports->append({id, "bool"});
@@ -406,6 +428,10 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         el->attributes.insert("style_border_width", "0");
     };
 
+    // A layer mask cannot be expressed with a plain filled object
+    if (!shape->layerMask().isNull())
+        return outputShapeImage(shape, shapeIndex, element);
+
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::None: {
         const QGradient *g = effectiveGradient(shape);
@@ -416,18 +442,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             outputGradientOrSolid(element);
         } else {
             // No gradient and no brush — fall back to image
-            QPsdImageStore imageStore(dir, "images"_L1);
-            QImage qimage = shape->image();
-            if (!qimage.isNull()) {
-                QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), qimage, "PNG");
-                QFileInfo fi(name);
-                QString imageName = fi.completeBaseName();
-                exportedImages.append(qMakePair(imageName, name));
-                element->type = "lv_image";
-                if (!outputBase(shapeIndex, element))
-                    return false;
-                element->attributes.insert("src", imageName);
-            }
+            outputShapeImage(shape, shapeIndex, element);
         }
         break; }
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
@@ -445,48 +460,44 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     case QPsdAbstractLayerItem::PathInfo::Path:
     default: {
         // For complex paths, export as image
-        QPsdImageStore imageStore(dir, "images"_L1);
-        QImage qimage = shape->image();
-        QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), qimage, "PNG");
-
-        QFileInfo fi(name);
-        QString imageName = fi.completeBaseName();
-        exportedImages.append(qMakePair(imageName, name));
-
-        element->type = "lv_image";
-        if (!outputBase(shapeIndex, element))
+        if (!outputShapeImage(shape, shapeIndex, element))
             return false;
-        element->attributes.insert("src", imageName);
         break; }
     }
+    return true;
+}
+
+bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const
+{
+    if (shape->image().isNull())
+        return true;
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
+    if (name.isEmpty())
+        return true;
+    const QFileInfo fi(name);
+    const QString imageName = fi.completeBaseName();
+    exportedImages.append(qMakePair(imageName, name));
+    element->type = "lv_image";
+    if (!outputBase(index, element))
+        return false;
+    element->attributes.insert("src", imageName);
     return true;
 }
 
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
-    QPsdImageStore imageStore(dir, "images"_L1);
+    // Bakes the layer mask, gradient and fill opacity into the image
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    const QString name = saveLayerImage(image);
+    if (name.isEmpty())
+        return true;
 
-    QString name;
-    bool done = false;
-    const auto linkedFile = image->linkedFile();
-    if (!linkedFile.type.isEmpty()) {
-        QImage qimage = image->linkedImage();
-        if (!qimage.isNull()) {
-            qimage = image->applyGradient(qimage);
-            QByteArray format = linkedFile.type.trimmed();
-            name = imageStore.save(imageFileName(linkedFile.name, QString::fromLatin1(format.constData()), linkedFile.uniqueId), qimage, format.constData());
-            done = !name.isEmpty();
-        }
-    }
-    if (!done) {
-        QImage qimage = image->image();
-        qimage = image->applyGradient(qimage);
-        name = imageStore.save(imageFileName(image->name(), "PNG"_L1), qimage, "PNG");
-    }
+    bakeColorOverlay(image, name);
 
-    QFileInfo fi(name);
-    QString imageName = fi.completeBaseName();
+    const QFileInfo fi(name);
+    const QString imageName = fi.completeBaseName();
     exportedImages.append(qMakePair(imageName, name));
 
     element->type = "lv_image";
@@ -494,15 +505,88 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
         return false;
     element->attributes.insert("src", imageName);
 
-    const auto *border = image->border();
-    if (border && border->isEnable()) {
-        QColor color = border->color();
-        element->attributes.insert("style_border_width", QString::number(border->size()));
-        element->attributes.insert("style_border_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
-        element->attributes.insert("style_border_opa", QString::number(qRound(border->opacity() * 255)));
-    }
-
+    wrapBorder(image->border(), element);
     return true;
+}
+
+// Photoshop's Color Overlay (normal blend) is applied to the exported PNG
+void QPsdExporterLvglPlugin::bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const
+{
+    for (const auto &effect : item->effects()) {
+        if (!effect.canConvert<QPsdSofiEffect>())
+            continue;
+        const auto sofi = effect.value<QPsdSofiEffect>();
+        if (sofi.blendMode() != QPsdBlend::Mode::Normal)
+            continue;
+        const QString path = dir.absoluteFilePath("images/"_L1 + name);
+        QImage img(path);
+        if (img.isNull())
+            continue;
+        img = img.convertToFormat(QImage::Format_ARGB32);
+        const QColor color(sofi.nativeColor());
+        const qreal opacity = sofi.opacity();
+        for (int y = 0; y < img.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = 0; x < img.width(); ++x) {
+                const int a = qAlpha(line[x]);
+                if (a == 0)
+                    continue;
+                line[x] = qRgba(qRound(qRed(line[x]) * (1.0 - opacity) + color.red() * opacity),
+                                qRound(qGreen(line[x]) * (1.0 - opacity) + color.green() * opacity),
+                                qRound(qBlue(line[x]) * (1.0 - opacity) + color.blue() * opacity), a);
+            }
+        }
+        img.save(path);
+    }
+}
+
+// Turns element into a bordered container around itself. LVGL lays children
+// out inside the border, so the child always sits at (0, 0) of the container.
+void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *element) const
+{
+    if (!border || !border->isEnable())
+        return;
+    const int bw = qRound(border->size() * unitScale);
+    const int x = element->attributes.value("x").toInt();
+    const int y = element->attributes.value("y").toInt();
+    const int w = element->attributes.value("width").toInt();
+    const int h = element->attributes.value("height").toInt();
+
+    Element wrapper;
+    wrapper.type = "lv_obj";
+    int grow = 0; // total growth of the container (all sides)
+    int childW = w, childH = h;
+    switch (border->position()) {
+    case QPsdBorder::Outer: grow = 2 * bw; break;
+    case QPsdBorder::Center: grow = bw; break;
+    case QPsdBorder::Inner: childW = w - 2 * bw; childH = h - 2 * bw; break;
+    }
+    // Container outer box, then the inner box LVGL gives the child
+    const int off = grow / 2;
+    wrapper.attributes.insert("x", QString::number(x - off));
+    wrapper.attributes.insert("y", QString::number(y - off));
+    wrapper.attributes.insert("width", QString::number(w + grow));
+    wrapper.attributes.insert("height", QString::number(h + grow));
+    if (element->attributes.contains("style_opa"))
+        wrapper.attributes.insert("style_opa", element->attributes.take("style_opa"));
+    if (element->attributes.contains("hidden"))
+        wrapper.attributes.insert("hidden", element->attributes.take("hidden"));
+    wrapper.attributes.insert("style_bg_opa", "0");
+    wrapper.attributes.insert("style_pad_all", "0");
+    wrapper.attributes.insert("style_radius", "0");
+    wrapper.attributes.insert("scrollbar_mode", "off");
+    wrapper.attributes.insert("style_border_width", QString::number(bw));
+    wrapper.attributes.insert("style_border_color", u"0x%1"_s.arg(border->color().rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+    wrapper.attributes.insert("style_border_opa", QString::number(qRound(border->opacity() * 255)));
+
+    element->attributes.insert("x", "0");
+    element->attributes.insert("y", "0");
+    element->attributes.insert("width", QString::number(childW));
+    element->attributes.insert("height", QString::number(childH));
+    wrapper.id = element->id;
+    element->id = QString();
+    wrapper.children.append(*element);
+    *element = wrapper;
 }
 
 QString QPsdExporterLvglPlugin::generateGradientName(const QString &layerName) const
@@ -705,6 +789,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_pad_all(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_opa"_L1) {
             out << ipad << "lv_obj_set_style_opa(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_opa_layered"_L1) {
+            out << ipad << "lv_obj_set_style_opa_layered(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_bg_color"_L1) {
             out << ipad << "lv_obj_set_style_bg_color(" << var << ", lv_color_hex(" << value << "), 0);\n";
         } else if (key == "style_bg_opa"_L1) {
