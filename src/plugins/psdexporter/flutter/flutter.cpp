@@ -98,7 +98,11 @@ private:
     // Photoshop blend modes Flutter's BlendMode covers natively
     static QString flutterBlendMode(QPsdBlend::Mode mode);
     static QList<QPsdBlend::Mode> nativeBlendModes();
+    // psd_blend.frag mode id (0..24) for Photoshop blend modes Flutter's
+    // BlendMode has no counterpart for, -1 otherwise
+    static int shaderBlendMode(QPsdBlend::Mode mode);
     mutable bool m_needsBlendWidget = false;
+    mutable bool m_needsBlendShaderWidget = false;
     mutable bool m_needsAdjustmentWidget = false;
 };
 
@@ -129,6 +133,22 @@ QString QPsdExporterFlutterPlugin::flutterBlendMode(QPsdBlend::Mode mode)
     case QPsdBlend::Mode::Color: return "BlendMode.color"_L1;
     case QPsdBlend::Mode::Luminosity: return "BlendMode.luminosity"_L1;
     default: return QString();
+    }
+}
+
+int QPsdExporterFlutterPlugin::shaderBlendMode(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Mode::LinearBurn: return 11;
+    case QPsdBlend::Mode::VividLight: return 13;
+    case QPsdBlend::Mode::LinearLight: return 14;
+    case QPsdBlend::Mode::PinLight: return 15;
+    case QPsdBlend::Mode::HardMix: return 16;
+    case QPsdBlend::Mode::Subtract: return 17;
+    case QPsdBlend::Mode::Divide: return 18;
+    case QPsdBlend::Mode::DarkerColor: return 19;
+    case QPsdBlend::Mode::LighterColor: return 20;
+    default: return -1;
     }
 }
 
@@ -365,24 +385,24 @@ bool QPsdExporterFlutterPlugin::saveTo(const QString &baseName, Element *element
     if (m_needsBlendWidget) {
         out << R"(
 // Composites its child against the backdrop with a Photoshop blend mode
-class PsdBlend extends SingleChildRenderObjectWidget {
-  const PsdBlend({super.key, required this.blendMode, super.child});
+class PsdNativeBlend extends SingleChildRenderObjectWidget {
+  const PsdNativeBlend({super.key, required this.blendMode, super.child});
 
   final BlendMode blendMode;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _PsdBlendRender(blendMode);
+      _PsdNativeBlendRender(blendMode);
 
   @override
   void updateRenderObject(
-      BuildContext context, covariant _PsdBlendRender renderObject) {
+      BuildContext context, covariant _PsdNativeBlendRender renderObject) {
     renderObject.blendMode = blendMode;
   }
 }
 
-class _PsdBlendRender extends RenderProxyBox {
-  _PsdBlendRender(this._blendMode);
+class _PsdNativeBlendRender extends RenderProxyBox {
+  _PsdNativeBlendRender(this._blendMode);
 
   BlendMode _blendMode;
   set blendMode(BlendMode value) {
@@ -984,7 +1004,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (!fm.isEmpty()) {
                 m_needsBlendWidget = true;
                 imports->insert("package:flutter/rendering.dart");
-                blendElement.type = "PsdBlend";
+                blendElement.type = "PsdNativeBlend";
                 blendElement.properties.insert("blendMode", fm);
                 blendElement.properties.insert("child", QVariant::fromValue(*pElement));
                 pElement = &blendElement;
@@ -994,6 +1014,30 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         if (existsPositioned) {
             positionedElement.properties.insert("child"_L1, QVariant::fromValue(*pElement));
             pElement = &positionedElement;
+        }
+
+        // Blend modes without a native BlendMode: composite the layer over
+        // everything below it in the parent stack with psd_blend.frag. The
+        // layer's opacity stays in the foreground so the shader sees it.
+        const int shaderMode = shaderBlendMode(item->record().blendMode());
+        if (shaderMode >= 0 && !parent->children.isEmpty()) {
+            Element background;
+            background.type = "Stack"_L1;
+            background.children = parent->children;
+            parent->children.clear();
+            Element foreground;
+            foreground.type = "Stack"_L1;
+            foreground.children.append(*pElement);
+
+            Element blend;
+            blend.type = "PsdBlend"_L1;
+            blend.properties.insert("mode"_L1, shaderMode);
+            blend.properties.insert("background"_L1, QVariant::fromValue(background));
+            blend.properties.insert("foreground"_L1, QVariant::fromValue(foreground));
+            parent->children.append(blend);
+            imports->insert(u"./psd_blend.dart"_s);
+            m_needsBlendShaderWidget = true;
+            break;
         }
 
         parent->children.append(*pElement);
@@ -1202,6 +1246,7 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     container.type = "Stack";
 
     m_needsBlendWidget = false;
+    m_needsBlendShaderWidget = false;
     m_needsAdjustmentWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
@@ -1220,6 +1265,22 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
         QFile shaderSrc(":/flutter/psd_adjustment.frag"_L1);
         if (shaderSrc.open(QIODevice::ReadOnly)) {
             QFile shaderDst(dir.absoluteFilePath("shaders/psd_adjustment.frag"_L1));
+            if (shaderDst.open(QIODevice::WriteOnly))
+                shaderDst.write(shaderSrc.readAll());
+        }
+    }
+
+    if (m_needsBlendShaderWidget) {
+        QFile widgetSrc(":/flutter/psd_blend.dart"_L1);
+        if (widgetSrc.open(QIODevice::ReadOnly)) {
+            QFile widgetDst(dir.absoluteFilePath("psd_blend.dart"_L1));
+            if (widgetDst.open(QIODevice::WriteOnly))
+                widgetDst.write(widgetSrc.readAll());
+        }
+        dir.mkpath("shaders"_L1);
+        QFile shaderSrc(":/flutter/psd_blend.frag"_L1);
+        if (shaderSrc.open(QIODevice::ReadOnly)) {
+            QFile shaderDst(dir.absoluteFilePath("shaders/psd_blend.frag"_L1));
             if (shaderDst.open(QIODevice::WriteOnly))
                 shaderDst.write(shaderSrc.readAll());
         }
