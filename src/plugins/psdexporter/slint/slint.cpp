@@ -549,6 +549,29 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
     return true;
 };
 
+// True when a Slint Text element cannot reproduce the text layer's runs.
+// The layer transform (rotation) is not exposed by QPsdTextLayerItem, so
+// rotated text is not detected here.
+static bool slintCannotExpressText(const QPsdTextLayerItem *text)
+{
+    const auto isEmoji = [](char32_t c) {
+        return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
+    };
+    for (const auto &run : text->runs()) {
+        if (run.fauxBold || run.fauxItalic || run.fontCaps == 1)
+            return true;
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            return true;
+        if (qAbs(run.baselineShift) > 0.001)
+            return true;
+        const auto ucs = run.text.toUcs4();
+        for (const char32_t c : ucs)
+            if (isEmoji(c))
+                return true;
+    }
+    return false;
+}
+
 bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
@@ -556,9 +579,11 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         qWarning() << "Invalid text layer item for index" << textIndex;
         return false;
     }
-    // Warped text: the layer raster contains Photoshop's warped rendering,
-    // which run-based Text elements cannot reproduce
-    if (text->isWarped()) {
+    // Warped text and text with features a single Slint Text cannot express
+    // (scale, small caps, baseline shift, emoji, faux bold/italic): draw the
+    // text layer's own raster (never the merged composite). The @tr
+    // translatable hint is lost for raster text.
+    if (text->isWarped() || slintCannotExpressText(text)) {
         imageStore = QPsdImageStore(dir, "images"_L1);
         const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
         if (!name.isEmpty()) {
