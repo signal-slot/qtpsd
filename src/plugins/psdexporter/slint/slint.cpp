@@ -726,6 +726,64 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
+
+    // Slint has no texture brush, no gradient beyond linear/radial/conical and
+    // no mask on a vector element: show the layer raster (with its raster
+    // mask applied) as an Image at the layer's place instead.
+    {
+        const QGradient *fillGradient = effectiveGradient(shape);
+        const bool texture = !fillGradient && shape->brush().style() == Qt::TexturePattern
+            && shape->layerMask().isNull();
+        const bool unsupportedGradient = fillGradient
+            && fillGradient->type() != QGradient::LinearGradient
+            && fillGradient->type() != QGradient::RadialGradient
+            && fillGradient->type() != QGradient::ConicalGradient;
+        const bool masked = !shape->layerMask().isNull();
+        if ((texture || unsupportedGradient || masked) && (texture || !shape->image().isNull())) {
+            imageStore = QPsdImageStore(dir, "images"_L1);
+            QString name;
+            if (texture) {
+                // The brush is the sampled fill (e.g. a diamond gradient) in
+                // the layer's own coordinates; the layer raster holds no fill
+                QImage fill(shape->rect().size(), QImage::Format_ARGB32_Premultiplied);
+                fill.fill(Qt::transparent);
+                QPainterPath outline;
+                switch (path.type) {
+                case QPsdAbstractLayerItem::PathInfo::Rectangle:
+                    outline.addRect(path.rect);
+                    break;
+                case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+                    outline.addRoundedRect(path.rect, path.radius, path.radius);
+                    break;
+                case QPsdAbstractLayerItem::PathInfo::Path:
+                    outline = path.path;
+                    break;
+                default:
+                    outline.addRect(QRectF(QPointF(0, 0), QSizeF(fill.size())));
+                    break;
+                }
+                {
+                    QPainter painter(&fill);
+                    painter.setRenderHint(QPainter::Antialiasing);
+                    painter.fillPath(outline, shape->brush());
+                }
+                if (imageScaling)
+                    fill = fill.scaled(shape->rect().width() * horizontalScale, shape->rect().height() * verticalScale, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), fill, "PNG");
+            } else {
+                name = saveLayerImage(shape);
+            }
+            if (!name.isEmpty()) {
+                element->type = "Image";
+                if (!outputBase(shapeIndex, element, imports))
+                    return false;
+                element->properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
+                element->properties.insert("image-fit", "contain");
+                return true;
+            }
+        }
+    }
+
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
     case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: {
