@@ -34,6 +34,7 @@ public:
     QPointF textOrigin; // Text baseline anchor (tx, ty from transform)
     QList<qsizetype> softLineBreaks;
     bool warped = false;
+    bool antialiased = true;
     // Type on a path
     QTransform transform; // text space -> document
     int textIndex = -1;   // TextIndex of the type tool data, -1 if absent
@@ -202,6 +203,9 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         d->warped = !warpStyle.isEmpty() && warpStyle != "warpNone";
     }
     const auto textData = tysh.textData();
+    const auto antialias = textData.data().value("AntA");
+    if (antialias.canConvert<QPsdEnum>())
+        d->antialiased = antialias.value<QPsdEnum>().value() != "Anno";
     const auto transformParam = tysh.transform();
     // Use identity matrix as default if transform parameters are missing or incomplete
     const QTransform transform = (transformParam.size() >= 6)
@@ -616,6 +620,10 @@ QPsdTextLayerItem::TextType QPsdTextLayerItem::textType() const {
 
 bool QPsdTextLayerItem::isWarped() const {
     return d->warped;
+}
+
+bool QPsdTextLayerItem::isAntialiased() const {
+    return d->antialiased;
 }
 
 QPointF QPsdTextLayerItem::textOrigin() const {

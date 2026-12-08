@@ -122,6 +122,11 @@ public:
     // over re-laying-out the text runs.
     bool isWarped() const;
 
+    // False when the layer's anti-aliasing method is "None" (AntA Anno):
+    // Photoshop draws its glyphs without anti-aliasing. The other methods
+    // (Sharp, Crisp, Strong, Smooth, ...) are anti-aliased.
+    bool isAntialiased() const;
+
     // Returns the text origin point (tx, ty from the transform)
     // For point text, this is the baseline anchor position
     QPointF textOrigin() const;

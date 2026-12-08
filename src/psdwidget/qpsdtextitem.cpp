@@ -298,6 +298,11 @@ void QPsdTextItem::drawText(QPainter *p) const
     // baseline shift, indents, spacing) are document pixels already and are
     // used as they are.
     const qreal dpiScale = QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0;
+    // Anti-aliasing method "None" draws the glyphs (and bullets) aliased
+    const bool antialiased = layer->isAntialiased();
+    const QFont::StyleStrategy styleStrategy = antialiased
+            ? QFont::PreferTypoLineMetrics
+            : QFont::StyleStrategy(QFont::PreferTypoLineMetrics | QFont::NoAntialias);
 
     const auto runs = layer->runs();
     struct Chunk {
@@ -351,7 +356,7 @@ void QPsdTextItem::drawText(QPainter *p) const
     for (const auto &run : runs) {
         QFont font = run.font;
         font.setPointSizeF(run.font.pointSizeF() / dpiScale);
-        font.setStyleStrategy(QFont::PreferTypoLineMetrics);
+        font.setStyleStrategy(styleStrategy);
         font.setHintingPreference(QFont::PreferNoHinting);
         // Apply faux styles to font
         if (run.fauxBold)
@@ -382,7 +387,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                     line.listMarker = run.listMarker;
                     line.listMarkerFont = run.listMarkerFont;
                     line.listMarkerFont.setPointSizeF(run.listMarkerFont.pointSizeF() / dpiScale);
-                    line.listMarkerFont.setStyleStrategy(QFont::PreferTypoLineMetrics);
+                    line.listMarkerFont.setStyleStrategy(styleStrategy);
                     line.listMarkerFont.setHintingPreference(QFont::PreferNoHinting);
                     line.listMarkerColor = run.color;
                     if (run.listBullet) {
@@ -527,7 +532,7 @@ void QPsdTextItem::drawText(QPainter *p) const
             const auto &shape = line.listBulletShape;
             const QPointF c(origin.x() + line.listBulletAdvance / 2 + shape.dx, origin.y() + shape.dy);
             p->save();
-            p->setRenderHint(QPainter::Antialiasing);
+            p->setRenderHint(QPainter::Antialiasing, antialiased);
             if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
                 p->setPen(QPen(line.listMarkerColor, shape.stroke));
                 p->setBrush(Qt::NoBrush);
