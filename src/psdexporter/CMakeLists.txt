@@ -15,6 +15,8 @@ qt_internal_add_module(PsdExporter
         qpsdexportertreeitemmodel.h qpsdexportertreeitemmodel.cpp
     INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}
+    LIBRARIES
+        Qt::PsdGuiPrivate
     PUBLIC_LIBRARIES
         Qt::Gui
         Qt::PsdGui
