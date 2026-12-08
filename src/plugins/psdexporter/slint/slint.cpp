@@ -3,6 +3,7 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
+#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -29,6 +30,25 @@ static QString colorToSlint(const QColor &color)
         .arg(color.green(), 2, 16, QChar('0'))
         .arg(color.blue(), 2, 16, QChar('0'))
         .arg(color.alpha(), 2, 16, QChar('0'));
+}
+
+// What Slint draws natively. Everything else is baked per layer from the
+// Photoshop-merged composite (QPsdLayerBake): Slint has only Normal
+// blending, no adjustment layers and no clipping; satin, inner glow and
+// overlays with a non-Normal blend mode have no Slint counterpart. Layer
+// masks are applied to the exported layer PNGs and vector masks of non-shape
+// layers are clipped natively where possible, so both stay native.
+static const QPsdLayerBake::Capabilities &slintBakeCapabilities()
+{
+    static const QPsdLayerBake::Capabilities caps = [] {
+        using Caps = QPsdLayerBake::Capabilities;
+        Caps c;
+        c.layerMasks = true;
+        c.vectorMasks = true;
+        c.effects = Caps::Effects(Caps::AllEffects) & ~Caps::Effects(Caps::Satin | Caps::InnerGlow);
+        return c;
+    }();
+    return caps;
 }
 
 class QPsdExporterSlintPlugin : public QPsdExporterPlugin
@@ -73,6 +93,7 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    bool outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports) const;
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 };
@@ -192,7 +213,18 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         element.id = id;
         outputBase(index, &element, imports);
         bool generated = false;
-        switch (item->type()) {
+        bool baked = false;
+        // Layers Slint cannot express are baked from the merged composite;
+        // the layer keeps its own element at its own z-position
+        if (QPsdLayerBake::decide(model(), index, slintBakeCapabilities()).bake) {
+            Element bakedElement;
+            bakedElement.id = id;
+            if (outputBaked(index, &bakedElement, imports, exports)) {
+                element = bakedElement;
+                generated = baked = true;
+            }
+        }
+        if (!baked) switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             if (!id.isEmpty()) {
                 generated = outputFolder(index, &element, imports, exports);
@@ -275,6 +307,12 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             if (hint.interactive) {
                 Element touchArea { "TouchArea", element.id, {}, {} };
                 outputBase(index, &touchArea, imports);
+                if (baked) {
+                    // The baked raster has its own rect; the touch area follows it
+                    touchArea.properties.remove("opacity");
+                    for (const char *key : { "x", "y", "width", "height" })
+                        touchArea.properties.insert(QString::fromLatin1(key), element.properties.value(QString::fromLatin1(key)));
+                }
                 if (!hint.visible || !item->isVisible())
                     touchArea.properties.insert("visible", "false");
                 element.id = QString();
@@ -1061,6 +1099,70 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
 
     return true;
 };
+
+// Emit a layer QPsdLayerBake decided to bake: an Image showing the layer's
+// region of the Photoshop-merged composite (images/<name>_baked.png), with
+// opacity 1 and without masks or effects (they are part of the composite).
+//
+// - A baked folder becomes a Rectangle at the folder's own rect holding the
+//   baked Image; its subtree is still emitted natively inside a hidden
+//   (visible: false) Rectangle, so no layer element or id disappears but
+//   nothing is drawn twice.
+// - An adjustment layer changes the pixels below it. Its coverage is
+//   everything below it up to the nearest isolated group (the whole canvas
+//   at top level), so its baked Image covers the layers below it with the
+//   adjusted result; those layers stay as native elements underneath.
+bool QPsdExporterSlintPlugin::outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports) const
+{
+    const auto *item = model()->layerItem(index);
+    const auto result = QPsdLayerBake::bake(model(), index, slintBakeCapabilities());
+    if (!item || result.isNull())
+        return false;
+
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    const QSize scaledSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
+                           qMax(1, qRound(result.rect.height() * verticalScale)));
+    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
+    if (name.isEmpty())
+        return false;
+
+    Element image;
+    image.type = "Image"_L1;
+    image.properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
+    image.properties.insert("image-fit", "fill");
+
+    if (item->type() == QPsdAbstractLayerItem::Folder) {
+        element->type = "Rectangle"_L1;
+        // Like outputFolder(): an empty folder rect leaves the size to Slint
+        const QRect folderRect = computeBaseRect(index);
+        outputRect(folderRect, element, true);
+        outputRect(result.rect.translated(-item->rect().topLeft()), &image);
+
+        Element hidden;
+        hidden.type = "Rectangle"_L1;
+        outputRect(QRect(QPoint(0, 0), folderRect.size()), &hidden, true);
+        hidden.properties.insert("visible", false);
+        for (int i = model()->rowCount(index) - 1; i >= 0; i--) {
+            if (!traverseTree(model()->index(i, 0, index), &hidden, imports, exports, std::nullopt))
+                return false;
+        }
+        if (!hidden.children.isEmpty())
+            element->children.append(hidden);
+        element->children.append(image);
+        return true;
+    }
+
+    // Parent-relative position, the same convention as computeBaseRect()
+    QRect rect = result.rect;
+    if (index.parent().isValid()) {
+        if (const auto *parentItem = model()->layerItem(index.parent()))
+            rect.translate(-parentItem->rect().topLeft());
+    }
+    image.id = element->id;
+    *element = image;
+    outputRect(rect, element);
+    return true;
+}
 
 bool QPsdExporterSlintPlugin::converTo(Element *element, ImportData *imports, const QPsdExporterTreeItemModel::ExportHint &hint) const
 {
