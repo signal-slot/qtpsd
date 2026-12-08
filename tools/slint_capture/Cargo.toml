@@ -1,0 +1,14 @@
+[package]
+name = "slint_capture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Headless Slint renderer: renders a .slint file to PNG with the software renderer"
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts", "image-default-formats"] }
+slint-interpreter = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "display-diagnostics", "image-default-formats", "renderer-software"] }
+spin_on = "0.1"
+png = "0.17"
+
+[workspace]
