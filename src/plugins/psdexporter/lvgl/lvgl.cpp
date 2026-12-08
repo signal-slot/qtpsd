@@ -3,6 +3,7 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
+#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -20,6 +21,26 @@
 #include <QtPsdGui/QPsdBorder>
 
 QT_BEGIN_NAMESPACE
+
+// What LVGL draws natively. Everything else is baked per layer from the
+// Photoshop-merged composite (QPsdLayerBake): LVGL blends with Multiply,
+// Additive (Linear Dodge), Subtractive and Difference only, has no
+// adjustment layers, no clipping, no isolated group blending, no satin and no
+// inner glow, and color overlays are applied to the layer image with Normal
+// blending only. Layer masks are applied to the exported layer images.
+static const QPsdLayerBake::Capabilities &lvglBakeCapabilities()
+{
+    static const QPsdLayerBake::Capabilities caps = [] {
+        using Caps = QPsdLayerBake::Capabilities;
+        Caps c;
+        c.blendModes = { QPsdBlend::Mode::Multiply, QPsdBlend::Mode::LinearDodge,
+                         QPsdBlend::Mode::Subtract, QPsdBlend::Mode::Difference };
+        c.layerMasks = true;
+        c.effects = Caps::Effects(Caps::AllEffects) & ~Caps::Effects(Caps::Satin | Caps::InnerGlow);
+        return c;
+    }();
+    return caps;
+}
 
 // Generates plain C code against the MIT-licensed LVGL C API.
 // The LVGL XML format is intentionally not used: since LVGL 9.5 the XML
@@ -79,6 +100,7 @@ private:
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
+    bool outputBaked(const QModelIndex &index, Element *element) const;
     void bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const;
     void wrapBorder(const QPsdBorder *border, Element *element) const;
 
@@ -239,7 +261,10 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         Element element;
         element.id = id;
         outputBase(index, &element);
-        switch (item->type()) {
+        // Layers LVGL cannot express are baked from the merged composite;
+        // the layer keeps its own object at its own z-position
+        const bool baked = outputBaked(index, &element);
+        if (!baked) switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             if (!id.isEmpty()) {
                 outputFolder(index, &element, exports);
@@ -287,7 +312,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
 
-        const QString lvBlend = lvglBlendMode(item->record().blendMode());
+        const QString lvBlend = baked ? QString() : lvglBlendMode(item->record().blendMode());
         if (!lvBlend.isEmpty())
             element.attributes.insert("blend_mode", lvBlend);
 
@@ -302,6 +327,12 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
                 touchArea.attributes.insert("style_border_width", "0");
                 touchArea.attributes.insert("style_shadow_width", "0");
                 touchArea.attributes.insert("style_pad_all", "0"); // Important: no padding to avoid child clipping
+                if (baked) {
+                    // The baked raster has its own rect and is drawn as it is
+                    touchArea.attributes.remove("style_opa");
+                    for (const char *key : { "x", "y", "width", "height" })
+                        touchArea.attributes.insert(QString::fromLatin1(key), element.attributes.value(QString::fromLatin1(key)));
+                }
                 if (!hint.visible || !item->isVisible())
                     touchArea.attributes.insert("hidden", "true");
                 element.id = QString();
@@ -326,7 +357,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         Element element;
         element.id = id;
         outputBase(index, &element);
-        switch (item->type()) {
+        if (!outputBaked(index, &element)) switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             outputFolder(index, &element, exports);
             break; }
@@ -482,6 +513,55 @@ bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, c
     if (!outputBase(index, element))
         return false;
     element->attributes.insert("src", imageName);
+    return true;
+}
+
+// Emit a layer QPsdLayerBake decides to bake as an lv_image showing the
+// layer's region of the Photoshop-merged composite (images/<name>_baked.png),
+// with full opacity, Normal blending and without masks or effects (they are
+// part of the composite). A baked folder becomes that single image; its
+// children are not emitted, like the Merged export hint. An adjustment
+// layer's region covers what lies below it, which stays native underneath.
+//
+// Returns false, leaving element untouched, when the layer is exported
+// natively: LVGL expresses it, or the bake would not reproduce the
+// composite (then a warning tells why).
+bool QPsdExporterLvglPlugin::outputBaked(const QModelIndex &index, Element *element) const
+{
+    const auto &caps = lvglBakeCapabilities();
+    const auto decision = QPsdLayerBake::decide(model(), index, caps);
+    if (!decision.bake)
+        return false;
+    const auto *item = model()->layerItem(index);
+    const auto result = QPsdLayerBake::bake(model(), index, caps);
+    if (!item || result.isNull())
+        return false;
+    if (!result.exact) {
+        qWarning().noquote() << u"lvgl exporter: layer '%1' (%2) is exported natively; its bake is not exact: %3"_s
+                                    .arg(item->name(), decision.why, result.inexactReason);
+        return false;
+    }
+
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    // Scaled like the other layer images (saveLayerImage)
+    QSize scaledSize;
+    if (imageScaling)
+        scaledSize = QSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
+                           qMax(1, qRound(result.rect.height() * verticalScale)));
+    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
+    if (name.isEmpty())
+        return false;
+    const QFileInfo fi(name);
+    const QString imageName = fi.completeBaseName();
+    exportedImages.append(qMakePair(imageName, name));
+
+    Element image;
+    image.type = "lv_image";
+    image.id = element->id;
+    // Canvas coordinates, the same convention as outputBase()
+    outputRect(result.rect, &image);
+    image.attributes.insert("src", imageName);
+    *element = image;
     return true;
 }
 
