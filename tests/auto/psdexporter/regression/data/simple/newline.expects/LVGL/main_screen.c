@@ -23,8 +23,9 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 0, 0);
-        lv_obj_set_size(obj_1, 0, 0);
+        lv_obj_set_pos(obj_1, 38, 46);
+        lv_obj_set_size(obj_1, 0, 52);
+        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);
@@ -32,8 +33,9 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 2, 1);
-        lv_obj_set_size(obj_2, 160, 98);
+        lv_obj_set_pos(obj_2, -78, 9);
+        lv_obj_set_size(obj_2, 320, 66);
+        lv_label_set_long_mode(obj_2, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_2, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_30, 0);
@@ -41,8 +43,9 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_3 = lv_label_create(root);
-        lv_obj_set_pos(obj_3, 169, 1);
-        lv_obj_set_size(obj_3, 144, 98);
+        lv_obj_set_pos(obj_3, 97, 9);
+        lv_obj_set_size(obj_3, 288, 66);
+        lv_label_set_long_mode(obj_3, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_3, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_3, &lv_font_montserrat_30, 0);
@@ -50,8 +53,9 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_4 = lv_label_create(root);
-        lv_obj_set_pos(obj_4, 25, 101);
-        lv_obj_set_size(obj_4, 86, 98);
+        lv_obj_set_pos(obj_4, -18, 109);
+        lv_obj_set_size(obj_4, 172, 66);
+        lv_label_set_long_mode(obj_4, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_4, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_30, 0);

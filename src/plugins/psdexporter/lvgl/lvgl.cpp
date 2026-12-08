@@ -127,6 +127,14 @@ private:
 
     static QString escapeCString(const QString &text);
     static QString fontExpression(const QString &fontValue);
+    // Built-in Montserrat fonts: even sizes 8..48 (tools/lvgl_capture/lv_conf.h)
+    static constexpr int maxMontserratSize = 48;
+    static int montserratSize(int pixelSize) { return qMax(8, (pixelSize + 1) / 2 * 2); }
+    struct FontMetrics {
+        int lineHeight; // lv_font_t::line_height
+        int baseLine;   // lv_font_t::base_line, measured from the line's bottom
+    };
+    static FontMetrics montserratMetrics(int size);
     QString imageSourcePath(const QString &imageName) const;
     void emitGradient(QTextStream &out, const GradientDef &grad) const;
     void emitElement(QTextStream &out, const Element &element, const QString &parentVar,
@@ -393,10 +401,17 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    const auto runs = text->runs();
+
+    // The largest Montserrat size any run would need
+    int largestFont = 0;
+    for (const auto &run : runs)
+        largestFont = qMax(largestFont, montserratSize(qRound(run.font.pointSizeF())));
 
     // Warped text: the layer raster contains Photoshop's warped rendering,
-    // which lv_label cannot reproduce
-    if (text->isWarped() && !text->image().isNull()) {
+    // which lv_label cannot reproduce. Text larger than the biggest built-in
+    // Montserrat would be drawn too small, so it uses the raster as well.
+    if ((text->isWarped() || largestFont > maxMontserratSize) && !text->image().isNull()) {
         QPsdImageStore imageStore(dir, "images"_L1);
         const QString name = imageStore.save(imageFileName(text->name(), "PNG"_L1), text->image(), "PNG");
         if (!name.isEmpty()) {
@@ -410,7 +425,6 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
         }
     }
 
-    const auto runs = text->runs();
     if (runs.isEmpty())
         return true;
 
@@ -432,8 +446,34 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     int fontSize = qRound(firstRun.font.pointSizeF());
     element->attributes.insert("style_text_font", u"montserrat %1"_s.arg(fontSize));
 
-    element->attributes.insert("style_text_align",
-        horizontalAlignmentString(firstRun.alignment, {"left"_L1, "right"_L1, "center"_L1, {}}));
+    const QString align = horizontalAlignmentString(firstRun.alignment, {"left"_L1, "right"_L1, "center"_L1, {}});
+    element->attributes.insert("style_text_align", align);
+
+    // Only paragraph text wraps in Photoshop. The box above is measured with
+    // the PSD font, and the wider Montserrat would wrap point text inside it,
+    // so point text keeps its lines and gets room to grow on the side its
+    // alignment leaves free.
+    if (text->textType() != QPsdTextLayerItem::TextType::ParagraphText) {
+        element->attributes.insert("long_mode", "LV_LABEL_LONG_MODE_CLIP"_L1);
+        if (align == "center"_L1) {
+            element->attributes.insert("x", QString::number(rect.x() - rect.width() / 2));
+            element->attributes.insert("width", QString::number(rect.width() * 2));
+        } else if (align == "right"_L1) {
+            element->attributes.insert("x", QString::number(rect.x() - rect.width()));
+            element->attributes.insert("width", QString::number(rect.width() * 2));
+        } else {
+            element->attributes.insert("width", "LV_SIZE_CONTENT"_L1);
+        }
+
+        // The label's top is not the PSD font's ascent: the first line's
+        // baseline sits on the point text origin, as in Photoshop, using the
+        // metrics of the Montserrat size actually drawn.
+        const auto metrics = montserratMetrics(montserratSize(fontSize));
+        const int lineCount = fullText.count(u'\n') + 1;
+        const int baselineFromTop = metrics.lineHeight - metrics.baseLine;
+        element->attributes.insert("y", QString::number(qRound(text->textOrigin().y()) - baselineFromTop));
+        element->attributes.insert("height", QString::number(lineCount * metrics.lineHeight));
+    }
 
     return true;
 }
@@ -805,8 +845,21 @@ QString QPsdExporterLvglPlugin::fontExpression(const QString &fontValue)
     int size = 14;
     if (parts.size() == 2)
         size = parts.at(1).toInt();
-    int rounded = qBound(8, (size + 1) / 2 * 2, 48);
+    int rounded = qMin(montserratSize(size), maxMontserratSize);
     return u"&lv_font_montserrat_%1"_s.arg(rounded);
+}
+
+QPsdExporterLvglPlugin::FontMetrics QPsdExporterLvglPlugin::montserratMetrics(int size)
+{
+    // line_height and base_line of LVGL's (v9) lv_font_montserrat_<size>.c,
+    // sizes 8, 10, .., 48
+    static constexpr FontMetrics metrics[] = {
+        { 10, 2 }, { 11, 2 }, { 15, 3 }, { 16, 3 }, { 18, 3 }, { 21, 4 }, { 22, 4 },
+        { 24, 4 }, { 27, 5 }, { 29, 5 }, { 30, 5 }, { 33, 6 }, { 35, 6 }, { 38, 7 },
+        { 40, 7 }, { 41, 7 }, { 44, 8 }, { 46, 8 }, { 49, 9 }, { 50, 9 }, { 52, 9 },
+    };
+    const int index = (qBound(8, size, maxMontserratSize) - 8) / 2;
+    return metrics[index];
 }
 
 QString QPsdExporterLvglPlugin::imageSourcePath(const QString &imageName) const
@@ -920,6 +973,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_shadow_width(" << var << ", " << value << ", 0);\n";
         } else if (key == "text"_L1) {
             out << ipad << "lv_label_set_text(" << var << ", \"" << escapeCString(value) << "\");\n";
+        } else if (key == "long_mode"_L1) {
+            out << ipad << "lv_label_set_long_mode(" << var << ", " << value << ");\n";
         } else if (key == "style_text_color"_L1) {
             out << ipad << "lv_obj_set_style_text_color(" << var << ", lv_color_hex(" << value << "), 0);\n";
         } else if (key == "style_text_font"_L1) {
