@@ -15,6 +15,7 @@
 #include <QtPsdCore/QPsdShadowEffect>
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdGui/QPsdShapeLayerItem>
+#include <QtPsdGui/private/qpsdeffectraster_p.h>
 
 #include <cmath>
 #include <limits>
@@ -810,8 +811,13 @@ void QPsdAbstractItem::applyEffectsInside(QImage &content) const
                 continue;
             const bool centred = e.bevelStyle == LayerEffect::Emboss || e.bevelStyle == LayerEffect::PillowEmboss;
             const qreal size = qMax(1.0, centred ? e.size / 2 : e.size);
-            auto alphaAt = [&](int x, int y) { return int(coverage.at(x, y) * 255.0f); };
-            const auto dist = psdDistanceFromEdge(w, h, alphaAt);
+            QImage coverageImage(w, h, QImage::Format_Alpha8);
+            for (int y = 0; y < h; ++y) {
+                uchar *line = coverageImage.scanLine(y);
+                for (int x = 0; x < w; ++x)
+                    line[x] = uchar(int(coverage.at(x, y) * 255.0f));
+            }
+            const auto dist = QtPsdGui::effectDistanceFromEdge(coverageImage);
             Field height(w, h);
             if (height.isEmpty() || dist.size() != height.v.size())
                 continue;

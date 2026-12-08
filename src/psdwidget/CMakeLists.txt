@@ -22,6 +22,8 @@ qt_internal_add_module(PsdWidget
     PUBLIC_LIBRARIES
         Qt::Widgets
         Qt::PsdGui
+    LIBRARIES
+        Qt::PsdGuiPrivate
 )
 
 ## Scopes:
