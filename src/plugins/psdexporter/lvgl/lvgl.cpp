@@ -398,6 +398,31 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
     return true;
 }
 
+// True when lv_label with a built-in Montserrat cannot reproduce the runs:
+// bold or italic (no such fonts are bundled), faux styles, small caps,
+// scaling, baseline shift, emoji, or effects on the text layer. The layer
+// transform (rotation) is not exposed by QPsdTextLayerItem.
+static bool lvglCannotExpressText(const QPsdTextLayerItem *text)
+{
+    const auto isEmoji = [](char32_t c) {
+        return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
+    };
+    if (!text->effects().isEmpty() || !text->dropShadow().isEmpty())
+        return true;
+    for (const auto &run : text->runs()) {
+        if (run.font.bold() || run.font.italic() || run.fauxBold || run.fauxItalic || run.fontCaps == 1)
+            return true;
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            return true;
+        if (qAbs(run.baselineShift) > 0.001)
+            return true;
+        for (const char32_t c : run.text.toUcs4())
+            if (isEmoji(c))
+                return true;
+    }
+    return false;
+}
+
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
@@ -411,7 +436,7 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     // Warped text: the layer raster contains Photoshop's warped rendering,
     // which lv_label cannot reproduce. Text larger than the biggest built-in
     // Montserrat would be drawn too small, so it uses the raster as well.
-    if ((text->isWarped() || largestFont > maxMontserratSize) && !text->image().isNull()) {
+    if ((text->isWarped() || lvglCannotExpressText(text) || largestFont > maxMontserratSize) && !text->image().isNull()) {
         QPsdImageStore imageStore(dir, "images"_L1);
         const QString name = imageStore.save(imageFileName(text->name(), "PNG"_L1), text->image(), "PNG");
         if (!name.isEmpty()) {
@@ -446,6 +471,26 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     int fontSize = qRound(firstRun.font.pointSizeF());
     element->attributes.insert("style_text_font", u"montserrat %1"_s.arg(fontSize));
 
+    // Letter space in px, as Photoshop's tracking
+    {
+        const QFont &f = firstRun.font;
+        qreal ls = 0;
+        if (f.letterSpacingType() == QFont::AbsoluteSpacing)
+            ls = f.letterSpacing();
+        else if (f.letterSpacing() > 0.01)
+            ls = (f.letterSpacing() - 100.0) / 100.0 * f.pointSizeF();
+        if (qAbs(ls) > 0.01)
+            element->attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
+    }
+
+    // Explicit leading maps to the space added to Montserrat's line height
+    int lineSpace = 0;
+    if (firstRun.lineHeight > 0 && fullText.contains(u'\n')) {
+        lineSpace = qRound(firstRun.lineHeight) - montserratMetrics(montserratSize(fontSize)).lineHeight;
+        if (lineSpace != 0)
+            element->attributes.insert("style_text_line_space", QString::number(lineSpace));
+    }
+
     const QString align = horizontalAlignmentString(firstRun.alignment, {"left"_L1, "right"_L1, "center"_L1, {}});
     element->attributes.insert("style_text_align", align);
 
@@ -472,7 +517,7 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
         const int lineCount = fullText.count(u'\n') + 1;
         const int baselineFromTop = metrics.lineHeight - metrics.baseLine;
         element->attributes.insert("y", QString::number(qRound(text->textOrigin().y()) - baselineFromTop));
-        element->attributes.insert("height", QString::number(lineCount * metrics.lineHeight));
+        element->attributes.insert("height", QString::number(lineCount * (metrics.lineHeight + lineSpace) - lineSpace));
     }
 
     return true;
@@ -979,6 +1024,10 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_text_color(" << var << ", lv_color_hex(" << value << "), 0);\n";
         } else if (key == "style_text_font"_L1) {
             out << ipad << "lv_obj_set_style_text_font(" << var << ", " << fontExpression(value) << ", 0);\n";
+        } else if (key == "style_text_letter_space"_L1) {
+            out << ipad << "lv_obj_set_style_text_letter_space(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_text_line_space"_L1) {
+            out << ipad << "lv_obj_set_style_text_line_space(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_text_align"_L1) {
             QString align;
             if (value == "left"_L1)
