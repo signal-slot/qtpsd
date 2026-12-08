@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 
 Item {
     height: 240
@@ -21,96 +20,102 @@ Item {
             anchors.fill: parent
             color: "#ffeac3c3"
             font.family: "Source Han Sans"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             horizontalAlignment: Text.AlignHCenter
+            renderType: Text.NativeRendering
             text: ""
             verticalAlignment: Text.AlignVCenter
         }
         Text {
             color: "#ffeac3c3"
             font.family: "Source Han Sans"
+            font.letterSpacing: 3
             font.pixelSize: 30
             font.weight: 500
-            height: 98
+            height: 102
             horizontalAlignment: Text.AlignHCenter
+            lineHeight: 52.5
+            lineHeightMode: Text.FixedHeight
+            renderType: Text.NativeRendering
             text: "文字列中に\n改行"
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 160
             x: 2
             y: 1
         }
         Item {
-            height: 98
+            height: 102
             width: 144
             x: 169
             y: 1
-            Column {
-                anchors.centerIn: parent
-                RowLayout {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 0
-                    Text {
-                        Layout.fillHeight: true
-                        color: "#ffeac3c3"
-                        font.family: "Koz Go Pr6N"
-                        font.pixelSize: 30
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "文字列"
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    Text {
-                        Layout.fillHeight: true
-                        color: "#ffeac3c3"
-                        font.family: "Koz Go Pr6N"
-                        font.pixelSize: 16
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "中"
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    Text {
-                        Layout.fillHeight: true
-                        color: "#ffeac3c3"
-                        font.family: "Koz Go Pr6N"
-                        font.pixelSize: 30
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "に"
-                        verticalAlignment: Text.AlignVCenter
-                    }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                Text {
+                    color: "#ffeac3c3"
+                    font.family: "Koz Go Pr6N"
+                    font.letterSpacing: 3
+                    font.pixelSize: 30
+                    renderType: Text.NativeRendering
+                    text: "文字列"
+                    y: 35 - baselineOffset
                 }
-                RowLayout {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 0
-                    Text {
-                        Layout.fillHeight: true
-                        color: "#ffeac3c3"
-                        font.family: "Koz Go Pr6N"
-                        font.pixelSize: 30
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "別"
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                    Text {
-                        Layout.fillHeight: true
-                        color: "#ffeac3c3"
-                        font.family: "Source Han Sans"
-                        font.pixelSize: 18
-                        font.weight: 500
-                        horizontalAlignment: Text.AlignHCenter
-                        text: "フォント"
-                        verticalAlignment: Text.AlignVCenter
-                    }
+                Text {
+                    color: "#ffeac3c3"
+                    font.family: "Koz Go Pr6N"
+                    font.letterSpacing: 1.6
+                    font.pixelSize: 16
+                    renderType: Text.NativeRendering
+                    text: "中"
+                    y: 35 - baselineOffset
+                }
+                Text {
+                    color: "#ffeac3c3"
+                    font.family: "Koz Go Pr6N"
+                    font.letterSpacing: 3
+                    font.pixelSize: 30
+                    renderType: Text.NativeRendering
+                    text: "に"
+                    y: 35 - baselineOffset
+                }
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 52.5
+                Text {
+                    color: "#ffeac3c3"
+                    font.family: "Koz Go Pr6N"
+                    font.letterSpacing: 3
+                    font.pixelSize: 30
+                    renderType: Text.NativeRendering
+                    text: "別"
+                    y: 35 - baselineOffset
+                }
+                Text {
+                    color: "#ffeac3c3"
+                    font.family: "Source Han Sans"
+                    font.letterSpacing: 1.8
+                    font.pixelSize: 18
+                    font.weight: 500
+                    renderType: Text.NativeRendering
+                    text: "フォント"
+                    y: 35 - baselineOffset
                 }
             }
         }
         Text {
             color: "#ffeac3c3"
             font.family: "Koz Go Pr6N"
+            font.letterSpacing: 3
             font.pixelSize: 30
-            height: 98
+            height: 102
             horizontalAlignment: Text.AlignHCenter
+            lineHeight: 52.5
+            lineHeightMode: Text.FixedHeight
+            renderType: Text.NativeRendering
             text: "Shift\n+改行"
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 86
             x: 25
             y: 101
@@ -121,6 +126,7 @@ Item {
             font.pixelSize: 24
             height: 116
             horizontalAlignment: Text.AlignHCenter
+            renderType: Text.NativeRendering
             text: "段落テキストは折り返される"
             verticalAlignment: Text.AlignVCenter
             width: 158
