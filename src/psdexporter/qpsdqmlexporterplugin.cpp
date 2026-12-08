@@ -433,7 +433,12 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         element->properties.insert("opacity", *opac);
 
     if (effectMode() != NoGPU) {
+        // outputImage() bakes the color overlay of raster layers into the PNG;
+        // applying it again as a colorization would tint the baked pixels.
+        const bool overlayBaked = dynamic_cast<const QPsdImageLayerItem *>(item) != nullptr;
         for (const auto &effect : item->effects()) {
+            if (overlayBaked && effect.canConvert<QPsdSofiEffect>())
+                continue;
             if (effect.canConvert<QPsdSofiEffect>()) {
                 const auto sofi = effect.value<QPsdSofiEffect>();
                 QColor color(sofi.nativeColor());
@@ -2855,6 +2860,10 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
             element->properties.remove("y");
             element->properties.insert("anchors.fill", "parent");
         }
+        // The wrapper carries the layer's opacity and effects; keeping them on
+        // the image as well would apply a drop shadow or opacity twice.
+        element->properties.remove("opacity");
+        element->layers.clear();
         wrapper.properties.insert("border.width", bw);
         wrapper.properties.insert("border.color", u"\"%1\""_s.arg(border->color().name(QColor::HexArgb)));
         wrapper.properties.insert("color", "\"transparent\"");
