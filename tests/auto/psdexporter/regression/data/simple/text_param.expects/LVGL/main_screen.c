@@ -23,8 +23,9 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 0, 0);
-        lv_obj_set_size(obj_1, 0, 0);
+        lv_obj_set_pos(obj_1, 145, 22);
+        lv_obj_set_size(obj_1, 0, 52);
+        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
         lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);
@@ -47,13 +48,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_border_width(obj_3, 0, 0);
     }
     {
-        lv_obj_t * obj_4 = lv_label_create(root);
-        lv_obj_set_pos(obj_4, 30, 6);
-        lv_obj_set_size(obj_4, 239, 12);
-        lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_4, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_48, 0);
-        lv_label_set_text(obj_4, "shooting");
+        lv_obj_t * obj_4 = lv_image_create(root);
+        lv_obj_set_pos(obj_4, 31, 24);
+        lv_obj_set_size(obj_4, 237, 52);
+        lv_image_set_src(obj_4, "A:images/shooting.png");
     }
     return root;
 }
