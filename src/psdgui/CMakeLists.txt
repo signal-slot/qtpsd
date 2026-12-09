@@ -23,6 +23,8 @@ qt_internal_add_module(PsdGui
         qpsdlistmarker.h qpsdlistmarker.cpp
         qpsddescriptorcolor_p.h qpsddescriptorcolor.cpp
         qpsdeffectraster_p.h qpsdeffectraster.cpp
+        qpsdstrokerasterizer_p.h
+        qpsdpatternoverlay_p.h qpsdpatternoverlay.cpp
     INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}
     PUBLIC_LIBRARIES
