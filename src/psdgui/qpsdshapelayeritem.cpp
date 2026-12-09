@@ -355,18 +355,6 @@ QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, cons
     return Qt::NoBrush;
 }
 
-// Whether a vector stroke gradient is rendered through the sampler: only
-// when it carries an interpolation method other than Classic. Classic
-// gradients and older files without a method keep the QGradient path.
-// (Gradient fills always use the sampler, see brushFromGdFl().)
-bool usesSampledGradient(const QHash<QByteArray, QVariant> &content)
-{
-    if (!content.contains(GradientMethodKey.toByteArray()))
-        return false;
-    const QByteArray method = content.value(GradientMethodKey.toByteArray()).value<QPsdEnum>().value();
-    return !method.isEmpty() && method != "Gcls";
-}
-
 QBrush brushFromGdFl(const QVariant &gdflVariant, const QRectF &rect)
 {
     const auto gdfl = gdflVariant.value<QPsdDescriptor>().data();
@@ -595,8 +583,9 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
             }
 
             // Gradient stroke content: paint the pen with the sampled gradient
+            // (classic ones too, like brushFromGdFl())
             const auto strokeContent = vstk.descriptor().data().value("strokeStyleContent").value<QPsdDescriptor>().data();
-            if (strokeContent.contains("Grad") && usesSampledGradient(strokeContent)) {
+            if (strokeContent.contains("Grad")) {
                 const QBrush strokeBrush = brushFromSampledGradient(strokeContent, rect(), vstk.strokeStyleOpacity().value() / 100.0);
                 if (strokeBrush.style() != Qt::NoBrush)
                     d->pen.setBrush(strokeBrush);
