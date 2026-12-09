@@ -217,9 +217,9 @@ void tst_QtQuickFills::fills_data()
     QTest::newRow("opacity_1") << u"opacity_1"_s << 98.0;
     QTest::newRow("pattern") << u"pattern"_s << 98.0;
     QTest::newRow("pattern_angle_0") << u"pattern_angle_0"_s << 98.0;
-    QTest::newRow("pattern_angle_30") << u"pattern_angle_30"_s << 73.0;
-    QTest::newRow("pattern_angle_45_scale_50") << u"pattern_angle_45_scale_50"_s << 87.0;
-    QTest::newRow("pattern_angle_negative_scale_200") << u"pattern_angle_negative_scale_200"_s << 54.0;
+    QTest::newRow("pattern_angle_30") << u"pattern_angle_30"_s << 97.9;
+    QTest::newRow("pattern_angle_45_scale_50") << u"pattern_angle_45_scale_50"_s << 97.9;
+    QTest::newRow("pattern_angle_negative_scale_200") << u"pattern_angle_negative_scale_200"_s << 98.0;
     QTest::newRow("solid_color_fill") << u"solid_color_fill"_s << 98.0;
     QTest::newRow("vs_opacity") << u"vs_opacity"_s << 98.0;
 }
