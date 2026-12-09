@@ -25,6 +25,8 @@ Item {
             font.weight: 500
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: ""
             verticalAlignment: Text.AlignVCenter
         }
@@ -63,6 +65,8 @@ Item {
             height: 12
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "shooting"
             verticalAlignment: Text.AlignVCenter
             width: 239

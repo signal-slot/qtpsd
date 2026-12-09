@@ -25,6 +25,8 @@ Item {
             height: 81
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "12pt"
             verticalAlignment: Text.AlignVCenter
             width: 120
@@ -40,6 +42,8 @@ Item {
             height: 242
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "150px"
             verticalAlignment: Text.AlignVCenter
             width: 478

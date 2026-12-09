@@ -25,6 +25,8 @@ Item {
             font.weight: 500
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: ""
             verticalAlignment: Text.AlignVCenter
         }
@@ -39,6 +41,8 @@ Item {
             lineHeight: 52.5
             lineHeightMode: Text.FixedHeight
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "文字列中に\n改行"
             verticalAlignment: Text.AlignTop
             width: 160
@@ -58,6 +62,8 @@ Item {
                     font.letterSpacing: 3
                     font.pixelSize: 30
                     renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
                     text: "文字列"
                     y: 35 - baselineOffset
                 }
@@ -67,6 +73,8 @@ Item {
                     font.letterSpacing: 1.6
                     font.pixelSize: 16
                     renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
                     text: "中"
                     y: 35 - baselineOffset
                 }
@@ -76,6 +84,8 @@ Item {
                     font.letterSpacing: 3
                     font.pixelSize: 30
                     renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
                     text: "に"
                     y: 35 - baselineOffset
                 }
@@ -89,6 +99,8 @@ Item {
                     font.letterSpacing: 3
                     font.pixelSize: 30
                     renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
                     text: "別"
                     y: 35 - baselineOffset
                 }
@@ -99,6 +111,8 @@ Item {
                     font.pixelSize: 18
                     font.weight: 500
                     renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
                     text: "フォント"
                     y: 35 - baselineOffset
                 }
@@ -114,6 +128,8 @@ Item {
             lineHeight: 52.5
             lineHeightMode: Text.FixedHeight
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "Shift\n+改行"
             verticalAlignment: Text.AlignTop
             width: 86
@@ -127,6 +143,8 @@ Item {
             height: 116
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "段落テキストは折り返される"
             verticalAlignment: Text.AlignVCenter
             width: 158
