@@ -20,6 +20,7 @@
 #include <array>
 #include <functional>
 #include <numeric>
+#include <vector>
 
 QT_BEGIN_NAMESPACE
 
@@ -175,35 +176,121 @@ QList<float> guidedFilter(const QList<float> &I, const QList<float> &p, int w, i
     return q;
 }
 
+// Mean over a (2r+1)-wide window along rows, then columns, with the borders
+// extended by replicating the edge pixels (running sums, O(1) per pixel)
+QList<float> boxMeanClamped(const QList<float> &src, int w, int h, int r)
+{
+    QList<float> tmp(src.size()), out(src.size());
+    std::vector<double> prefix;
+    const double norm = 1.0 / (2 * r + 1);
+    auto filterLine = [&](auto get, auto set, int n) {
+        prefix.assign(size_t(n) + 2 * r + 1, 0.0);
+        for (int i = -r; i < n + r; ++i)
+            prefix[i + r + 1] = prefix[i + r] + get(qBound(0, i, n - 1));
+        for (int i = 0; i < n; ++i)
+            set(i, float((prefix[i + 2 * r + 1] - prefix[i]) * norm));
+    };
+    for (int y = 0; y < h; ++y) {
+        const qsizetype row = qsizetype(y) * w;
+        filterLine([&](int x) { return src[row + x]; },
+                   [&](int x, float v) { tmp[row + x] = v; }, w);
+    }
+    for (int x = 0; x < w; ++x) {
+        filterLine([&](int y) { return tmp[qsizetype(y) * w + x]; },
+                   [&](int y, float v) { out[qsizetype(y) * w + x] = v; }, h);
+    }
+    return out;
+}
+
+// Gaussian blur approximated by three box passes of the same variance,
+// borders extended by edge replication
+QList<float> gaussianBlurClamped(const QList<float> &src, int w, int h, float sigma)
+{
+    const int r = qMax(1, qRound((std::sqrt(4.0f * sigma * sigma + 1.0f) - 1.0f) / 2.0f));
+    return boxMeanClamped(boxMeanClamped(boxMeanClamped(src, w, h, r), w, h, r), w, h, r);
+}
+
+QList<float> lumaOf(const std::array<QList<float>, 3> &plane)
+{
+    const qsizetype n = plane[0].size();
+    QList<float> luma(n);
+    for (qsizetype i = 0; i < n; ++i)
+        luma[i] = 0.2126f * plane[0][i] + 0.7152f * plane[1][i] + 0.0722f * plane[2][i];
+    return luma;
+}
+
+// Scales every pixel's RGB by newLuma / luma (keeps the hue and saturation)
+void scaleToLuma(std::array<QList<float>, 3> &plane, const QList<float> &luma, const QList<float> &newLuma)
+{
+    for (qsizetype i = 0; i < luma.size(); ++i) {
+        const float ratio = luma[i] > 1e-4f ? qMax(0.0f, newLuma[i]) / luma[i] : 1.0f;
+        for (auto &p : plane)
+            p[i] = qBound(0.0f, p[i] * ratio, 1.0f);
+    }
+}
+
+// Camera Raw "Clarity" (clrd 'clarity', -100..100), fitted against the
+// Photoshop composites (Image Data) of psd-zoo adjustment/clarity_positive
+// (+60), clarity_negative (-40), clarity_dehaze_both (+40) and
+// clarity_dehaze_max (+100); all four are 200x200 documents.
+// Positive clarity is a large-radius local contrast step on luma:
+//   Y' = Y + 0.8 * amount / 100 * (Y - G(Y)) * w(Y)
+// where G is a Gaussian blur with sigma = the image's larger side (borders
+// extended by replication) and w a midtone weight, a Gaussian bump centred
+// at Y = 0.79 (sd 0.225 below, 0.04 above): shadows and the brightest tones
+// are left alone. The RGB values are scaled by Y' / Y. On clarity_positive this
+// cuts the mean absolute error against the Image Data from 6.07 to 1.6 levels;
+// the radius fit ran into the image size (the response there is close to a
+// global midtone curve), so larger documents are not validated.
+// Negative clarity left clarity_negative's composite within the rendering
+// noise (about 1 level), so it is not applied.
+void applyClarity(std::array<QList<float>, 3> &plane, int w, int h, qreal amount)
+{
+    if (amount <= 0.0)
+        return;
+    constexpr float Strength = 0.8f;
+    constexpr float WeightCentre = 0.79f;
+    constexpr float WeightSdBelow = 0.225f;
+    constexpr float WeightSdAbove = 0.04f;
+    const QList<float> luma = lumaOf(plane);
+    const QList<float> blurred = gaussianBlurClamped(luma, w, h, float(qMax(w, h)));
+    const float s = Strength * float(amount / 100.0);
+    QList<float> newLuma(luma.size());
+    for (qsizetype i = 0; i < luma.size(); ++i) {
+        const float z = (luma[i] - WeightCentre) / (luma[i] < WeightCentre ? WeightSdBelow : WeightSdAbove);
+        newLuma[i] = luma[i] + s * (luma[i] - blurred[i]) * std::exp(-z * z);
+    }
+    scaleToLuma(plane, luma, newLuma);
+}
+
 // Camera Raw "Dehaze" (clrd 'dehaze', -100..100), fitted against the
 // Photoshop composites of psd-zoo adjustment/dehaze_* and clarity_dehaze_*:
-// - positive: dark channel prior haze removal (He et al.): atmospheric
-//   light A = mean colour of the 0.1% pixels with the brightest dark channel,
+// - positive: first a darken-only local contrast step on luma,
+//   Y' = Y + 1.4 * (amount / 100)^1.5 * min(0, Y - G13(Y)) (G13: Gaussian,
+//   sigma 13 px), RGB scaled by Y' / Y: Photoshop darkens the rim of a dark
+//   area that borders a brighter one (the disc edge of clarity_dehaze_max is
+//   red 142 against 178 at its centre). Then dark channel prior haze removal
+//   (He et al.): atmospheric light A = mean colour of the 0.1% pixels with
+//   the brightest dark channel (taken before the contrast step),
 //   transmission t = 1 - omega * darkChannel(I / A) (3x3 window), refined by
-//   a guided filter (radius 40, eps 0.01) on luma, omega = amount / 100,
-//   J = (I - A) / max(t, 0.1) + A.
+//   a guided filter (radius 20, eps 0.0007) on luma,
+//   omega = min(amount / 100, 0.97), J = (I - A) / max(t, 0.1) + A.
+//   omega was capped at 0.999 before: at amount 100 that crushed every
+//   grey of clarity_dehaze_max to ~0 where Photoshop keeps ~20, and the
+//   wider guided filter (radius 40, eps 0.01) pulled the transmission of the
+//   red disc down to its grey surround, so its green went to 0 (Photoshop: 25).
 // - negative: haze is added globally, J = I + (A - I) * 0.767 * |amount| / 100.
-// Only validated on 200x200 documents (the guided-filter radius is in
-// pixels), at amounts -30, 20, 30, 50 and 100.
-void applyDehaze(QImage &image, qreal amount, const QImage &weightMask, qreal layerOpacity)
+// Mean absolute error against the Image Data (before -> after the re-fit):
+// clarity_dehaze_max 6.79 -> 3.8, clarity_dehaze_both 9.93 -> 6.5 (with
+// Clarity), dehaze_positive 4.86 -> 5.2.
+// Only validated on 200x200 documents (the radii are in pixels), at amounts
+// -30, 20, 30, 50 and 100.
+void applyDehaze(std::array<QList<float>, 3> &plane, int w, int h, qreal amount)
 {
-    const int w = image.width();
-    const int h = image.height();
-    const qsizetype n = qsizetype(w) * h;
-    QList<float> plane[3];
-    for (auto &p : plane)
-        p.resize(n);
+    const qsizetype n = plane[0].size();
     QList<float> pixelMin(n);
-    for (int y = 0; y < h; ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-        for (int x = 0; x < w; ++x) {
-            const qsizetype i = qsizetype(y) * w + x;
-            plane[0][i] = qRed(line[x]) / 255.0f;
-            plane[1][i] = qGreen(line[x]) / 255.0f;
-            plane[2][i] = qBlue(line[x]) / 255.0f;
-            pixelMin[i] = qMin(plane[0][i], qMin(plane[1][i], plane[2][i]));
-        }
-    }
+    for (qsizetype i = 0; i < n; ++i)
+        pixelMin[i] = qMin(plane[0][i], qMin(plane[1][i], plane[2][i]));
 
     constexpr int darkRadius = 1;
     const auto dark0 = minFilter(pixelMin, w, h, darkRadius);
@@ -222,33 +309,68 @@ void applyDehaze(QImage &image, qreal amount, const QImage &weightMask, qreal la
         }
     }
 
-    std::array<QList<float>, 3> out = { plane[0], plane[1], plane[2] };
     if (amount > 0.0) {
-        // Strength factor 1.0 fitted on the Photoshop composite of
-        // adjustment/dehaze_positive.psd (amount 50): mean abs error 2.01 at 1.0,
-        // 5.51 at the former 1.16, 3.33 at 0.90, 10.24 at 1.30.
-        const float omega = qMin(0.999f, float(amount / 100.0));
-        QList<float> normMin(n), luma(n);
-        for (qsizetype i = 0; i < n; ++i) {
-            normMin[i] = qMin(plane[0][i] / A[0], qMin(plane[1][i] / A[1], plane[2][i] / A[2]));
-            luma[i] = 0.2126f * plane[0][i] + 0.7152f * plane[1][i] + 0.0722f * plane[2][i];
+        constexpr float RimStrength = 1.4f;
+        constexpr float RimExponent = 1.5f;
+        constexpr float RimSigma = 13.0f;
+        constexpr float OmegaMax = 0.97f;
+        constexpr int GuidedRadius = 20;
+        constexpr float GuidedEps = 0.0007f;
+        {
+            const QList<float> luma = lumaOf(plane);
+            const QList<float> blurred = gaussianBlurClamped(luma, w, h, RimSigma);
+            const float s = RimStrength * std::pow(float(amount / 100.0), RimExponent);
+            QList<float> newLuma(n);
+            for (qsizetype i = 0; i < n; ++i)
+                newLuma[i] = luma[i] + s * qMin(0.0f, luma[i] - blurred[i]);
+            scaleToLuma(plane, luma, newLuma);
         }
+        const float omega = qMin(OmegaMax, float(amount / 100.0));
+        QList<float> normMin(n);
+        for (qsizetype i = 0; i < n; ++i)
+            normMin[i] = qMin(plane[0][i] / A[0], qMin(plane[1][i] / A[1], plane[2][i] / A[2]));
         const auto dark = minFilter(normMin, w, h, darkRadius);
         QList<float> t(n);
         for (qsizetype i = 0; i < n; ++i)
             t[i] = 1.0f - omega * dark[i];
-        t = guidedFilter(luma, t, w, h, 40, 0.01f);
+        t = guidedFilter(lumaOf(plane), t, w, h, GuidedRadius, GuidedEps);
         for (int c = 0; c < 3; ++c) {
             for (qsizetype i = 0; i < n; ++i)
-                out[c][i] = (plane[c][i] - A[c]) / qMax(t[i], 0.1f) + A[c];
+                plane[c][i] = (plane[c][i] - A[c]) / qMax(t[i], 0.1f) + A[c];
         }
     } else {
         const float s = float(qMin(1.0, 0.767 * -amount / 100.0));
         for (int c = 0; c < 3; ++c) {
             for (qsizetype i = 0; i < n; ++i)
-                out[c][i] = plane[c][i] + (A[c] - plane[c][i]) * s;
+                plane[c][i] = plane[c][i] + (A[c] - plane[c][i]) * s;
         }
     }
+}
+
+// Camera Raw filter adjustment (clrd): Clarity, then Dehaze, on the image
+// below, mixed back by the weight mask and the layer opacity
+void applyCameraRaw(QImage &image, qreal clarity, qreal dehaze, const QImage &weightMask, qreal layerOpacity)
+{
+    const int w = image.width();
+    const int h = image.height();
+    const qsizetype n = qsizetype(w) * h;
+    std::array<QList<float>, 3> plane;
+    for (auto &p : plane)
+        p.resize(n);
+    for (int y = 0; y < h; ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const qsizetype i = qsizetype(y) * w + x;
+            plane[0][i] = qRed(line[x]) / 255.0f;
+            plane[1][i] = qGreen(line[x]) / 255.0f;
+            plane[2][i] = qBlue(line[x]) / 255.0f;
+        }
+    }
+
+    std::array<QList<float>, 3> out = plane;
+    applyClarity(out, w, h, clarity);
+    if (dehaze != 0.0)
+        applyDehaze(out, w, h, dehaze);
 
     const bool hasMask = !weightMask.isNull();
     for (int y = 0; y < h; ++y) {
@@ -293,13 +415,13 @@ bool applyAdjustmentToImage(QImage &image, const QPsdAdjustmentLayerItem *layer,
 
     // Neighbourhood filters (not expressible as a per-pixel transform)
     if (key == "clrd") {
-        // Only Dehaze is reproduced; Clarity is not (no model matched the
-        // Photoshop composites), so a clarity-only layer stays unimplemented
+        const qreal clarity = qBound(-100.0, data.value(u"clarity"_s).toDouble(), 100.0);
         const qreal dehaze = qBound(-100.0, data.value(u"dehaze"_s).toDouble(), 100.0);
-        if (dehaze == 0.0)
-            return false;
+        // Negative clarity is not applied (see applyClarity)
+        if (clarity <= 0.0 && dehaze == 0.0)
+            return clarity < 0.0;
         image = image.convertToFormat(QImage::Format_ARGB32);
-        applyDehaze(image, dehaze, weightMask, layer->opacity());
+        applyCameraRaw(image, clarity, dehaze, weightMask, layer->opacity());
         return true;
     }
 

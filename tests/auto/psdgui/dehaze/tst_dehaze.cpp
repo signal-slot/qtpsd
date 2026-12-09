@@ -239,7 +239,7 @@ private slots:
     void weightMaskZeroMeansNoChange();
     void weightMaskScalesEffect();
     void opacityScalesEffect();
-    void clarityOnlyIsUnrendered();
+    void clarityOnly();
     void grainIsUnrendered();
     void malformedData_data();
     void malformedData();
@@ -389,19 +389,24 @@ void tst_Dehaze::opacityScalesEffect()
     QCOMPARE(none, original);
 }
 
-void tst_Dehaze::clarityOnlyIsUnrendered()
+void tst_Dehaze::clarityOnly()
 {
-    // Documents the current behaviour: clarity is not reproduced
+    // Positive clarity is rendered (tests/auto/psdwidget/clarity checks it
+    // against the Photoshop composite); negative clarity is accepted but
+    // leaves the image unchanged (no visible effect in clarity_negative.psd)
     const QImage original = hazyImage();
-    for (double clarity : { 100.0, -100.0, 40.0 }) {
+    for (double clarity : { 100.0, 40.0, -100.0 }) {
         QVariantMap map;
         map.insert(u"clarity"_s, clarity);
         map.insert(u"dehaze"_s, 0.0);
         const QPsdLayerRecord record = makeRecord(map);
         QPsdAdjustmentLayerItem layer(record, "clrd");
         QImage image = original;
-        QVERIFY(!applyAdjustmentToImage(image, &layer));
-        QCOMPARE(image, original);
+        QVERIFY(applyAdjustmentToImage(image, &layer));
+        if (clarity > 0.0)
+            QVERIFY2(image != original, qPrintable(u"clarity %1 left the image unchanged"_s.arg(clarity)));
+        else
+            QCOMPARE(image, original);
     }
 }
 

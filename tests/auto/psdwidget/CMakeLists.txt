@@ -62,6 +62,9 @@ add_subdirectory(shapeemptyrect)
 add_subdirectory(textparagraph)
 add_subdirectory(adjustmentreadback)
 
+# Camera Raw filter Clarity and Dehaze against the Photoshop composite
+add_subdirectory(clarity)
+
 # QPsdView regression guards against the Photoshop composite
 add_subdirectory(textguard)
 add_subdirectory(fillshapeguard)
