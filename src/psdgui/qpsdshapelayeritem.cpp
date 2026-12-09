@@ -319,7 +319,12 @@ QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, cons
         // centre, rotated by the angle) into a texture covering the rect
         // The texture is capped so that a huge layer rectangle (the size
         // comes from the file) cannot force a huge allocation; the brush
-        // transform scales it back up to the rect
+        // transform scales it back up to the rect.
+        // Photoshop samples the diamond at the integer pixel coordinates,
+        // not at the pixel centres: in psd-zoo fill/gradient_diamond.psd and
+        // gradient_interp_perceptual_diamond.psd (200x200) the Image Data
+        // holds the first stop's colour exactly at pixel (100, 100) and is
+        // symmetric around column/row 100 (e.g. (99, 100) == (101, 100)).
         if (!(w >= 1.0 && h >= 1.0))
             return Qt::NoBrush;
         constexpr int MaxTextureSide = 4096;
@@ -333,8 +338,8 @@ QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, cons
         for (int y = 0; y < size.height(); ++y) {
             auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
             for (int x = 0; x < size.width(); ++x) {
-                const double dx = (x + 0.5) * sx - center.x();
-                const double dy = (y + 0.5) * sy - center.y();
+                const double dx = x * sx - center.x();
+                const double dy = y * sy - center.y();
                 const double rx = dx * cosA - dy * sinA;
                 const double ry = dx * sinA + dy * cosA;
                 const double t = (std::abs(rx) + std::abs(ry)) / radius;
