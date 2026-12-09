@@ -316,7 +316,12 @@ private slots:
     void dropShadow_data();
     void dropShadow();
 
+    void verticalScale();
+    void horizontalScaleGuard();
+    void baselineShiftGuard();
+
 private:
+    QRect zooInk(const QString &file, bool clearVerticalScale = false) const;
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
     QImage render(const QString &relative) const;
@@ -749,6 +754,62 @@ void tst_TextLayout::dropShadow()
     // so this allows a step or two.
     QVERIFY2(out.sigma > 0 && qAbs(out.sigma - ref.sigma) <= 1.0, qPrintable(info));
     QVERIFY2(qAbs(out.strength - ref.strength) <= 0.25, qPrintable(info));
+}
+
+// Ink bounds of the rendering of a psd-zoo text file; optionally with the
+// vertical scale of every run reset to 100 %.
+QRect tst_TextLayout::zooInk(const QString &file, bool clearVerticalScale) const
+{
+    const QString path = QDir(m_zooDir).filePath(file);
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+    if (clearVerticalScale) {
+        auto *text = const_cast<QPsdTextLayerItem *>(firstTextLayer(model));
+        if (!text)
+            return {};
+        auto runs = text->runs();
+        for (auto &run : runs)
+            run.verticalScale = 1.0;
+        text->setRuns(runs);
+    }
+    const QImage img = renderView(&model);
+    return inkBounds(img);
+}
+
+// Photoshop scales vertically about the baseline (y = 120 in the composite):
+// the ink ends on the baseline and is about twice as tall as the same text
+// unscaled, whatever font is substituted.
+void tst_TextLayout::verticalScale()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QRect scaled = zooInk(u"vertical_scale.psd"_s);
+    const QRect plain = zooInk(u"vertical_scale.psd"_s, true);
+    QVERIFY(!scaled.isEmpty() && !plain.isEmpty());
+    const QString info = u"scaled %1,%2 %3x%4; plain %5,%6 %7x%8"_s
+        .arg(scaled.x()).arg(scaled.y()).arg(scaled.width()).arg(scaled.height())
+        .arg(plain.x()).arg(plain.y()).arg(plain.width()).arg(plain.height());
+    QVERIFY2(qAbs(scaled.bottom() + 1 - 120) <= 2, qPrintable(info));
+    QVERIFY2(qAbs(scaled.top() - 66) <= 3, qPrintable(info));
+    QVERIFY2(qAbs(scaled.height() - 2.0 * plain.height()) <= 0.1 * 2.0 * plain.height(),
+             qPrintable(info));
+}
+
+void tst_TextLayout::horizontalScaleGuard()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QRect ink = zooInk(u"horizontal_scale.psd"_s);
+    QVERIFY2(qAbs(ink.width() - 224) <= 4, qPrintable(QString::number(ink.width())));
+}
+
+void tst_TextLayout::baselineShiftGuard()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QRect ink = zooInk(u"baseline_shift.psd"_s);
+    QVERIFY2(qAbs(ink.top() - 83) <= 2, qPrintable(QString::number(ink.top())));
 }
 
 QTEST_MAIN(tst_TextLayout)
