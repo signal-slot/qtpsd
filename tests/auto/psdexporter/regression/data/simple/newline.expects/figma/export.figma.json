@@ -40,6 +40,7 @@
                                     "fontFamily": "SourceHanSans-Medium",
                                     "fontSize": 50,
                                     "fontWeight": 500,
+                                    "letterSpacing": 5,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -62,7 +63,8 @@
                                         ],
                                         "fontFamily": "SourceHanSans-Medium",
                                         "fontSize": 50,
-                                        "fontWeight": 500
+                                        "fontWeight": 500,
+                                        "letterSpacing": 5
                                     }
                                 ],
                                 "type": "TEXT",
@@ -96,6 +98,7 @@
                                     "fontFamily": "SourceHanSans-Medium",
                                     "fontSize": 30,
                                     "fontWeight": 500,
+                                    "letterSpacing": 3,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -118,7 +121,8 @@
                                         ],
                                         "fontFamily": "SourceHanSans-Medium",
                                         "fontSize": 30,
-                                        "fontWeight": 500
+                                        "fontWeight": 500,
+                                        "letterSpacing": 3
                                     }
                                 ],
                                 "type": "TEXT",
@@ -152,6 +156,7 @@
                                     "fontFamily": "KozGoPr6N-Regular",
                                     "fontSize": 30,
                                     "fontWeight": 400,
+                                    "letterSpacing": 3,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -174,7 +179,8 @@
                                         ],
                                         "fontFamily": "KozGoPr6N-Regular",
                                         "fontSize": 30,
-                                        "fontWeight": 400
+                                        "fontWeight": 400,
+                                        "letterSpacing": 3
                                     },
                                     {
                                         "characters": "中",
@@ -193,7 +199,8 @@
                                         ],
                                         "fontFamily": "KozGoPr6N-Regular",
                                         "fontSize": 16,
-                                        "fontWeight": 400
+                                        "fontWeight": 400,
+                                        "letterSpacing": 1.59375
                                     },
                                     {
                                         "characters": "に\n別",
@@ -212,7 +219,8 @@
                                         ],
                                         "fontFamily": "KozGoPr6N-Regular",
                                         "fontSize": 30,
-                                        "fontWeight": 400
+                                        "fontWeight": 400,
+                                        "letterSpacing": 3
                                     },
                                     {
                                         "characters": "フォント\n",
@@ -231,7 +239,8 @@
                                         ],
                                         "fontFamily": "SourceHanSans-Medium",
                                         "fontSize": 18,
-                                        "fontWeight": 500
+                                        "fontWeight": 500,
+                                        "letterSpacing": 1.796875
                                     }
                                 ],
                                 "type": "TEXT",
@@ -265,6 +274,7 @@
                                     "fontFamily": "KozGoPr6N-Regular",
                                     "fontSize": 30,
                                     "fontWeight": 400,
+                                    "letterSpacing": 3,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -287,7 +297,8 @@
                                         ],
                                         "fontFamily": "KozGoPr6N-Regular",
                                         "fontSize": 30,
-                                        "fontWeight": 400
+                                        "fontWeight": 400,
+                                        "letterSpacing": 3
                                     }
                                 ],
                                 "type": "TEXT",
@@ -321,6 +332,7 @@
                                     "fontFamily": "KozGoPr6N-Regular",
                                     "fontSize": 24,
                                     "fontWeight": 400,
+                                    "letterSpacing": 2.390625,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "NONE"
@@ -343,7 +355,8 @@
                                         ],
                                         "fontFamily": "KozGoPr6N-Regular",
                                         "fontSize": 24,
-                                        "fontWeight": 400
+                                        "fontWeight": 400,
+                                        "letterSpacing": 2.390625
                                     }
                                 ],
                                 "type": "TEXT",

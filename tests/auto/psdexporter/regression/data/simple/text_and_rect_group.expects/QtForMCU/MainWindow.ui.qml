@@ -46,6 +46,7 @@ Item {
             }
             Text {
                 color: "#ff000000"
+                font.letterSpacing: 3
                 font.pixelSize: 30
                 font.weight: 500
                 height: 49

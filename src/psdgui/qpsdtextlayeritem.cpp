@@ -416,13 +416,13 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             run.font = QFont();
         }
         run.font.setKerning(autoKerning);
-        const auto ligatures = styleSheetData.value("Ligatures"_L1).toBool();
-        if (!ligatures && styleSheetData.contains("Tracking"_L1)) {
-            const auto tracking = styleSheetData.value("Tracking"_L1).toDouble();
-            run.font.setLetterSpacing(QFont::PercentageSpacing, tracking);
-        }
         const auto fontSize = styleSheetData.value("FontSize"_L1).toDouble();
-        run.font.setPointSizeF(transform.m22() * fontSize);
+        const auto scaledFontSize = transform.m22() * fontSize;
+        run.font.setPointSizeF(scaledFontSize);
+        // Photoshop's Tracking is in 1/1000 em.
+        const auto tracking = styleSheetData.value("Tracking"_L1).toDouble();
+        if (!qFuzzyIsNull(tracking))
+            run.font.setLetterSpacing(QFont::AbsoluteSpacing, tracking / 1000.0 * scaledFontSize);
 
         // Character-level properties
         run.fauxBold = styleSheetData.value("FauxBold"_L1).toBool();
