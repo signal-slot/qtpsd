@@ -62,7 +62,7 @@ static const Guard guards[] = {
     {"stroke_center", 97.5},
     {"stroke_effect", 98.0},
     {"stroke_gradient", 98.0},
-    {"stroke_inside", 86.9},
+    {"stroke_inside", 98.0},
     {"stroke_outside", 98.0},
     {"gradient_overlay_classic", 98.0},
     {"gradient_overlay_linear", 98.0},
