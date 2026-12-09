@@ -1360,7 +1360,7 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         Element gradientElement;
         outputGradient(g, shape->rect(), &gradientElement);
         decorationElement.properties.insert("gradient"_L1, QVariant::fromValue(gradientElement));
-    } else {
+    } else if (shape->brush().style() != Qt::NoBrush) {
         decorationElement.properties.insert("color"_L1, colorValue(shape->brush().color()));
     }
 
@@ -1437,20 +1437,42 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
 
     const auto *border = image->border();
     if (border && border->isEnable()) {
-        Element containerElement;
-        containerElement.type = "Container";
-        outputRectProp(image->rect(), &containerElement);
-
+        // Draw the stroke as a sibling of the image so it doesn't shrink the
+        // image: Outer extends outward, Center straddles the edge, Inner
+        // stays inside.
+        const qreal bw = border->size() * unitScale;
+        qreal out = 0;
+        switch (border->position()) {
+        case QPsdBorder::Outer: out = bw; break;
+        case QPsdBorder::Center: out = bw / 2.0; break;
+        case QPsdBorder::Inner: break;
+        }
         Element decorationElement;
         decorationElement.type = "BoxDecoration";
         Element borderElement;
         borderElement.type = "Border.all";
-        borderElement.properties.insert("width", border->size() * unitScale);
+        borderElement.properties.insert("width", bw);
         borderElement.properties.insert("color", colorValue(border->color()));
         decorationElement.properties.insert("border", QVariant::fromValue(borderElement));
+        Element containerElement;
+        containerElement.type = "Container";
         containerElement.properties.insert("decoration", QVariant::fromValue(decorationElement));
-        containerElement.properties.insert("child", QVariant::fromValue(*element));
-        *element = containerElement;
+        Element borderPositioned;
+        borderPositioned.type = "Positioned";
+        for (const char *edge : {"left", "top", "right", "bottom"})
+            borderPositioned.properties.insert(QString::fromLatin1(edge), -out);
+        borderPositioned.properties.insert("child", QVariant::fromValue(containerElement));
+
+        Element imagePositioned;
+        imagePositioned.type = "Positioned.fill";
+        imagePositioned.properties.insert("child", QVariant::fromValue(*element));
+
+        Element stackElement;
+        stackElement.type = "Stack";
+        stackElement.properties.insert("clipBehavior", "Clip.none");
+        stackElement.children.append(imagePositioned);
+        stackElement.children.append(borderPositioned);
+        *element = stackElement;
     }
 
     return true;
