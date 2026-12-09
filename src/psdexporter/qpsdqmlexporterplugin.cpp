@@ -1783,7 +1783,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             // runs by the rotation-free scale of the transform. Lay the text
             // out at that size and rotate it about the text origin.
             const QTransform tm = textTransform(text);
-            if ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01) {
+            const bool vertical = text->orientation() == Qt::Vertical;
+            if (vertical || ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01)) {
                 const Span &rotatedSpan = span;
                 const auto &rotatedRun = rotatedSpan.run;
                 const RunMetrics rfm = runMetrics(rotatedRun);
@@ -1799,10 +1800,19 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     originX = width / 2;
                 // The point of the Text that lands on the text origin
                 const QPointF pivot(originX, rfm.ascent() + rotatedRun.baselineShift);
-                const qreal angle = std::atan2(tm.m12(), tm.m11());
+                // Vertical Latin text is the horizontal line turned 90
+                // degrees clockwise
+                const qreal angle = std::atan2(tm.m12(), tm.m11()) + (vertical ? M_PI / 2 : 0.0);
                 const QPointF rotatedPivot(pivot.x() * std::cos(angle) - pivot.y() * std::sin(angle),
                                            pivot.x() * std::sin(angle) + pivot.y() * std::cos(angle));
-                const QRectF rect(text->textOrigin() - rotatedPivot, QSizeF(width, height));
+                QRectF rect(text->textOrigin() - rotatedPivot, QSizeF(width, height));
+                if (vertical) {
+                    // Photoshop centres the line (ascent plus descent) on the
+                    // text origin across the column and starts it at the top
+                    // of the layer. The turned box's top left corner is the
+                    // top right corner of the line.
+                    rect.moveTopLeft(QPointF(text->textOrigin().x() + height / 2, text->rect().top()));
+                }
 
                 element->type = "Text";
                 if (!outputBase(textIndex, element, imports, rect.toRect()))
