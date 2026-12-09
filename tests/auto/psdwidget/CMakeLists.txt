@@ -58,3 +58,6 @@ add_subdirectory(strokes)
 add_subdirectory(shapeemptyrect)
 add_subdirectory(textparagraph)
 add_subdirectory(adjustmentreadback)
+
+add_subdirectory(canvasguard)
+add_subdirectory(miscguard)
