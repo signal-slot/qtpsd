@@ -70,3 +70,6 @@ add_subdirectory(groupmaskguard)
 # Faux bold (synthetic emboldening) against the Photoshop Image Data
 add_subdirectory(fauxbold)
 add_subdirectory(gradientstroke)
+
+# Vertical text (top-to-bottom runs) against the Photoshop Image Data
+add_subdirectory(verticaltext)
