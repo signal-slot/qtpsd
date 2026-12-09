@@ -16,12 +16,15 @@ Item {
         font.family: "Roboto"
         font.pixelSize: 36
         font.underline: true
-        height: 52
+        height: 48
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Underline"
         verticalAlignment: Text.AlignBottom
         width: 151
         x: 30
-        y: 58
+        y: 62
     }
 }

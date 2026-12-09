@@ -17,21 +17,25 @@ Item {
         font.bold: true
         font.family: "Roboto"
         font.pixelSize: 48
-        height: 70
+        height: 63
         horizontalAlignment: Text.AlignLeft
         layer.enabled: true
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "STYLED"
         verticalAlignment: Text.AlignBottom
         width: 173
         x: 20
-        y: 84
+        y: 90
         layer.effect: MultiEffect {
-            shadowBlur: 5
+            blurMax: 64
+            shadowBlur: 0.15625
             shadowColor: "#bf000000"
             shadowEnabled: true
-            shadowHorizontalOffset: -2.5
-            shadowOpacity: 0.749996
-            shadowVerticalOffset: 4.33013
+            shadowHorizontalOffset: 3.06162e-16
+            shadowOpacity: 1
+            shadowVerticalOffset: 5
         }
     }
 }

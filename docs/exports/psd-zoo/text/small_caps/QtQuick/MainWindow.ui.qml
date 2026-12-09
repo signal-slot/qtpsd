@@ -16,12 +16,15 @@ Item {
         font.capitalization: Font.SmallCaps
         font.family: "Roboto"
         font.pixelSize: 36
-        height: 52
+        height: 48
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Small Caps"
         verticalAlignment: Text.AlignBottom
         width: 193
         x: 20
-        y: 58
+        y: 62
     }
 }

@@ -42,13 +42,16 @@ Item {
             font.bold: true
             font.family: "Roboto"
             font.pixelSize: 20
-            height: 29
+            height: 26
             horizontalAlignment: Text.AlignLeft
+            renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "Card Title"
             verticalAlignment: Text.AlignBottom
             width: 87
             x: 80
-            y: 57
+            y: 59
         }
         Text {
             color: "#ff505050"
@@ -56,6 +59,9 @@ Item {
             font.pixelSize: 12
             height: 121
             horizontalAlignment: Text.AlignLeft
+            renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "This is body text in a card layout with multiple layers and groups."
             verticalAlignment: Text.AlignBottom
             width: 250

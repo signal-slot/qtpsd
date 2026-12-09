@@ -22,8 +22,9 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 400, 904);
-        lv_obj_set_size(obj_1, 159, 70);
+        lv_obj_set_pos(obj_1, 400, 917);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 52);
+        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
         lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);

@@ -16,12 +16,15 @@ Item {
         font.family: "Roboto"
         font.pixelSize: 30
         font.strikeout: true
-        height: 44
+        height: 39
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Strikethrough"
         verticalAlignment: Text.AlignBottom
         width: 179
         x: 20
-        y: 65
+        y: 69
     }
 }

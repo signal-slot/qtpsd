@@ -12,8 +12,6 @@ Item {
         y: 0
     }
     Rectangle {
-        border.color: "#ffff0000"
-        border.width: 5
         color: "transparent"
         height: 140
         width: 140
@@ -25,6 +23,12 @@ Item {
             height: 140
             source: "images/stroke_inside.png"
             width: 140
+        }
+        Rectangle {
+            anchors.fill: parent
+            border.color: "#ffff0000"
+            border.width: 5
+            color: "transparent"
         }
     }
 }
