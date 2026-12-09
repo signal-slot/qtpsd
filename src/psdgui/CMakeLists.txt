@@ -19,6 +19,7 @@ qt_internal_add_module(PsdGui
         qpsdborder.h qpsdborder.cpp
         qpsdpatternfill.h qpsdpatternfill.cpp
         qpsdfontmapper.h qpsdfontmapper.cpp
+        qpsdfontfeatures.h qpsdfontfeatures.cpp
         qpsdguilayertreeitemmodel.h qpsdguilayertreeitemmodel.cpp
         qpsdlistmarker.h qpsdlistmarker.cpp
         qpsddescriptorcolor_p.h qpsddescriptorcolor.cpp
