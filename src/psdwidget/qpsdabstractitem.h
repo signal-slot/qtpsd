@@ -18,6 +18,7 @@ class QGraphicsEffect;
 class Q_PSDWIDGET_EXPORT QPsdAbstractItem : public QGraphicsItem
 {
     friend class QPsdLayerEffectsGraphicsEffect;
+    friend class QPsdVectorMaskDensityEffect;
 public:
     QPsdAbstractItem(const QModelIndex &index, const QPsdAbstractLayerItem *layer, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent = nullptr);
     ~QPsdAbstractItem();

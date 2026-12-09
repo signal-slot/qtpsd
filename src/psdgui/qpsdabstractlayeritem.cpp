@@ -119,6 +119,7 @@ public:
     QRect layerMaskRect;
     quint8 layerMaskDefaultColor = 255;  // Default: outside mask is opaque
     quint8 layerMaskDensity = 255;  // Default: full density (mask fully applied)
+    quint8 vectorMaskDensity = 255;  // Default: full density (vector mask fully applied)
     QPsdLinkedLayer::LinkedFile linkedFile;
     QVariantList effects;
     AutoLayout autoLayout;
@@ -715,6 +716,10 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
         const auto vms = additionalLayerInformation.value("vmsk").value<QPsdVectorMaskSetting>();
         if (!vms.disable()) {
             d->vectorMask = parseShape(vms);
+            // Vector mask density from the mask parameters (Properties panel);
+            // below 255 the layer stays partly visible outside the mask
+            if (!maskInfo.isNull() && (maskInfo.flags() & 0x10) && (maskInfo.maskParameters() & 0x04))
+                d->vectorMaskDensity = maskInfo.vectorMaskDensity();
             // Vector-only shape layers (e.g. written by ag-psd) carry an empty
             // record rect: derive the item rect from the path bounds and make
             // the path relative to it.
@@ -863,6 +868,11 @@ quint8 QPsdAbstractLayerItem::layerMaskDefaultColor() const
 quint8 QPsdAbstractLayerItem::layerMaskDensity() const
 {
     return d->layerMaskDensity;
+}
+
+quint8 QPsdAbstractLayerItem::vectorMaskDensity() const
+{
+    return d->vectorMaskDensity;
 }
 
 QPsdLinkedLayer::LinkedFile QPsdAbstractLayerItem::linkedFile() const
