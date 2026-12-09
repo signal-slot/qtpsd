@@ -19,6 +19,7 @@ Item {
         Text {
             color: "#ffffffff"
             font.family: "Source Han Sans"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             height: 81
@@ -32,6 +33,7 @@ Item {
         Text {
             color: "#ffffffff"
             font.family: "Source Han Sans"
+            font.letterSpacing: 15
             font.pixelSize: 150
             font.weight: 500
             height: 242

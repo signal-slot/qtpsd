@@ -30,6 +30,7 @@ class MainWindow extends StatelessWidget {
                     fontVariations: [FontVariation.weight(500)],
                     fontWeight: FontWeight.w500,
                     height: 1.75,
+                    letterSpacing: 5,
                   ),
                 ),
                 Positioned(
@@ -73,6 +74,7 @@ class MainWindow extends StatelessWidget {
                       fontVariations: [FontVariation.weight(500)],
                       fontWeight: FontWeight.w500,
                       height: 0.24,
+                      letterSpacing: 5,
                     ),
                   ),
                 ),
