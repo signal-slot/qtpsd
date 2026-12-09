@@ -14,6 +14,8 @@
 
 #include <QtGui/QBrush>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
 
@@ -1191,6 +1193,32 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
             outputRectProp(shape->rect(), element);
             element->properties.insert("fit", "BoxFit.contain");
+            return true;
+        }
+        // A sampled brush (the diamond gradient is a texture of distances
+        // max(|dx|,|dy|) in the gradient's frame, built by PsdGui) without a
+        // layer raster: bake the brush into an image asset of the rect.
+        if (style == Qt::TexturePattern && !shape->rect().isEmpty()) {
+            QImage baked(shape->rect().size(), QImage::Format_ARGB32_Premultiplied);
+            if (!baked.isNull()) {
+                baked.fill(Qt::transparent);
+                QPainter painter(&baked);
+                painter.fillRect(baked.rect(), shape->brush());
+                painter.end();
+                const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), baked, "PNG");
+                if (!name.isEmpty()) {
+                    element->type = "Image.asset";
+                    element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+                    outputRectProp(shape->rect(), element);
+                    element->properties.insert("fit", "BoxFit.contain");
+                    return true;
+                }
+            }
+        }
+        // Any other brush Flutter cannot express: never paint opaque black.
+        if (inexpressible) {
+            element->type = "SizedBox"_L1;
+            outputRectProp(shape->rect(), element);
             return true;
         }
     }
