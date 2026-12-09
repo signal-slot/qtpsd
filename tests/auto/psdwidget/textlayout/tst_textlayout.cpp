@@ -16,6 +16,7 @@
 #include <QtTest/QtTest>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
@@ -380,6 +381,27 @@ double imageSimilarity(const QImage &img1, const QImage &img2)
     return 100.0 * (1.0 - totalDiff / double(pixelsWithContent));
 }
 
+// A psd-zoo text file as QPsdView draws it next to Photoshop's own rendering
+// of it: the ink bounds of both, and the character formatting of the first
+// run that decides where they may differ.
+struct ZooInk {
+    QRect ink;             // QPsdView
+    QRect composite;       // the Photoshop-merged Image Data of the same file
+    QString text;          // the text of the first run
+    qreal verticalScale = 1.0;
+    qreal horizontalScale = 1.0;
+    qreal baselineShift = 0;
+
+    // Not "describe": that name is the free function over QRect in this
+    // namespace, and a member would hide it from the calls below.
+    QString facts() const
+    {
+        return u"rendered ink %1, composite ink %2, text \"%3\", vertical scale %4, horizontal scale %5, baseline shift %6"_s
+            .arg(describe(ink), describe(composite), text)
+            .arg(verticalScale, 0, 'f', 3).arg(horizontalScale, 0, 'f', 3).arg(baselineShift, 0, 'f', 2);
+    }
+};
+
 } // namespace
 
 class tst_TextLayout : public QObject
@@ -403,6 +425,10 @@ private slots:
     void caps_data();
     void caps();
 
+    void verticalScale();
+    void horizontalScaleGuard();
+    void baselineShiftGuard();
+
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
@@ -418,6 +444,8 @@ private:
                   const QModelIndex &parent = {}) const;
     const QPsdTextLayerItem *firstTextLayer(const QPsdWidgetTreeItemModel &model,
                                             const QModelIndex &parent = {}) const;
+    void zooText(const QString &file, ZooInk *out,
+                 const std::function<void(QList<QPsdTextLayerItem::Run> &)> &tweak = {}) const;
 
     QString m_zooDir;
     QString m_agPsdDir;
@@ -905,6 +933,144 @@ void tst_TextLayout::caps()
     QVERIFY2(qAbs(ink.width() - refInk.width()) <= 3, qPrintable(info));
     QVERIFY2(qAbs(ink.top() - refInk.top()) <= 2, qPrintable(info));
     QVERIFY2(qAbs(ink.height() - refInk.height()) <= 2, qPrintable(info));
+}
+
+// Renders the first text layer of a psd-zoo text file with QPsdView and
+// reports where its ink ends up next to the ink of Photoshop's own rendering
+// of the same file. `tweak` changes the character formatting before the
+// rendering, so that the same document can be drawn with and without the
+// property under test.
+//
+// The host may not have the fonts the document was written with, so the
+// checks below never compare a glyph measure with Photoshop's: they compare
+// two renderings of the same document with each other, and the rendering
+// with Photoshop only where the measure does not depend on the font (where
+// the ink ends, i.e. the baseline).
+void tst_TextLayout::zooText(const QString &file, ZooInk *out,
+                             const std::function<void(QList<QPsdTextLayerItem::Run> &)> &tweak) const
+{
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+
+    // setRuns() copies: the layer item is kept alive by the model
+    auto *text = const_cast<QPsdTextLayerItem *>(firstTextLayer(model));
+    QVERIFY2(text, qPrintable(file));
+    const QList<QPsdTextLayerItem::Run> runs = text->runs();
+    QVERIFY(!runs.isEmpty());
+    out->text = runs.first().text;
+    out->verticalScale = runs.first().verticalScale;
+    out->horizontalScale = runs.first().horizontalScale;
+    out->baselineShift = runs.first().baselineShift;
+    if (tweak) {
+        QList<QPsdTextLayerItem::Run> tweaked = runs;
+        tweak(tweaked);
+        text->setRuns(tweaked);
+    }
+
+    out->composite = inkBounds(QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                          parser.colorModeData(), parser.iccProfile())
+                                   .convertToFormat(QImage::Format_ARGB32));
+    const QImage rendered = renderView(&model);
+    QVERIFY(!rendered.isNull());
+    out->ink = inkBounds(rendered);
+}
+
+// Photoshop's vertical text scale stretches the glyphs about the baseline:
+// the ink keeps its bottom edge and grows upwards, and only upwards. The
+// bottom edge is compared with the ink of Photoshop's own rendering of the
+// file (the baseline: the bottom row of the text in vertical_scale.psd), the
+// height with the same document rendered without the scale, so that the font
+// substituted for Photoshop's does not matter.
+void tst_TextLayout::verticalScale()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString file = u"vertical_scale.psd"_s;
+
+    ZooInk scaled, plain;
+    zooText(file, &scaled);
+    zooText(file, &plain, [](QList<QPsdTextLayerItem::Run> &runs) {
+        for (auto &run : runs)
+            run.verticalScale = 1.0;
+    });
+
+    QVERIFY2(scaled.verticalScale > 1.0, qPrintable(scaled.facts()));
+    QVERIFY(!scaled.ink.isEmpty() && !scaled.composite.isEmpty());
+    QVERIFY(!plain.ink.isEmpty());
+    const QString info = u"%1\n  without vertical scale: %2"_s.arg(scaled.facts(), plain.facts());
+    qDebug().noquote() << file << info;
+
+    // The bottom edge of the ink stays on the baseline, where Photoshop's
+    // own ink ends (the document scales about the baseline)
+    QVERIFY2(qAbs(scaled.ink.bottom() - scaled.composite.bottom()) <= 2, qPrintable(info));
+    // The ink grows to the height the document asks for, measured from the
+    // unscaled rendering of the very same text
+    const qreal expected = scaled.verticalScale * plain.ink.height();
+    QVERIFY2(qAbs(scaled.ink.height() - expected) <= 0.1 * expected, qPrintable(info));
+    // The extra height goes upwards, not downwards, and the width is left alone
+    QVERIFY2(scaled.ink.top() < plain.ink.top(), qPrintable(info));
+    QVERIFY2(qAbs(scaled.ink.width() - plain.ink.width()) <= 1, qPrintable(info));
+    // And Photoshop's own ink is the tall one the document describes
+    QVERIFY2(qAbs(scaled.composite.height() - expected) <= 0.25 * expected, qPrintable(info));
+}
+
+// Guard: the vertical scale change must keep the horizontal one. Photoshop's
+// horizontal scale widens the text by its factor and leaves its left edge and
+// its baseline alone.
+void tst_TextLayout::horizontalScaleGuard()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString file = u"horizontal_scale.psd"_s;
+
+    ZooInk scaled, plain;
+    zooText(file, &scaled);
+    zooText(file, &plain, [](QList<QPsdTextLayerItem::Run> &runs) {
+        for (auto &run : runs)
+            run.horizontalScale = 1.0;
+    });
+
+    QVERIFY2(scaled.horizontalScale != 1.0, qPrintable(scaled.facts()));
+    QVERIFY(!scaled.ink.isEmpty() && !plain.ink.isEmpty());
+    const QString info = u"%1\n  without horizontal scale: %2"_s.arg(scaled.facts(), plain.facts());
+    qDebug().noquote() << file << info;
+
+    const qreal expected = scaled.horizontalScale * plain.ink.width();
+    QVERIFY2(qAbs(scaled.ink.width() - expected) <= 0.05 * expected, qPrintable(info));
+    QVERIFY2(qAbs(scaled.ink.left() - plain.ink.left()) <= 1, qPrintable(info));
+    QVERIFY2(qAbs(scaled.ink.bottom() - plain.ink.bottom()) <= 1, qPrintable(info));
+    // Photoshop's own rendering is as wide
+    QVERIFY2(qAbs(scaled.composite.width() - expected) <= 0.25 * expected, qPrintable(info));
+}
+
+// Guard: the vertical scale change must keep the baseline shift. Photoshop
+// lifts the ink by the shift and puts it back down without it.
+void tst_TextLayout::baselineShiftGuard()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString file = u"baseline_shift.psd"_s;
+
+    ZooInk shifted, plain;
+    zooText(file, &shifted);
+    zooText(file, &plain, [](QList<QPsdTextLayerItem::Run> &runs) {
+        for (auto &run : runs)
+            run.baselineShift = 0;
+    });
+
+    QVERIFY2(!qFuzzyIsNull(shifted.baselineShift), qPrintable(shifted.facts()));
+    QVERIFY(!shifted.ink.isEmpty() && !plain.ink.isEmpty());
+    const QString info = u"%1\n  without baseline shift: %2"_s.arg(shifted.facts(), plain.facts());
+    qDebug().noquote() << file << info;
+
+    // The ink sits baselineShift points higher than without the shift ...
+    QVERIFY2(qAbs((plain.ink.bottom() - shifted.ink.bottom()) - shifted.baselineShift) <= 2, qPrintable(info));
+    // ... and where Photoshop's own ink ends
+    QVERIFY2(qAbs(shifted.ink.bottom() - shifted.composite.bottom()) <= 2, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
