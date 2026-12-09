@@ -1314,6 +1314,20 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             }
         }
 
+        // A layer hidden in Photoshop (eye off) must not paint. It stays in
+        // the tree, inside the Positioned so the Stack still lays it out, but
+        // wrapped in a non-visible Visibility. Skipped when a Visibility
+        // wrapper already exists (an exported visibility property keeps
+        // control of it).
+        if ((!hint.visible || !item->isVisible()) && visibilityElement.type.isEmpty()) {
+            Element hiddenElement;
+            hiddenElement.type = "Visibility"_L1;
+            hiddenElement.properties.insert("visible"_L1, "false"_L1);
+            hiddenElement.properties.insert("child"_L1, QVariant::fromValue(*pElement));
+            visibilityElement = hiddenElement;
+            pElement = &visibilityElement;
+        }
+
         if (existsPositioned) {
             positionedElement.properties.insert("child"_L1, QVariant::fromValue(*pElement));
             pElement = &positionedElement;
