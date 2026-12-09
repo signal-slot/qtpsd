@@ -15,6 +15,11 @@ Options:
   --docker-image <name>   Docker image for capture (default: qtpsd-sim)
   --dockerfile <path>     Dockerfile path (default: ./docker/similarity/Dockerfile)
   --rebuild-docker        Force docker image rebuild before capture
+  --no-docker             Run docker/similarity/run_similarity.sh directly on this
+                          machine (repository root as workspace) instead of docker.
+                          Requires xvfb-run or Xvfb, qml or qmlscene, flutter,
+                          slint-viewer and cmake to be installed; builds the LVGL
+                          capture harness under <build-dir>/lvgl_capture_build
   -h, --help              Show this help
 
 Environment:
@@ -32,6 +37,7 @@ export_root=""
 docker_image="qtpsd-sim"
 dockerfile="${repo_root}/docker/similarity/Dockerfile"
 rebuild_docker=0
+no_docker=0
 report_only=0
 
 while [[ $# -gt 0 ]]; do
@@ -68,6 +74,10 @@ while [[ $# -gt 0 ]]; do
       rebuild_docker=1
       shift
       ;;
+    --no-docker)
+      no_docker=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -79,6 +89,23 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "${no_docker}" -eq 1 && "${report_only}" -eq 0 ]]; then
+  # Same lookup as run_similarity.sh: Ubuntu Qt6 tools live in /usr/lib/qt6/bin
+  [[ -d /usr/lib/qt6/bin ]] && PATH="/usr/lib/qt6/bin:${PATH}"
+  # slint-viewer is installed with cargo in the Docker image
+  PATH="${CARGO_HOME:-${HOME:-/root}/.cargo}/bin:${PATH}"
+  missing_tools=()
+  command -v xvfb-run >/dev/null 2>&1 || command -v Xvfb >/dev/null 2>&1 || missing_tools+=("xvfb-run/Xvfb")
+  command -v qml >/dev/null 2>&1 || command -v qmlscene >/dev/null 2>&1 || missing_tools+=("qml/qmlscene")
+  for tool in flutter slint-viewer cmake; do
+    command -v "${tool}" >/dev/null 2>&1 || missing_tools+=("${tool}")
+  done
+  if [[ "${#missing_tools[@]}" -gt 0 ]]; then
+    echo "--no-docker: missing required tools: ${missing_tools[*]}" >&2
+    exit 1
+  fi
+fi
 
 build_dir="$(cd -- "${build_dir}" && pwd)"
 docs_dir="${repo_root}/docs"
@@ -108,7 +135,7 @@ if [[ ! -d "${source_root}" ]]; then
   exit 1
 fi
 
-if [[ "${report_only}" -eq 0 && ! -f "${dockerfile}" ]]; then
+if [[ "${report_only}" -eq 0 && "${no_docker}" -eq 0 && ! -f "${dockerfile}" ]]; then
   echo "Missing Dockerfile: ${dockerfile}" >&2
   exit 1
 fi
@@ -129,6 +156,19 @@ ensure_docker_image() {
   run_cmd docker build -t "${docker_image}" -f "${dockerfile}" "${repo_root}"
 }
 
+# Mirror the Dockerfile's LVGL harness build (/opt/lvgl_capture_build) and
+# LVGL_CAPTURE_ENV for scripts/lvgl2png.sh, but keep the tree under the build dir.
+build_lvgl_capture_harness() {
+  local lvgl_build="${build_dir}/lvgl_capture_build"
+  local generator=()
+  if command -v ninja >/dev/null 2>&1; then
+    generator=(-G Ninja)
+  fi
+  run_cmd cmake -S "${repo_root}/tools/lvgl_capture" -B "${lvgl_build}" "${generator[@]}"
+  run_cmd cmake --build "${lvgl_build}"
+  export LVGL_CAPTURE_ENV="${lvgl_build}/capture_env.sh"
+}
+
 qt_plugin_path="${build_dir}/lib64/qt6/plugins"
 qt_plugin_env=()
 if [[ -d "${qt_plugin_path}" ]]; then
@@ -140,7 +180,11 @@ echo "Source id:      ${source_id}"
 echo "Build dir:      ${build_dir}"
 echo "PSD source:     ${source_root}"
 echo "Export root:    ${export_root}"
-echo "Docker image:   ${docker_image}"
+if [[ "${no_docker}" -eq 1 ]]; then
+  echo "Capture:        local (--no-docker)"
+else
+  echo "Docker image:   ${docker_image}"
+fi
 echo "Report only:    ${report_only}"
 
 if [[ "${report_only}" -eq 0 ]]; then
@@ -168,10 +212,16 @@ if [[ "${report_only}" -eq 0 ]]; then
     "${docs_dir}/images/flutter/${source_id}" \
     "${docs_dir}/images/lvgl/${source_id}"
 
-  echo "== Step 4/5: Docker capture to PNG (QtQuick/Slint/Flutter/LVGL) =="
-  ensure_docker_image
-  run_cmd docker run --rm --user "$(id -u):$(id -g)" -v "${repo_root}:/workspace" "${docker_image}" \
-    /workspace/docker/similarity/run_similarity.sh "${source_id}" /workspace
+  if [[ "${no_docker}" -eq 1 ]]; then
+    echo "== Step 4/5: Local capture to PNG (QtQuick/Slint/Flutter/LVGL) =="
+    build_lvgl_capture_harness
+    run_cmd "${repo_root}/docker/similarity/run_similarity.sh" "${source_id}" "${repo_root}"
+  else
+    echo "== Step 4/5: Docker capture to PNG (QtQuick/Slint/Flutter/LVGL) =="
+    ensure_docker_image
+    run_cmd docker run --rm --user "$(id -u):$(id -g)" -v "${repo_root}:/workspace" "${docker_image}" \
+      /workspace/docker/similarity/run_similarity.sh "${source_id}" /workspace
+  fi
 fi
 
 echo "== Step 5/5: Host similarity calculation and report generation =="
