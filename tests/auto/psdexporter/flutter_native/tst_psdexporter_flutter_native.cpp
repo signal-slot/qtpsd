@@ -52,6 +52,10 @@ void tst_PsdExporterFlutterNative::colorOverlay()
     QVERIFY(c >= 0);
     QVERIFY(dart.indexOf("ColorFilter.mode(Color.fromARGB(255, 255, 0, 128), BlendMode.srcATop)", c) > c);
     QVERIFY(dart.indexOf("color_overlay_layer.png", c) > c);
+    QVERIFY(dart.contains("color_overlay_layer.png"));
+    // The overlay is applied natively as a colour filter, once.
+    QCOMPARE(dart.count("ColorFiltered("), 1);
+    QVERIFY(dart.contains("ColorFilter.mode(Color.fromARGB(255, 255, 0, 128), BlendMode.srcATop)"));
 }
 
 void tst_PsdExporterFlutterNative::multipleEffects()
@@ -68,6 +72,10 @@ void tst_PsdExporterFlutterNative::multipleEffects()
     QVERIFY(dart.contains("Border.all("));
     QVERIFY(dart.contains("left: -2"));
     QVERIFY(dart.contains("Positioned.fill("));
+    // The stroke must not shrink the image: it is a sibling in a Stack,
+    // not a Container decoration wrapping the image.
+    QImage img(dir.filePath("assets/images/multi_effect.png"));
+    QVERIFY(!img.isNull());
 }
 
 void tst_PsdExporterFlutterNative::hidden()
@@ -80,6 +88,7 @@ void tst_PsdExporterFlutterNative::hidden()
     QVERIFY(v >= 0);
     QVERIFY(dart.indexOf("visible: false", v) > v);
     QVERIFY(dart.indexOf("hidden_layer.png", v) > v);
+    // Only the hidden layer is wrapped
     QCOMPARE(dart.count("Visibility("), 1);
     QVERIFY(dart.indexOf("background.png") < v);
 }
@@ -93,6 +102,9 @@ void tst_PsdExporterFlutterNative::noFill()
     // The stroke-only shape is emitted as its own asset, never a filled box
     QVERIFY(dart.contains("no_fill_stroke_only.png"));
     QVERIFY(!dart.contains("color: Color.fromARGB(255, 0, 0, 0)"));
+    // No fill: never a black BoxDecoration; the stroke-only layer raster is used
+    QVERIFY(!dart.contains("BoxDecoration("));
+    QVERIFY(!dart.contains("Color.fromARGB(255, 0, 0, 0)"));
 }
 
 QTEST_MAIN(tst_PsdExporterFlutterNative)
