@@ -1707,18 +1707,13 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             const int lineCount = span.text.count(u'\n') + 1;
             const qreal hs = run.horizontalScale > 0 ? run.horizontalScale : 1.0;
 
-            // Rotated (or skewed) text: QPsdTextLayerItem sizes the runs by
-            // the vertical scale of the transform only. Lay the text out at
-            // its real size and rotate it about the text origin.
+            // Rotated (or skewed) text: QPsdTextLayerItem already sizes the
+            // runs by the rotation-free scale of the transform. Lay the text
+            // out at that size and rotate it about the text origin.
             const QTransform tm = textTransform(text);
             if ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01) {
-                const qreal sizeFactor = std::sqrt(qAbs(tm.determinant())) / tm.m22();
-                Span rotatedSpan = span;
-                auto &rotatedRun = rotatedSpan.run;
-                rotatedRun.font.setPointSizeF(run.font.pointSizeF() * sizeFactor);
-                if (rotatedRun.lineHeight > 0)
-                    rotatedRun.lineHeight *= sizeFactor;
-                rotatedRun.baselineShift *= sizeFactor;
+                const Span &rotatedSpan = span;
+                const auto &rotatedRun = rotatedSpan.run;
                 const RunMetrics rfm = runMetrics(rotatedRun);
                 const qreal rleading = runLeading(rotatedRun);
                 qreal width = 0;

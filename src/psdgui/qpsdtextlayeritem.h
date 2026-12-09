@@ -10,6 +10,7 @@
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 #include <QtGui/QPainterPath>
+#include <QtGui/QTransform>
 
 #include <QtPsdCore/QPsdTextListInfo>
 
@@ -130,6 +131,12 @@ public:
     // Returns the text origin point (tx, ty from the transform)
     // For point text, this is the baseline anchor position
     QPointF textOrigin() const;
+
+    // The full text transform (text space -> document), translation included
+    QTransform transform() const;
+
+    // Rotation of the text baseline in degrees: atan2(m12, m11)
+    qreal rotationAngle() const;
 
     // Returns the text frame rectangle in document coordinates
     // For ParagraphText, this is the box that defines wrapping area
