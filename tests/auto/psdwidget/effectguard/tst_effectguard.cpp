@@ -49,7 +49,7 @@ static const Row kRows[] = {
     {"effect/gradient_overlay_stripes.psd", 98}, // 100.000
     {"effect/inner_glow.psd", 98}, // 100.000
     {"effect/inner_glow_center.psd", 98}, // 100.000
-    {"effect/inner_shadow.psd", 97}, // 99.887
+    {"effect/inner_shadow.psd", 98}, // 99.887
     {"effect/knockout_deep.psd", 98}, // 100.000
     {"effect/knockout_shallow.psd", 98}, // 100.000
     {"effect/multiple_effects.psd", 98}, // 100.000
@@ -57,7 +57,7 @@ static const Row kRows[] = {
     {"effect/outer_glow.psd", 98}, // 100.000
     {"effect/outer_glow_spread.psd", 98}, // 100.000
     {"effect/pattern_overlay_angle.psd", 98}, // 100.000
-    {"effect/satin.psd", 97}, // 99.948
+    {"effect/satin.psd", 98}, // 99.948
     {"effect/scaled.psd", 98}, // 100.000
     {"effect/stroke_center.psd", 98}, // 100.000
     {"effect/stroke_effect.psd", 98}, // 100.000
@@ -65,8 +65,8 @@ static const Row kRows[] = {
     {"effect/stroke_gradient_smooth.psd", 98}, // 100.000
     {"effect/stroke_gradient_stripes.psd", 98}, // 100.000
     {"effect/stroke_inside.psd", 98}, // 100.000
-    {"effect/stroke_outside.psd", 97}, // 99.993
-    {"effect/stroke_pattern_angle.psd", 97}, // 99.993
+    {"effect/stroke_outside.psd", 98}, // 99.993
+    {"effect/stroke_pattern_angle.psd", 98}, // 99.993
 };
 
 class tst_EffectGuard : public QObject
