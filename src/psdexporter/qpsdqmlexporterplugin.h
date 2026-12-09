@@ -95,6 +95,9 @@ protected:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    // A shape layer exported as Photoshop's raster with the effects Qt Quick
+    // items cannot draw (stroke effects, pattern overlay) composited
+    bool outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt, QPsdBlend::Mode groupBlendMode = QPsdBlend::PassThrough) const;
 
