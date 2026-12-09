@@ -4,7 +4,9 @@
 #include <QtPsdCore/qpsdblend.h>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
+#include <QtPsdExporter/qpsdlayerbake.h>
 #include <QtPsdGui/QPsdAbstractLayerItem>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 
 #include <QtCore/QDir>
@@ -43,6 +45,9 @@ private:
         bool shown = true; // own eye and all ancestors
         QPsdBlend::Mode blend = QPsdBlend::Normal;
         std::optional<qreal> opacity;
+        // Grain adjustment: exported as its region of the merged composite,
+        // which already holds its blend mode and opacity
+        QString grainAsset;
     };
     struct Export {
         bool ok = false;
@@ -104,6 +109,8 @@ void tst_FlutterGuardAdjustBlend::collect(const QPsdExporterTreeItemModel &model
         node.opacity = FileNames::displayOpacity(item);
         if (item->type() == QPsdAbstractLayerItem::Image)
             node.asset = FileNames::imageFileName(item->name(), "PNG");
+        if (const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item); adj && adj->adjustmentKey() == "grnA")
+            node.grainAsset = QPsdLayerBake::bakedFileName(item->name(), item->id());
         nodes->append(node);
         if (node.folder)
             collect(model, index, node.shown, nodes);
@@ -219,11 +226,13 @@ void tst_FlutterGuardAdjustBlend::blendModes()
         if (node.folder || !node.shown)
             continue;
         const QString native = nativeBlend(node.blend);
-        if (!native.isEmpty()) {
-            // Known gap: the Grain adjustment layer (Overlay, Photoshop
-            // decodes opacity < 1) is not emitted in the Dart at all.
-            if (category == "adjustment"_L1 && name == "grain_blend_overlay"_L1)
-                QEXPECT_FAIL("", "Flutter drops the Grain adjustment layer and its blend mode", Continue);
+        if (!node.grainAsset.isEmpty()) {
+            // The Grain adjustment (Overlay in grain_blend_overlay) is the
+            // merged composite of its region, blend mode included
+            if (!native.isEmpty() || isShaderBlend(node.blend))
+                QVERIFY2(e.dart.contains(u"\"assets/images/%1\""_s.arg(node.grainAsset)),
+                         qPrintable(u"grain layer %1 is not emitted"_s.arg(node.name)));
+        } else if (!native.isEmpty()) {
             QVERIFY2(e.dart.contains(u"PsdNativeBlend("_s) && e.dart.contains(native),
                      qPrintable(u"layer %1: %2 is not emitted"_s.arg(node.name, native)));
         } else if (isShaderBlend(node.blend)) {
@@ -237,7 +246,7 @@ void tst_FlutterGuardAdjustBlend::blendModes()
     // pass-through
     bool anyBlend = false;
     for (const Node &node : e.nodes)
-        anyBlend |= !node.folder && !nativeBlend(node.blend).isEmpty();
+        anyBlend |= !node.folder && node.grainAsset.isEmpty() && !nativeBlend(node.blend).isEmpty();
     if (!anyBlend)
         QVERIFY2(!e.dart.contains(u"PsdNativeBlend("_s), "native blend emitted without a blend layer");
 }
@@ -251,10 +260,8 @@ void tst_FlutterGuardAdjustBlend::opacity()
 
     bool any = false;
     for (const Node &node : e.nodes)
-        any |= node.shown && node.opacity.has_value();
+        any |= node.shown && node.opacity.has_value() && node.grainAsset.isEmpty();
     if (any) {
-        if (category == "adjustment"_L1 && name == "grain_blend_overlay"_L1)
-            QEXPECT_FAIL("", "Flutter drops the Grain adjustment layer and its opacity", Continue);
         QVERIFY2(e.dart.contains(u"Opacity("_s), "layer opacity is not emitted");
     } else {
         QVERIFY2(!e.dart.contains(u"Opacity("_s), "Opacity emitted for fully opaque layers");
@@ -263,8 +270,12 @@ void tst_FlutterGuardAdjustBlend::opacity()
     for (const Node &node : e.nodes) {
         if (!node.shown || !node.opacity)
             continue;
-        if (category == "adjustment"_L1 && name == "grain_blend_overlay"_L1)
-            break; // same gap as above, already reported
+        if (!node.grainAsset.isEmpty()) {
+            // The grain's opacity is part of the merged composite
+            QVERIFY2(e.dart.contains(u"\"assets/images/%1\""_s.arg(node.grainAsset)),
+                     qPrintable(u"grain layer %1 is not emitted"_s.arg(node.name)));
+            continue;
+        }
         bool found = false;
         auto it = re.globalMatch(e.dart);
         while (it.hasNext())

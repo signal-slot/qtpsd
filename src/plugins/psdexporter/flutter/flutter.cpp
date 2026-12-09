@@ -3,6 +3,7 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
+#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -111,6 +112,10 @@ private:
     bool outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
+
+    // Grain adjustment layer: the Photoshop-merged composite over the
+    // region the grain changes, emitted at the layer's z-position
+    bool outputGrain(const QModelIndex &index, Element *element) const;
 
     // Photoshop blend modes Flutter's BlendMode covers natively
     static QString flutterBlendMode(QPsdBlend::Mode mode);
@@ -589,6 +594,68 @@ bool QPsdExporterFlutterPlugin::outputFolder(const QModelIndex &folderIndex, Ele
 
     element->properties.insert("child", QVariant::fromValue(stackElement));
 
+    return true;
+}
+
+// Photoshop's Grain adjustment (grnA: amount, size, seed) adds procedural
+// noise whose generator is not documented, so neither psd_adjustment.frag
+// nor a Flutter widget can reproduce it. The layer is exported as its region
+// of the Photoshop-merged composite (QPsdLayerBake): what lies below it, or
+// its clipping base, with the grain, its blend mode and its opacity already
+// applied. The content below stays native underneath. When the bake would
+// not reproduce the composite (something above changes the region again),
+// the grain is left out as before and a warning tells why.
+bool QPsdExporterFlutterPlugin::outputGrain(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return false;
+    // Nothing else in the Flutter export is baked: every layer above the
+    // grain is drawn natively (adjustments through psd_adjustment.frag), so
+    // any of them that changes the region makes the bake inexact
+    static const QPsdLayerBake::Capabilities caps = [] {
+        using Caps = QPsdLayerBake::Capabilities;
+        Caps c;
+        for (int m = QPsdBlend::Dissolve; m <= QPsdBlend::Luminosity; ++m) {
+            c.blendModes.insert(QPsdBlend::Mode(m));
+            c.groupBlendModes.insert(QPsdBlend::Mode(m));
+            c.overlayBlendModes.insert(QPsdBlend::Mode(m));
+        }
+        c.adjustments = true;
+        c.clipping = true;
+        c.layerMasks = true;
+        c.vectorMasks = true;
+        c.effects = Caps::AllEffects;
+        return c;
+    }();
+    const auto result = QPsdLayerBake::bake(model(), index, caps);
+    if (result.isNull())
+        return false;
+    if (!result.exact) {
+        qWarning().noquote() << u"flutter exporter: grain layer '%1' is not exported; its bake is not exact: %2"_s
+                                    .arg(item->name(), result.inexactReason);
+        return false;
+    }
+
+    // Scaled like the other layer images (saveLayerImage)
+    QSize scaledSize;
+    if (imageScaling)
+        scaledSize = QSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
+                           qMax(1, qRound(result.rect.height() * verticalScale)));
+    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
+    if (name.isEmpty())
+        return false;
+
+    Element image;
+    image.type = "Image.asset"_L1;
+    image.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+    outputRectProp(result.rect, &image);
+    image.properties.insert("fit"_L1, "BoxFit.fill"_L1);
+
+    // Canvas coordinates, like outputPositioned()
+    element->type = "Positioned"_L1;
+    outputRectProp(result.rect, element, false, true);
+    element->properties.insert("child"_L1, QVariant::fromValue(image));
     return true;
 }
 
@@ -1627,6 +1694,12 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (!hint.visible || !item->isVisible())
                 return true;
             const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+            if (adj && adj->adjustmentKey() == "grnA") {
+                Element grain;
+                if (outputGrain(index, &grain))
+                    parent->children.append(grain);
+                return true;
+            }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);
             if (params.type < 0 || parent->children.isEmpty())
                 return true;
