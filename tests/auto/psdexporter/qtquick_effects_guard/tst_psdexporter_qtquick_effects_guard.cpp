@@ -24,13 +24,13 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-// Regression guard for the psd-zoo effect files that the QtQuick exporter
-// already reproduces well. Each export is rendered offscreen in-process and
-// compared with the Photoshop-merged Image Data decoded by qtpsd, using the
+// Regression guard for the psd-zoo effect files. The formerly weak ones
+// (color_overlay, multiple_effects, satin, inner_glow_center, strokes and
+// pattern overlays) are fixed and guarded here too. Each export is
+// rendered offscreen in-process and compared with the Photoshop-merged Image Data decoded by qtpsd, using the
 // metric of scripts/measure_exporter_similarity.sh (compareImages below is
-// the one of tst_psdexporter_similarity). The minimum is the score measured
-// when the guard was written minus about 2 points. Weak effect files are not
-// listed here; they are covered by the effect fix.
+// the one of tst_psdexporter_similarity). The minimum is the score
+// measured after the effect fixes minus about 2 points (never lowered).
 struct Guard {
     const char *name;
     double minimum; // percent
@@ -64,6 +64,16 @@ static const Guard guards[] = {
     {"stroke_gradient", 98.0},
     {"stroke_inside", 86.9},
     {"stroke_outside", 98.0},
+    {"gradient_overlay_classic", 98.0},
+    {"gradient_overlay_linear", 98.0},
+    {"gradient_overlay_perceptual", 98.0},
+    {"gradient_overlay_perceptual_radial", 96.5},
+    {"gradient_overlay_smooth", 98.0},
+    {"gradient_overlay_stripes", 98.0},
+    {"pattern_overlay_angle", 98.0},
+    {"stroke_gradient_smooth", 98.0},
+    {"stroke_gradient_stripes", 98.0},
+    {"stroke_pattern_angle", 98.0},
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)
