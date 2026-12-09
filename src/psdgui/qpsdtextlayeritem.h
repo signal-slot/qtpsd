@@ -127,6 +127,12 @@ public:
     // (Sharp, Crisp, Strong, Smooth, ...) are anti-aliased.
     bool isAntialiased() const;
 
+    // The writing direction of the text. Qt::Vertical for text that runs
+    // top to bottom (psd-zoo text/vertical.psd), read from the text
+    // descriptor's Ornt enum (Vrtc) and, when that is missing, from the
+    // engine data's WritingDirection (2). Qt::Horizontal otherwise.
+    Qt::Orientation orientation() const;
+
     // Returns the text origin point (tx, ty from the transform)
     // For point text, this is the baseline anchor position
     QPointF textOrigin() const;
