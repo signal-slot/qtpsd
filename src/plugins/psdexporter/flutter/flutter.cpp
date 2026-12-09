@@ -113,6 +113,11 @@ private:
     // BlendMode has no counterpart for, -1 otherwise
     static int shaderBlendMode(QPsdBlend::Mode mode);
     mutable bool m_needsBlendWidget = false;
+    // Clipping groups: the last base layer emitted and the base whose clipped
+    // layers the trailing PsdClipGroup of the parent holds
+    mutable bool m_needsClipWidget = false;
+    mutable QPersistentModelIndex m_clipLastLayer;
+    mutable QPersistentModelIndex m_clipGroupBase;
     mutable bool m_needsBlendShaderWidget = false;
     mutable bool m_needsAdjustmentWidget = false;
 };
@@ -427,6 +432,44 @@ class _PsdNativeBlendRender extends RenderProxyBox {
     _blendMode = value;
     markNeedsPaint();
   }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    context.canvas
+        .saveLayer(offset & size, Paint()..blendMode = _blendMode);
+    context.paintChild(child!, offset);
+    context.canvas.restore();
+  }
+}
+)";
+    }
+
+    if (m_needsClipWidget) {
+        out << R"(
+// A clipping group: the base layer and the layers clipped to it are painted
+// in an isolated layer so the clipped content can only land on the base
+class PsdClipGroup extends SingleChildRenderObjectWidget {
+  const PsdClipGroup({super.key, super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _PsdClipLayerRender(BlendMode.srcOver);
+}
+
+// Paints its child only where the backdrop (the base layer) has alpha
+class PsdClipped extends SingleChildRenderObjectWidget {
+  const PsdClipped({super.key, super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _PsdClipLayerRender(BlendMode.srcATop);
+}
+
+class _PsdClipLayerRender extends RenderProxyBox {
+  _PsdClipLayerRender(this._blendMode);
+
+  final BlendMode _blendMode;
 
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -1485,6 +1528,61 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             break;
         }
 
+        // Clipping mask: a layer clipped to the base below it is painted
+        // only where the base has alpha. The base and its clipped layers
+        // become one isolated PsdClipGroup in place of the base.
+        {
+            const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+            const auto *exporterModel = static_cast<const QPsdExporterTreeItemModel *>(model());
+            const QModelIndex clipBaseSource = guiModel->clippingMaskIndex(exporterModel->mapToSource(index));
+            const QModelIndex baseIndex = clipBaseSource.isValid()
+                ? exporterModel->mapFromSource(clipBaseSource) : QModelIndex();
+            if (baseIndex.isValid() && !parent->children.isEmpty()
+                && (baseIndex == m_clipLastLayer || baseIndex == m_clipGroupBase)) {
+                imports->insert("package:flutter/rendering.dart");
+                m_needsClipWidget = true;
+
+                Element clippedStack;
+                clippedStack.type = "Stack"_L1;
+                clippedStack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+                clippedStack.properties.insert("fit"_L1, "StackFit.expand"_L1);
+                clippedStack.children.append(*pElement);
+                Element clipped;
+                clipped.type = "PsdClipped"_L1;
+                clipped.properties.insert("child"_L1, QVariant::fromValue(clippedStack));
+
+                Element &last = parent->children.last();
+                if (baseIndex == m_clipGroupBase) {
+                    // Positioned > PsdClipGroup > Stack: add to its children
+                    Element group = last.properties.value("child"_L1).value<Element>();
+                    Element groupStack = group.properties.value("child"_L1).value<Element>();
+                    groupStack.children.append(clipped);
+                    group.properties.insert("child"_L1, QVariant::fromValue(groupStack));
+                    last.properties.insert("child"_L1, QVariant::fromValue(group));
+                } else {
+                    Element groupStack;
+                    groupStack.type = "Stack"_L1;
+                    groupStack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+                    groupStack.properties.insert("fit"_L1, "StackFit.expand"_L1);
+                    groupStack.children.append(last);
+                    groupStack.children.append(clipped);
+                    Element group;
+                    group.type = "PsdClipGroup"_L1;
+                    group.properties.insert("child"_L1, QVariant::fromValue(groupStack));
+                    Element fill;
+                    fill.type = "Positioned"_L1;
+                    for (const char *edge : { "left", "top", "right", "bottom" })
+                        fill.properties.insert(QLatin1StringView(edge), 0);
+                    fill.properties.insert("child"_L1, QVariant::fromValue(group));
+                    last = fill;
+                    m_clipGroupBase = baseIndex;
+                }
+                break;
+            }
+            m_clipLastLayer = index;
+            m_clipGroupBase = QPersistentModelIndex();
+        }
+
         parent->children.append(*pElement);
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Native: {
@@ -1691,6 +1789,9 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     container.type = "Stack";
 
     m_needsBlendWidget = false;
+    m_needsClipWidget = false;
+    m_clipLastLayer = QPersistentModelIndex();
+    m_clipGroupBase = QPersistentModelIndex();
     m_needsBlendShaderWidget = false;
     m_needsAdjustmentWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
