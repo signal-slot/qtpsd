@@ -119,6 +119,7 @@ public:
     QRect layerMaskRect;
     quint8 layerMaskDefaultColor = 255;  // Default: outside mask is opaque
     quint8 layerMaskDensity = 255;  // Default: full density (mask fully applied)
+    double vectorMaskFeather = 0.0;  // Gaussian sigma in pixels
     quint8 vectorMaskDensity = 255;  // Default: full density (vector mask fully applied)
     QPsdLinkedLayer::LinkedFile linkedFile;
     QVariantList effects;
@@ -720,6 +721,12 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
             // below 255 the layer stays partly visible outside the mask
             if (!maskInfo.isNull() && (maskInfo.flags() & 0x10) && (maskInfo.maskParameters() & 0x04))
                 d->vectorMaskDensity = maskInfo.vectorMaskDensity();
+            // Bounded like the user-mask feather: ignore absurd values from malformed files
+            if (!maskInfo.isNull() && (maskInfo.flags() & 0x10) && (maskInfo.maskParameters() & 0x08)) {
+                const double feather = maskInfo.vectorMaskFeather();
+                if (qIsFinite(feather) && feather > 0 && feather <= 250)
+                    d->vectorMaskFeather = feather;
+            }
             // Vector-only shape layers (e.g. written by ag-psd) carry an empty
             // record rect: derive the item rect from the path bounds and make
             // the path relative to it.
@@ -868,6 +875,11 @@ quint8 QPsdAbstractLayerItem::layerMaskDefaultColor() const
 quint8 QPsdAbstractLayerItem::layerMaskDensity() const
 {
     return d->layerMaskDensity;
+}
+
+double QPsdAbstractLayerItem::vectorMaskFeather() const
+{
+    return d->vectorMaskFeather;
 }
 
 quint8 QPsdAbstractLayerItem::vectorMaskDensity() const
