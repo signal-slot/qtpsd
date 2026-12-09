@@ -738,20 +738,11 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     if (model()->rowCount(folderIndex) == 0) {
     const auto ali = item->record().additionalLayerInformation();
     if (ali.contains("PtFl")) {
-        const auto ptfl = ali.value("PtFl").value<QPsdDescriptor>().data();
-        const auto ptrn = ptfl.value("Ptrn").value<QPsdDescriptor>().data();
-        const QString patternId = ptrn.value("Idnt").toString();
-        qreal patternScale = 1.0;
-        const auto scl = ptfl.value("Scl ").value<QPsdUnitFloat>();
-        if (scl.unit() == QPsdUnitFloat::Percent)
-            patternScale = scl.value() / 100.0;
-        qreal patternAngle = 0;
-        const auto angl = ptfl.value("Angl").value<QPsdUnitFloat>();
-        if (angl.unit() == QPsdUnitFloat::Angle)
-            patternAngle = angl.value();
+        const QPsdPatternFill patternFill(ali.value("PtFl").value<QPsdDescriptor>());
+        const qreal patternScale = patternFill.scale() / 100.0;
 
         auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
-        QImage patternImage = guiModel ? guiModel->patternImage(patternId) : QImage();
+        QImage patternImage = guiModel ? guiModel->patternImage(patternFill.patternID()) : QImage();
         if (!patternImage.isNull()) {
             if (patternScale != 1.0 && patternScale > 0) {
                 patternImage = patternImage.scaled(
@@ -760,9 +751,9 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                     Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             }
             QBrush brush(patternImage);
-            QTransform transform;
-            if (patternAngle != 0)
-                transform.rotate(patternAngle);
+            // Photoshop anchors the tiling at the document origin and turns
+            // it counterclockwise by the angle, as QPsdView does.
+            const QTransform transform = patternFill.brushTransform(-QPointF(item->rect().topLeft()));
             if (!transform.isIdentity())
                 brush.setTransform(transform);
 
@@ -2274,15 +2265,12 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                         Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
                 }
                 QBrush brush(patternImage);
-                QTransform transform;
-                const qreal angle = pf ? pf->angle() : shape->vscgPatternAngle();
-                if (angle != 0)
-                    transform.rotate(angle);
-                if (pf) {
-                    const QPointF phase = pf->phase();
-                    if (!phase.isNull())
-                        transform.translate(phase.x(), phase.y());
-                }
+                // Photoshop anchors the tiling at the document origin and
+                // turns it counterclockwise by the angle, as QPsdView does.
+                const QPointF origin = -QPointF(shape->rect().topLeft());
+                const QTransform transform = pf
+                        ? pf->brushTransform(origin)
+                        : QPsdPatternFill::brushTransform(shape->vscgPatternAngle(), QPointF(), origin);
                 if (!transform.isIdentity())
                     brush.setTransform(transform);
 
