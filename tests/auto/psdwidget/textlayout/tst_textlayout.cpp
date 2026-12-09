@@ -403,6 +403,8 @@ private slots:
     void caps_data();
     void caps();
 
+    void rotatedText();
+
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
@@ -905,6 +907,55 @@ void tst_TextLayout::caps()
     QVERIFY2(qAbs(ink.width() - refInk.width()) <= 3, qPrintable(info));
     QVERIFY2(qAbs(ink.top() - refInk.top()) <= 2, qPrintable(info));
     QVERIFY2(qAbs(ink.height() - refInk.height()) <= 2, qPrintable(info));
+}
+
+// Rotated point text: the layer transform turns the text about its text
+// origin and Photoshop draws every line in that rotated frame. Compared
+// with the merged Image Data of text/rotated.psd (the Photoshop-merged
+// composite); its ink spans 87 x 86 px centred on (134.5, 140). The
+// substituted font draws different glyph shapes than Photoshop's, so only
+// the ink box is compared: its aspect (near square for this 45 degree
+// rotation), its centre and its height. Drawn unrotated the text stays a
+// single-line strip (72 x 16 px) and fails all three.
+void tst_TextLayout::rotatedText()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString path = QDir(m_zooDir).filePath(u"rotated.psd"_s);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+    const auto *text = firstTextLayer(model);
+    QVERIFY(text);
+    QVERIFY2(qAbs(text->rotationAngle() - 45.0) < 0.5,
+             qPrintable(QString::number(text->rotationAngle(), 'f', 2)));
+
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile())
+                                 .convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!composite.isNull());
+    const QImage img = renderView(&model);
+    QCOMPARE(img.size(), composite.size());
+
+    const QRect refInk = inkBounds(composite);
+    const QRect ink = inkBounds(img);
+    const QString info = u"composite ink %1, rendered ink %2"_s.arg(describe(refInk), describe(ink));
+    qDebug().noquote() << info;
+
+    // Photoshop's own composite, as the constants below rely on it
+    QVERIFY2(refInk == QRect(91, 97, 87, 86), qPrintable(info));
+
+    QVERIFY2(!ink.isEmpty(), qPrintable(info));
+    // Rotated: a near-square box, not a horizontal strip
+    const qreal aspect = qreal(ink.width()) / ink.height();
+    QVERIFY2(aspect >= 0.85 && aspect <= 1.15, qPrintable(info));
+    // Centred where Photoshop draws it, and as tall as Photoshop's ink
+    const QPointF centre = ink.center();
+    const qreal dx = centre.x() - 134.5, dy = centre.y() - 140.0;
+    QVERIFY2(std::hypot(dx, dy) <= 6.0, qPrintable(info));
+    QVERIFY2(ink.height() >= 0.8 * 86, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
