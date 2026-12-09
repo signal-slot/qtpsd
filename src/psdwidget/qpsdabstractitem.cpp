@@ -532,15 +532,56 @@ private:
     QPsdAbstractItem *m_item;
 };
 
+// Separable Gaussian blur of a Grayscale8 image; samples beyond the image
+// repeat the edge
+static void blurGray(QImage &img, double sigma)
+{
+    const int radius = qCeil(3.0 * sigma);
+    if (radius <= 0 || img.isNull())
+        return;
+    QList<float> kernel(2 * radius + 1);
+    float sum = 0;
+    for (int i = -radius; i <= radius; ++i) {
+        kernel[i + radius] = float(qExp(-(i * i) / (2.0 * sigma * sigma)));
+        sum += kernel[i + radius];
+    }
+    for (auto &k : kernel)
+        k /= sum;
+
+    const int w = img.width();
+    const int h = img.height();
+    QList<float> tmp(qsizetype(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const uchar *src = img.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0;
+            for (int k = -radius; k <= radius; ++k)
+                acc += kernel[k + radius] * src[qBound(0, x + k, w - 1)];
+            tmp[qsizetype(y) * w + x] = acc;
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        uchar *dst = img.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0;
+            for (int k = -radius; k <= radius; ++k)
+                acc += kernel[k + radius] * tmp[qsizetype(qBound(0, y + k, h - 1)) * w + x];
+            dst[x] = uchar(qBound(0, qRound(acc), 255));
+        }
+    }
+}
+
 void QPsdVectorMaskDensityEffect::draw(QPainter *painter)
 {
-    // Inside the vector mask
-    drawSource(painter);
-
     const QPsdAbstractLayerItem *layer = m_item->abstractLayer();
+    const double feather = layer->vectorMaskFeather();
     const qreal outsideOpacity = (255 - layer->vectorMaskDensity()) / 255.0;
-    if (outsideOpacity <= 0)
-        return;
+    if (feather <= 0) {
+        // Inside the vector mask
+        drawSource(painter);
+        if (outsideOpacity <= 0)
+            return;
+    }
 
     const QTransform world = painter->worldTransform();
     QRect deviceRect = world.mapRect(boundingRectFor(m_item->boundingRect())).toAlignedRect();
@@ -557,7 +598,7 @@ void QPsdVectorMaskDensityEffect::draw(QPainter *painter)
     const QTransform toImage = world * QTransform::fromTranslate(-deviceRect.x(), -deviceRect.y());
     p.setTransform(toImage);
     p.save();
-    if (layer->type() == QPsdAbstractLayerItem::Shape) {
+    if (layer->type() == QPsdAbstractLayerItem::Shape && (feather <= 0 || layer->layerMask().isNull())) {
         const auto *shape = static_cast<const QPsdShapeLayerItem *>(layer);
         const QBrush brush = layer->gradient() ? QBrush(*layer->gradient()) : shape->brush();
         if (brush.style() != Qt::NoBrush) {
@@ -589,14 +630,39 @@ void QPsdVectorMaskDensityEffect::draw(QPainter *painter)
     p.setTransform(toImage);
     p.setClipping(false);
     p.setOpacity(1.0);
-    p.setRenderHint(QPainter::Antialiasing, false);
-    p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
-    p.fillPath(maskPath, Qt::black);
-    p.end();
+    if (feather > 0) {
+        p.end();
+        // Feathered mask: the layer shows through the mask coverage blurred
+        // by the feather radius, plus the density share outside of it:
+        // alpha = outside + (1 - outside) * coverage
+        QImage coverage(outside.size(), QImage::Format_Grayscale8);
+        coverage.fill(0);
+        QPainter cp(&coverage);
+        cp.setTransform(toImage);
+        cp.setRenderHint(QPainter::Antialiasing, true);
+        cp.fillPath(maskPath, Qt::white);
+        cp.end();
+        blurGray(coverage, feather * std::sqrt(qAbs(world.determinant())));
+        for (int y = 0; y < outside.height(); ++y) {
+            QRgb *dst = reinterpret_cast<QRgb *>(outside.scanLine(y));
+            const uchar *c = coverage.constScanLine(y);
+            for (int x = 0; x < outside.width(); ++x) {
+                const qreal a = outsideOpacity + (1.0 - outsideOpacity) * (c[x] / 255.0);
+                dst[x] = qRgba(qRound(qRed(dst[x]) * a), qRound(qGreen(dst[x]) * a),
+                                            qRound(qBlue(dst[x]) * a), qRound(qAlpha(dst[x]) * a));
+            }
+        }
+    } else {
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+        p.fillPath(maskPath, Qt::black);
+        p.end();
+    }
 
     painter->save();
     painter->setWorldTransform(QTransform());
-    painter->setOpacity(painter->opacity() * outsideOpacity);
+    if (feather <= 0)
+        painter->setOpacity(painter->opacity() * outsideOpacity);
     painter->setCompositionMode(m_item->groupCompositionMode() != QPainter::CompositionMode_SourceOver
                                     ? m_item->groupCompositionMode()
                                     : QtPsdGui::compositionMode(layer->record().blendMode()));
@@ -628,7 +694,7 @@ QPsdAbstractItem::QPsdAbstractItem(const QModelIndex &index, const QPsdAbstractL
     const auto type = d->layer->type();
     if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image
          || type == QPsdAbstractLayerItem::Text)
-        && d->layer->vectorMaskDensity() < 255
+        && (d->layer->vectorMaskDensity() < 255 || d->layer->vectorMaskFeather() > 0)
         && d->layer->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
         setGraphicsEffect(new QPsdVectorMaskDensityEffect(this));
     }
