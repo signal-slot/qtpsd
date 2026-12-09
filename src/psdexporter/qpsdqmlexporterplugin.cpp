@@ -1780,8 +1780,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             const qreal hs = run.horizontalScale > 0 ? run.horizontalScale : 1.0;
 
             // Rotated (or skewed) text: QPsdTextLayerItem already sizes the
-            // runs by the rotation-free scale of the transform. Lay the text
-            // out at that size and rotate it about the text origin.
+            // runs in document pixels (rotation-free axis length), so lay
+            // the text out as is and rotate it about the text origin.
             const QTransform tm = textTransform(text);
             if ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01) {
                 const Span &rotatedSpan = span;
