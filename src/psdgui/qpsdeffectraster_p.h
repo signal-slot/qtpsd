@@ -51,8 +51,22 @@ Q_PSDGUI_EXPORT QVector<float> satinField(const QImage &coverage, const QCborMap
 
 // Inner glow intensity field from a distance-from-edge map: rising from the
 // centre (center = true) or falling from the edge over `size` pixels.
+// This is the edge-source profile; the centre variant is a linear
+// approximation kept for callers that only have a distance map.
 Q_PSDGUI_EXPORT QVector<float> innerGlowField(const QVector<float> &distance, qreal size,
                                               bool center);
+
+// Centre-source (glwS = SrcC) inner glow intensity, technique Softer: the
+// coverage (zero outside the image) convolved with a separable triangle
+// kernel of half-width `size`, weights size - |k|. This reproduces the
+// Photoshop Image Data of psd-zoo effect/inner_glow_center.psd: about half
+// strength on the edge, the product of both axes in corners, full at `size`
+// pixels inside.
+Q_PSDGUI_EXPORT QVector<float> innerGlowCenterField(const QImage &coverage, qreal size);
+
+// Intensity field of an inner glow record: innerGlowCenterField() for the
+// centre source, innerGlowField(effectDistanceFromEdge(), size, false) for
+// the edge source.
 Q_PSDGUI_EXPORT QVector<float> innerGlowField(const QImage &coverage, const QCborMap &innerGlow);
 
 // The ARGB32 (not premultiplied) colour image of an effect: `color` with

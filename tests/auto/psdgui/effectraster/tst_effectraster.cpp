@@ -64,10 +64,12 @@ void tst_EffectRaster::innerGlowEdgeAndCenter()
     QCOMPARE(out.pixel(20, 20), qRgb(255, 0, 0));
     QCOMPARE(qAlpha(out.pixel(20, 20)), 255);
 
-    // Center glow: the reverse
+    // Center glow: the reverse; Photoshop's centre source still has about
+    // half strength on the edge (see tst_innerglow)
     glow.insert(u"center"_s, true);
     out = QtPsdGui::applyInnerEffects(image, {}, glow);
-    QVERIFY(qGreen(out.pixel(0, 20)) < 100);
+    QVERIFY(qGreen(out.pixel(0, 20)) < 160);
+    QVERIFY(qGreen(out.pixel(0, 20)) < qGreen(out.pixel(5, 20)));
     QCOMPARE(out.pixel(20, 20), qRgb(255, 255, 255));
 
     // The glow never leaves the coverage
