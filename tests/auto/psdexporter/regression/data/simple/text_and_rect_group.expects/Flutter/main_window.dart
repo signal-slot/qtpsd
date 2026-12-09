@@ -60,6 +60,7 @@ class MainWindow extends StatelessWidget {
                             fontVariations: [FontVariation.weight(500)],
                             fontWeight: FontWeight.w500,
                             height: 1.75,
+                            letterSpacing: 3,
                           ),
                         ),
                       ),
