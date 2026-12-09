@@ -262,7 +262,9 @@ void tst_FlutterGuardAdjustBlend::opacity()
     for (const Node &node : e.nodes)
         any |= node.shown && node.opacity.has_value() && node.grainAsset.isEmpty();
     if (any) {
-        QVERIFY2(e.dart.contains(u"Opacity("_s), "layer opacity is not emitted");
+        // a blending layer carries its opacity in PsdNativeBlend's paint
+        QVERIFY2(e.dart.contains(u"Opacity("_s) || e.dart.contains(u"PsdNativeBlend("_s),
+                 "layer opacity is not emitted");
     } else {
         QVERIFY2(!e.dart.contains(u"Opacity("_s), "Opacity emitted for fully opaque layers");
     }
