@@ -1793,6 +1793,23 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 element->properties.insert("transformOrigin", "Item.TopLeft"_L1);
                 element->properties.insert("rotation", qRadiansToDegrees(angle));
                 applySpan(element, rotatedSpan, originX, rfm.ascent());
+
+                // outputBase() places the Text at whole pixels. Rotated
+                // glyphs are not pixel aligned anyway: move the Text by
+                // the rounded-off fraction too, so the baseline lands on
+                // the text origin. Qt Quick applies `transform` after
+                // `rotation`, in the parent's frame. Skipped when
+                // applySpan() already set a transform (scale, faux italic).
+                const QPointF fraction = rect.topLeft() - rect.toRect().topLeft();
+                const bool hasTransform = std::any_of(element->children.cbegin(), element->children.cend(),
+                    [](const Element &child) { return child.type.startsWith("transform:"_L1); });
+                if (!hasTransform && !fraction.isNull()) {
+                    Element translate;
+                    translate.type = "transform: Translate";
+                    translate.properties.insert("x", std::round(fraction.x() * horizontalScale * 1000) / 1000);
+                    translate.properties.insert("y", std::round(fraction.y() * verticalScale * 1000) / 1000);
+                    element->children.append(translate);
+                }
                 return true;
             }
 
