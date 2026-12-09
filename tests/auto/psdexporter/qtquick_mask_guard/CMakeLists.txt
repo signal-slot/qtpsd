@@ -7,9 +7,9 @@ if(NOT TARGET Qt6::Quick)
     return()
 endif()
 
-qt_internal_add_test(tst_psdexporter_qtquick_groupmask_guard
+qt_internal_add_test(tst_psdexporter_qtquick_mask_guard
     SOURCES
-        tst_psdexporter_qtquick_groupmask_guard.cpp
+        tst_psdexporter_qtquick_mask_guard.cpp
     LIBRARIES
         Qt::Gui
         Qt::Quick
@@ -20,6 +20,6 @@ qt_internal_add_test(tst_psdexporter_qtquick_groupmask_guard
 )
 
 # The PSDs are read from the psd-zoo submodule.
-target_compile_definitions(tst_psdexporter_qtquick_groupmask_guard PRIVATE
+target_compile_definitions(tst_psdexporter_qtquick_mask_guard PRIVATE
     PSD_ZOO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../3rdparty/psd-zoo"
 )
