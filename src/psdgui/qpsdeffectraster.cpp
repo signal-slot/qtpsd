@@ -6,6 +6,8 @@
 #include <QtCore/QLatin1String>
 #include <QtCore/QtMath>
 
+#include <algorithm>
+
 QT_BEGIN_NAMESPACE
 
 namespace QtPsdGui {
@@ -141,11 +143,72 @@ QVector<float> innerGlowField(const QVector<float> &distance, qreal size, bool c
     return field;
 }
 
+namespace {
+
+// One axis of the triangle convolution: two running-sum box filters of
+// width r, one reaching back [i - r + 1, i] and one forward [i, i + r - 1].
+// Together they weigh offset k by r - |k| (|k| < r), sum r * r; samples
+// beyond the line are zero. `in` is contiguous, `out` is written every
+// `stride` floats, `tmp` holds n + r - 1 floats (the backward box reaches
+// r - 1 samples past the end of the line).
+void triangleLine(const float *in, float *out, int n, int stride, int r, float *tmp)
+{
+    const int m = n + r - 1;
+    double sum = 0;
+    for (int i = 0; i < m; ++i) {
+        if (i < n)
+            sum += in[i];
+        if (i - r >= 0)
+            sum -= in[i - r];
+        tmp[i] = float(sum);
+    }
+    sum = 0;
+    for (int i = m - 1; i >= 0; --i) {
+        sum += tmp[i];
+        if (i + r < m)
+            sum -= tmp[i + r];
+        if (i < n)
+            out[i * stride] = float(sum / (double(r) * r));
+    }
+}
+
+} // namespace
+
+QVector<float> innerGlowCenterField(const QImage &coverage, qreal size)
+{
+    const QImage a = alpha8(coverage);
+    const int w = a.width();
+    const int h = a.height();
+    QVector<float> field(qsizetype(w) * h);
+    if (field.isEmpty())
+        return field;
+    for (int y = 0; y < h; ++y) {
+        const uchar *line = a.constScanLine(y);
+        for (int x = 0; x < w; ++x)
+            field[y * w + x] = line[x] / 255.0f;
+    }
+    const int r = qMax(1, qRound(size));
+    QVector<float> line(qMax(w, h));
+    QVector<float> tmp(qMax(w, h) + r - 1);
+    for (int y = 0; y < h; ++y) {
+        float *row = field.data() + y * w;
+        std::copy(row, row + w, line.begin());
+        triangleLine(line.constData(), row, w, 1, r, tmp.data());
+    }
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y)
+            line[y] = field[y * w + x];
+        triangleLine(line.constData(), field.data() + x, h, w, r, tmp.data());
+    }
+    return field;
+}
+
 QVector<float> innerGlowField(const QImage &coverage, const QCborMap &innerGlow)
 {
-    return innerGlowField(effectDistanceFromEdge(coverage),
-                          innerGlow.value(QLatin1String("size")).toDouble(),
-                          innerGlow.value(QLatin1String("center")).toBool());
+    const qreal size = innerGlow.value(QLatin1String("size")).toDouble();
+    if (innerGlow.value(QLatin1String("center")).toBool())
+        return innerGlowCenterField(coverage, size);
+    return innerGlowField(effectDistanceFromEdge(coverage), size, false);
 }
 
 QImage effectColorImage(const QImage &coverage, const QColor &color,
