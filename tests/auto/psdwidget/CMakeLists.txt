@@ -63,3 +63,6 @@ add_subdirectory(adjustmentreadback)
 add_subdirectory(textguard)
 add_subdirectory(fillshapeguard)
 add_subdirectory(groupmaskguard)
+
+add_subdirectory(canvasguard)
+add_subdirectory(miscguard)
