@@ -3494,8 +3494,36 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (!item->layerMask().isNull()) {
             imports->insert("QtQuick.Effects");
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
-            const QImage mask = item->layerMask();
-            const QString maskName = imageStore.save(
+            // MultiEffect stretches the mask source over the masked item and
+            // masks with its alpha channel. The item covers the layer rect;
+            // an item with an empty rect fills its parent.
+            QRect frame = item->rect();
+            for (QModelIndex up = index.parent(); frame.isEmpty(); up = up.parent()) {
+                const auto *upItem = up.isValid() ? model()->layerItem(up) : nullptr;
+                if (!upItem) {
+                    frame = QRect(QPoint(0, 0), canvasSize());
+                    break;
+                }
+                frame = upItem->rect();
+            }
+            // Photoshop's mask has its own rect; outside it the default
+            // color applies. Density scales how much the mask hides.
+            const QImage layerMask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+            const QRect maskRect = item->layerMaskRect();
+            const int density = item->layerMaskDensity();
+            const auto coverage = [density](int value) {
+                return 255 - density * (255 - value) / 255;
+            };
+            QImage mask(frame.size(), QImage::Format_ARGB32);
+            mask.fill(qRgba(0, 0, 0, coverage(item->layerMaskDefaultColor())));
+            const QRect inside = frame.intersected(QRect(maskRect.topLeft(), layerMask.size()));
+            for (int y = inside.top(); y <= inside.bottom(); ++y) {
+                const uchar *src = layerMask.constScanLine(y - maskRect.y());
+                auto *dst = reinterpret_cast<QRgb *>(mask.scanLine(y - frame.y()));
+                for (int x = inside.left(); x <= inside.right(); ++x)
+                    dst[x - frame.x()] = qRgba(0, 0, 0, coverage(src[x - maskRect.x()]));
+            }
+            const QString maskName = mask.isNull() ? QString() : imageStore.save(
                 imageFileName(item->name() + "_mask"_L1, "PNG"_L1), mask, "PNG");
             if (!maskName.isEmpty()) {
                 Element maskItem;
@@ -3505,8 +3533,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                 maskItem.properties.insert("layer.enabled", true);
                 maskItem.properties.insert("source", u"\"images/%1\""_s.arg(maskName));
                 maskItem.properties.insert("fillMode", "Image.PreserveAspectFit");
-                maskItem.properties.insert("width", item->rect().width() * horizontalScale);
-                maskItem.properties.insert("height", item->rect().height() * verticalScale);
+                maskItem.properties.insert("width", frame.width() * horizontalScale);
+                maskItem.properties.insert("height", frame.height() * verticalScale);
                 element.children.prepend(maskItem);
 
                 Element effect;
