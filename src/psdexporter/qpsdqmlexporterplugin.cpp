@@ -2319,6 +2319,199 @@ bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Elem
     return true;
 }
 
+// A vector stroke painted with a gradient: a QGradient, or the texture a
+// diamond gradient is rendered into. ShapePath strokes and Rectangle borders
+// only take a colour, so such a stroke is drawn by outputBrushStroke().
+static bool isBrushStroke(const QPen &pen)
+{
+    if (pen.style() == Qt::NoPen)
+        return false;
+    const QBrush brush = pen.brush();
+    return brush.gradient() || brush.style() == Qt::TexturePattern;
+}
+
+// The pen the shape items are emitted with: no pen for a gradient stroke,
+// which outputBrushStroke() adds on top of the shape.
+static QPen quickStrokePen(const QPsdShapeLayerItem *shape)
+{
+    QPen pen = shape->pen();
+    if (isBrushStroke(pen))
+        pen.setStyle(Qt::NoPen);
+    return pen;
+}
+
+// The area the vector stroke covers, in layer coordinates, with the stroke
+// alignment applied as QPsdView paints it: centred on the path, or twice as
+// wide and kept inside or outside the path.
+static QPainterPath strokeOutline(const QPsdShapeLayerItem *shape)
+{
+    const auto info = shape->pathInfo();
+    QPainterPath path;
+    switch (info.type) {
+    case QPsdAbstractLayerItem::PathInfo::None:
+        path.addRect(QRectF(QPointF(0, 0), shape->rect().size()));
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        path.addRect(info.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        path.addRoundedRect(info.rect, info.radius, info.radius);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Path:
+        path = info.path;
+        break;
+    }
+    if (path.isEmpty())
+        return {};
+
+    QPen pen = shape->pen();
+    const auto alignment = shape->strokeAlignment();
+    if (alignment != QPsdShapeLayerItem::StrokeCenter) {
+        pen.setWidthF(pen.widthF() * 2.0);
+        // Dash lengths are in stroke widths
+        if (pen.style() == Qt::CustomDashLine) {
+            QList<qreal> pattern = pen.dashPattern();
+            for (auto &v : pattern)
+                v /= 2.0;
+            pen.setDashPattern(pattern);
+            pen.setDashOffset(pen.dashOffset() / 2.0);
+        }
+    }
+    const QPainterPath stroke = QPainterPathStroker(pen).createStroke(path);
+    switch (alignment) {
+    case QPsdShapeLayerItem::StrokeInside:
+        return stroke.intersected(path);
+    case QPsdShapeLayerItem::StrokeOutside:
+        return stroke.subtracted(path);
+    case QPsdShapeLayerItem::StrokeCenter:
+    default:
+        return stroke;
+    }
+}
+
+// Gradient vector strokes: Qt Quick Shapes cannot stroke with a gradient, so
+// the stroke outline is appended to the shape element as a ShapePath filled
+// with the gradient. A diamond gradient (a texture brush, no Qt Quick
+// gradient) is painted into an Image of the outline instead.
+bool QPsdQmlExporterPlugin::outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const
+{
+    const QPen pen = shape->pen();
+    if (!isBrushStroke(pen))
+        return true;
+    const QPainterPath outline = strokeOutline(shape);
+    if (outline.isEmpty())
+        return true;
+    const QBrush brush = pen.brush();
+    const QGradient *g = brush.gradient();
+    const QTransform brushTransform = brush.transform();
+
+    Element fillGradient;
+    if (g) {
+        auto appendStops = [&](Element *gradient) {
+            int index = 0;
+            for (const auto &stop : g->stops()) {
+                Element stopElement;
+                stopElement.type = "GradientStop";
+                stopElement.properties.insert("position", stop.first);
+                stopElement.properties.insert("color", gradientStopColor(shape, u"stroke"_s, index++, stop.second, imports));
+                gradient->children.append(stopElement);
+            }
+        };
+        switch (g->type()) {
+        case QGradient::LinearGradient: {
+            const auto linear = static_cast<const QLinearGradient *>(g);
+            const QPointF start = brushTransform.map(linear->start());
+            const QPointF end = brushTransform.map(linear->finalStop());
+            fillGradient.type = "fillGradient: LinearGradient";
+            fillGradient.properties.insert("x1", start.x() * horizontalScale);
+            fillGradient.properties.insert("y1", start.y() * verticalScale);
+            fillGradient.properties.insert("x2", end.x() * horizontalScale);
+            fillGradient.properties.insert("y2", end.y() * verticalScale);
+            appendStops(&fillGradient);
+            break; }
+        case QGradient::RadialGradient: {
+            const auto radial = static_cast<const QRadialGradient *>(g);
+            const QPointF center = brushTransform.map(radial->center());
+            const QPointF focal = brushTransform.map(radial->focalPoint());
+            const qreal radiusScale = std::sqrt(std::abs(brushTransform.determinant()))
+                * std::max(horizontalScale, verticalScale);
+            fillGradient.type = "fillGradient: RadialGradient";
+            fillGradient.properties.insert("centerX", center.x() * horizontalScale);
+            fillGradient.properties.insert("centerY", center.y() * verticalScale);
+            fillGradient.properties.insert("centerRadius", radial->radius() * radiusScale);
+            fillGradient.properties.insert("focalX", focal.x() * horizontalScale);
+            fillGradient.properties.insert("focalY", focal.y() * verticalScale);
+            fillGradient.properties.insert("focalRadius", radial->focalRadius() * radiusScale);
+            appendStops(&fillGradient);
+            break; }
+        case QGradient::ConicalGradient: {
+            const auto conical = static_cast<const QConicalGradient *>(g);
+            const QPointF center = brushTransform.map(conical->center());
+            fillGradient.type = "fillGradient: ConicalGradient";
+            fillGradient.properties.insert("centerX", center.x() * horizontalScale);
+            fillGradient.properties.insert("centerY", center.y() * verticalScale);
+            fillGradient.properties.insert("angle", conical->angle());
+            appendStops(&fillGradient);
+            break; }
+        default:
+            break;
+        }
+    }
+
+    if (fillGradient.type.isEmpty()) {
+        // No Qt Quick gradient for this brush: paint the outline with it
+        const QRect bounds = outline.boundingRect().toAlignedRect();
+        if (bounds.isEmpty())
+            return true;
+        QImage image(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull())
+            return true;
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.translate(-bounds.topLeft());
+            painter.fillPath(outline, brush);
+        }
+        if (imageScaling)
+            image = image.scaled(qMax(1, qRound(bounds.width() * horizontalScale)),
+                                 qMax(1, qRound(bounds.height() * verticalScale)),
+                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QString name = imageStore.save(imageFileName(shape->name() + "_stroke"_L1, "PNG"_L1),
+                                             image.convertToFormat(QImage::Format_ARGB32), "PNG");
+        if (name.isEmpty())
+            return true;
+        Element imageElement;
+        imageElement.type = "Image";
+        outputRect(bounds, &imageElement);
+        imageElement.properties.insert("source", u"\"images/%1\""_s.arg(name));
+        imageElement.properties.insert("fillMode", "Image.Stretch");
+        element->children.append(imageElement);
+        return true;
+    }
+
+    imports->insert("QtQuick.Shapes");
+    Element shapePath;
+    shapePath.type = "ShapePath";
+    shapePath.properties.insert("strokeWidth", 0);
+    shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+    shapePath.children.append(fillGradient);
+    if (!outputPath(outline, &shapePath))
+        return false;
+    // The element's coordinates are the layer's: a Shape takes the outline
+    // as one more ShapePath, any other item as a child Shape
+    if (element->type == "Shape"_L1) {
+        element->children.append(shapePath);
+    } else {
+        Element shapeElement;
+        shapeElement.type = "Shape";
+        outputRect(QRectF(QPointF(0, 0), shape->rect().size()), &shapeElement);
+        shapeElement.children.append(shapePath);
+        element->children.append(shapeElement);
+    }
+    return true;
+}
+
 bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
@@ -2332,6 +2525,17 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
         if (outputBakedShape(shapeIndex, element, imports))
             return true;
     }
+    // The shape is emitted without a gradient stroke (see quickStrokePen()),
+    // which is then drawn on top of it as a filled outline
+    if (!outputShapeItem(shapeIndex, element, imports))
+        return false;
+    return outputBrushStroke(shape, element, imports);
+}
+
+bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
+{
+    const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    const auto path = shape->pathInfo();
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::None: {
         // Fill layers (GdFl, SoCo without vector mask) cover the entire layer rect
@@ -2879,7 +3083,7 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                 break;
             }
         } else {
-            const auto &pen = shape->pen();
+            const QPen pen = quickStrokePen(shape);
             bool needsShapePath = pen.style() != Qt::NoPen
                 && (pen.style() != Qt::SolidLine || pen.brush().gradient());
             if (needsShapePath) {
@@ -3013,7 +3217,7 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                     shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
                 }
                 // Stroke
-                const auto &pen = shape->pen();
+                const QPen pen = quickStrokePen(shape);
                 if (pen.style() == Qt::NoPen) {
                     shapePath.properties.insert("strokeWidth", 0);
                     shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
@@ -3260,7 +3464,7 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                 break;
             }
         } else {
-            const auto &pen = shape->pen();
+            const QPen pen = quickStrokePen(shape);
             bool needsShapePath = pen.style() != Qt::NoPen
                 && (pen.style() != Qt::SolidLine || pen.brush().gradient());
             if (needsShapePath) {
@@ -3383,7 +3587,7 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                         outputRect(path.rect, &rectElement);
                     }
                     rectElement.properties.insert("radius", path.rect.width() * horizontalScale / 2.0);
-                    const auto &pen = shape->pen();
+                    const QPen pen = quickStrokePen(shape);
                     if (pen.style() != Qt::NoPen && supportsRectangleBorder()) {
                         qreal dw = computeStrokeWidth(pen, unitScale);
                         rectElement.properties.insert("border.width", dw);
@@ -3410,7 +3614,7 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
         shapePath.type = "ShapePath";
 
         // Stroke properties (always output from pen)
-        const auto &pen = shape->pen();
+        const QPen pen = quickStrokePen(shape);
         if (pen.style() == Qt::NoPen) {
             shapePath.properties.insert("strokeWidth", 0);
             shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
