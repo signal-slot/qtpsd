@@ -29,25 +29,34 @@ class PsdBlend extends StatefulWidget {
   State<PsdBlend> createState() => _PsdBlendState();
 }
 
+// Images shared by the two capture layers of one PsdBlend. The background is
+// captured first (it comes first in paint order) and the foreground layer
+// composites both in the same frame, so the result never lags a frame behind
+// and needs no extra repaint.
 class _Captured {
   ui.Image? bg;
-  ui.Image? fg;
+  final List<ui.Image> _previous = [];
 
-  void set(bool isBg, ui.Image image) {
-    if (isBg) {
-      bg?.dispose();
-      bg = image;
-    } else {
-      fg?.dispose();
-      fg = image;
+  void setBackground(ui.Image image) {
+    bg?.dispose();
+    bg = image;
+  }
+
+  // Images of the last composite stay alive until the next one replaces
+  // them: the scene may still be rasterizing from them.
+  void keep(List<ui.Image> images) {
+    for (final image in _previous) {
+      image.dispose();
     }
+    _previous
+      ..clear()
+      ..addAll(images);
   }
 
   void dispose() {
     bg?.dispose();
-    fg?.dispose();
     bg = null;
-    fg = null;
+    keep(const []);
   }
 }
 
@@ -96,53 +105,77 @@ class _PsdBlendState extends State<PsdBlend> {
         children: [widget.background, widget.foreground],
       );
     }
-    // Paint order: capture background, capture foreground, draw the shader.
+    // Paint order: capture the background, then capture the foreground and
+    // draw the blended result in its place.
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        _PsdCapture((image) => _captured.set(true, image), child: widget.background),
-        _PsdCapture((image) => _captured.set(false, image), child: widget.foreground),
-        Positioned.fill(
-          child: _PsdBlendDraw(
-            shader: shader,
-            mode: widget.mode,
-            captured: _captured,
-          ),
-        ),
+        _PsdCapture(_captured, null, widget.mode, child: widget.background),
+        _PsdCapture(_captured, shader, widget.mode, child: widget.foreground),
       ],
     );
   }
 }
 
-typedef _CaptureCallback = void Function(ui.Image image);
-
-// Rasterizes its child into a ui.Image on every repaint and hands it to the
-// callback without painting the child itself.
+// Rasterizes its child into a ui.Image on every frame instead of painting it.
+// The background instance (shader == null) only stores the image; the
+// foreground instance blends its image over the stored background and adds
+// the result to the scene.
 class _PsdCapture extends SingleChildRenderObjectWidget {
-  const _PsdCapture(this.onCapture, {required Widget child})
+  const _PsdCapture(this.captured, this.shader, this.mode,
+      {required Widget child})
       : super(child: child);
 
-  final _CaptureCallback onCapture;
+  final _Captured captured;
+  final ui.FragmentShader? shader;
+  final int mode;
 
   @override
   RenderObject createRenderObject(BuildContext context) => _RenderPsdCapture(
-      onCapture, MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0);
+      captured,
+      shader,
+      mode,
+      MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0);
 
   @override
   void updateRenderObject(
       BuildContext context, covariant _RenderPsdCapture renderObject) {
     renderObject
-      ..onCapture = onCapture
+      ..captured = captured
+      ..shader = shader
+      ..mode = mode
       ..devicePixelRatio = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
   }
 }
 
 class _RenderPsdCapture extends RenderProxyBox {
-  _RenderPsdCapture(this._onCapture, this._devicePixelRatio);
+  _RenderPsdCapture(
+      this._captured, this._shader, this._mode, this._devicePixelRatio);
 
-  _CaptureCallback _onCapture;
-  set onCapture(_CaptureCallback value) {
-    _onCapture = value;
+  _Captured _captured;
+  set captured(_Captured value) {
+    if (identical(value, _captured)) {
+      return;
+    }
+    _captured = value;
+    markNeedsCompositedLayerUpdate();
+  }
+
+  ui.FragmentShader? _shader;
+  set shader(ui.FragmentShader? value) {
+    if (identical(value, _shader)) {
+      return;
+    }
+    _shader = value;
+    markNeedsCompositedLayerUpdate();
+  }
+
+  int _mode;
+  set mode(int value) {
+    if (value == _mode) {
+      return;
+    }
+    _mode = value;
     markNeedsCompositedLayerUpdate();
   }
 
@@ -164,9 +197,11 @@ class _RenderPsdCapture extends RenderProxyBox {
   @override
   OffsetLayer updateCompositedLayer(
       {required covariant _PsdCaptureLayer? oldLayer}) {
-    final layer = oldLayer ?? _PsdCaptureLayer(_onCapture);
+    final layer = oldLayer ?? _PsdCaptureLayer();
     layer
-      ..callback = _onCapture
+      ..captured = _captured
+      ..shader = _shader
+      ..mode = _mode
       ..size = size
       ..devicePixelRatio = _devicePixelRatio;
     return layer;
@@ -174,9 +209,9 @@ class _RenderPsdCapture extends RenderProxyBox {
 }
 
 class _PsdCaptureLayer extends OffsetLayer {
-  _PsdCaptureLayer(this.callback);
-
-  _CaptureCallback callback;
+  late _Captured captured;
+  ui.FragmentShader? shader;
+  int mode = -1;
   Size size = Size.zero;
   double devicePixelRatio = 1.0;
 
@@ -185,88 +220,60 @@ class _PsdCaptureLayer extends OffsetLayer {
     if (size.isEmpty) {
       return;
     }
+    // Device pixels, so the textures match what would have been painted.
+    final width = (devicePixelRatio * size.width).ceil();
+    final height = (devicePixelRatio * size.height).ceil();
+
+    // The children are positioned relative to this layer (no offset here).
     final sceneBuilder = ui.SceneBuilder();
     sceneBuilder.pushTransform(
         Matrix4.diagonal3Values(devicePixelRatio, devicePixelRatio, 1).storage);
     addChildrenToScene(sceneBuilder);
     sceneBuilder.pop();
-    final image = sceneBuilder.build().toImageSync(
-          (devicePixelRatio * size.width).ceil(),
-          (devicePixelRatio * size.height).ceil(),
-        );
-    callback(image);
-    // Intentionally nothing is added to builder: the draw widget composites.
-  }
-}
+    final scene = sceneBuilder.build();
+    final image = scene.toImageSync(width, height);
+    scene.dispose();
 
-class _PsdBlendDraw extends LeafRenderObjectWidget {
-  const _PsdBlendDraw({
-    required this.shader,
-    required this.mode,
-    required this.captured,
-  });
-
-  final ui.FragmentShader shader;
-  final int mode;
-  final _Captured captured;
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderPsdBlendDraw(shader, mode, captured);
-
-  @override
-  void updateRenderObject(
-      BuildContext context, covariant _RenderPsdBlendDraw renderObject) {
-    renderObject
-      ..shader = shader
-      ..mode = mode
-      ..captured = captured;
-  }
-}
-
-class _RenderPsdBlendDraw extends RenderBox {
-  _RenderPsdBlendDraw(this._shader, this._mode, this._captured);
-
-  ui.FragmentShader _shader;
-  set shader(ui.FragmentShader v) {
-    _shader = v;
-    markNeedsPaint();
-  }
-
-  int _mode;
-  set mode(int v) {
-    _mode = v;
-    markNeedsPaint();
-  }
-
-  _Captured _captured;
-  set captured(_Captured v) {
-    _captured = v;
-    markNeedsPaint();
-  }
-
-  @override
-  bool get sizedByParent => true;
-
-  @override
-  Size computeDryLayout(BoxConstraints constraints) => constraints.biggest;
-
-  @override
-  bool hitTestSelf(Offset position) => false;
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    final bg = _captured.bg;
-    final fg = _captured.fg;
-    if (bg == null || fg == null) {
+    final shader = this.shader;
+    if (shader == null) {
+      captured.setBackground(image);
       return;
     }
-    _shader
-      ..setFloat(0, size.width)
-      ..setFloat(1, size.height)
-      ..setFloat(2, _mode.toDouble())
+    final bg = captured.bg;
+    if (bg == null) {
+      image.dispose();
+      return;
+    }
+
+    // Run the shader offscreen with an identity transform, so that
+    // FlutterFragCoord() is the texel position in both textures whatever
+    // the transform of this layer on screen is.
+    shader
+      ..setFloat(0, width.toDouble())
+      ..setFloat(1, height.toDouble())
+      ..setFloat(2, mode.toDouble())
       ..setImageSampler(0, bg)
-      ..setImageSampler(1, fg);
-    context.canvas.drawRect(offset & size, Paint()..shader = _shader);
+      ..setImageSampler(1, image);
+    final blendRecorder = ui.PictureRecorder();
+    Canvas(blendRecorder).drawRect(
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Paint()..shader = shader);
+    final blendPicture = blendRecorder.endRecording();
+    final blended = blendPicture.toImageSync(width, height);
+    blendPicture.dispose();
+    captured.keep([image, blended]);
+
+    // Draw the blended pixels back at logical size in place of the children.
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawImageRect(
+        blended,
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Rect.fromLTWH(0, 0, width / devicePixelRatio, height / devicePixelRatio),
+        Paint()..filterQuality = FilterQuality.none);
+    final picture = recorder.endRecording();
+    builder.pushOffset(offset.dx, offset.dy);
+    builder.addPicture(Offset.zero, picture);
+    builder.pop();
+    picture.dispose();
   }
 }
