@@ -27,12 +27,17 @@ using namespace Qt::StringLiterals;
 // - group/passthrough.psd: a Multiply layer inside a pass-through group must
 //   multiply against the layers below the group, not against an empty
 //   background inside the group.
+// - mask/multiple_masks.psd: the raster layer mask has its own rect inside
+//   the layer and hides everything outside it (default color 0). The mask
+//   source handed to MultiEffect must carry that coverage in its alpha
+//   channel, which is what MultiEffect masks with.
 class tst_QtQuickGroups : public QObject
 {
     Q_OBJECT
 private slots:
     void initTestCase();
     void passThrough();
+    void multipleMasks();
 
 private:
     QString exportPsd(const QString &name, QTemporaryDir &out);
@@ -215,6 +220,70 @@ void tst_QtQuickGroups::passThrough()
     QCOMPARE(blends, 1);
 
     compareRender(dir, "group/passthrough", 0.95);
+}
+
+void tst_QtQuickGroups::multipleMasks()
+{
+    const QString name = "mask/multiple_masks"_L1;
+    const QImage truth = imageData(name).convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!truth.isNull());
+
+    // The masked layer, as decoded by qtpsd
+    QPsdGuiLayerTreeItemModel model;
+    model.load(m_zoo + "/" + name + ".psd");
+    const QPsdAbstractLayerItem *layer = nullptr;
+    for (int r = 0; r < model.rowCount(); ++r) {
+        const auto *item = model.layerItem(model.index(r, 0));
+        if (item && !item->layerMask().isNull())
+            layer = item;
+    }
+    QVERIFY(layer);
+    const QRect layerRect = layer->rect();
+    // The mask has its own rect, smaller than the layer
+    QVERIFY(layerRect.contains(layer->layerMaskRect()));
+    QVERIFY(layerRect != layer->layerMaskRect());
+    QCOMPARE(layer->layerMaskDefaultColor(), 0);
+
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    const QString dir = exportPsd(name, out);
+    const QString qml = readQml(dir);
+    QVERIFY(!qml.isEmpty());
+
+    const QString maskBody = block(qml, "_rmask_0"_L1);
+    QVERIFY(!maskBody.isEmpty());
+    static const QRegularExpression source("source: \"([^\"]+)\"");
+    const auto match = source.match(maskBody);
+    QVERIFY(match.hasMatch());
+    const QImage maskFile(dir + "/"_L1 + match.captured(1));
+    QVERIFY(!maskFile.isNull());
+    // MultiEffect masks with the alpha channel of its mask source
+    QVERIFY(maskFile.hasAlphaChannel());
+    const QImage mask = maskFile.convertToFormat(QImage::Format_ARGB32);
+    // The mask source covers the masked item, which is the layer rect
+    QCOMPARE(mask.size(), layerRect.size());
+
+    // Where Photoshop shows the layer's red the mask must be opaque; where
+    // it shows the white background the mask must hide the layer.
+    int checked = 0;
+    int wrong = 0;
+    for (int y = 0; y < layerRect.height(); ++y) {
+        for (int x = 0; x < layerRect.width(); ++x) {
+            const QRgb t = truth.pixel(layerRect.x() + x, layerRect.y() + y);
+            const bool red = qRed(t) > 200 && qGreen(t) < 50 && qBlue(t) < 50;
+            const bool white = qRed(t) > 200 && qGreen(t) > 200 && qBlue(t) > 200;
+            if (!red && !white)
+                continue;
+            ++checked;
+            const int alpha = qAlpha(mask.pixel(x, y));
+            if (red ? alpha < 128 : alpha >= 128)
+                ++wrong;
+        }
+    }
+    QVERIFY(checked > layerRect.width() * layerRect.height() / 2);
+    QVERIFY2(wrong == 0, qPrintable(u"%1 of %2 mask pixels disagree with the Image Data"_s.arg(wrong).arg(checked)));
+
+    compareRender(dir, name, 0.95);
 }
 
 QTEST_MAIN(tst_QtQuickGroups)
