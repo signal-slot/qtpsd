@@ -49,6 +49,8 @@ add_subdirectory(gradientlayer)
 add_subdirectory(fillopacity)
 add_subdirectory(blur)
 add_subdirectory(adjustments)
+# Grain adjustment layers drawn from the Photoshop composite
+add_subdirectory(grainrender)
 add_subdirectory(glowshadow)
 add_subdirectory(layereffects)
 add_subdirectory(ellipsepath)
