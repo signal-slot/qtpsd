@@ -36,6 +36,10 @@ public:
 
     QImage patternImage(const QString &patternId) const;
 
+    // Document global light (image resources 1037 / 1049), in degrees.
+    qreal globalLightAngle() const;
+    qreal globalLightAltitude() const;
+
 private:
     class Private;
     QScopedPointer<Private> d;
