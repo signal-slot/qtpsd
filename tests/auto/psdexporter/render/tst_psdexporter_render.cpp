@@ -194,11 +194,9 @@ void tst_PsdExporterRender::initTestCase()
     m_root = QDir::cleanPath(m_root);
 }
 
-// Floors are percentages. Slint floors are about 3 points below the scores
-// measured with the headless slint_capture renderer after the Slint layer bake
-// (scripts/measure_exporter_similarity.sh). TODO(render-test): the LVGL floors
-// are still pending; rows marked "render-test sets it" have LVGL floor 0.
-// LVGL floors of the first four rows were measured: 100, 100, 26, 89.
+// Floors are percentages, about 3 points below the scores measured against the
+// Photoshop-merged Image Data: Slint with the headless slint_capture renderer,
+// LVGL with tools/lvgl_capture (scripts/measure_exporter_similarity.sh).
 void tst_PsdExporterRender::addRows() const
 {
     QTest::addColumn<QString>("psd");
@@ -207,31 +205,31 @@ void tst_PsdExporterRender::addRows() const
     auto row = [&](const char *psd, double slintFloor, double lvglFloor) {
         QTest::newRow(psd) << QString::fromLatin1(psd) << (isSlint ? slintFloor : lvglFloor);
     };
-    row("blend_mode/multiply.psd", 97, 95);
-    row("shape/rect_full.psd", 97, 95);
-    row("mask/mask.psd", 97, 20);
-    row("text/align_left.psd", 92, 84);
-    row("blend_mode/overlay.psd", 97, 0); // LVGL: render-test sets it
-    row("blend_mode/screen.psd", 97, 0); // LVGL: render-test sets it
-    row("blend_mode/hue.psd", 97, 0); // LVGL: render-test sets it
-    row("blend_mode/lighten.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/invert.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/threshold.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/exposure.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/black_white.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/brightness_legacy.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/posterize.psd", 97, 0); // LVGL: render-test sets it
-    row("adjustment/levels_perchannel.psd", 97, 0); // LVGL: render-test sets it
-    row("mask/clipping_mask.psd", 97, 0); // LVGL: render-test sets it
-    row("mask/clipping_chain.psd", 97, 0); // LVGL: render-test sets it
-    row("mask/mask_inverted.psd", 97, 0); // LVGL: render-test sets it
-    row("mask/multiple_layer_masks.psd", 97, 0); // LVGL: render-test sets it
-    row("mask/feather.psd", 97, 0); // LVGL: render-test sets it
-    row("effect/satin.psd", 97, 0); // LVGL: render-test sets it
-    row("effect/inner_glow_center.psd", 97, 0); // LVGL: render-test sets it
-    row("effect/color_overlay_blendmode.psd", 97, 0); // LVGL: render-test sets it
-    row("effect/multiple_effects.psd", 94, 0); // LVGL: render-test sets it
-    row("layer/hidden.psd", 97, 0); // LVGL: render-test sets it
+    row("blend_mode/multiply.psd", 97, 97);
+    row("shape/rect_full.psd", 97, 97);
+    row("mask/mask.psd", 97, 97);
+    row("text/align_left.psd", 92, 85);
+    row("blend_mode/overlay.psd", 97, 97);
+    row("blend_mode/screen.psd", 97, 97);
+    row("blend_mode/hue.psd", 97, 97);
+    row("blend_mode/lighten.psd", 97, 97);
+    row("adjustment/invert.psd", 97, 97);
+    row("adjustment/threshold.psd", 97, 97);
+    row("adjustment/exposure.psd", 97, 97);
+    row("adjustment/black_white.psd", 97, 97);
+    row("adjustment/brightness_legacy.psd", 97, 97);
+    row("adjustment/posterize.psd", 97, 97);
+    row("adjustment/levels_perchannel.psd", 97, 97);
+    row("mask/clipping_mask.psd", 97, 97);
+    row("mask/clipping_chain.psd", 97, 97);
+    row("mask/mask_inverted.psd", 97, 97);
+    row("mask/multiple_layer_masks.psd", 97, 97);
+    row("mask/feather.psd", 97, 97);
+    row("effect/satin.psd", 97, 97);
+    row("effect/inner_glow_center.psd", 97, 97);
+    row("effect/color_overlay_blendmode.psd", 97, 97);
+    row("effect/multiple_effects.psd", 94, 94);
+    row("layer/hidden.psd", 97, 97);
 }
 
 void tst_PsdExporterRender::slint_data() { addRows(); }
