@@ -11,8 +11,9 @@
 // the ink mass lands within 2% of the Image Data's, while the real bold face
 // overshot it by 24%.
 //
-// A run on a real bold face keeps the old rendering: psd-zoo text/bold.psd
-// (Roboto-Bold + Faux Bold) is pinned here at its pre-change values.
+// A Faux Bold run on a real Bold face is emboldened the same way: Photoshop
+// strokes psd-zoo text/bold.psd (Roboto-Bold + Faux Bold) too. The stroke
+// raised its similarity from 85.883 to 89.334 (ink mass 1075, Image Data 1127).
 //
 // Each file is rendered offscreen with QPsdView and compared with the Image
 // Data stored in the same file:
@@ -22,7 +23,7 @@
 //  - the whole-image similarity (the metric of tst_psdexporter_similarity,
 //    as copied into tst_effectguard) not below the value measured before the
 //    change ("today's value"): faux_bold.psd 81.831 (86.310 after the fix),
-//    bold.psd 85.883.
+//    bold.psd 85.883 (89.334 after it).
 //
 // The right edges of the Image Data run past the rendering by ~8 px
 // (faux_bold.psd) resp. ~4 px (bold.psd): the Roboto installed on this
@@ -254,8 +255,8 @@ struct Row {
 };
 
 static const Row kRows[] = {
-    {"faux_bold.psd", 81.8}, // 81.831 before the fix; 86.310 after it
-    {"bold.psd", 85.8},      // 85.883; a real bold face, left unchanged
+    {"faux_bold.psd", 84.3}, // 81.831 before the fix; 86.310 after it
+    {"bold.psd", 88.3},      // 85.883 before the real-Bold stroke; 89.334 after it
 };
 
 class tst_FauxBold : public QObject
