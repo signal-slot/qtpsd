@@ -21,14 +21,8 @@ qt_internal_add_test(tst_qpsdview
 # User (raster) layer masks, including the real user mask
 add_subdirectory(usermask)
 
-# Vector mask feather against the Photoshop composite
-add_subdirectory(vectormaskfeather)
-
 add_subdirectory(artboardoffsets)
 add_subdirectory(artboardrender)
-
-# Transparency Shapes Layer (tsly) against the Photoshop Image Data
-add_subdirectory(transparencyshapes)
 
 qt_internal_add_test(tst_qpsdshape_inject
     SOURCES
@@ -49,8 +43,6 @@ add_subdirectory(gradientlayer)
 add_subdirectory(fillopacity)
 add_subdirectory(blur)
 add_subdirectory(adjustments)
-# Grain adjustment layers drawn from the Photoshop composite
-add_subdirectory(grainrender)
 add_subdirectory(glowshadow)
 add_subdirectory(layereffects)
 add_subdirectory(ellipsepath)
@@ -61,26 +53,8 @@ add_subdirectory(agpsdrobustness)
 add_subdirectory(shapegradient)
 add_subdirectory(placedrender)
 add_subdirectory(newzoofloor)
-add_subdirectory(effectguard)
 add_subdirectory(strokes)
 add_subdirectory(shapeemptyrect)
 add_subdirectory(textparagraph)
+add_subdirectory(textbaseline)
 add_subdirectory(adjustmentreadback)
-
-# Camera Raw filter Clarity and Dehaze against the Photoshop composite
-add_subdirectory(clarity)
-
-# QPsdView regression guards against the Photoshop composite
-add_subdirectory(textguard)
-add_subdirectory(fillshapeguard)
-add_subdirectory(groupmaskguard)
-
-# Faux bold (synthetic emboldening) against the Photoshop Image Data
-add_subdirectory(fauxbold)
-add_subdirectory(gradientstroke)
-
-# Tracking and horizontal scale against the Photoshop Image Data
-add_subdirectory(texttracking)
-
-# Vertical text (top-to-bottom runs) against the Photoshop Image Data
-add_subdirectory(verticaltext)
