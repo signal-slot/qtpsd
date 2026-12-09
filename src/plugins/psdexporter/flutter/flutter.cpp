@@ -1025,6 +1025,25 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     const auto path = shape->pathInfo();
     const auto id = toLowerCamelCase(hint.id);
 
+    // Fills Flutter cannot express (pattern fills, sampled brushes such as
+    // the diamond gradient) and shapes without any fill have no usable
+    // BoxDecoration color: draw the layer's own raster instead.
+    if (!effectiveGradient(shape)) {
+        const Qt::BrushStyle style = shape->brush().style();
+        const bool inexpressible = !shape->vscgPatternId().isEmpty()
+            || style == Qt::NoBrush
+            || (style != Qt::SolidPattern && style != Qt::LinearGradientPattern
+                && style != Qt::RadialGradientPattern && style != Qt::ConicalGradientPattern);
+        if (inexpressible && !shape->image().isNull()) {
+            const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
+            element->type = "Image.asset";
+            element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+            outputRectProp(shape->rect(), element);
+            element->properties.insert("fit", "BoxFit.contain");
+            return true;
+        }
+    }
+
     Element containerElement;
     if (!id.isEmpty()) {
         containerElement.type = "Container"_L1;
