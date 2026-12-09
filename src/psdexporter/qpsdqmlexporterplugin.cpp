@@ -9,6 +9,7 @@
 #include <QtCore/QQueue>
 #include <QtCore/QtMath>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 
@@ -32,6 +33,9 @@
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/qpsdborder.h>
+#include <QtPsdGui/private/qpsdeffectraster_p.h>
+#include <QtPsdGui/private/qpsdpatternoverlay_p.h>
+#include <QtPsdGui/private/qpsdstrokerasterizer_p.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -2031,10 +2035,126 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     return true;
 }
 
+// Photoshop layer effects Qt Quick items cannot draw, composited over the
+// layer pixels `content` (placed at the layer rect): the pattern overlay
+// when `patternOverlay` is set, then the stroke effects (FrFX, any fill
+// type) as QPsdView paints them. `offset` receives where the top-left
+// pixel of the result lies relative to the layer rect: strokes outside
+// the content grow the image. Returns `content` unchanged when there is
+// nothing to composite.
+static QImage compositeLayerEffects(const QPsdAbstractLayerItem *item, const QImage &content,
+                                    const QPsdGuiLayerTreeItemModel *guiModel,
+                                    bool patternOverlay, QPoint *offset)
+{
+    *offset = QPoint();
+    if (content.isNull())
+        return content;
+    const QPoint layerOrigin = item->rect().topLeft();
+    QImage result = content;
+    if (patternOverlay && item->patternFill() && guiModel) {
+        const QImage pattern = guiModel->patternImage(item->patternFill()->patternID());
+        if (!pattern.isNull())
+            result = QtPsdGui::applyPatternOverlay(result, *item->patternFill(), pattern, layerOrigin);
+    }
+    const QPsdStrokeRasterizer::Strokes strokes(
+        result, QRect(QPoint(0, 0), result.size()), item->borders(), 1.0,
+        [guiModel](const QString &id) { return guiModel ? guiModel->patternImage(id) : QImage(); },
+        layerOrigin);
+    if (strokes.isEmpty())
+        return result;
+    QImage composite(strokes.behind(0).size(), QImage::Format_ARGB32_Premultiplied);
+    composite.fill(Qt::transparent);
+    QPainter painter(&composite);
+    painter.translate(-strokes.origin());
+    strokes.paintBehind(&painter, 1.0);
+    painter.drawImage(0, 0, result);
+    strokes.paintAbove(&painter, 1.0);
+    painter.end();
+    *offset = strokes.origin();
+    return composite.convertToFormat(QImage::Format_ARGB32);
+}
+
+// True when the layer has a stroke effect the rasterizer draws
+static bool hasStrokeEffect(const QPsdAbstractLayerItem *item)
+{
+    const auto borders = item->borders();
+    return std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *border) {
+        return border && border->isEnable() && border->size() > 0;
+    });
+}
+
+// Shape layers whose stroke effects or pattern overlay Qt Quick items cannot
+// draw: export Photoshop's raster of the shape with the effects composited
+// as one Image.
+bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
+{
+    const QPsdAbstractLayerItem *shape = model()->layerItem(shapeIndex);
+    QImage content = shape->image().convertToFormat(QImage::Format_ARGB32);
+    if (content.isNull())
+        return false;
+    // The layer pixels are the bare fill: fill opacity and the inner
+    // effects apply on top, the layer opacity on the whole Image
+    if (shape->fillOpacity() < 1.0)
+        applyFillOpacity(content, shape->fillOpacity());
+    if (!shape->satin().isEmpty() || !shape->innerGlow().isEmpty())
+        content = QtPsdGui::applyInnerEffects(content, shape->satin(), shape->innerGlow());
+    content = shape->applyGradient(content);
+    bool colorOverlayBaked = false;
+    for (const auto &effect : shape->effects()) {
+        if (!effect.canConvert<QPsdSofiEffect>())
+            continue;
+        const auto sofi = effect.value<QPsdSofiEffect>();
+        if (sofi.blendMode() != QPsdBlend::Mode::Normal)
+            continue;
+        const QColor color(sofi.nativeColor());
+        const qreal o = sofi.opacity();
+        for (int y = 0; y < content.height(); ++y) {
+            auto *line = reinterpret_cast<QRgb *>(content.scanLine(y));
+            for (int x = 0; x < content.width(); ++x) {
+                line[x] = qRgba(qRound(qRed(line[x]) * (1 - o) + color.red() * o),
+                                qRound(qGreen(line[x]) * (1 - o) + color.green() * o),
+                                qRound(qBlue(line[x]) * (1 - o) + color.blue() * o),
+                                qAlpha(line[x]));
+            }
+        }
+        colorOverlayBaked = true;
+    }
+    const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+    QPoint offset;
+    const QImage baked = compositeLayerEffects(shape, content, guiModel, true, &offset);
+    const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), baked, "PNG");
+    if (name.isEmpty())
+        return false;
+    element->type = "Image";
+    const QRect rect(shape->rect().topLeft() + offset, baked.size());
+    if (!outputBase(shapeIndex, element, imports, rect))
+        return false;
+    // Fill opacity is in the pixels already
+    element->properties.remove("opacity");
+    if (shape->opacity() < 1.0)
+        element->properties.insert("opacity", shape->opacity());
+    if (colorOverlayBaked) {
+        element->layers.removeIf([](const Element &layer) {
+            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay";
+        });
+    }
+    element->properties.insert("source", u"\"images/%1\""_s.arg(name));
+    element->properties.insert("fillMode", "Image.PreserveAspectFit");
+    return true;
+}
+
 bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
+    // Stroke effects, and a pattern overlay on a vector shape, have no Qt
+    // Quick item: bake them with the shape. Fill layers (no path) keep
+    // their own pattern handling below.
+    if (hasStrokeEffect(shape)
+        || (shape->patternFill() && path.type != QPsdAbstractLayerItem::PathInfo::None)) {
+        if (outputBakedShape(shapeIndex, element, imports))
+            return true;
+    }
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::None: {
         // Fill layers (GdFl, SoCo without vector mask) cover the entire layer rect
@@ -3271,14 +3391,40 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         }
     }
 
+    // Gradient and pattern strokes have no Qt Quick item: composite them
+    // into the image, as QPsdView paints them. The image grows by the part
+    // of the strokes outside the layer.
+    QRect imageRect;
+    bool strokesBaked = false;
+    const auto borders = image->borders();
+    const bool rasterStrokes = !imageScaling
+        && std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *b) {
+               return b && b->isEnable() && b->size() > 0 && b->fillType() != QPsdBorder::Solid;
+           });
+    if (rasterStrokes) {
+        const QImage saved(dir.absoluteFilePath("images/"_L1 + name));
+        const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+        QPoint offset;
+        const QImage baked = compositeLayerEffects(image, saved.convertToFormat(QImage::Format_ARGB32),
+                                                   guiModel, false, &offset);
+        if (!offset.isNull() || baked.size() != saved.size()) {
+            const QString bakedName = imageStore.save(imageFileName(image->name(), "PNG"_L1), baked, "PNG");
+            if (!bakedName.isEmpty()) {
+                name = bakedName;
+                imageRect = QRect(image->rect().topLeft() + offset, baked.size());
+                strokesBaked = true;
+            }
+        }
+    }
+
     element->type = "Image";
-    if (!outputBase(imageIndex, element, imports))
+    if (!outputBase(imageIndex, element, imports, imageRect))
         return false;
     element->properties.insert("source", u"\"images/%1\""_s.arg(name));
     element->properties.insert("fillMode", "Image.PreserveAspectFit");
 
     const auto *border = image->border();
-    if (border && border->isEnable() && supportsRectangleBorder()) {
+    if (border && border->isEnable() && supportsRectangleBorder() && !strokesBaked) {
         Element wrapper;
         wrapper.type = "Rectangle";
         const qreal bw = border->size() * unitScale;
@@ -3310,10 +3456,22 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // the image as well would apply a drop shadow or opacity twice.
         element->properties.remove("opacity");
         element->layers.clear();
-        wrapper.properties.insert("border.width", bw);
-        wrapper.properties.insert("border.color", u"\"%1\""_s.arg(border->color().name(QColor::HexArgb)));
         wrapper.properties.insert("color", "\"transparent\"");
         wrapper.children.append(*element);
+        if (expand > 0) {
+            wrapper.properties.insert("border.width", bw);
+            wrapper.properties.insert("border.color", u"\"%1\""_s.arg(border->color().name(QColor::HexArgb)));
+        } else {
+            // An inside stroke covers the layer: the wrapper's own border
+            // would be drawn under the image, so draw it on top
+            Element overlay;
+            overlay.type = "Rectangle";
+            overlay.properties.insert("anchors.fill", "parent");
+            overlay.properties.insert("color", "\"transparent\"");
+            overlay.properties.insert("border.width", bw);
+            overlay.properties.insert("border.color", u"\"%1\""_s.arg(border->color().name(QColor::HexArgb)));
+            wrapper.children.append(overlay);
+        }
         *element = wrapper;
     }
 
