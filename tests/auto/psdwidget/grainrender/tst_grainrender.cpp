@@ -15,8 +15,8 @@
 // The adjustment/grain*.psd files are 200x200: a background, a grey
 // gradient fill, a red disc ("Ellipse 1") and the grain layer on top
 // (clipped to the disc in grain_clipped). In clarity_grain_stacked an Invert
-// adjustment above the grain changes the whole canvas again, so the grain is
-// still left out there.
+// adjustment above the grain inverts the whole canvas again, so the grain is
+// drawn inverted underneath it.
 
 #include <QtTest/QtTest>
 #include <QtCore/QFileInfo>
@@ -94,6 +94,20 @@ double exactFraction(const QImage &a, const QImage &b)
     return double(same) / (qint64(a.width()) * a.height());
 }
 
+// 100 - mean absolute RGB difference in percent
+double similarity(const QImage &a, const QImage &b)
+{
+    double diff = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        const QRgb *la = reinterpret_cast<const QRgb *>(a.constScanLine(y));
+        const QRgb *lb = reinterpret_cast<const QRgb *>(b.constScanLine(y));
+        for (int x = 0; x < a.width(); ++x)
+            diff += std::abs(qRed(la[x]) - qRed(lb[x])) + std::abs(qGreen(la[x]) - qGreen(lb[x]))
+                    + std::abs(qBlue(la[x]) - qBlue(lb[x]));
+    }
+    return 100.0 - diff / (3.0 * 255.0 * a.width() * a.height()) * 100.0;
+}
+
 // Pixels well inside the disc inscribed in rect
 QList<QPoint> discInterior(const QRect &rect)
 {
@@ -135,7 +149,7 @@ private slots:
     void composite_data();
     void composite();
     void clippedToDisc();
-    void layerAboveLeavesGrainOut();
+    void grainUnderInvert();
     void hiddenLayerLeavesGrainOut();
 
 private:
@@ -233,17 +247,22 @@ void tst_GrainRender::clippedToDisc()
         QCOMPARE(rendered.pixel(p), without.pixel(p));
 }
 
-// clarity_grain_stacked: the Invert above the grain changes the grain's
-// region again, so the grain stays out as before
-void tst_GrainRender::layerAboveLeavesGrainOut()
+// clarity_grain_stacked: the Invert above the grain is applied after it, so
+// the grain is drawn inverted under the Invert and the result follows the
+// Image Data. Without the grain the view only reaches the old score.
+void tst_GrainRender::grainUnderInvert()
 {
     Loaded l;
     QVERIFY(load(u"adjustment/clarity_grain_stacked.psd"_s, &l));
-    QTest::ignoreMessage(QtWarningMsg,
-                         QRegularExpression(u"grain layer 'Grain 1' is not drawn: layer 'Invert 1' above"_s));
     const QImage rendered = render(*l.model);
     const QImage without = render(*l.model, l.grainId);
-    QCOMPARE(rendered, without);
+    const double with = similarity(rendered, l.merged);
+    const double old = similarity(without, l.merged);
+    qInfo("clarity_grain_stacked similarity: %.2f%% with grain, %.2f%% without", with, old);
+    QVERIFY2(with > old + 1.0, qPrintable(u"%1 does not rise above %2"_s.arg(with).arg(old)));
+    const double exact = exactFraction(rendered, l.merged);
+    qInfo("clarity_grain_stacked exact match: %.4f%%", exact * 100);
+    QVERIFY2(exact >= 0.999, qPrintable(u"exact match %1%"_s.arg(exact * 100)));
 }
 
 // Hiding a layer below the grain in the view must not bring it back through
