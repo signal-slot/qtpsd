@@ -1,0 +1,308 @@
+// Copyright (C) 2026 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+
+#include <QtPsdCore/QPsdFileHeader>
+#include <QtPsdCore/QPsdImageData>
+#include <QtPsdCore/QPsdParser>
+#include <QtPsdExporter/QPsdExporterPlugin>
+#include <QtPsdExporter/QPsdExporterTreeItemModel>
+#include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdGui/qpsdguiglobal.h>
+
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QTemporaryDir>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtQuick/QQuickWindow>
+#include <QtQuick/QQuickView>
+#include <QtTest/QtTest>
+
+#include <cmath>
+#include <tuple>
+
+using namespace Qt::Literals::StringLiterals;
+
+// Regression guard for the psd-zoo effect files that the QtQuick exporter
+// already reproduces well. Each export is rendered offscreen in-process and
+// compared with the Photoshop-merged Image Data decoded by qtpsd, using the
+// metric of scripts/measure_exporter_similarity.sh (compareImages below is
+// the one of tst_psdexporter_similarity). The minimum is the score measured
+// when the guard was written minus about 2 points. Weak effect files are not
+// listed here; they are covered by the effect fix.
+struct Guard {
+    const char *name;
+    double minimum; // percent
+};
+
+static const Guard guards[] = {
+    {"color_overlay", 98.0},
+    {"color_overlay_blendmode", 98.0},
+    {"combined_3", 92.1},
+    {"disabled", 98.0},
+    {"drop_shadow", 92.8},
+    {"drop_shadow_knockout", 89.6},
+    {"drop_shadow_noise", 98.0},
+    {"drop_shadow_spread", 98.0},
+    {"global_light", 98.0},
+    {"gradient_overlay", 98.0},
+    {"gradient_overlay2", 98.0},
+    {"inner_glow", 98.0},
+    {"inner_glow_center", 92.3},
+    {"inner_shadow", 92.7},
+    {"knockout_deep", 98.0},
+    {"knockout_shallow", 98.0},
+    {"multiple_effects", 95.0},
+    {"multiple_styled_layers", 94.9},
+    {"outer_glow", 98.0},
+    {"outer_glow_spread", 98.0},
+    {"satin", 98.0},
+    {"scaled", 92.8},
+    {"stroke_center", 97.5},
+    {"stroke_effect", 98.0},
+    {"stroke_gradient", 98.0},
+    {"stroke_inside", 86.9},
+    {"stroke_outside", 98.0},
+};
+
+static double compareImages(const QImage &img1, const QImage &img2)
+{
+    if (img1.size() != img2.size() || img1.isNull() || img2.isNull()) {
+        return 0.0;
+    }
+
+    QImage a = img1.convertToFormat(QImage::Format_ARGB32);
+    QImage b = img2.convertToFormat(QImage::Format_ARGB32);
+    if (a.isNull() || b.isNull()) {
+        return 0.0;
+    }
+
+    auto compositeOverWhite = [](int r, int g, int b, int alpha) -> std::tuple<int, int, int> {
+        const int rr = (r * alpha + 255 * (255 - alpha)) / 255;
+        const int gg = (g * alpha + 255 * (255 - alpha)) / 255;
+        const int bb = (b * alpha + 255 * (255 - alpha)) / 255;
+        return {rr, gg, bb};
+    };
+
+    auto rgbToHsv = [](int r, int g, int b) -> std::tuple<double, double, double> {
+        const double rf = r / 255.0;
+        const double gf = g / 255.0;
+        const double bf = b / 255.0;
+
+        const double cmax = qMax(qMax(rf, gf), bf);
+        const double cmin = qMin(qMin(rf, gf), bf);
+        const double diff = cmax - cmin;
+
+        double h = 0.0;
+        if (diff > 0.0) {
+            if (cmax == rf) {
+                h = 60.0 * fmod((gf - bf) / diff, 6.0);
+            } else if (cmax == gf) {
+                h = 60.0 * ((bf - rf) / diff + 2.0);
+            } else {
+                h = 60.0 * ((rf - gf) / diff + 4.0);
+            }
+        }
+        if (h < 0.0) {
+            h += 360.0;
+        }
+
+        const double s = cmax > 0.0 ? (diff / cmax) : 0.0;
+        const double v = cmax;
+        return {h, s, v};
+    };
+
+    // Perceptual distance between two composited pixels: HSV blend, but a
+    // brightness-only gap counts on its own so a blank render over a flat
+    // design cannot hide behind the weighting.
+    auto pixelDist = [&](QRgb p1, QRgb p2) -> double {
+        const auto [cr1, cg1, cb1] = compositeOverWhite(qRed(p1), qGreen(p1), qBlue(p1), qAlpha(p1));
+        const auto [cr2, cg2, cb2] = compositeOverWhite(qRed(p2), qGreen(p2), qBlue(p2), qAlpha(p2));
+
+        const auto [h1, s1, v1] = rgbToHsv(cr1, cg1, cb1);
+        const auto [h2, s2, v2] = rgbToHsv(cr2, cg2, cb2);
+
+        double hDiff = qAbs(h1 - h2);
+        if (hDiff > 180.0) {
+            hDiff = 360.0 - hDiff;
+        }
+        hDiff /= 180.0;
+
+        const double sDiff = qAbs(s1 - s2);
+        const double vDiff = qAbs(v1 - v2);
+        return qMax(hDiff * 0.3 + sDiff * 0.3 + vDiff * 0.4, vDiff);
+    };
+
+    // Distances below rampStart are invisible (anti-aliasing and hinting
+    // noise); above rampFull the pixels read as entirely different colors.
+    // In between, similarity degrades linearly instead of falling off a
+    // hard threshold cliff, so slight tone shifts lose points gradually.
+    constexpr double rampStart = 0.08;
+    constexpr double rampFull = 0.30;
+    auto ramp = [](double d) -> double {
+        return qBound(0.0, (d - rampStart) / (rampFull - rampStart), 1.0);
+    };
+
+    const int w = a.width();
+    const int h = a.height();
+    QList<const QRgb *> linesA(h), linesB(h);
+    for (int y = 0; y < h; ++y) {
+        linesA[y] = reinterpret_cast<const QRgb *>(a.scanLine(y));
+        linesB[y] = reinterpret_cast<const QRgb *>(b.scanLine(y));
+    }
+
+    double totalDiff = 0.0;
+    qint64 pixelsWithContent = 0;
+
+    for (int y = 0; y < h; ++y) {
+        const QRgb *lineA = linesA[y];
+        const QRgb *lineB = linesB[y];
+
+        for (int x = 0; x < w; ++x) {
+            const QRgb p1 = lineA[x];
+            const QRgb p2 = lineB[x];
+
+            const auto [cr1, cg1, cb1] = compositeOverWhite(qRed(p1), qGreen(p1), qBlue(p1), qAlpha(p1));
+            const auto [cr2, cg2, cb2] = compositeOverWhite(qRed(p2), qGreen(p2), qBlue(p2), qAlpha(p2));
+
+            if (cr1 >= 250 && cg1 >= 250 && cb1 >= 250 &&
+                cr2 >= 250 && cg2 >= 250 && cb2 >= 250) {
+                continue;
+            }
+
+            ++pixelsWithContent;
+
+            double d = pixelDist(p1, p2);
+            if (d > rampStart) {
+                // Tolerate one-pixel misalignment (font hinting, rounding):
+                // look for a better match in the 3x3 neighborhood, in both
+                // directions so missing and extra content still count.
+                for (int dy = -1; dy <= 1 && d > rampStart; ++dy) {
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= h)
+                        continue;
+                    for (int dx = -1; dx <= 1 && d > rampStart; ++dx) {
+                        const int nx = x + dx;
+                        if (nx < 0 || nx >= w || (dx == 0 && dy == 0))
+                            continue;
+                        d = qMin(d, pixelDist(p1, linesB[ny][nx]));
+                        d = qMin(d, pixelDist(linesA[ny][nx], p2));
+                    }
+                }
+            }
+
+            totalDiff += ramp(d);
+        }
+    }
+
+    if (pixelsWithContent == 0) {
+        return 100.0;
+    }
+
+    return 100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent));
+}
+
+
+class tst_QtQuickEffectsGuard : public QObject
+{
+    Q_OBJECT
+private slots:
+    void initTestCase();
+    void similarity_data();
+    void similarity();
+
+private:
+    QString m_zoo;
+};
+
+void tst_QtQuickEffectsGuard::initTestCase()
+{
+    m_zoo = QStringLiteral(PSD_ZOO_DIR "/effect");
+    if (!QFileInfo::exists(m_zoo + "/color_overlay.psd"))
+        QSKIP("psd-zoo submodule is not checked out");
+    QVERIFY(QPsdExporterPlugin::keys().contains("QtQuick"));
+}
+
+void tst_QtQuickEffectsGuard::similarity_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<double>("minimum");
+    for (const Guard &g : guards)
+        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.minimum;
+}
+
+void tst_QtQuickEffectsGuard::similarity()
+{
+    QFETCH(QString, name);
+    QFETCH(double, minimum);
+
+    // Photoshop's merged composite, decoded by qtpsd.
+    const QString psd = m_zoo + "/" + name + ".psd";
+    QPsdParser parser;
+    parser.load(psd);
+    const auto imageData = parser.imageData();
+    QVERIFY(imageData.width() > 0 && imageData.height() > 0);
+    const QImage truth = QtPsdGui::imageDataToImage(imageData, parser.fileHeader(),
+                                                    parser.colorModeData(), parser.iccProfile());
+    QVERIFY(!truth.isNull());
+
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    auto exporter = QPsdExporterPlugin::plugin("QtQuick");
+    QVERIFY(exporter);
+    const QString dir = out.filePath(name);
+    QDir().mkpath(dir);
+    exporter->exportTo(&model, dir, config);
+    const QString qmlPath = dir + "/MainWindow.ui.qml";
+
+    // The software scene graph backend (the only one on a headless machine)
+    // cannot run MultiEffect; it drops the layer it is attached to. Render
+    // without the effects there, as the other QtQuick effect tests do.
+    if (QQuickWindow::sceneGraphBackend() == "software"_L1
+        || qEnvironmentVariable("QT_QUICK_BACKEND") == "software"_L1) {
+        QFile file(qmlPath);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QString qml = QString::fromUtf8(file.readAll());
+        qml.remove(QRegularExpression("layer\\.effect: MultiEffect \\{[^}]*\\}"));
+        qml.remove(QRegularExpression("layer\\.enabled: true"));
+        file.resize(0);
+        file.seek(0);
+        file.write(qml.toUtf8());
+    }
+
+    QQuickView view;
+    view.setSource(QUrl::fromLocalFile(qmlPath));
+    if (view.status() != QQuickView::Ready)
+        QSKIP("QML cannot be loaded in this environment");
+    view.setColor(Qt::white);
+    view.resize(truth.size());
+    view.show();
+    QTRY_VERIFY(view.isExposed());
+    const QImage grabbed = view.grabWindow();
+    if (grabbed.isNull())
+        QSKIP("Cannot grab the QML window in this environment");
+    QImage rendered(truth.size(), QImage::Format_ARGB32);
+    rendered.fill(Qt::white);
+    {
+        QPainter p(&rendered);
+        p.drawImage(0, 0, grabbed);
+    }
+    if (qEnvironmentVariableIsSet("QTPSD_TEST_DUMP"))
+        rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/" + name + ".png");
+
+    const double score = compareImages(truth, rendered);
+    qInfo().noquote() << "SCORE" << name << QString::number(score, 'f', 2);
+    QVERIFY2(score >= minimum,
+             qPrintable(QStringLiteral("%1: %2%% is below the guard %3%%")
+                            .arg(name).arg(score, 0, 'f', 2).arg(minimum, 0, 'f', 2)));
+}
+
+QTEST_MAIN(tst_QtQuickEffectsGuard)
+#include "tst_psdexporter_qtquick_effects_guard.moc"
