@@ -741,6 +741,61 @@ void QPsdTextItem::drawText(QPainter *p) const
                     break;
             }
         }
+    } else if (isPointText && layer->orientation() == Qt::Vertical) {
+        // Vertical point text (psd-zoo text/vertical): Photoshop sets each
+        // line as a column running down from the anchor, Latin glyphs
+        // rotated 90 degrees clockwise (their tops face right). The em box
+        // of a glyph is centred on the column's centre line, the baseline
+        // sitting VerticalEmBoxDescent of the em above the box's bottom
+        // (the left edge once rotated), as in the Image Data and the TySh
+        // bounds of that file. Further lines are further columns to the
+        // left, one leading apart.
+        constexpr qreal VerticalEmBoxDescent = 0.12;
+        qreal columnX = layer->textOrigin().x() - layer->rect().left();
+        const qreal anchorY = layer->textOrigin().y() - layer->rect().top();
+        for (int i = 0; i < lines.size(); ++i) {
+            const auto &line = lines.at(i);
+            if (i > 0)
+                columnX -= advanceBefore(i);
+            if (line.chunks.isEmpty())
+                continue;
+
+            qreal columnLength = 0;
+            for (const auto &chunk : line.chunks)
+                columnLength += chunk.width;
+            // Left/centre/right alignment of a horizontal line is
+            // top/centre/bottom alignment of a column
+            const auto align = lastLineAlignment(line.chunks.first().alignment,
+                                                 line.chunks.first().lastLineAlignment);
+            qreal y = anchorY;
+            if (align == Qt::AlignHCenter)
+                y = anchorY - columnLength / 2;
+            else if (align == Qt::AlignRight)
+                y = anchorY - columnLength;
+
+            for (const auto &chunk : line.chunks) {
+                const qreal em = chunk.font.pointSizeF() * dpiScale;
+                const qreal baselineX = columnX - em / 2 + em * VerticalEmBoxDescent
+                        + chunk.baselineShift;
+                p->save();
+                p->setFont(chunk.font);
+                p->setPen(chunk.color);
+                p->translate(baselineX, y);
+                p->rotate(90);
+                if (chunk.fauxItalic)
+                    p->shear(fauxItalicShear, 0);
+                if (chunk.horizontalScale != 1.0)
+                    p->scale(chunk.horizontalScale, 1.0);
+                if (chunk.fauxBoldStroke > 0)
+                    p->fillPath(emboldenedTextPath(QPointF(0, 0), chunk.font, chunk.text,
+                                                   chunk.fauxBoldStroke),
+                                chunk.color);
+                else
+                    p->drawText(QPointF(0, 0), chunk.text);
+                p->restore();
+                y += chunk.width;
+            }
+        }
     } else if (isPointText) {
         // Point text: textOrigin is the baseline anchor of the first line
         const qreal anchorX = layer->textOrigin().x() - layer->rect().left();

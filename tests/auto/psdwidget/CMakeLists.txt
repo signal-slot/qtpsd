@@ -73,3 +73,6 @@ add_subdirectory(gradientstroke)
 
 # Tracking and horizontal scale against the Photoshop Image Data
 add_subdirectory(texttracking)
+
+# Vertical text (top-to-bottom runs) against the Photoshop Image Data
+add_subdirectory(verticaltext)
