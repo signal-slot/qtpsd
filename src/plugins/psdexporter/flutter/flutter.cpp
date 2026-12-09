@@ -100,6 +100,10 @@ private:
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
 
+    // Layer mask and vector mask density of a shape layer, applied to the
+    // element outputShape() produced
+    bool outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
+
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
 
     // Photoshop blend modes Flutter's BlendMode covers natively
@@ -1018,6 +1022,110 @@ bool QPsdExporterFlutterPlugin::outputPathProp(const QPainterPath &path, Element
     return true;
 }
 
+bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    if (!shape)
+        return false;
+    const auto hint = model()->layerHint(shapeIndex);
+    const QRect rect = shape->rect();
+
+    // A user (raster) layer mask: Flutter has no vector equivalent, so draw
+    // the layer's own raster with the mask applied by saveLayerImage().
+    // An element that already is the layer raster has the mask in it.
+    if (!shape->layerMask().isNull() && !shape->image().isNull()
+        && element->type != "Image.asset"_L1) {
+        const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
+        if (!name.isEmpty()) {
+            Element image;
+            image.type = "Image.asset"_L1;
+            image.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+            outputRectProp(rect, &image);
+            image.properties.insert("fit"_L1, "BoxFit.contain"_L1);
+
+            const auto id = toLowerCamelCase(hint.id);
+            if (!id.isEmpty() && hint.interactive) {
+                // Keep the tap handler outputShape() exported
+                const PropertyInfo prop { "void Function()?"_L1, "on_%1_Tap"_L1, hint.id };
+                Element inkWell;
+                inkWell.type = "InkWell"_L1;
+                inkWell.properties.insert("onTap"_L1, prop.name());
+                inkWell.properties.insert("child"_L1, QVariant::fromValue(image));
+                Element material;
+                material.type = "Material"_L1;
+                material.properties.insert("type"_L1, "MaterialType.transparency"_L1);
+                material.properties.insert("child"_L1, QVariant::fromValue(inkWell));
+                *element = material;
+            } else {
+                *element = image;
+            }
+        }
+        // The vector mask density below would also need the user mask
+        // applied to the outside area; not handled.
+        return true;
+    }
+
+    // Vector mask density: a shape is its fill clipped by the vector mask.
+    // Below full density Photoshop shows the fill outside the vector mask
+    // too, at (255 - density) / 255, across the whole canvas.
+    const quint8 density = shape->vectorMaskDensity();
+    const auto vmask = shape->vectorMask();
+    if (density >= 255 || vmask.type == QPsdAbstractLayerItem::PathInfo::None)
+        return true;
+    const QBrush brush = shape->brush();
+    if (effectiveGradient(shape) || brush.style() != Qt::SolidPattern)
+        return true;  // only solid fills are handled
+    const qreal outsideOpacity = (255 - density) / 255.0;
+
+    QPainterPath maskPath;
+    switch (vmask.type) {
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        maskPath.addRect(vmask.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        maskPath.addRoundedRect(vmask.rect, vmask.radius, vmask.radius);
+        break;
+    default:
+        maskPath = vmask.path;
+        break;
+    }
+    // The mask is in layer coordinates; the outside area in canvas ones
+    const QRectF canvas(QPointF(0, 0), QSizeF(canvasSize()));
+    QPainterPath canvasPath;
+    canvasPath.addRect(canvas);
+    const QPainterPath outside = canvasPath.subtracted(maskPath.translated(rect.topLeft()));
+    if (outside.isEmpty())
+        return true;
+
+    Element border;
+    border.type = "QtPsdPathBorder"_L1;
+    outputPathProp(outside, &border, imports, exports);
+    Element decoration;
+    decoration.type = "ShapeDecoration"_L1;
+    QColor color = brush.color();
+    color.setAlphaF(color.alphaF() * outsideOpacity);
+    decoration.properties.insert("color"_L1, colorValue(color));
+    decoration.properties.insert("shape"_L1, QVariant::fromValue(border));
+    Element outsideFill;
+    outsideFill.type = "Container"_L1;
+    outsideFill.properties.insert("decoration"_L1, QVariant::fromValue(decoration));
+
+    // Placed at the canvas origin, relative to the layer box
+    Element outsidePositioned;
+    outsidePositioned.type = "Positioned"_L1;
+    outputRectProp(QRectF(-QPointF(rect.topLeft()), canvas.size()), &outsidePositioned, false, true);
+    outsidePositioned.properties.insert("child"_L1, QVariant::fromValue(outsideFill));
+
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.properties.insert("fit"_L1, "StackFit.expand"_L1);
+    stack.children.append(outsidePositioned);
+    stack.children.append(*element);
+    *element = stack;
+    return true;
+}
+
 bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
@@ -1219,6 +1327,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             break; }
         case QPsdAbstractLayerItem::Shape: {
             outputShape(index, &element, imports, exports);
+            outputShapeMasks(index, &element, imports, exports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
