@@ -17,8 +17,10 @@
 #include <QtPsdCore/QPsdImageData>
 #include <QtPsdCore/QPsdColorModeData>
 #include <QtPsdCore/QPsdDescriptor>
+#include <QtPsdCore/QPsdImageResourceBlock>
 
 #include <QtCore/QCborMap>
+#include <QtCore/QtEndian>
 
 #include <QtGui/QPainter>
 #include <QtGui/QPolygonF>
@@ -137,6 +139,8 @@ public:
     QByteArray textEngineDataBlock;
     QCborMap textEngineData;
     bool textEngineDataParsed = false;
+    qreal globalLightAngle = 120.0;
+    qreal globalLightAltitude = 30.0;
 };
 
 QPsdGuiLayerTreeItemModel::Private::Private(const QPsdGuiLayerTreeItemModel *model) : q(model)
@@ -273,6 +277,16 @@ QVariant QPsdGuiLayerTreeItemModel::data(const QModelIndex &index, int role) con
     }
 }
 
+qreal QPsdGuiLayerTreeItemModel::globalLightAngle() const
+{
+    return d->globalLightAngle;
+}
+
+qreal QPsdGuiLayerTreeItemModel::globalLightAltitude() const
+{
+    return d->globalLightAltitude;
+}
+
 void QPsdGuiLayerTreeItemModel::fromParser(const QPsdParser &parser)
 {
     // Set the current PSD path context for font resolution
@@ -305,6 +319,19 @@ void QPsdGuiLayerTreeItemModel::fromParser(const QPsdParser &parser)
     d->textEngineDataBlock = parser.layerAndMaskInformation().additionalLayerInformation().value("Txt2").toByteArray();
     d->textEngineData = QCborMap();
     d->textEngineDataParsed = false;
+
+    d->globalLightAngle = 120.0;
+    d->globalLightAltitude = 30.0;
+    for (const auto &block : parser.imageResources().imageResourceBlocks()) {
+        const QByteArray data = block.data();
+        if (data.size() < 4)
+            continue;
+        const qint32 value = qFromBigEndian<qint32>(data.constData());
+        if (block.id() == 1037) // Global Angle
+            d->globalLightAngle = value;
+        else if (block.id() == 1049) // Global Altitude
+            d->globalLightAltitude = value;
+    }
 
     QPsdLayerTreeItemModel::fromParser(parser);
 
