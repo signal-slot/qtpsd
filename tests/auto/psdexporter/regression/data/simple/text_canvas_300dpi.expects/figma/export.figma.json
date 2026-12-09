@@ -40,6 +40,7 @@
                                     "fontFamily": "SourceHanSans-Medium",
                                     "fontSize": 50,
                                     "fontWeight": 500,
+                                    "letterSpacing": 5,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -62,7 +63,8 @@
                                         ],
                                         "fontFamily": "SourceHanSans-Medium",
                                         "fontSize": 50,
-                                        "fontWeight": 500
+                                        "fontWeight": 500,
+                                        "letterSpacing": 5
                                     }
                                 ],
                                 "type": "TEXT",
@@ -96,6 +98,7 @@
                                     "fontFamily": "SourceHanSans-Medium",
                                     "fontSize": 150,
                                     "fontWeight": 500,
+                                    "letterSpacing": 15,
                                     "textAlignHorizontal": "CENTER",
                                     "textAlignVertical": "CENTER",
                                     "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -118,7 +121,8 @@
                                         ],
                                         "fontFamily": "SourceHanSans-Medium",
                                         "fontSize": 150,
-                                        "fontWeight": 500
+                                        "fontWeight": 500,
+                                        "letterSpacing": 15
                                     }
                                 ],
                                 "type": "TEXT",

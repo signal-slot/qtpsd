@@ -123,6 +123,7 @@ Item {
         Text {
             color: "#ffeac3c3"
             font.family: "Koz Go Pr6N"
+            font.letterSpacing: 2.39063
             font.pixelSize: 24
             height: 116
             horizontalAlignment: Text.AlignHCenter

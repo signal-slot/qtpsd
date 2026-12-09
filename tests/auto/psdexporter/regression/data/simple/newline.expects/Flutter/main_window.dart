@@ -30,6 +30,7 @@ class MainWindow extends StatelessWidget {
                     fontVariations: [FontVariation.weight(500)],
                     fontWeight: FontWeight.w500,
                     height: 1.75,
+                    letterSpacing: 5,
                   ),
                 ),
                 Positioned(
@@ -51,6 +52,7 @@ class MainWindow extends StatelessWidget {
                       fontVariations: [FontVariation.weight(500)],
                       fontWeight: FontWeight.w500,
                       height: 1.75,
+                      letterSpacing: 3,
                     ),
                   ),
                 ),
@@ -71,6 +73,7 @@ class MainWindow extends StatelessWidget {
                             fontVariations: [FontVariation.weight(400)],
                             fontWeight: FontWeight.w400,
                             height: 1.75,
+                            letterSpacing: 3,
                           ),
                         ),
                         TextSpan(
@@ -82,6 +85,7 @@ class MainWindow extends StatelessWidget {
                             fontVariations: [FontVariation.weight(400)],
                             fontWeight: FontWeight.w400,
                             height: 1.75,
+                            letterSpacing: 1.59375,
                           ),
                         ),
                         TextSpan(
@@ -93,6 +97,7 @@ class MainWindow extends StatelessWidget {
                             fontVariations: [FontVariation.weight(400)],
                             fontWeight: FontWeight.w400,
                             height: 1.75,
+                            letterSpacing: 3,
                           ),
                         ),
                         TextSpan(
@@ -104,6 +109,7 @@ class MainWindow extends StatelessWidget {
                             fontVariations: [FontVariation.weight(500)],
                             fontWeight: FontWeight.w500,
                             height: 1.75,
+                            letterSpacing: 1.79688,
                           ),
                         ),
                       ],
@@ -134,6 +140,7 @@ class MainWindow extends StatelessWidget {
                       fontVariations: [FontVariation.weight(400)],
                       fontWeight: FontWeight.w400,
                       height: 1.75,
+                      letterSpacing: 3,
                     ),
                   ),
                 ),
@@ -155,6 +162,7 @@ class MainWindow extends StatelessWidget {
                       fontVariations: [FontVariation.weight(400)],
                       fontWeight: FontWeight.w400,
                       height: 1.75,
+                      letterSpacing: 2.39063,
                     ),
                   ),
                 ),
