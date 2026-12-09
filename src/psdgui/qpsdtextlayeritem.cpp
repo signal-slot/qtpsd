@@ -35,6 +35,7 @@ public:
     QList<qsizetype> softLineBreaks;
     bool warped = false;
     bool antialiased = true;
+    Qt::Orientation orientation = Qt::Horizontal;
     // Type on a path
     QTransform transform; // text space -> document
     int textIndex = -1;   // TextIndex of the type tool data, -1 if absent
@@ -206,6 +207,9 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
     const auto antialias = textData.data().value("AntA");
     if (antialias.canConvert<QPsdEnum>())
         d->antialiased = antialias.value<QPsdEnum>().value() != "Anno";
+    const auto ornt = textData.data().value("Ornt");
+    if (ornt.canConvert<QPsdEnum>() && ornt.value<QPsdEnum>().value() == "Vrtc")
+        d->orientation = Qt::Vertical;
     const auto transformParam = tysh.transform();
     // Use identity matrix as default if transform parameters are missing or incomplete
     const QTransform transform = (transformParam.size() >= 6)
@@ -585,6 +589,8 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
 
     const auto rendered = engineDict.value("Rendered"_L1).toMap();
     const auto shapes = rendered.value("Shapes"_L1).toMap();
+    if (shapes.value("WritingDirection"_L1).toInteger() == 2)
+        d->orientation = Qt::Vertical;
     const auto childrenArray = shapes.value("Children"_L1).toArray();
     if (!childrenArray.isEmpty()) {
         const auto child = childrenArray.at(0).toMap();
@@ -662,6 +668,11 @@ bool QPsdTextLayerItem::isAntialiased() const {
 QTransform QPsdTextLayerItem::transform() const
 {
     return d->transform;
+}
+
+Qt::Orientation QPsdTextLayerItem::orientation() const
+{
+    return d->orientation;
 }
 
 qreal QPsdTextLayerItem::rotationAngle() const
