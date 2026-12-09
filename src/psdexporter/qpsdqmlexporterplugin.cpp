@@ -1434,6 +1434,10 @@ constexpr qreal fauxItalicShear = 0.25;
 // Photoshop's faux bold strokes the glyphs and widens every advance by
 // about 2.5% of the font size
 constexpr qreal fauxBoldAdvance = 0.025;
+// Photoshop's stroke is thinner than the 1 px Text.Outline: the outline is
+// drawn at this fraction of the text color's alpha (scored against the
+// Photoshop-merged composites of text/faux_bold.psd and text/bold.psd)
+constexpr qreal fauxBoldOutlineOpacity = 0.19;
 
 // Tracking (1/1000 em) of each run of the layer, read from its EngineData.
 // QPsdTextLayerItem keeps the tracking in the run's font only when
@@ -1529,6 +1533,45 @@ qreal runLeading(const QPsdTextLayerItem::Run &run)
     return runMetrics(run).lineSpacing();
 }
 
+// True when a run draws emoji: Photoshop draws them from a color emoji font
+// (e.g. NotoColorEmoji-SVG), which does not resolve to an emoji family here,
+// and a Text would draw monochrome or missing glyphs
+bool hasEmoji(const QPsdTextLayerItem *text)
+{
+    const auto isEmoji = [](char32_t c) {
+        return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
+    };
+    for (const auto &run : text->runs()) {
+        if (run.originalFontName.contains("Emoji"_L1, Qt::CaseInsensitive))
+            return true;
+        const auto ucs = run.text.toUcs4();
+        if (std::any_of(ucs.cbegin(), ucs.cend(), isEmoji))
+            return true;
+    }
+    return false;
+}
+
+// A run with a vertical scale, drawn at its scaled size: the glyphs are
+// rasterized at the height Photoshop draws them (a Scale of the Text would
+// stretch the bitmaps of native text) and only narrowed or widened by the
+// remaining horizontal scale. The line advance stays Photoshop's leading of
+// the unscaled run.
+QPsdTextLayerItem::Run verticallyScaledRun(const QPsdTextLayerItem::Run &run, qreal leading)
+{
+    const qreal vs = run.verticalScale;
+    if (!(vs > 0) || qFuzzyCompare(vs, 1.0))
+        return run;
+    QPsdTextLayerItem::Run ret = run;
+    const qreal hs = run.horizontalScale > 0 ? run.horizontalScale : 1.0;
+    ret.font.setPointSizeF(run.font.pointSizeF() * vs);
+    ret.horizontalScale = hs / vs;
+    ret.verticalScale = 1.0;
+    ret.lineHeight = leading;
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing)
+        ret.font.setLetterSpacing(QFont::AbsoluteSpacing, run.font.letterSpacing() * vs);
+    return ret;
+}
+
 QString qmlString(const QString &text)
 {
     QString escaped = text;
@@ -1548,9 +1591,10 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         qWarning() << "Invalid text layer item for index" << textIndex;
         return false;
     }
-    // Warped text: the layer raster contains Photoshop's warped rendering,
-    // which run-based Text elements cannot reproduce
-    if (text->isWarped()) {
+    // Warped text and emoji: the layer raster contains Photoshop's warped
+    // or color emoji rendering, which run-based Text elements cannot
+    // reproduce
+    if (text->isWarped() || hasEmoji(text)) {
         const QString name = saveLayerImage(textLayer);
         if (!name.isEmpty()) {
             element->type = "Image";
@@ -1588,13 +1632,18 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             QPsdTextLayerItem::Run run;
             std::optional<qreal> tracking;
             QString text;
+            // The run is drawn at its vertically scaled size
+            // (verticallyScaledRun())
+            bool verticallyScaled = false;
         };
         QList<Span> spans;
         for (qsizetype i = 0; i < runs.size(); ++i) {
             std::optional<qreal> tracking;
             if (trackings.size() == runs.size())
                 tracking = trackings.at(i);
-            spans.append({ runs.at(i), tracking, runs.at(i).text });
+            const auto &run = runs.at(i);
+            const auto scaledRun = verticallyScaledRun(run, runLeading(run));
+            spans.append({ scaledRun, tracking, run.text, scaledRun.verticalScale != run.verticalScale });
         }
         while (spans.size() > 1 && spans.first().text.trimmed().isEmpty())
             spans.removeFirst();
@@ -1660,7 +1709,14 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             textElement->properties.insert("color", color);
             if (run.fauxBold) {
                 textElement->properties.insert("style", "Text.Outline"_L1);
-                textElement->properties.insert("styleColor", color);
+                if (color.startsWith(u'"')) {
+                    QColor outline = run.color;
+                    outline.setAlphaF(outline.alphaF() * fauxBoldOutlineOpacity);
+                    textElement->properties.insert("styleColor", u"\"%1\""_s.arg(outline.name(QColor::HexArgb)));
+                } else {
+                    textElement->properties.insert("styleColor", u"Qt.rgba(%1.r, %1.g, %1.b, %1.a * %2)"_s
+                        .arg(color).arg(fauxBoldOutlineOpacity));
+                }
             }
 
             const qreal hs = run.horizontalScale > 0 ? run.horizontalScale : 1.0;
@@ -1756,6 +1812,15 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             QRectF rect = computeTextBounds(text);
             if (lineCount > 1)
                 rect.setHeight(fm.ascent() + fm.descent() + (lineCount - 1) * leading);
+            if (span.verticallyScaled) {
+                // The box of computeTextBounds(), for the scaled font
+                QFont scaledFont = run.font;
+                scaledFont.setPixelSize(qRound(run.font.pointSizeF()));
+                const QFontMetrics sfm(scaledFont);
+                rect = QRectF(rect.x(), text->textOrigin().y() - sfm.ascent(), rect.width(),
+                              lineCount > 1 ? fm.ascent() + fm.descent() + (lineCount - 1) * leading
+                                            : sfm.height());
+            }
             // The Text gets the unscaled width; the transform stretches it
             // around the alignment edge
             if (hs != 1.0) {
@@ -1961,8 +2026,26 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             rowLayout.properties.insert("anchors.horizontalCenter", "parent.horizontalCenter");
         }
 
-        for (const auto &run : runs) {
-            const auto texts = run.text.trimmed().split("\n");
+        for (qsizetype r = 0; r < runs.size(); ++r) {
+            const auto &run = runs.at(r);
+            // Trim the whitespace around the whole text only: the spaces
+            // of a space-only run between two runs are drawn
+            QString runText = run.text;
+            if (r == 0) {
+                qsizetype i = 0;
+                while (i < runText.size() && runText.at(i).isSpace())
+                    i++;
+                runText.remove(0, i);
+            }
+            if (r == runs.size() - 1) {
+                qsizetype i = runText.size();
+                while (i > 0 && runText.at(i - 1).isSpace())
+                    i--;
+                runText.truncate(i);
+            }
+            if (runText.isEmpty())
+                continue;
+            const auto texts = runText.split("\n");
             bool first = true;
             for (const auto &text : texts) {
                 if (first) {
@@ -1971,6 +2054,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     column.children.append(rowLayout);
                     rowLayout.children.clear();
                 }
+                if (text.isEmpty())
+                    continue;
                 Element textElement;
                 textElement.type = "Text";
                 if (supportsFontFamily())
