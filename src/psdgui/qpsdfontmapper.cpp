@@ -133,6 +133,10 @@ public:
     // Whether a family (ignoring case and spaces) is installed
     bool isFamilyAvailable(const QString &family) const;
 
+    // The installed family best suited to colour emoji (its name mentions
+    // Emoji), or an empty string when none is installed.
+    QString findColorEmojiFamily() const;
+
     // Try to find matching font from available families. When matchFound is
     // given, it reports whether any installed family was selected.
     QFont findMatchingFont(const QString &family, const QString &style,
@@ -174,6 +178,15 @@ static QString normalizeFontName(const QString &name)
     return result;
 }
 
+// Whether a family or PostScript name refers to an emoji font. Colour emoji
+// glyphs live only in colour-emoji families, and every one of those carries
+// "Emoji" in its family name ("Noto Color Emoji", "Apple Color Emoji",
+// "Segoe UI Emoji", "Twemoji Mozilla", ...).
+static bool mentionsEmoji(const QString &name)
+{
+    return normalizeFontName(name).contains(u"emoji");
+}
+
 // Generic font categories used when the requested family is not installed.
 // Qt resolves these family names at paint time on every platform, so asking
 // for the closest category keeps text metrics near the original font.
@@ -194,6 +207,19 @@ static QString genericFamilyName(GenericCategory category)
         break;
     }
     return "sans-serif"_L1;
+}
+
+// Colour-emoji families to request when the requested one is not installed,
+// one per platform. The generic text categories hold no colour glyphs for
+// emoji code points, so falling back to them paints empty boxes.
+static const QStringList &knownColorEmojiFamilies()
+{
+    static const QStringList families = {
+        "Noto Color Emoji"_L1,  // Linux, Android, ChromeOS
+        "Apple Color Emoji"_L1, // macOS, iOS
+        "Segoe UI Emoji"_L1     // Windows
+    };
+    return families;
 }
 
 // Vendor tokens that terminate many PostScript names without carrying
@@ -485,6 +511,30 @@ bool QPsdFontMapper::Private::isFamilyAvailable(const QString &family) const
     return false;
 }
 
+QString QPsdFontMapper::Private::findColorEmojiFamily() const
+{
+    QString best;
+    int bestScore = 0;
+    for (const QString &family : availableFamilies) {
+        const QString name = normalizeFontName(family);
+        if (!name.contains(u"emoji")) {
+            continue;
+        }
+        // Prefer colour fonts over monochrome symbol fonts ("Noto Emoji"),
+        // and the Noto font Photoshop's emoji documents were authored with.
+        int score = 1;
+        if (name.contains(u"color") || name.contains(u"colour"))
+            score += 2;
+        if (name.startsWith(u"noto"))
+            score += 1;
+        if (score > bestScore) {
+            bestScore = score;
+            best = family;
+        }
+    }
+    return best;
+}
+
 QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QString &style,
                                                 bool *matchFound) const
 {
@@ -544,6 +594,31 @@ QFont QPsdFontMapper::Private::findMatchingFont(const QString &family, const QSt
                 *matchFound = true;
             return font;
         }
+    }
+
+    // Colour emoji render only from colour-emoji families. The prefix and
+    // fuzzy matches below happily pick a monochrome text family that shares
+    // a name prefix ("Noto Kufi Arabic" for "Noto Color Emoji"), which
+    // paints monochrome glyphs or empty boxes for emoji code points, so
+    // resolve against the installed colour-emoji families instead; when none
+    // is installed, report no match and let autoResolveFont() attach a
+    // colour-emoji fallback family.
+    if (mentionsEmoji(family)) {
+        const QString emojiFamily = findColorEmojiFamily();
+        if (!emojiFamily.isEmpty()) {
+            font.setFamily(emojiFamily);
+            if (!style.isEmpty()) {
+                font.setStyleName(style);
+            }
+            if (matchFound)
+                *matchFound = true;
+            return font;
+        }
+        font.setFamily(family);
+        if (!style.isEmpty()) {
+            font.setStyleName(style);
+        }
+        return font;  // matchFound stays false
     }
 
     // 5. Try partial prefix match (useful for fonts with version suffixes)
@@ -716,10 +791,22 @@ QFont QPsdFontMapper::Private::autoResolveFont(const QString &fontName) const
         return matchedFont;
 
     // Nothing installed is close: keep the derived family first (exporters
-    // write it out) and attach the generic family of the closest category,
-    // so that rendered metrics stay near the original font.
+    // write it out) and attach a rendering fallback. Colour emoji need a
+    // colour-emoji family; the generic text categories only hold monochrome
+    // glyphs for emoji code points.
     QFont fallback;
-    fallback.setFamilies({ family, genericFamilyName(categoryForFamily(family)) });
+    QStringList fallbackFamilies;
+    fallbackFamilies << family;
+    if (mentionsEmoji(family)) {
+        for (const QString &emojiFamily : knownColorEmojiFamilies()) {
+            if (!fallbackFamilies.contains(emojiFamily, Qt::CaseInsensitive)) {
+                fallbackFamilies << emojiFamily;
+            }
+        }
+    } else {
+        fallbackFamilies << genericFamilyName(categoryForFamily(family));
+    }
+    fallback.setFamilies(fallbackFamilies);
     if (!style.isEmpty()) {
         fallback.setStyleName(style);
     }
