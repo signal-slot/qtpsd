@@ -10,6 +10,9 @@
 #include <QtCore/QQueue>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
 #include <optional>
 
 #include <QtGui/QBrush>
@@ -99,6 +102,9 @@ private:
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
+    // Color overlay and drop shadow of a raster layer, which the baked
+    // asset does not carry
+    void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
 
@@ -347,7 +353,12 @@ bool QPsdExporterFlutterPlugin::saveTo(const QString &baseName, Element *element
     auto importValues = imports.values();
     std::sort(importValues.begin(), importValues.end(), std::less<QString>());
     for (const auto &import : importValues) {
-        out << "import '" << import << "';\n";
+        // "<uri> <clause>", e.g. "dart:ui as ui", keeps its clause outside the quotes
+        const qsizetype space = import.indexOf(u' ');
+        if (space > 0)
+            out << "import '" << import.left(space) << "'" << import.mid(space) << ";\n";
+        else
+            out << "import '" << import << "';\n";
     }
 
     auto exportKeys = exports.keys();
@@ -1188,6 +1199,237 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     return true;
 }
 
+namespace {
+using FlutterElement = QPsdExporterFlutterPlugin::Element;
+
+// Replaces the first Image.asset in the element tree (the layer raster) with
+// wrap(it); returns false when there is none
+bool wrapLayerImage(FlutterElement *element, const std::function<FlutterElement(const FlutterElement &)> &wrap)
+{
+    if (element->type == "Image.asset"_L1) {
+        *element = wrap(*element);
+        return true;
+    }
+    const QVariant child = element->properties.value("child"_L1);
+    if (child.typeId() == qMetaTypeId<FlutterElement>()) {
+        FlutterElement c = child.value<FlutterElement>();
+        if (wrapLayerImage(&c, wrap)) {
+            element->properties.insert("child"_L1, QVariant::fromValue(c));
+            return true;
+        }
+    }
+    for (auto &c : element->children) {
+        if (wrapLayerImage(&c, wrap))
+            return true;
+    }
+    return false;
+}
+
+std::optional<FlutterElement> findLayerImage(const FlutterElement &element)
+{
+    std::optional<FlutterElement> found;
+    FlutterElement copy = element;
+    wrapLayerImage(&copy, [&](const FlutterElement &image) {
+        found = image;
+        return image;
+    });
+    return found;
+}
+
+QString dartDouble(qreal value)
+{
+    return QString::number(value, 'g', 6);
+}
+} // namespace
+
+void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+{
+    const auto useBlendWidget = [&]() {
+        m_needsBlendWidget = true;
+        imports->insert("package:flutter/rendering.dart"_L1);
+    };
+
+    // Color overlay: the overlay colour blended into the layer content with
+    // the effect's blend mode and opacity, keeping the content's alpha.
+    // Applied in order, like Photoshop stacks them (lfx2 keeps only one).
+    for (const auto &effect : item->effects()) {
+        if (effect.metaType() != QMetaType::fromType<QPsdSofiEffect>())
+            continue;
+        const auto sofi = effect.value<QPsdSofiEffect>();
+        const QColor color(sofi.nativeColor());
+        const qreal opacity = std::clamp(sofi.opacity(), 0.0, 1.0);
+        if (!color.isValid() || opacity <= 0)
+            continue;
+        const qreal r = color.redF();
+        const qreal g = color.greenF();
+        const qreal b = color.blueF();
+        QColor overlay = color;
+        overlay.setAlphaF(opacity);
+        const QPsdBlend::Mode mode = sofi.blendMode() == QPsdBlend::Invalid ? QPsdBlend::Normal : sofi.blendMode();
+
+        // Modes linear in the content colour D are an exact colour matrix
+        // (Flutter's matrix works on unpremultiplied colour and leaves the
+        // alpha alone): result = (1 - opacity) * D + opacity * B(D, C)
+        auto matrix = [&](const std::array<qreal, 3> &scale, const std::array<qreal, 3> &offset) {
+            QStringList m;
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 5; ++j) {
+                    if (j == i)
+                        m << dartDouble(scale[i]);
+                    else if (j == 4)
+                        m << dartDouble(offset[i] * 255.0);
+                    else
+                        m << u"0"_s;
+                }
+            }
+            m << u"0"_s << u"0"_s << u"0"_s << u"1"_s << u"0"_s;
+            return u"ColorFilter.matrix(<double>[%1])"_s.arg(m.join(", "_L1));
+        };
+
+        QString filter;
+        switch (mode) {
+        case QPsdBlend::Normal:
+            // srcATop: the colour at the effect's opacity over the content,
+            // inside the content's alpha
+            filter = u"ColorFilter.mode(%1, BlendMode.srcATop)"_s.arg(colorValue(overlay));
+            break;
+        case QPsdBlend::Multiply:
+            filter = matrix({ 1 - opacity + opacity * r, 1 - opacity + opacity * g, 1 - opacity + opacity * b },
+                            { 0, 0, 0 });
+            break;
+        case QPsdBlend::Screen:
+            filter = matrix({ 1 - opacity * r, 1 - opacity * g, 1 - opacity * b },
+                            { opacity * r, opacity * g, opacity * b });
+            break;
+        default:
+            break;
+        }
+
+        if (!filter.isEmpty()) {
+            wrapLayerImage(element, [&](const Element &image) {
+                Element filtered;
+                filtered.type = "ColorFiltered"_L1;
+                filtered.properties.insert("colorFilter"_L1, filter);
+                filtered.properties.insert("child"_L1, QVariant::fromValue(image));
+                return filtered;
+            });
+            continue;
+        }
+
+        const QString blend = flutterBlendMode(mode);
+        if (blend.isEmpty()) {
+            qWarning() << mode << "is not supported for a Flutter color overlay";
+            continue;
+        }
+        // Other modes: the colour blended onto the content by a mode colour
+        // filter (dst = content, as Photoshop's base), which also paints
+        // where the content is transparent; the content's alpha is put back
+        // with dstIn, in a layer of its own so the backdrop stays out
+        useBlendWidget();
+        wrapLayerImage(element, [&](const Element &image) {
+            Element colored;
+            colored.type = "ColorFiltered"_L1;
+            colored.properties.insert("colorFilter"_L1,
+                                      u"ColorFilter.mode(%1, %2)"_s.arg(colorValue(overlay), blend));
+            colored.properties.insert("child"_L1, QVariant::fromValue(image));
+            Element alpha;
+            alpha.type = "PsdNativeBlend"_L1;
+            alpha.properties.insert("blendMode"_L1, "BlendMode.dstIn"_L1);
+            alpha.properties.insert("child"_L1, QVariant::fromValue(image));
+            Element stack;
+            stack.type = "Stack"_L1;
+            stack.children.append(colored);
+            stack.children.append(alpha);
+            Element isolated;
+            isolated.type = "PsdNativeBlend"_L1;
+            isolated.properties.insert("blendMode"_L1, "BlendMode.srcOver"_L1);
+            isolated.properties.insert("child"_L1, QVariant::fromValue(stack));
+            return isolated;
+        });
+    }
+
+    // Drop shadow: the content's alpha, choked by the spread, blurred,
+    // coloured, offset and blended onto the backdrop behind the layer
+    const auto shadow = parseDropShadow(item->dropShadow());
+    const auto image = findLayerImage(*element);
+    if (!shadow || !image || shadow->color.alpha() == 0)
+        return;
+    // With "Transparency Shapes Layer" off (tsly 0) the effect shape is not
+    // the content's alpha, and Photoshop's composite shows no shadow
+    // (psd-zoo layer/transparency_shapes_layer)
+    const auto ali = item->record().additionalLayerInformation();
+    if (ali.contains("tsly") && ali.value("tsly").value<quint8>() == 0)
+        return;
+    const QRect rect = item->rect();
+    const qreal size = shadow->blur * unitScale;
+    const qreal spread = std::clamp(shadow->spread, 0.0, 1.0) * size;
+    // Same size-to-sigma reading as QPsdView's drop shadow
+    const qreal sigma = (size - spread) / 3.0;
+    const QPointF offset = dropShadowOffset(*shadow, true) * unitScale;
+    const qreal pad = std::ceil(3 * sigma + spread + 2);
+
+    Element colored;
+    colored.type = "ColorFiltered"_L1;
+    colored.properties.insert("colorFilter"_L1,
+                              u"ColorFilter.mode(%1, BlendMode.srcIn)"_s.arg(colorValue(shadow->color)));
+    colored.properties.insert("child"_L1, QVariant::fromValue(*image));
+
+    Element padding;
+    padding.type = "Padding"_L1;
+    padding.properties.insert("padding"_L1, u"EdgeInsets.all(%1)"_s.arg(dartDouble(pad)));
+    padding.properties.insert("child"_L1, QVariant::fromValue(colored));
+
+    Element shadowElement = padding;
+    QString imageFilter;
+    if (sigma > 0)
+        imageFilter = u"ui.ImageFilter.blur(sigmaX: %1, sigmaY: %1, tileMode: TileMode.decal)"_s.arg(dartDouble(sigma));
+    if (spread > 0) {
+        const QString dilate = u"ui.ImageFilter.dilate(radiusX: %1, radiusY: %1)"_s.arg(dartDouble(spread));
+        imageFilter = imageFilter.isEmpty() ? dilate
+                                            : u"ui.ImageFilter.compose(outer: %1, inner: %2)"_s.arg(imageFilter, dilate);
+    }
+    if (!imageFilter.isEmpty()) {
+        imports->insert("dart:ui as ui"_L1);
+        Element filtered;
+        filtered.type = "ImageFiltered"_L1;
+        filtered.properties.insert("imageFilter"_L1, imageFilter);
+        filtered.properties.insert("child"_L1, QVariant::fromValue(shadowElement));
+        shadowElement = filtered;
+    }
+
+    const QPsdBlend::Mode shadowMode = QPsdBlend::from(item->dropShadow().value("mode"_L1).toString().toLatin1());
+    const QString blend = flutterBlendMode(shadowMode);
+    if (!blend.isEmpty()) {
+        useBlendWidget();
+        Element blended;
+        blended.type = "PsdNativeBlend"_L1;
+        blended.properties.insert("blendMode"_L1, blend);
+        blended.properties.insert("child"_L1, QVariant::fromValue(shadowElement));
+        shadowElement = blended;
+    } else if (shadowMode != QPsdBlend::Normal && shadowMode != QPsdBlend::Invalid) {
+        qWarning() << shadowMode << "is not supported for a Flutter drop shadow; drawn as normal";
+    }
+
+    Element shadowPositioned;
+    shadowPositioned.type = "Positioned"_L1;
+    shadowPositioned.properties.insert("left"_L1, offset.x() - pad);
+    shadowPositioned.properties.insert("top"_L1, offset.y() - pad);
+    shadowPositioned.properties.insert("width"_L1, rect.width() * horizontalScale + 2 * pad);
+    shadowPositioned.properties.insert("height"_L1, rect.height() * verticalScale + 2 * pad);
+    shadowPositioned.properties.insert("child"_L1, QVariant::fromValue(shadowElement));
+
+    Element layerPositioned;
+    layerPositioned.type = "Positioned.fill"_L1;
+    layerPositioned.properties.insert("child"_L1, QVariant::fromValue(*element));
+
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children.append(shadowPositioned);
+    stack.children.append(layerPositioned);
+    *element = stack;
+}
+
 bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
 {
     const auto *item = model()->layerItem(index);
@@ -1223,6 +1465,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             break; }
         case QPsdAbstractLayerItem::Image: {
             outputImage(index, &element);
+            outputRasterEffects(item, &element, imports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Adjustment: {
