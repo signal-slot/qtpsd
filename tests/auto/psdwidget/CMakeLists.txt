@@ -58,3 +58,6 @@ add_subdirectory(strokes)
 add_subdirectory(shapeemptyrect)
 add_subdirectory(textparagraph)
 add_subdirectory(adjustmentreadback)
+
+# Faux bold (synthetic emboldening) against the Photoshop Image Data
+add_subdirectory(fauxbold)

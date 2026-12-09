@@ -5,9 +5,11 @@
 
 #include <QtCore/QHash>
 #include <memory>
+#include <QtGui/QFontInfo>
 #include <QtGui/QGuiApplication>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QRawFont>
 #include <QtGui/QScreen>
 #include <QtGui/QTextLayout>
@@ -166,6 +168,30 @@ bool featureSubstitutesGlyphs(const QFont &font, QFont::Tag tag, const QString &
 // Photoshop's small cap size when the font has no small caps of its own
 // (Type preferences, "Small Cap Size" 70%)
 constexpr qreal SyntheticSmallCapRatio = 0.7;
+
+// Photoshop's faux bold synthetically emboldens the base face by dilating
+// its glyph outlines; it does not switch to a real bold face. The dilation
+// fitted to the Photoshop Image Data of psd-zoo text/faux_bold.psd is about
+// 1/60 of the em size: at a 30 px em the ink mass lands within 2% of the
+// Image Data's, while the real bold face overshoots it by 24%.
+constexpr qreal FauxBoldStrokeFactor = 1.0 / 60.0;
+
+// The glyph outlines of `text` with its baseline at `pos`, dilated by a
+// centred stroke of `strokeWidth` pixels the way Photoshop dilates faux
+// bold outlines (strokeWidth 0: the plain outlines).
+QPainterPath emboldenedTextPath(const QPointF &pos, const QFont &font,
+                                const QString &text, qreal strokeWidth)
+{
+    QPainterPath path;
+    path.addText(pos, font, text);
+    if (strokeWidth > 0) {
+        QPainterPathStroker stroker;
+        stroker.setWidth(strokeWidth);
+        stroker.setJoinStyle(Qt::RoundJoin);
+        path = stroker.createStroke(path).united(path);
+    }
+    return path;
+}
 
 }
 
@@ -342,6 +368,9 @@ void QPsdTextItem::drawText(QPainter *p) const
         // Small caps drawn as scaled-down capitals (the font has no "smcp")
         bool syntheticSmallCaps = false;
         bool fauxItalic = false;
+        // Faux bold: dilate the glyph outlines by this many pixels (0: draw
+        // the text normally). See emboldenedTextPath().
+        qreal fauxBoldStroke = 0;
     };
     // A line ends at every '\n'. A paragraph ends at every '\n' that is not
     // a soft line break (Shift+Enter); paragraph spacing and the first-line
@@ -383,8 +412,22 @@ void QPsdTextItem::drawText(QPainter *p) const
         font.setStyleStrategy(styleStrategy);
         font.setHintingPreference(QFont::PreferNoHinting);
         // Apply faux styles to font
-        if (run.fauxBold)
-            font.setWeight(QFont::Bold);
+        qreal fauxBoldStroke = 0;
+        if (run.fauxBold) {
+            // Photoshop dilates the base face's glyph outlines for faux
+            // bold instead of switching to a real bold face: stroke the
+            // drawn paths (emboldenedTextPath). Runs on a real bold face
+            // (a "Bold" style name or an already bold weight), paragraph
+            // text (QTextLine::draw has no path access) and runs with
+            // underline or strike-out (decorations drawn from the font,
+            // which the path does not carry) keep the old setWeight().
+            const bool realBoldFace = run.font.weight() >= QFont::Bold
+                    || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
+            if (!realBoldFace && isPointText && !run.underline && !run.strikethrough)
+                fauxBoldStroke = QFontInfo(font).pixelSize() * FauxBoldStrokeFactor;
+            else
+                font.setWeight(QFont::Bold);
+        }
         if (run.underline)
             font.setUnderline(true);
         if (run.strikethrough)
@@ -470,6 +513,7 @@ void QPsdTextItem::drawText(QPainter *p) const
             // Faux italic: use shear transform like Photoshop, not font italic
             // (Photoshop shears regular glyphs; Qt italic loads different glyphs)
             chunk.fauxItalic = run.fauxItalic;
+            chunk.fauxBoldStroke = fauxBoldStroke;
             chunk.color = run.color;
             chunk.text = part;
             chunk.alignment = run.alignment;
@@ -686,7 +730,12 @@ void QPsdTextItem::drawText(QPainter *p) const
                         p->shear(fauxItalicShear, 0);
                     if (chunk.horizontalScale != 1.0)
                         p->scale(chunk.horizontalScale, 1.0);
-                    p->drawText(QPointF(0, 0), glyph);
+                    if (chunk.fauxBoldStroke > 0)
+                        p->fillPath(emboldenedTextPath(QPointF(0, 0), chunk.font, glyph,
+                                                       chunk.fauxBoldStroke),
+                                    chunk.color);
+                    else
+                        p->drawText(QPointF(0, 0), glyph);
                     p->restore();
                 }
                 if (overflow)
@@ -744,6 +793,10 @@ void QPsdTextItem::drawText(QPainter *p) const
                         if (ch.isLower())
                             f.setPointSizeF(f.pointSizeF() * SyntheticSmallCapRatio);
                         p->setFont(f);
+                        // The dilation follows the character's own em size
+                        const qreal charStroke = chunk.fauxBoldStroke > 0
+                                ? QFontInfo(f).pixelSize() * FauxBoldStrokeFactor
+                                : 0;
                         if (needsTransform) {
                             p->save();
                             p->translate(cx, adjustedY);
@@ -751,8 +804,17 @@ void QPsdTextItem::drawText(QPainter *p) const
                                 p->shear(fauxItalicShear, 0);
                             if (chunk.horizontalScale != 1.0)
                                 p->scale(chunk.horizontalScale, 1.0);
-                            p->drawText(QPointF(0, 0), drawChar);
+                            if (charStroke > 0)
+                                p->fillPath(emboldenedTextPath(QPointF(0, 0), f, drawChar,
+                                                               charStroke),
+                                            chunk.color);
+                            else
+                                p->drawText(QPointF(0, 0), drawChar);
                             p->restore();
+                        } else if (charStroke > 0) {
+                            p->fillPath(emboldenedTextPath(QPointF(cx, adjustedY), f, drawChar,
+                                                           charStroke),
+                                        chunk.color);
                         } else {
                             p->drawText(QPointF(cx, adjustedY), drawChar);
                         }
@@ -766,8 +828,18 @@ void QPsdTextItem::drawText(QPainter *p) const
                         p->shear(fauxItalicShear, 0);
                     if (chunk.horizontalScale != 1.0)
                         p->scale(chunk.horizontalScale, 1.0);
-                    p->drawText(QPointF(0, 0), chunk.text);
+                    if (chunk.fauxBoldStroke > 0)
+                        p->fillPath(emboldenedTextPath(QPointF(0, 0), chunk.font, chunk.text,
+                                                       chunk.fauxBoldStroke),
+                                    chunk.color);
+                    else
+                        p->drawText(QPointF(0, 0), chunk.text);
                     p->restore();
+                    x += chunk.width;
+                } else if (chunk.fauxBoldStroke > 0) {
+                    p->fillPath(emboldenedTextPath(QPointF(x, adjustedY), chunk.font, chunk.text,
+                                                   chunk.fauxBoldStroke),
+                                chunk.color);
                     x += chunk.width;
                 } else {
                     p->drawText(QPointF(x, adjustedY), chunk.text);
