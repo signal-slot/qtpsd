@@ -25,9 +25,16 @@ private slots:
     void masks2RealMaskGradient();
     void layerMaskDataRealMaskHoles();
     void layerMaskDataUserMaskOutside();
+    void vectorMaskDensityDecoded();
+    void vectorMaskDensityOutside();
 };
 
 namespace {
+
+QString psdZooFile(const QString &name)
+{
+    return QFINDTESTDATA(u"../../3rdparty/psd-zoo/"_s + name);
+}
 
 QString psdToolsFile(const QString &name)
 {
@@ -77,6 +84,21 @@ QPsdLayerRecord findLayer(const QString &path, const QByteArray &name)
             return r;
     }
     return QPsdLayerRecord();
+}
+
+double similarity(const QImage &a, const QImage &b)
+{
+    if (a.size() != b.size() || a.isNull())
+        return 0.0;
+    qint64 diff = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        for (int x = 0; x < a.width(); ++x) {
+            const QRgb p = a.pixel(x, y);
+            const QRgb q = b.pixel(x, y);
+            diff += qAbs(qRed(p) - qRed(q)) + qAbs(qGreen(p) - qGreen(q)) + qAbs(qBlue(p) - qBlue(q));
+        }
+    }
+    return 1.0 - double(diff) / (3.0 * 255.0 * a.width() * a.height());
 }
 
 int maxChannelDiff(QRgb a, QRgb b)
@@ -199,6 +221,94 @@ void tst_UserMask::layerMaskDataUserMaskOutside()
     const QRgb p = rendered.pixel(182, 100);
     QVERIFY2(qRed(p) > 200 && qGreen(p) < 60 && qBlue(p) < 120,
              qPrintable(u"#%1"_s.arg(p, 8, 16, '0'_L1)));
+}
+
+// mask/vector_mask_density.psd: "Density Vector" is a solid colour fill
+// layer whose vector mask (a square inset 19 px from the 200x200 canvas)
+// has density 128 in the mask parameters, so the fill stays visible at
+// (255 - 128) / 255 outside the square.
+void tst_UserMask::vectorMaskDensityDecoded()
+{
+    const QString path = psdZooFile(u"mask/vector_mask_density.psd"_s);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not available");
+
+    const QPsdLayerRecord record = findLayer(path, "Density Vector");
+    QVERIFY(record.additionalLayerInformation().contains("vmsk"));
+    const auto maskData = record.layerMaskAdjustmentLayerData();
+    QVERIFY(maskData.flags() & 0x10);           // mask parameters present
+    QVERIFY(maskData.maskParameters() & 0x04);  // vector mask density
+    QCOMPARE(maskData.vectorMaskDensity(), quint8(128));
+
+    QPsdParser parser;
+    parser.load(path);
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+    const QPsdAbstractLayerItem *layer = nullptr;
+    std::function<void(const QModelIndex &)> find = [&](const QModelIndex &parent) {
+        for (int r = 0; r < model.rowCount(parent) && !layer; ++r) {
+            const QModelIndex index = model.index(r, 0, parent);
+            const auto *item = model.layerItem(index);
+            if (item && item->name() == "Density Vector"_L1)
+                layer = item;
+            else
+                find(index);
+        }
+    };
+    find(QModelIndex());
+    QVERIFY(layer);
+    QVERIFY(layer->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None);
+    QCOMPARE(layer->vectorMaskDensity(), quint8(128));
+
+    // A layer without vector mask parameters keeps full density
+    const QString plain = psdZooFile(u"mask/vector_mask_rectangle.psd"_s);
+    QVERIFY(!plain.isEmpty());
+    QPsdParser plainParser;
+    plainParser.load(plain);
+    QPsdWidgetTreeItemModel plainModel;
+    plainModel.fromParser(plainParser);
+    for (int r = 0; r < plainModel.rowCount(); ++r) {
+        const auto *item = plainModel.layerItem(plainModel.index(r, 0));
+        if (item)
+            QCOMPARE(item->vectorMaskDensity(), quint8(255));
+    }
+}
+
+void tst_UserMask::vectorMaskDensityOutside()
+{
+    const QString path = psdZooFile(u"mask/vector_mask_density.psd"_s);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not available");
+
+    const QImage reference = mergedImageData(path);
+    const QImage rendered = renderPsdView(path);
+    QVERIFY(!rendered.isNull());
+    QCOMPARE(rendered.size(), reference.size());
+
+    // Photoshop's composite: the fill colour inside the mask, and outside
+    // it the fill over the white background at about (255 - 128) / 255
+    const QRgb fill = reference.pixel(100, 100);
+    QVERIFY(qRed(fill) < 128);
+    const QRgb outsideRef = reference.pixel(5, 5);
+    const double coverage = double(255 - qRed(outsideRef)) / (255 - qRed(fill));
+    QVERIFY2(qAbs(coverage - 127.0 / 255.0) < 0.02, qPrintable(QString::number(coverage)));
+
+    // Inside the mask, around its edge just outside, and in the corners
+    const QList<QPoint> points = {
+        {100, 100}, {25, 25}, {175, 175},
+        {5, 5}, {195, 5}, {5, 195}, {195, 195}, {100, 10}, {10, 100}, {190, 100}, {100, 190},
+    };
+    for (const QPoint &pt : points) {
+        const QRgb r = rendered.pixel(pt);
+        const QRgb e = reference.pixel(pt);
+        QVERIFY2(maxChannelDiff(r, e) <= 4,
+                 qPrintable(u"at (%1,%2) rendered #%3 expected #%4"_s
+                                .arg(pt.x()).arg(pt.y())
+                                .arg(r, 8, 16, '0'_L1).arg(e, 8, 16, '0'_L1)));
+    }
+
+    const double s = similarity(rendered, reference);
+    QVERIFY2(s >= 0.995, qPrintable(QString::number(s * 100, 'f', 2) + u"%"_s));
 }
 
 QTEST_MAIN(tst_UserMask)

@@ -492,7 +492,117 @@ public:
     const QModelIndex index;
     QPainter::CompositionMode groupCompositionMode = QPainter::CompositionMode_SourceOver;
     QList<LayerEffect> layerEffects;
+    // Set while QPsdVectorMaskDensityEffect paints the layer outside its
+    // own vector mask
+    bool ignoreOwnVectorMask = false;
 };
+
+// Photoshop's vector mask density: inside the vector mask the layer is
+// fully visible, outside it shows at (255 - density) / 255. The item paints
+// itself clipped by the mask as usual; this effect adds the outside part,
+// rendered without the layer's own vector mask. A shape (fill) layer fills
+// the whole canvas, so outside its shape the fill covers the canvas.
+class QPsdVectorMaskDensityEffect : public QGraphicsEffect
+{
+public:
+    explicit QPsdVectorMaskDensityEffect(QPsdAbstractItem *item)
+        : m_item(item)
+    {}
+
+    QRectF boundingRectFor(const QRectF &rect) const override
+    {
+        if (m_item->abstractLayer()->type() != QPsdAbstractLayerItem::Shape)
+            return rect;
+        return rect.united(canvasRect());
+    }
+
+protected:
+    void draw(QPainter *painter) override;
+
+private:
+    // The document canvas in item coordinates
+    QRectF canvasRect() const
+    {
+        const auto *model = dynamic_cast<const QPsdWidgetTreeItemModel *>(m_item->modelIndex().model());
+        if (!model)
+            return QRectF();
+        return m_item->mapFromScene(QRectF(QPointF(0, 0), QSizeF(model->size()))).boundingRect();
+    }
+
+    QPsdAbstractItem *m_item;
+};
+
+void QPsdVectorMaskDensityEffect::draw(QPainter *painter)
+{
+    // Inside the vector mask
+    drawSource(painter);
+
+    const QPsdAbstractLayerItem *layer = m_item->abstractLayer();
+    const qreal outsideOpacity = (255 - layer->vectorMaskDensity()) / 255.0;
+    if (outsideOpacity <= 0)
+        return;
+
+    const QTransform world = painter->worldTransform();
+    QRect deviceRect = world.mapRect(boundingRectFor(m_item->boundingRect())).toAlignedRect();
+    if (painter->device())
+        deviceRect &= QRect(0, 0, painter->device()->width(), painter->device()->height());
+    if (deviceRect.isEmpty())
+        return;
+
+    QImage outside(deviceRect.size(), QImage::Format_ARGB32_Premultiplied);
+    if (outside.isNull())
+        return;
+    outside.fill(Qt::transparent);
+    QPainter p(&outside);
+    const QTransform toImage = world * QTransform::fromTranslate(-deviceRect.x(), -deviceRect.y());
+    p.setTransform(toImage);
+    p.save();
+    if (layer->type() == QPsdAbstractLayerItem::Shape) {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(layer);
+        const QBrush brush = layer->gradient() ? QBrush(*layer->gradient()) : shape->brush();
+        if (brush.style() != Qt::NoBrush) {
+            p.setOpacity(layer->opacity() * layer->fillOpacity());
+            p.fillRect(canvasRect(), brush);
+        }
+    } else {
+        m_item->d->ignoreOwnVectorMask = true;
+        m_item->paint(&p, nullptr, nullptr);
+        m_item->d->ignoreOwnVectorMask = false;
+    }
+    p.restore();
+
+    // Keep what lies outside the vector mask. The mask is not antialiased,
+    // like the clip the item paints the inside with.
+    const auto vmask = layer->vectorMask();
+    QPainterPath maskPath;
+    switch (vmask.type) {
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        maskPath.addRect(vmask.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        maskPath.addRoundedRect(vmask.rect, vmask.radius, vmask.radius);
+        break;
+    default:
+        maskPath = vmask.path;
+        break;
+    }
+    p.setTransform(toImage);
+    p.setClipping(false);
+    p.setOpacity(1.0);
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+    p.fillPath(maskPath, Qt::black);
+    p.end();
+
+    painter->save();
+    painter->setWorldTransform(QTransform());
+    painter->setOpacity(painter->opacity() * outsideOpacity);
+    painter->setCompositionMode(m_item->groupCompositionMode() != QPainter::CompositionMode_SourceOver
+                                    ? m_item->groupCompositionMode()
+                                    : QtPsdGui::compositionMode(layer->record().blendMode()));
+    painter->drawImage(deviceRect.topLeft(), outside);
+    painter->restore();
+}
 
 QPsdAbstractItem::Private::Private(const QModelIndex &index, const QPsdAbstractLayerItem *layer, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QPsdAbstractItem *parent)
     : q(parent)
@@ -512,6 +622,16 @@ QPsdAbstractItem::QPsdAbstractItem(const QModelIndex &index, const QPsdAbstractL
     }
     setPos(pos);
     setFlags(ItemIsSelectable);
+
+    // A vector mask below full density leaves the layer partly visible
+    // outside the mask
+    const auto type = d->layer->type();
+    if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image
+         || type == QPsdAbstractLayerItem::Text)
+        && d->layer->vectorMaskDensity() < 255
+        && d->layer->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
+        setGraphicsEffect(new QPsdVectorMaskDensityEffect(this));
+    }
 }
 
 QPsdAbstractItem::~QPsdAbstractItem() = default;
@@ -540,7 +660,7 @@ void QPsdAbstractItem::setMask(QPainter *painter, bool ownVectorMask) const
         const QPsdAbstractLayerItem *layer = model->layerItem(index);
         const auto vmask = layer->vectorMask();
         if (vmask.type != QPsdAbstractLayerItem::PathInfo::None
-            && (ownVectorMask || index != d->index)) {
+            && ((ownVectorMask && !d->ignoreOwnVectorMask) || index != d->index)) {
             // Transform the path from parent's local coordinates to current item's local coordinates
             const QPointF offset = layer->rect().topLeft() - currentTopLeft;
             QPainterPath clipPath;
