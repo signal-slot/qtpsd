@@ -76,6 +76,16 @@ QString QPsdQmlExporterPlugin::gradientStopColor(const QPsdAbstractLayerItem *it
     return colorOrBinding(item, u"%1.stop%2"_s.arg(prefix).arg(stopIndex), fallback, imports);
 }
 
+namespace {
+// Raster layers in Dissolve mode are exported as a baked, thresholded image
+// (see outputImage()) and need no blend of their own.
+bool isDissolveBaked(const QPsdAbstractLayerItem *item)
+{
+    return item && item->type() == QPsdAbstractLayerItem::Image
+        && item->record().blendMode() == QPsdBlend::Dissolve;
+}
+} // namespace
+
 QString QPsdQmlExporterPlugin::blendModeString(QPsdBlend::Mode mode)
 {
     switch (mode) {
@@ -3506,11 +3516,33 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         }
     }
 
+    // Dissolve has no Qt Quick blend: Photoshop shows each pixel of the layer
+    // fully or not at all, with a random threshold against its effective
+    // alpha. Bake that into the image with the same dither QPsdView uses;
+    // the displayed opacity (layer opacity and fill) is folded into the
+    // threshold, so the layer is emitted at full opacity with Normal blending.
+    const bool dissolveBaked = isDissolveBaked(image);
+    if (dissolveBaked) {
+        const QImage saved(dir.absoluteFilePath("images/"_L1 + name));
+        if (!saved.isNull()) {
+            QImage dissolved(saved.size(), QImage::Format_ARGB32);
+            dissolved.fill(Qt::transparent);
+            QtPsdGui::customBlend(dissolved, saved.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+                                  QPsdBlend::Dissolve, displayOpacity(image).value_or(1.0));
+            const QString dissolvedName = imageStore.save(
+                imageFileName(image->name() + "_dissolve"_L1, "PNG"_L1), dissolved, "PNG");
+            if (!dissolvedName.isEmpty())
+                name = dissolvedName;
+        }
+    }
+
     element->type = "Image";
     if (!outputBase(imageIndex, element, imports, imageRect))
         return false;
     element->properties.insert("source", u"\"images/%1\""_s.arg(name));
     element->properties.insert("fillMode", "Image.PreserveAspectFit");
+    if (dissolveBaked)
+        element->properties.remove("opacity");
 
     const auto *border = image->border();
     if (border && border->isEnable() && supportsRectangleBorder() && !strokesBaked) {
@@ -3562,6 +3594,8 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
             wrapper.children.append(overlay);
         }
         *element = wrapper;
+        if (dissolveBaked)
+            element->properties.remove("opacity");
     }
 
     return true;
@@ -3715,7 +3749,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (item->type() != QPsdAbstractLayerItem::Folder) {
             QPsdBlend::Mode effectiveMode = QPsdBlend::Invalid;
             // Leaf's own blend mode takes priority
-            const auto leafMode = item->record().blendMode();
+            // A baked dissolve layer composites like a Normal one
+            const auto leafMode = isDissolveBaked(item) ? QPsdBlend::Normal : item->record().blendMode();
             if (leafMode != QPsdBlend::Normal && leafMode != QPsdBlend::PassThrough && leafMode != QPsdBlend::Invalid) {
                 effectiveMode = leafMode;
             } else if (groupBlendMode != QPsdBlend::PassThrough && groupBlendMode != QPsdBlend::Invalid) {
