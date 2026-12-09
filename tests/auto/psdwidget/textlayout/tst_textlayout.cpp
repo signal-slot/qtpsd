@@ -14,12 +14,15 @@
 // results the same on every host, whatever fonts it has installed.
 
 #include <QtTest/QtTest>
+#include <array>
+#include <cmath>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QGraphicsScene>
 #include <QtWidgets/QStyleOptionGraphicsItem>
 #include <QtGui/QFontDatabase>
+#include <QtGui/QFontInfo>
 #include <QtPsdCore/QPsdParser>
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/QPsdFontMapper>
@@ -296,6 +299,87 @@ ShadowStats shadowStats(const QImage &source)
     return s;
 }
 
+// Similarity in percent of two images of the same size, the metric of
+// tst_psdexporter_similarity::compareImages (the QPsdView column of
+// docs/similarity_report_psd-zoo.md).
+double imageSimilarity(const QImage &img1, const QImage &img2)
+{
+    if (img1.size() != img2.size() || img1.isNull())
+        return 0.0;
+    const QImage a = img1.convertToFormat(QImage::Format_ARGB32);
+    const QImage b = img2.convertToFormat(QImage::Format_ARGB32);
+
+    auto overWhite = [](QRgb p) {
+        const int alpha = qAlpha(p);
+        return std::array<int, 3>{ (qRed(p) * alpha + 255 * (255 - alpha)) / 255,
+                                   (qGreen(p) * alpha + 255 * (255 - alpha)) / 255,
+                                   (qBlue(p) * alpha + 255 * (255 - alpha)) / 255 };
+    };
+    auto hsv = [](const std::array<int, 3> &c) {
+        const double r = c[0] / 255.0, g = c[1] / 255.0, bl = c[2] / 255.0;
+        const double cmax = qMax(qMax(r, g), bl);
+        const double diff = cmax - qMin(qMin(r, g), bl);
+        double h = 0.0;
+        if (diff > 0.0) {
+            if (cmax == r)
+                h = 60.0 * std::fmod((g - bl) / diff, 6.0);
+            else if (cmax == g)
+                h = 60.0 * ((bl - r) / diff + 2.0);
+            else
+                h = 60.0 * ((r - g) / diff + 4.0);
+        }
+        if (h < 0.0)
+            h += 360.0;
+        return std::array<double, 3>{ h, cmax > 0.0 ? diff / cmax : 0.0, cmax };
+    };
+    auto pixelDist = [&](QRgb p1, QRgb p2) {
+        const auto c1 = hsv(overWhite(p1));
+        const auto c2 = hsv(overWhite(p2));
+        double hDiff = qAbs(c1[0] - c2[0]);
+        if (hDiff > 180.0)
+            hDiff = 360.0 - hDiff;
+        hDiff /= 180.0;
+        const double sDiff = qAbs(c1[1] - c2[1]);
+        const double vDiff = qAbs(c1[2] - c2[2]);
+        return qMax(hDiff * 0.3 + sDiff * 0.3 + vDiff * 0.4, vDiff);
+    };
+    constexpr double rampStart = 0.08;
+    constexpr double rampFull = 0.30;
+
+    const int w = a.width();
+    const int h = a.height();
+    double totalDiff = 0.0;
+    qint64 pixelsWithContent = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const QRgb p1 = a.pixel(x, y);
+            const QRgb p2 = b.pixel(x, y);
+            const auto c1 = overWhite(p1);
+            const auto c2 = overWhite(p2);
+            if (c1[0] >= 250 && c1[1] >= 250 && c1[2] >= 250
+                && c2[0] >= 250 && c2[1] >= 250 && c2[2] >= 250)
+                continue;
+            ++pixelsWithContent;
+            double d = pixelDist(p1, p2);
+            // One-pixel misalignment is tolerated, in both directions
+            for (int dy = -1; dy <= 1 && d > rampStart; ++dy) {
+                for (int dx = -1; dx <= 1 && d > rampStart; ++dx) {
+                    const int nx = x + dx;
+                    const int ny = y + dy;
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h || (dx == 0 && dy == 0))
+                        continue;
+                    d = qMin(d, pixelDist(p1, b.pixel(nx, ny)));
+                    d = qMin(d, pixelDist(a.pixel(nx, ny), p2));
+                }
+            }
+            totalDiff += qBound(0.0, (d - rampStart) / (rampFull - rampStart), 1.0);
+        }
+    }
+    if (pixelsWithContent == 0)
+        return 100.0;
+    return 100.0 * (1.0 - totalDiff / double(pixelsWithContent));
+}
+
 } // namespace
 
 class tst_TextLayout : public QObject
@@ -315,6 +399,9 @@ private slots:
 
     void dropShadow_data();
     void dropShadow();
+
+    void caps_data();
+    void caps();
 
 private:
     QString psdPath(const QString &relative) const;
@@ -749,6 +836,75 @@ void tst_TextLayout::dropShadow()
     // so this allows a step or two.
     QVERIFY2(out.sigma > 0 && qAbs(out.sigma - ref.sigma) <= 1.0, qPrintable(info));
     QVERIFY2(qAbs(out.strength - ref.strength) <= 0.25, qPrintable(info));
+}
+
+void tst_TextLayout::caps_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("minSimilarity");
+    // "all caps", Roboto Regular 36 px, All Caps: Photoshop spaces the
+    // capitals with the font's capital spacing (OpenType "cpsp")
+    QTest::newRow("all_caps") << u"all_caps.psd"_s << 90.0;
+    // "Small Caps", Roboto Regular 36 px, Small Caps: Photoshop draws the
+    // font's own small capitals (OpenType "smcp"), which are wider than
+    // capitals scaled down to 70 %
+    QTest::newRow("small_caps") << u"small_caps.psd"_s << 92.0;
+}
+
+// All Caps and Small Caps, compared with the Photoshop-merged composite of
+// the document: the overall similarity (the metric of
+// tst_psdexporter_similarity) and the ink bounds of the text line, whose
+// width shows how the capitals are spaced and sized. Photoshop used Roboto,
+// which has the OpenType features it applied; the comparison is only
+// meaningful with that font (Debian/Ubuntu: fonts-roboto, as in
+// docker/similarity/Dockerfile), so the test is skipped without it.
+void tst_TextLayout::caps()
+{
+    QFETCH(QString, file);
+    QFETCH(double, minSimilarity);
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    // The document's own font, not the pinned test font
+    QPsdTextLayerItem::setCurrentPsdPath(path);
+    QPsdFontMapper::instance()->setContextMappings(path, {});
+    QPsdFontMapper::instance()->clearCache();
+    QPsdParser parser;
+    parser.load(path);
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+    const auto *text = firstTextLayer(model);
+    QVERIFY(text);
+    // runs() returns a copy: keep it alive while the run is used
+    const QList<QPsdTextLayerItem::Run> runs = text->runs();
+    QVERIFY(!runs.isEmpty());
+    const QPsdTextLayerItem::Run &run = runs.first();
+    QCOMPARE(run.originalFontName, u"Roboto-Regular"_s);
+    QCOMPARE(run.fontCaps, file == "all_caps.psd"_L1 ? 2 : 1);
+    if (QFontInfo(run.font).family() != "Roboto"_L1)
+        QSKIP("Roboto is not installed");
+
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile())
+                                 .convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!composite.isNull());
+    const QImage img = renderView(&model);
+    QCOMPARE(img.size(), composite.size());
+
+    const QRect refInk = inkBounds(composite);
+    const QRect ink = inkBounds(img);
+    const double similarity = imageSimilarity(composite, img);
+    const QString info = u"composite ink %1, rendered ink %2, similarity %3 %"_s
+        .arg(describe(refInk), describe(ink)).arg(similarity, 0, 'f', 2);
+    qDebug().noquote() << file << info;
+
+    QVERIFY2(similarity >= minSimilarity, qPrintable(info));
+    QVERIFY2(qAbs(ink.left() - refInk.left()) <= 2, qPrintable(info));
+    QVERIFY2(qAbs(ink.width() - refInk.width()) <= 3, qPrintable(info));
+    QVERIFY2(qAbs(ink.top() - refInk.top()) <= 2, qPrintable(info));
+    QVERIFY2(qAbs(ink.height() - refInk.height()) <= 2, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
