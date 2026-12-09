@@ -49,19 +49,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xauth \
     && rm -rf /var/lib/apt/lists/*
 
-ARG FLUTTER_VERSION=""
+# Pinned to the same versions as the farm's task-machine image.
+# The sha256 belongs to this exact Flutter 3.50.2 archive.
 RUN set -eux; \
-    if [ -z "${FLUTTER_VERSION}" ]; then \
-      curl -fsSL "https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json" -o /tmp/flutter_releases.json; \
-      FLUTTER_VERSION="$(jq -r '.current_release.stable as $h | .releases[] | select(.hash == $h) | .version' /tmp/flutter_releases.json)"; \
-    fi; \
-    curl -fsSL "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" -o /tmp/flutter.tar.xz \
+    curl -fsSL "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.2-stable.tar.xz" -o /tmp/flutter.tar.xz \
+    && echo "7a625ddf6a3370342e36e9a8b81092150f02455457ba81a17286e1ad0fd71462  /tmp/flutter.tar.xz" | sha256sum -c - \
     && mkdir -p /opt \
     && tar -xJf /tmp/flutter.tar.xz -C /opt \
-    && rm -f /tmp/flutter.tar.xz /tmp/flutter_releases.json
+    && rm -f /tmp/flutter.tar.xz
 
+ENV RUSTUP_HOME=/usr/local/rustup
 ENV CARGO_HOME=/usr/local/cargo
-RUN curl https://sh.rustup.rs -sSf | bash -s -- -y --default-toolchain stable --no-modify-path
+RUN curl https://sh.rustup.rs -sSf | bash -s -- -y --default-toolchain 1.100.1 --no-modify-path
 ENV PATH="/opt/flutter/bin:${CARGO_HOME}/bin:${PATH}"
 ENV PUB_CACHE=/pub-cache
 RUN mkdir -p ${PUB_CACHE} \
@@ -71,7 +70,7 @@ RUN mkdir -p ${PUB_CACHE} \
     && chmod -R a+rX /opt/flutter \
     && chmod -R a+rwX /opt/flutter/.git /opt/flutter/bin/cache \
     && chmod -R a+rwX ${PUB_CACHE}
-RUN cargo install slint-viewer --locked
+RUN cargo install slint-viewer --version 1.19.1 --locked
 
 # Build LVGL headless capture harness. The exporter-generated main_screen.c
 # is compiled against this per export by scripts/lvgl2png.sh, so the build

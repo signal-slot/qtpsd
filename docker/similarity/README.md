@@ -13,12 +13,13 @@ This image is used only for screenshot capture:
 docker build -t qtpsd-sim -f docker/similarity/Dockerfile .
 ```
 
-By default, Flutter is resolved from the current stable channel at build time.
-Set `FLUTTER_VERSION` to pin a specific version.
+The capture toolchain is pinned to the same versions as the farm's VM image:
+- Flutter 3.50.2 (sha256-verified archive, installed in `/opt/flutter`)
+- Rust 1.100.1 (`RUSTUP_HOME=/usr/local/rustup`, `CARGO_HOME=/usr/local/cargo`)
+- slint-viewer 1.19.1 (`--locked`)
+- `PUB_CACHE=/pub-cache`
 
-```bash
-docker build --build-arg FLUTTER_VERSION=3.35.4 -t qtpsd-sim -f docker/similarity/Dockerfile .
-```
+Changing a version means updating the Dockerfile (including the Flutter sha256).
 
 ## Run capture
 
