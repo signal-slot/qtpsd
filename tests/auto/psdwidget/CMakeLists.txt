@@ -27,6 +27,9 @@ add_subdirectory(vectormaskfeather)
 add_subdirectory(artboardoffsets)
 add_subdirectory(artboardrender)
 
+# Transparency Shapes Layer (tsly) against the Photoshop Image Data
+add_subdirectory(transparencyshapes)
+
 qt_internal_add_test(tst_qpsdshape_inject
     SOURCES
         qpsdshapeinject/tst_qpsdshapeinject.cpp

@@ -920,6 +920,13 @@ void QPsdAbstractItem::paintEffectsBehind(QPainter *painter, const QImage &conte
         for (const auto &e : d->layerEffects) {
             if (e.kind != kind || e.opacity <= 0.0)
                 continue;
+            // With "Transparency Shapes Layer" off (tsly 0) the effect shape
+            // is the full canvas: a knocked-out drop shadow is covered
+            // everywhere on the canvas and leaves nothing visible
+            // (psd-zoo layer/transparency_shapes_layer)
+            if (kind == LayerEffect::DropShadow && e.knockout
+                && d->layer && !d->layer->transparencyShapesLayer())
+                continue;
             const QPointF offset = kind == LayerEffect::DropShadow ? shadowOffset(e) : QPointF();
             const int margin = qCeil(e.size + 2);
             Field mask = alphaField(content, margin);

@@ -74,6 +74,10 @@ public:
     quint8 vectorMaskDensity() const;
     // Feather radius of the vector mask in pixels (0: hard edge)
     double vectorMaskFeather() const;
+    // Blending option "Transparency Shapes Layer" (additional layer info
+    // 'tsly'). True when absent. When false, Photoshop uses the full canvas,
+    // not the layer's transparency, as the shape for layer effects.
+    bool transparencyShapesLayer() const;
 
     struct AutoLayout {
         enum Direction { None, Row, Column };
