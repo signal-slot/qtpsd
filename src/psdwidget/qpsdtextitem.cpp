@@ -144,6 +144,29 @@ qreal ascenderHeight(const QFont &font)
     return height > 0 ? height : -1;
 }
 
+// Whether the OpenType feature `tag` of `font` substitutes any glyph of
+// `sample`, i.e. the font really has that feature for these characters.
+bool featureSubstitutesGlyphs(const QFont &font, QFont::Tag tag, const QString &sample)
+{
+    auto glyphs = [&sample](const QFont &f) {
+        QTextLayout layout(sample, f);
+        layout.beginLayout();
+        layout.createLine();
+        layout.endLayout();
+        QList<quint32> indexes;
+        for (const auto &run : layout.glyphRuns())
+            indexes += run.glyphIndexes();
+        return indexes;
+    };
+    QFont withFeature = font;
+    withFeature.setFeature(tag, 1);
+    return glyphs(font) != glyphs(withFeature);
+}
+
+// Photoshop's small cap size when the font has no small caps of its own
+// (Type preferences, "Small Cap Size" 70%)
+constexpr qreal SyntheticSmallCapRatio = 0.7;
+
 }
 
 QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
@@ -316,7 +339,8 @@ void QPsdTextItem::drawText(QPainter *p) const
         qreal baselineShift = 0;
         qreal horizontalScale = 1.0;
         qreal verticalScale = 1.0;
-        int fontCaps = 0;
+        // Small caps drawn as scaled-down capitals (the font has no "smcp")
+        bool syntheticSmallCaps = false;
         bool fauxItalic = false;
     };
     // A line ends at every '\n'. A paragraph ends at every '\n' that is not
@@ -452,16 +476,39 @@ void QPsdTextItem::drawText(QPainter *p) const
             chunk.justifyAll = run.justifyAll;
             chunk.lastLineAlignment = run.lastLineAlignment;
 
-            // Apply allCaps text transform
-            if (run.fontCaps == 2)
-                chunk.text = chunk.text.toUpper();
-
             chunk.baselineShift = run.baselineShift;
             chunk.horizontalScale = run.horizontalScale;
             chunk.verticalScale = run.verticalScale;
-            chunk.fontCaps = run.fontCaps;
 
-            chunk.width = QFontMetricsF(chunk.font).horizontalAdvance(chunk.text) * chunk.horizontalScale;
+            // Caps, as Photoshop sets them with OpenType fonts (psd-zoo
+            // text/all_caps, text/small_caps): All Caps draws the capitals
+            // with the font's capital spacing ("cpsp"); Small Caps uses the
+            // font's own small capitals ("smcp") and synthesizes them from
+            // scaled-down capitals only when the font has none.
+            if (run.fontCaps == 2) {
+                chunk.text = chunk.text.toUpper();
+                chunk.font.setFeature(QFont::Tag("cpsp"), 1);
+            } else if (run.fontCaps == 1) {
+                if (featureSubstitutesGlyphs(chunk.font, QFont::Tag("smcp"), chunk.text))
+                    chunk.font.setFeature(QFont::Tag("smcp"), 1);
+                else
+                    chunk.syntheticSmallCaps = true;
+            }
+
+            if (chunk.syntheticSmallCaps) {
+                QFont smallFont = chunk.font;
+                smallFont.setPointSizeF(chunk.font.pointSizeF() * SyntheticSmallCapRatio);
+                const QFontMetricsF capsMetrics(chunk.font);
+                const QFontMetricsF smallMetrics(smallFont);
+                qreal width = 0;
+                for (const QChar &ch : std::as_const(chunk.text)) {
+                    const QString drawChar(ch.toUpper());
+                    width += (ch.isLower() ? smallMetrics : capsMetrics).horizontalAdvance(drawChar);
+                }
+                chunk.width = width * chunk.horizontalScale;
+            } else {
+                chunk.width = QFontMetricsF(chunk.font).horizontalAdvance(chunk.text) * chunk.horizontalScale;
+            }
             currentLine.chunks.append(chunk);
         }
     }
@@ -688,14 +735,14 @@ void QPsdTextItem::drawText(QPainter *p) const
 
                 const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0;
 
-                if (chunk.fontCaps == 1) {
-                    // Small caps: draw character by character
+                if (chunk.syntheticSmallCaps) {
+                    // Synthesized small caps: draw character by character
                     qreal cx = x;
                     for (const QChar &ch : chunk.text) {
                         QFont f = chunk.font;
                         const QString drawChar = QString(ch.toUpper());
                         if (ch.isLower())
-                            f.setPointSizeF(f.pointSizeF() * 0.7);
+                            f.setPointSizeF(f.pointSizeF() * SyntheticSmallCapRatio);
                         p->setFont(f);
                         if (needsTransform) {
                             p->save();
@@ -769,7 +816,11 @@ void QPsdTextItem::drawText(QPainter *p) const
                 range.start = lineText.size();
                 range.length = chunk.text.size();
                 QTextCharFormat fmt;
-                fmt.setFont(chunk.font);
+                QFont chunkFont = chunk.font;
+                // Qt's synthesized small caps: capitals at 70 % of the size
+                if (chunk.syntheticSmallCaps)
+                    chunkFont.setCapitalization(QFont::SmallCaps);
+                fmt.setFont(chunkFont);
                 fmt.setForeground(chunk.color);
                 range.format = fmt;
                 formats.append(range);
