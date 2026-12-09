@@ -887,6 +887,15 @@ quint8 QPsdAbstractLayerItem::vectorMaskDensity() const
     return d->vectorMaskDensity;
 }
 
+bool QPsdAbstractLayerItem::transparencyShapesLayer() const
+{
+    const auto ali = d->record.additionalLayerInformation();
+    const auto it = ali.constFind("tsly");
+    if (it == ali.constEnd() || !it->canConvert<quint8>())
+        return true;
+    return it->value<quint8>() != 0;
+}
+
 QPsdLinkedLayer::LinkedFile QPsdAbstractLayerItem::linkedFile() const
 {
     return d->linkedFile;
