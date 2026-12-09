@@ -617,10 +617,19 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
             }
         }
 
-        const auto shadow = parseDropShadow(item->dropShadow());
+        const auto dropShadowMap = item->dropShadow();
+        auto shadow = parseDropShadow(dropShadowMap);
         if (shadow) {
             Element effect;
-            const auto offset = dropShadowOffset(*shadow) * unitScale;
+            // "Use Global Light" takes the document's angle instead of the
+            // effect's own one
+            if (dropShadowMap.value("useGlobalLight"_L1).toBool()) {
+                if (const auto *guiModel = model()->guiLayerTreeItemModel())
+                    shadow->angleRad = qDegreesToRadians(guiModel->globalLightAngle());
+            }
+            // The light comes from the angle and the shadow falls away from
+            // it: (-cos a * d, sin a * d), as QPsdView draws it
+            const auto offset = dropShadowOffset(*shadow, true) * unitScale;
             if (effectMode() == Qt5Effects) {
                 imports->insert("Qt5Compat.GraphicalEffects as GE");
                 effect.type = "GE.DropShadow";
@@ -636,8 +645,14 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                 effect.properties.insert("shadowColor", colorOrBinding(item, u"dropShadow.color"_s, shadow->color, imports));
                 effect.properties.insert("shadowHorizontalOffset", offset.x());
                 effect.properties.insert("shadowVerticalOffset", offset.y());
-                effect.properties.insert("shadowBlur", shadow->blur * unitScale);
-                effect.properties.insert("shadowOpacity", shadow->color.alphaF());
+                // shadowBlur is relative to blurMax (0..1). Photoshop's size is
+                // the extent of the soft edge, which spans 2 * size of blur
+                const qreal blurExtent = 2.0 * shadow->blur * unitScale;
+                const int blurMax = std::max(64, int(std::ceil(blurExtent)));
+                effect.properties.insert("blurMax", blurMax);
+                effect.properties.insert("shadowBlur", std::clamp(blurExtent / blurMax, 0.0, 1.0));
+                // The opacity is already in the colour's alpha
+                effect.properties.insert("shadowOpacity", 1.0);
             }
             element->layers.append(effect);
         }
