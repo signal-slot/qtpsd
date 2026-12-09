@@ -266,23 +266,37 @@ void applyClarity(std::array<QList<float>, 3> &plane, int w, int h, qreal amount
 // Camera Raw "Dehaze" (clrd 'dehaze', -100..100), fitted against the
 // Photoshop composites of psd-zoo adjustment/dehaze_* and clarity_dehaze_*:
 // - positive: first a darken-only local contrast step on luma,
-//   Y' = Y + 1.4 * (amount / 100)^1.5 * min(0, Y - G13(Y)) (G13: Gaussian,
+//   Y' = Y + 1.4 * (amount / 100)^2 * min(0, Y - G13(Y)) (G13: Gaussian,
 //   sigma 13 px), RGB scaled by Y' / Y: Photoshop darkens the rim of a dark
 //   area that borders a brighter one (the disc edge of clarity_dehaze_max is
 //   red 142 against 178 at its centre). Then dark channel prior haze removal
 //   (He et al.): atmospheric light A = mean colour of the 0.1% pixels with
 //   the brightest dark channel (taken before the contrast step),
-//   transmission t = 1 - omega * darkChannel(I / A) (3x3 window), refined by
-//   a guided filter (radius 20, eps 0.0007) on luma,
-//   omega = min(amount / 100, 0.97), J = (I - A) / max(t, 0.1) + A.
+//   transmission t = 1 - omega * darkChannel(I / A) * V^k (3x3 window,
+//   V = max(I / A), the pixel's brightness), refined by a guided filter
+//   (radius 20, eps 0.0007) on luma, omega = min(sqrt(amount / 100), 0.97),
+//   k = 1.4 * (1 - amount / 100), J = (I - A) / max(t, 0.1) + A.
+//   Below full strength Photoshop removes more haze than omega = amount / 100
+//   gives (the greys of dehaze_positive, amount 50, drop like omega ~0.7),
+//   but spares dark tones: their drop follows I / A to a power ~1.7 rather
+//   than linearly. The brightness factor V^k carries that without taking the
+//   saturated red disc (dark channel 0.18, V 0.91) down with the dark greys.
+//   The rim exponent was 1.5 before; at amount 50 that darkened the disc rim
+//   to red 175 where Photoshop keeps 189.
+//   At amount 100 this is the full-strength fit (omega 0.97, k 0), where
 //   omega was capped at 0.999 before: at amount 100 that crushed every
 //   grey of clarity_dehaze_max to ~0 where Photoshop keeps ~20, and the
 //   wider guided filter (radius 40, eps 0.01) pulled the transmission of the
 //   red disc down to its grey surround, so its green went to 0 (Photoshop: 25).
-// - negative: haze is added globally, J = I + (A - I) * 0.767 * |amount| / 100.
-// Mean absolute error against the Image Data (before -> after the re-fit):
-// clarity_dehaze_max 6.79 -> 3.8, clarity_dehaze_both 9.93 -> 6.5 (with
-// Clarity), dehaze_positive 4.86 -> 5.2.
+// - negative: haze is added, J = I + (A - I) * s, with a per-pixel weight
+//   s = min(1, 1.08 * |amount| / 100 * (min(I) / min(A))^0.3): Photoshop
+//   lifts the greys of dehaze_negative (-30) about a third of the way to A
+//   but the saturated disc (dark channel 0.18) only about a fifth.
+// Mean absolute error against the Image Data (8-bit levels):
+// first fit: clarity_dehaze_max 6.79 -> 3.8, clarity_dehaze_both 9.93 -> 6.5
+// (with Clarity), dehaze_positive 4.86 -> 5.2; mid-amount re-fit:
+// dehaze_positive (50) 5.22 -> 2.95, clarity_dehaze_both (20) 6.48 -> 2.76,
+// dehaze_negative (-30) 2.61 -> 1.02, clarity_dehaze_max (100) unchanged.
 // Only validated on 200x200 documents (the radii are in pixels), at amounts
 // -30, 20, 30, 50 and 100.
 void applyDehaze(std::array<QList<float>, 3> &plane, int w, int h, qreal amount)
@@ -311,38 +325,48 @@ void applyDehaze(std::array<QList<float>, 3> &plane, int w, int h, qreal amount)
 
     if (amount > 0.0) {
         constexpr float RimStrength = 1.4f;
-        constexpr float RimExponent = 1.5f;
+        constexpr float RimExponent = 2.0f;
         constexpr float RimSigma = 13.0f;
         constexpr float OmegaMax = 0.97f;
         constexpr int GuidedRadius = 20;
         constexpr float GuidedEps = 0.0007f;
+        constexpr float OmegaExponent = 0.5f;
+        constexpr float BrightnessExponent = 1.4f;
+        const float a = float(amount / 100.0);
         {
             const QList<float> luma = lumaOf(plane);
             const QList<float> blurred = gaussianBlurClamped(luma, w, h, RimSigma);
-            const float s = RimStrength * std::pow(float(amount / 100.0), RimExponent);
+            const float s = RimStrength * std::pow(a, RimExponent);
             QList<float> newLuma(n);
             for (qsizetype i = 0; i < n; ++i)
                 newLuma[i] = luma[i] + s * qMin(0.0f, luma[i] - blurred[i]);
             scaleToLuma(plane, luma, newLuma);
         }
-        const float omega = qMin(OmegaMax, float(amount / 100.0));
+        const float omega = qMin(OmegaMax, std::pow(a, OmegaExponent));
+        const float k = BrightnessExponent * (1.0f - a);
         QList<float> normMin(n);
         for (qsizetype i = 0; i < n; ++i)
             normMin[i] = qMin(plane[0][i] / A[0], qMin(plane[1][i] / A[1], plane[2][i] / A[2]));
         const auto dark = minFilter(normMin, w, h, darkRadius);
         QList<float> t(n);
-        for (qsizetype i = 0; i < n; ++i)
-            t[i] = 1.0f - omega * dark[i];
+        for (qsizetype i = 0; i < n; ++i) {
+            const float v = qMax(plane[0][i] / A[0], qMax(plane[1][i] / A[1], plane[2][i] / A[2]));
+            t[i] = 1.0f - omega * dark[i] * std::pow(qBound(0.0f, v, 1.0f), k);
+        }
         t = guidedFilter(lumaOf(plane), t, w, h, GuidedRadius, GuidedEps);
         for (int c = 0; c < 3; ++c) {
             for (qsizetype i = 0; i < n; ++i)
                 plane[c][i] = (plane[c][i] - A[c]) / qMax(t[i], 0.1f) + A[c];
         }
     } else {
-        const float s = float(qMin(1.0, 0.767 * -amount / 100.0));
-        for (int c = 0; c < 3; ++c) {
-            for (qsizetype i = 0; i < n; ++i)
-                plane[c][i] = plane[c][i] + (A[c] - plane[c][i]) * s;
+        constexpr float HazeStrength = 1.08f;
+        constexpr float HazeExponent = 0.3f;
+        const float s = HazeStrength * float(-amount / 100.0);
+        const float minA = qMin(A[0], qMin(A[1], A[2]));
+        for (qsizetype i = 0; i < n; ++i) {
+            const float wgt = qMin(1.0f, s * std::pow(qMax(0.0f, pixelMin[i] / minA), HazeExponent));
+            for (int c = 0; c < 3; ++c)
+                plane[c][i] = plane[c][i] + (A[c] - plane[c][i]) * wgt;
         }
     }
 }

@@ -225,6 +225,19 @@ const QList<QPair<QString, double>> floors = {
     { u"adjustment/dehaze_positive"_s, 98.0 },
 };
 
+// The similarity metric above saturates at 100 on these files, so the Dehaze
+// fit is also held by the mean absolute error (8-bit levels, RGB) of the
+// QPsdView render against the Photoshop composite. Ceilings are the error
+// after the mid-amount re-fit plus about 0.1-0.25; the errors before it were
+// dehaze_positive 5.22, clarity_dehaze_both 6.48 and dehaze_negative 2.61.
+// clarity_dehaze_max (amount 100, 3.79) guards the full-strength fit.
+const QList<QPair<QString, double>> errorCeilings = {
+    { u"adjustment/dehaze_positive"_s, 3.2 },      // dehaze 50: 2.95
+    { u"adjustment/clarity_dehaze_both"_s, 3.0 },  // clarity 40, dehaze 20: 2.76
+    { u"adjustment/dehaze_negative"_s, 1.2 },      // dehaze -30: 1.02
+    { u"adjustment/clarity_dehaze_max"_s, 3.9 },   // clarity 100, dehaze 100: 3.79
+};
+
 } // namespace
 
 class tst_Dehaze : public QObject
@@ -246,6 +259,8 @@ private slots:
     void tinyImages();
     void psdZooFloor_data();
     void psdZooFloor();
+    void psdZooMeanError_data();
+    void psdZooMeanError();
 };
 
 void tst_Dehaze::zeroLeavesImageUnchanged()
@@ -524,6 +539,42 @@ void tst_Dehaze::psdZooFloor()
     qInfo().noquote() << QFileInfo(psd).baseName() << "similarity" << QString::number(score, 'f', 2)
                       << "floor" << QString::number(floor, 'f', 2);
     QVERIFY2(score >= floor, qPrintable(u"similarity %1 below floor %2"_s.arg(score).arg(floor)));
+}
+
+void tst_Dehaze::psdZooMeanError_data()
+{
+    QTest::addColumn<QString>("psd");
+    QTest::addColumn<double>("ceiling");
+
+    const QString root = QFINDTESTDATA("../../3rdparty/psd-zoo/");
+    if (root.isEmpty() || !QDir(root).exists()) {
+        QTest::newRow("psd-zoo missing") << QString() << 0.0;
+        return;
+    }
+    for (const auto &entry : errorCeilings) {
+        const QString path = QDir(root).filePath(entry.first + u".psd"_s);
+        if (QFileInfo::exists(path))
+            QTest::newRow(qPrintable(entry.first)) << path << entry.second;
+    }
+}
+
+void tst_Dehaze::psdZooMeanError()
+{
+    QFETCH(QString, psd);
+    QFETCH(double, ceiling);
+    if (psd.isEmpty())
+        QSKIP("psd-zoo is not checked out (git submodule update --init tests/auto/3rdparty/psd-zoo)");
+
+    const QImage reference = photoshopComposite(psd).convertToFormat(QImage::Format_ARGB32);
+    QVERIFY2(!reference.isNull(), qPrintable(psd));
+    const QImage rendered = renderPsdView(psd).convertToFormat(QImage::Format_ARGB32);
+    QVERIFY2(!rendered.isNull(), qPrintable(psd));
+    QCOMPARE(rendered.size(), reference.size());
+
+    const double error = meanAbsDiff(reference, rendered);
+    qInfo().noquote() << QFileInfo(psd).baseName() << "mean error" << QString::number(error, 'f', 3)
+                      << "ceiling" << QString::number(ceiling, 'f', 2);
+    QVERIFY2(error <= ceiling, qPrintable(u"mean error %1 above ceiling %2"_s.arg(error).arg(ceiling)));
 }
 
 QTEST_MAIN(tst_Dehaze)
