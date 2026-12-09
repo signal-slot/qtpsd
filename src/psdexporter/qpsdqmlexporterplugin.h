@@ -94,6 +94,10 @@ protected:
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports, QPsdBlend::Mode groupBlendMode = QPsdBlend::PassThrough) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    // The shape layer's items without a gradient vector stroke, and that
+    // stroke as a gradient-filled outline drawn over them
+    bool outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     // A shape layer exported as Photoshop's raster with the effects Qt Quick
     // items cannot draw (stroke effects, pattern overlay) composited
