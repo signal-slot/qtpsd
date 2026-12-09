@@ -1,0 +1,358 @@
+// Copyright (C) 2026 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-3.0-only
+
+// Guard for the faux bold rendering of QPsdTextItem. Photoshop synthetically
+// emboldens the base face of a Faux Bold run by dilating its glyph outlines;
+// QPsdView used to switch the run to the real bold face (setWeight(Bold)),
+// which is far heavier than the Image Data. The fix strokes the glyph paths
+// of the base face instead, with a width proportional to the em size
+// (FauxBoldStrokeFactor in qpsdtextitem.cpp), fitted to the ink extent of the
+// Photoshop-merged composite ("Image Data") of psd-zoo text/faux_bold.psd:
+// the ink mass lands within 2% of the Image Data's, while the real bold face
+// overshot it by 24%.
+//
+// A run on a real bold face keeps the old rendering: psd-zoo text/bold.psd
+// (Roboto-Bold + Faux Bold) is pinned here at its pre-change values.
+//
+// Each file is rendered offscreen with QPsdView and compared with the Image
+// Data stored in the same file:
+//  - the ink bounding box: the left edge within 2 px, the right edge not
+//    shorter than the Image Data's by more than RightEdgeAllowance, and the
+//    ink mass (the stroke thickness proxy) within 10%;
+//  - the whole-image similarity (the metric of tst_psdexporter_similarity,
+//    as copied into tst_effectguard) not below the value measured before the
+//    change ("today's value"): faux_bold.psd 81.831 (86.310 after the fix),
+//    bold.psd 85.883.
+//
+// The right edges of the Image Data run past the rendering by ~8 px
+// (faux_bold.psd) resp. ~4 px (bold.psd): the Roboto installed on this
+// machine advances its glyphs about 1 px narrower per glyph than the Roboto
+// of the Photoshop file (a font-version difference, measured per glyph
+// cluster; it affects the real bold rendering of bold.psd the same way).
+// Font substitution is out of scope for this item, so the right-edge check
+// allows the measured drift instead of the ideal 2 px.
+
+#include <QtTest/QtTest>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtGui/QFontDatabase>
+#include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtWidgets/QApplication>
+#include <QtPsdCore/QPsdFileHeader>
+#include <QtPsdCore/QPsdImageData>
+#include <QtPsdCore/QPsdLayerAndMaskInformation>
+#include <QtPsdCore/QPsdParser>
+#include <QtPsdGui/qpsdguiglobal.h>
+#include <QtPsdGui/QPsdFontMapper>
+#include <QtPsdGui/QPsdTextLayerItem>
+#include <QtPsdWidget/QPsdView>
+#include <QtPsdWidget/QPsdWidgetTreeItemModel>
+
+#include <tuple>
+
+using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+// "Ink": a pixel clearly darker than the white paper it is composited over
+// (the same semantics as the Image Data flattened over white).
+constexpr int inkThreshold = 160;
+
+// The Image Data's right edge runs past the rendering by the advance drift of
+// the local Roboto (~8 px over the nine glyphs of faux_bold.psd, ~4 px over
+// the four of bold.psd); allow that drift plus a margin.
+constexpr int rightEdgeAllowance = 10;
+
+// The ink mass of the rendering must stay within this fraction of the Image
+// Data's: the real bold face overshot it by 24% (faux_bold.psd), the
+// synthetic emboldening by less than 2%.
+constexpr int inkMassTolerancePercent = 10;
+
+bool isInk(QRgb p)
+{
+    const int a = qAlpha(p);
+    const int v = qMin(qMin(qRed(p), qGreen(p)), qBlue(p)) * a / 255 + 255 - a;
+    return v < inkThreshold;
+}
+
+QRect inkBounds(const QImage &image)
+{
+    QRect r;
+    for (int y = 0; y < image.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            if (isInk(line[x]))
+                r |= QRect(x, y, 1, 1);
+        }
+    }
+    return r;
+}
+
+qint64 inkCount(const QImage &image)
+{
+    qint64 count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            if (isInk(line[x]))
+                ++count;
+        }
+    }
+    return count;
+}
+
+// Same metric as tst_psdexporter_similarity (compareImages), as copied into
+// tst_effectguard.
+double compareImages(const QImage &img1, const QImage &img2)
+{
+    if (img1.size() != img2.size() || img1.isNull() || img2.isNull())
+        return 0.0;
+
+    const QImage a = img1.convertToFormat(QImage::Format_ARGB32);
+    const QImage b = img2.convertToFormat(QImage::Format_ARGB32);
+
+    auto compositeOverWhite = [](int r, int g, int b, int alpha) -> std::tuple<int, int, int> {
+        return {(r * alpha + 255 * (255 - alpha)) / 255,
+                (g * alpha + 255 * (255 - alpha)) / 255,
+                (b * alpha + 255 * (255 - alpha)) / 255};
+    };
+
+    auto rgbToHsv = [](int r, int g, int b) -> std::tuple<double, double, double> {
+        const double rf = r / 255.0;
+        const double gf = g / 255.0;
+        const double bf = b / 255.0;
+        const double cmax = qMax(qMax(rf, gf), bf);
+        const double cmin = qMin(qMin(rf, gf), bf);
+        const double diff = cmax - cmin;
+        double h = 0.0;
+        if (diff > 0.0) {
+            // Pick the dominant channel by index instead of comparing the
+            // values: an exact float equality on converted colours is fragile.
+            const int dominant = (rf >= gf && rf >= bf) ? 0 : ((gf >= bf) ? 1 : 2);
+            if (dominant == 0)
+                h = 60.0 * std::fmod((gf - bf) / diff, 6.0);
+            else if (dominant == 1)
+                h = 60.0 * ((bf - rf) / diff + 2.0);
+            else
+                h = 60.0 * ((rf - gf) / diff + 4.0);
+        }
+        if (h < 0.0)
+            h += 360.0;
+        return {h, cmax > 0.0 ? (diff / cmax) : 0.0, cmax};
+    };
+
+    auto pixelDist = [&](QRgb p1, QRgb p2) -> double {
+        const auto [cr1, cg1, cb1] = compositeOverWhite(qRed(p1), qGreen(p1), qBlue(p1), qAlpha(p1));
+        const auto [cr2, cg2, cb2] = compositeOverWhite(qRed(p2), qGreen(p2), qBlue(p2), qAlpha(p2));
+        const auto [h1, s1, v1] = rgbToHsv(cr1, cg1, cb1);
+        const auto [h2, s2, v2] = rgbToHsv(cr2, cg2, cb2);
+        double hDiff = std::abs(h1 - h2);
+        if (hDiff > 180.0)
+            hDiff = 360.0 - hDiff;
+        hDiff /= 180.0;
+        const double sDiff = std::abs(s1 - s2);
+        const double vDiff = std::abs(v1 - v2);
+        return std::max(hDiff * 0.3 + sDiff * 0.3 + vDiff * 0.4, vDiff);
+    };
+
+    constexpr double rampStart = 0.08;
+    constexpr double rampFull = 0.30;
+    auto ramp = [](double d) -> double {
+        return std::clamp((d - rampStart) / (rampFull - rampStart), 0.0, 1.0);
+    };
+
+    const int w = a.width();
+    const int h = a.height();
+    QList<const QRgb *> linesA(h), linesB(h);
+    for (int y = 0; y < h; ++y) {
+        linesA[y] = reinterpret_cast<const QRgb *>(a.scanLine(y));
+        linesB[y] = reinterpret_cast<const QRgb *>(b.scanLine(y));
+    }
+
+    double totalDiff = 0.0;
+    qint64 pixelsWithContent = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const QRgb p1 = linesA[y][x];
+            const QRgb p2 = linesB[y][x];
+            const auto [cr1, cg1, cb1] = compositeOverWhite(qRed(p1), qGreen(p1), qBlue(p1), qAlpha(p1));
+            const auto [cr2, cg2, cb2] = compositeOverWhite(qRed(p2), qGreen(p2), qBlue(p2), qAlpha(p2));
+            if (cr1 >= 250 && cg1 >= 250 && cb1 >= 250 && cr2 >= 250 && cg2 >= 250 && cb2 >= 250)
+                continue;
+            ++pixelsWithContent;
+            double d = pixelDist(p1, p2);
+            if (d > rampStart) {
+                for (int dy = -1; dy <= 1 && d > rampStart; ++dy) {
+                    const int ny = y + dy;
+                    if (ny < 0 || ny >= h)
+                        continue;
+                    for (int dx = -1; dx <= 1 && d > rampStart; ++dx) {
+                        const int nx = x + dx;
+                        if (nx < 0 || nx >= w || (dx == 0 && dy == 0))
+                            continue;
+                        d = std::min(d, pixelDist(p1, linesB[ny][nx]));
+                        d = std::min(d, pixelDist(linesA[ny][nx], p2));
+                    }
+                }
+            }
+            totalDiff += ramp(d);
+        }
+    }
+    if (pixelsWithContent == 0)
+        return 100.0;
+    return 100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent));
+}
+
+// The QPsdView rendering of the whole document, like tst_effectguard's. The
+// text runs need the file path for the TySh engine data.
+QImage renderPsdView(const QString &path, const QPsdParser &parser)
+{
+    QPsdTextLayerItem::setCurrentPsdPath(path);
+    QPsdWidgetTreeItemModel model;
+    model.fromParser(parser);
+    const QSize canvasSize = model.size();
+    if (canvasSize.isEmpty())
+        return QImage();
+
+    QPsdView view;
+    view.setAttribute(Qt::WA_TranslucentBackground);
+    view.resize(canvasSize.grownBy({1, 1, 1, 1}));
+    view.viewport()->resize(canvasSize);
+    view.setModel(&model);
+
+    QImage rendered(canvasSize, QImage::Format_ARGB32);
+    rendered.fill(Qt::transparent);
+    QPainter painter(&rendered);
+    view.render(&painter);
+    painter.end();
+    return rendered;
+}
+
+// The Photoshop-merged composite, prepared like tst_effectguard's.
+QImage compositeImage(const QPsdParser &parser)
+{
+    const auto header = parser.fileHeader();
+    const auto imageData = parser.imageData();
+    QImage image;
+    if (imageData.width() > 0 && imageData.height() > 0) {
+        image = QtPsdGui::imageDataToImage(imageData, header, parser.colorModeData(), parser.iccProfile());
+        if (!parser.layerAndMaskInformation().hasMergedAlpha())
+            image = image.convertToFormat(QImage::Format_RGB32);
+    }
+    if (!image.isNull() && image.format() != QImage::Format_ARGB32)
+        image = image.convertToFormat(QImage::Format_ARGB32);
+    return image;
+}
+
+} // namespace
+
+struct Row {
+    const char *file;
+    double simFloor; // percent; the value measured before the change
+};
+
+static const Row kRows[] = {
+    {"faux_bold.psd", 81.8}, // 81.831 before the fix; 86.310 after it
+    {"bold.psd", 85.8},      // 85.883; a real bold face, left unchanged
+};
+
+class tst_FauxBold : public QObject
+{
+    Q_OBJECT
+private slots:
+    void initTestCase();
+    void guard_data();
+    void guard();
+
+private:
+    QDir m_zooDir;
+};
+
+void tst_FauxBold::initTestCase()
+{
+    m_zooDir = QFINDTESTDATA("../../3rdparty/psd-zoo/text/");
+    if (m_zooDir.isEmpty())
+        QSKIP("the psd-zoo submodule is not checked out");
+    if (!QFontDatabase::families().contains(u"Roboto"_s))
+        QSKIP("Roboto is not installed; the expected ink numbers are Roboto-specific");
+
+    auto *fontMapper = QPsdFontMapper::instance();
+    const auto mappings = fontMapper->globalMappings();
+    for (auto it = mappings.cbegin(); it != mappings.cend(); ++it)
+        fontMapper->removeGlobalMapping(it.key());
+}
+
+void tst_FauxBold::guard_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("simFloor");
+    for (const auto &row : kRows)
+        QTest::newRow(row.file) << QString::fromLatin1(row.file) << row.simFloor;
+}
+
+void tst_FauxBold::guard()
+{
+    QFETCH(QString, file);
+    QFETCH(double, simFloor);
+
+    const QString path = m_zooDir.filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(u"%1: file not found"_s.arg(file)));
+
+    QPsdParser parser;
+    parser.load(path);
+    const QSize docSize = parser.fileHeader().size();
+    QVERIFY2(!docSize.isEmpty(), qPrintable(u"%1: no PSD file header"_s.arg(file)));
+
+    const QImage composite = compositeImage(parser);
+    QVERIFY2(!composite.isNull(), qPrintable(u"%1: no Image Data composite"_s.arg(file)));
+    QVERIFY2(composite.size() == docSize,
+             qPrintable(u"%1: composite is %2x%3, not the document size %4x%5"_s
+                        .arg(file).arg(composite.width()).arg(composite.height())
+                        .arg(docSize.width()).arg(docSize.height())));
+
+    const QImage rendered = renderPsdView(path, parser);
+    QVERIFY2(!rendered.isNull(), qPrintable(u"%1: QPsdView rendering is empty"_s.arg(file)));
+    QVERIFY2(rendered.size() == docSize,
+             qPrintable(u"%1: rendering is %2x%3, not the document size %4x%5"_s
+                        .arg(file).arg(rendered.width()).arg(rendered.height())
+                        .arg(docSize.width()).arg(docSize.height())));
+
+    const QRect refInk = inkBounds(composite);
+    const QRect renInk = inkBounds(rendered);
+    QVERIFY2(!refInk.isEmpty(), qPrintable(u"%1: the Image Data has no ink"_s.arg(file)));
+    QVERIFY2(!renInk.isEmpty(), qPrintable(u"%1: the rendering has no ink"_s.arg(file)));
+
+    const qint64 refMass = inkCount(composite);
+    const qint64 renMass = inkCount(rendered);
+    qInfo().noquote() << "INK" << file << "ref" << refInk << "mass" << refMass
+                      << "rendered" << renInk << "mass" << renMass;
+
+    // The text starts at the layer origin in both images.
+    QVERIFY2(qAbs(renInk.left() - refInk.left()) <= 2,
+             qPrintable(u"%1: ink left edge %2, Image Data %3"_s
+                        .arg(file).arg(renInk.left()).arg(refInk.left())));
+    // The right edge falls short by the advance drift of the local Roboto
+    // (see the comment at the top); it must not fall shorter than that.
+    QVERIFY2(renInk.right() >= refInk.right() - rightEdgeAllowance,
+             qPrintable(u"%1: ink right edge %2, Image Data %3 (allowance %4)"_s
+                        .arg(file).arg(renInk.right()).arg(refInk.right())
+                        .arg(rightEdgeAllowance)));
+    // The ink mass is the stroke thickness proxy: the real bold face of the
+    // old code overshot the Image Data by 24% on faux_bold.psd.
+    const qint64 massTolerance = refMass * inkMassTolerancePercent / 100;
+    QVERIFY2(std::abs(renMass - refMass) <= massTolerance,
+             qPrintable(u"%1: ink mass %2, Image Data %3 (tolerance %4)"_s
+                        .arg(file).arg(renMass).arg(refMass).arg(massTolerance)));
+
+    const double score = compareImages(composite, rendered);
+    qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3);
+    QVERIFY2(score >= simFloor, qPrintable(u"%1: similarity %2 < floor %3"_s
+                                            .arg(file).arg(score, 0, 'f', 2)
+                                            .arg(simFloor, 0, 'f', 1)));
+}
+
+QTEST_MAIN(tst_FauxBold)
+
+#include "tst_fauxbold.moc"
