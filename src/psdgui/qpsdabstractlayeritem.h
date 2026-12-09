@@ -72,6 +72,8 @@ public:
     // Density of the vector mask, 0-255 (255 = fully applied, the default).
     // Outside the vector mask the layer shows at (255 - density) / 255.
     quint8 vectorMaskDensity() const;
+    // Feather radius of the vector mask in pixels (0: hard edge)
+    double vectorMaskFeather() const;
 
     struct AutoLayout {
         enum Direction { None, Row, Column };

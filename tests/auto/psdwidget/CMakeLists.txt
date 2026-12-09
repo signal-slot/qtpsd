@@ -21,6 +21,9 @@ qt_internal_add_test(tst_qpsdview
 # User (raster) layer masks, including the real user mask
 add_subdirectory(usermask)
 
+# Vector mask feather against the Photoshop composite
+add_subdirectory(vectormaskfeather)
+
 add_subdirectory(artboardoffsets)
 add_subdirectory(artboardrender)
 
