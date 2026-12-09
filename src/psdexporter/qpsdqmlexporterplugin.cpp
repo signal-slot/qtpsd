@@ -2424,6 +2424,27 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                     element->properties.insert("fillMode", "Image.PreserveAspectFit");
                 }
             }
+        } else if (shape->brush().style() == Qt::TexturePattern) {
+            // Sampled fill without a QGradient equivalent (e.g. a diamond
+            // gradient): the brush holds the sampled texture in layer
+            // coordinates, so emit it as an image at the layer's place.
+            const QRect shapeRect = computeBaseRect(shapeIndex);
+            QImage rendered(shapeRect.size(), QImage::Format_ARGB32);
+            rendered.fill(Qt::transparent);
+            {
+                QPainter painter(&rendered);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(shape->brush());
+                painter.drawRect(rendered.rect());
+            }
+            const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), rendered, "PNG");
+            if (!name.isEmpty()) {
+                element->type = "Image";
+                if (!outputBase(shapeIndex, element, imports))
+                    return false;
+                element->properties.insert("source", u"\"images/%1\""_s.arg(name));
+                element->properties.insert("fillMode", "Image.Stretch");
+            }
         } else if (shape->brush() != Qt::NoBrush) {
             element->type = "Rectangle";
             if (!outputBase(shapeIndex, element, imports))
