@@ -89,8 +89,8 @@ private:
     bool outputPositioned(const QModelIndex &index, Element *element) const;
     bool outputPositionedTextBounds(const QModelIndex &index, Element *element) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
-    Element textStyle(const QPsdTextLayerItem::Run &run) const;
-    bool outputTextElement(const QPsdTextLayerItem::Run run, const QString &text, Element *element) const;
+    Element textStyle(const QPsdTextLayerItem::Run &run, const QPsdTextLayerItem *text = nullptr) const;
+    bool outputTextElement(const QPsdTextLayerItem::Run run, const QString &text, Element *element, const QPsdTextLayerItem *item = nullptr) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
     static QString dartString(const QString &text);
     static qreal firstBaselineOffset(const QPsdTextLayerItem *text);
@@ -492,6 +492,18 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
     // Place the first baseline where Photoshop has it
     if (!item->isWarped())
         rect.translate(0, textTopShift(item));
+    // Baseline shift (positive = up) when every run has the same
+    if (!item->isWarped()) {
+        const auto runs = item->runs();
+        if (!runs.isEmpty()) {
+            const qreal shift = runs.first().baselineShift;
+            const bool same = std::all_of(runs.cbegin(), runs.cend(), [shift](const QPsdTextLayerItem::Run &run) {
+                return qFuzzyCompare(run.baselineShift + 1, shift + 1);
+            });
+            if (same)
+                rect.translate(0, -shift);
+        }
+    }
     if (model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
         auto parentIndex = indexMergeMap.key(index);
         while (parentIndex.isValid()) {
@@ -646,13 +658,20 @@ qreal QPsdExporterFlutterPlugin::textTopShift(const QPsdTextLayerItem *text)
     return text->textOrigin().y() - ascent - computeTextBounds(text).y();
 }
 
-QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QPsdTextLayerItem::Run &run) const
+QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QPsdTextLayerItem::Run &run, const QPsdTextLayerItem *text) const
 {
     Element style;
     style.type = "TextStyle";
     const qreal fontSize = run.font.pointSizeF();
     style.properties.insert("fontFamily", dartString(run.font.family()));
     style.properties.insert("fontSize", fontSize * fontScaleFactor);
+    // Emoji code points have no glyph in the text's own family
+    for (const char32_t c : run.text.toUcs4()) {
+        if ((c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF)) {
+            style.properties.insert("fontFamilyFallback", "['Noto Color Emoji']"_L1);
+            break;
+        }
+    }
 
     // QFont weights are CSS weights (100-900) as are Flutter's. Faux bold
     // asks for bold: Flutter emboldens the face when the family has none.
@@ -670,7 +689,35 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     if (run.fontCaps == 1)
         style.properties.insert("fontFeatures", "[FontFeature.enable('smcp')]"_L1);
 
-    style.properties.insert("color", colorValue(run.color));
+    QColor textColor = run.color;
+    if (text) {
+        // Photoshop's Color Overlay (normal blend) recolours the glyphs
+        for (const auto &effect : text->effects()) {
+            if (!effect.canConvert<QPsdSofiEffect>())
+                continue;
+            const auto sofi = effect.value<QPsdSofiEffect>();
+            if (sofi.blendMode() != QPsdBlend::Mode::Normal)
+                continue;
+            const QColor overlay(sofi.nativeColor());
+            const qreal a = sofi.opacity() / 255.0;
+            textColor = QColor::fromRgbF(overlay.redF() * a + textColor.redF() * (1 - a),
+                                         overlay.greenF() * a + textColor.greenF() * (1 - a),
+                                         overlay.blueF() * a + textColor.blueF() * (1 - a),
+                                         textColor.alphaF());
+        }
+        // Photoshop's Drop Shadow
+        if (const auto shadow = parseDropShadow(text->dropShadow())) {
+            const QPointF offset = dropShadowOffset(*shadow, true);
+            Element s;
+            s.type = "Shadow";
+            s.properties.insert("color", colorValue(shadow->color));
+            s.properties.insert("offset", u"Offset(%1, %2)"_s
+                .arg(offset.x() * horizontalScale).arg(offset.y() * verticalScale));
+            s.properties.insert("blurRadius", shadow->blur * horizontalScale);
+            style.properties.insert("shadows", QVariantList { QVariant::fromValue(s) });
+        }
+    }
+    style.properties.insert("color", colorValue(textColor));
     if (run.underline && run.strikethrough)
         style.properties.insert("decoration", "TextDecoration.combine([TextDecoration.underline, TextDecoration.lineThrough])"_L1);
     else if (run.underline)
@@ -701,11 +748,11 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     return style;
 }
 
-bool QPsdExporterFlutterPlugin::outputTextElement(const QPsdTextLayerItem::Run run, const QString &text, Element *element) const
+bool QPsdExporterFlutterPlugin::outputTextElement(const QPsdTextLayerItem::Run run, const QString &text, Element *element, const QPsdTextLayerItem *item) const
 {
     element->type = "Text";
     element->noNamedParam = dartString(text);
-    element->properties.insert("style", QVariant::fromValue(textStyle(run)));
+    element->properties.insert("style", QVariant::fromValue(textStyle(run, item)));
     return true;
 }
 
@@ -787,7 +834,7 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
             auto &groupSpans = groups.last().spans;
             // Runs that only differ in what Flutter cannot express share a span
             if (!groupSpans.isEmpty()
-                && textStyle(groupSpans.last().run).properties == textStyle(span.run).properties) {
+                && textStyle(groupSpans.last().run, text).properties == textStyle(span.run, text).properties) {
                 groupSpans.last().text += piece;
             } else {
                 groupSpans.append({ span.run, piece });
@@ -816,7 +863,7 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
         Element textElement;
         bool hasHeight = false;
         if (group.spans.size() == 1) {
-            outputTextElement(group.spans.first().run, group.spans.first().text, &textElement);
+            outputTextElement(group.spans.first().run, group.spans.first().text, &textElement, text);
             hasHeight = textElement.properties.value("style").value<Element>().properties.contains("height");
         } else {
             // One paragraph layout for all runs, so they share baselines,
@@ -827,7 +874,7 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
                 Element child;
                 child.type = "TextSpan";
                 child.properties.insert("text", dartString(span.text));
-                const Element style = textStyle(span.run);
+                const Element style = textStyle(span.run, text);
                 hasHeight = hasHeight || style.properties.contains("height");
                 child.properties.insert("style", QVariant::fromValue(style));
                 rootSpan.children.append(child);
