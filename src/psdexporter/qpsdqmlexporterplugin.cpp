@@ -2181,13 +2181,77 @@ static bool hasStrokeEffect(const QPsdAbstractLayerItem *item)
     });
 }
 
+// True for a vector shape (with a path) whose own fill is a pattern (PtFl or
+// a vscg pattern). Qt Quick has no tiled, rotated image fill for a path.
+static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    return shape && !shape->vscgPatternId().isEmpty()
+        && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None;
+}
+
+// The pattern fill of a vector shape painted inside its path, in layer
+// coordinates, the way QPsdView paints it: tiles anchored at the document
+// origin, scaled, turned counterclockwise by the pattern angle. Null when
+// the pattern is unknown.
+static QImage renderPatternPathFill(const QPsdShapeLayerItem *shape, QImage pattern)
+{
+    if (pattern.isNull() || shape->rect().isEmpty())
+        return {};
+    const qreal sc = shape->vscgPatternScale();
+    if (sc != 1.0 && sc > 0) {
+        pattern = pattern.scaled(qMax(1, qRound(pattern.width() * sc)),
+                                 qMax(1, qRound(pattern.height() * sc)),
+                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    QBrush brush(pattern);
+    const QTransform transform = QPsdPatternFill::brushTransform(
+        shape->vscgPatternAngle(), QPointF(), -QPointF(shape->rect().topLeft()));
+    if (!transform.isIdentity())
+        brush.setTransform(transform);
+
+    QImage rendered(shape->rect().size(), QImage::Format_ARGB32_Premultiplied);
+    rendered.fill(Qt::transparent);
+    QPainter painter(&rendered);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(brush);
+    const auto path = shape->pathInfo();
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None:
+        painter.drawRect(rendered.rect());
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        painter.drawRect(path.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        painter.drawRoundedRect(path.rect, path.radius, path.radius);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Path:
+        painter.drawPath(path.path);
+        break;
+    }
+    painter.end();
+    return rendered.convertToFormat(QImage::Format_ARGB32);
+}
+
 // Shape layers whose stroke effects or pattern overlay Qt Quick items cannot
 // draw: export Photoshop's raster of the shape with the effects composited
-// as one Image.
+// as one Image. A vector shape filled with a pattern is painted from its
+// path instead; with a vector stroke as well, Photoshop's raster (which
+// carries the stroke) is used.
 bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const QPsdAbstractLayerItem *shape = model()->layerItem(shapeIndex);
-    QImage content = shape->image().convertToFormat(QImage::Format_ARGB32);
+    const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+    QImage content;
+    if (hasPatternPathFill(shape) && guiModel) {
+        const auto *vectorShape = static_cast<const QPsdShapeLayerItem *>(shape);
+        if (vectorShape->pen().style() == Qt::NoPen)
+            content = renderPatternPathFill(vectorShape, guiModel->patternImage(vectorShape->vscgPatternId()));
+    }
+    if (content.isNull())
+        content = shape->image().convertToFormat(QImage::Format_ARGB32);
     if (content.isNull())
         return false;
     // The layer pixels are the bare fill: fill opacity and the inner
@@ -2217,7 +2281,6 @@ bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Elem
         }
         colorOverlayBaked = true;
     }
-    const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
     QPoint offset;
     const QImage baked = compositeLayerEffects(shape, content, guiModel, true, &offset);
     const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), baked, "PNG");
@@ -2245,11 +2308,12 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
 {
     const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
-    // Stroke effects, and a pattern overlay on a vector shape, have no Qt
-    // Quick item: bake them with the shape. Fill layers (no path) keep
-    // their own pattern handling below.
+    // Stroke effects, and a pattern overlay or pattern fill on a vector
+    // shape, have no Qt Quick item: bake them with the shape. Fill layers
+    // (no path) keep their own pattern handling below.
     if (hasStrokeEffect(shape)
-        || (shape->patternFill() && path.type != QPsdAbstractLayerItem::PathInfo::None)) {
+        || (shape->patternFill() && path.type != QPsdAbstractLayerItem::PathInfo::None)
+        || hasPatternPathFill(shape)) {
         if (outputBakedShape(shapeIndex, element, imports))
             return true;
     }
