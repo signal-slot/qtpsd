@@ -426,23 +426,32 @@ bool QPsdExporterFlutterPlugin::saveTo(const QString &baseName, Element *element
         out << R"(
 // Composites its child against the backdrop with a Photoshop blend mode
 class PsdNativeBlend extends SingleChildRenderObjectWidget {
-  const PsdNativeBlend({super.key, required this.blendMode, super.child});
+  const PsdNativeBlend({super.key, required this.blendMode, this.opacity = 1.0, super.child});
 
   final BlendMode blendMode;
+  final double opacity;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _PsdNativeBlendRender(blendMode);
+      _PsdNativeBlendRender(blendMode, opacity);
 
   @override
   void updateRenderObject(
       BuildContext context, covariant _PsdNativeBlendRender renderObject) {
     renderObject.blendMode = blendMode;
+    renderObject.opacity = opacity;
   }
 }
 
 class _PsdNativeBlendRender extends RenderProxyBox {
-  _PsdNativeBlendRender(this._blendMode);
+  _PsdNativeBlendRender(this._blendMode, this._opacity);
+
+  double _opacity;
+  set opacity(double value) {
+    if (value == _opacity) return;
+    _opacity = value;
+    markNeedsPaint();
+  }
 
   BlendMode _blendMode;
   set blendMode(BlendMode value) {
@@ -455,7 +464,9 @@ class _PsdNativeBlendRender extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()..blendMode = _blendMode);
+        .saveLayer(offset & size, Paint()
+          ..blendMode = _blendMode
+          ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
     context.canvas.restore();
   }
@@ -1806,8 +1817,13 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             pElement = &visibilityElement;
         }
 
+        // A blending layer carries its opacity in the blend's own saveLayer
+        // paint: a nested Opacity widget would blend against nothing
+        const QString nativeBlend = flutterBlendMode(item->record().blendMode());
+        const auto layerOpacity = displayOpacity(item);
         Element opacityElement;
-        if (auto opac = displayOpacity(item)) {
+        if (layerOpacity && nativeBlend.isEmpty()) {
+            const auto opac = layerOpacity;
             opacityElement.type = "Opacity";
             opacityElement.properties.insert("opacity", *opac);
             opacityElement.properties.insert("child", QVariant::fromValue(*pElement));
@@ -1818,12 +1834,14 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         // the content chain so the blend sees the real backdrop
         Element blendElement;
         {
-            const QString fm = flutterBlendMode(item->record().blendMode());
+            const QString &fm = nativeBlend;
             if (!fm.isEmpty()) {
                 m_needsBlendWidget = true;
                 imports->insert("package:flutter/rendering.dart");
                 blendElement.type = "PsdNativeBlend";
                 blendElement.properties.insert("blendMode", fm);
+                if (layerOpacity)
+                    blendElement.properties.insert("opacity", *layerOpacity);
                 blendElement.properties.insert("child", QVariant::fromValue(*pElement));
                 pElement = &blendElement;
             }
