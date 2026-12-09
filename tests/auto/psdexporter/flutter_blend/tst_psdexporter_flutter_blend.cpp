@@ -166,7 +166,16 @@ void tst_FlutterBlend::initTestCase()
     }
     QVERIFY2(!m_emitted.isEmpty(), "shaderBlendMode() emits no mode id");
 
-    m_flutter = QStandardPaths::findExecutable(u"flutter"_s);
+    // Same lookup as flutter_clipping: FLUTTER, PATH, then the dependency
+    // cache; FLUTTER_ROOT is kept as a further fallback.
+    m_flutter = qEnvironmentVariable("FLUTTER");
+    if (m_flutter.isEmpty())
+        m_flutter = QStandardPaths::findExecutable(u"flutter"_s);
+    if (m_flutter.isEmpty()) {
+        const QString deps = qEnvironmentVariable("CONNECTED_DEPS_DIR");
+        if (!deps.isEmpty() && QFileInfo::exists(deps + "/flutter/bin/flutter"))
+            m_flutter = deps + "/flutter/bin/flutter";
+    }
     const QString root = qEnvironmentVariable("FLUTTER_ROOT");
     if (m_flutter.isEmpty() && !root.isEmpty() && QFileInfo::exists(root + "/bin/flutter"))
         m_flutter = root + "/bin/flutter";
@@ -497,7 +506,7 @@ void tst_FlutterBlend::capture_data()
 void tst_FlutterBlend::capture()
 {
     if (m_flutter.isEmpty())
-        QSKIP("Flutter is not installed (no flutter in PATH or FLUTTER_ROOT)");
+        QSKIP("Flutter is not installed (set FLUTTER, or flutter in PATH, FLUTTER_ROOT or $CONNECTED_DEPS_DIR/flutter)");
     const QString bash = QStandardPaths::findExecutable(u"bash"_s);
     if (bash.isEmpty())
         QSKIP("bash is not available to run scripts/flutter2png.sh");
