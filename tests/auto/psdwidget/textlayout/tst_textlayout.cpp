@@ -19,6 +19,7 @@
 #include <functional>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QGraphicsScene>
 #include <QtWidgets/QStyleOptionGraphicsItem>
@@ -382,6 +383,37 @@ double imageSimilarity(const QImage &img1, const QImage &img2)
     return 100.0 * (1.0 - totalDiff / double(pixelsWithContent));
 }
 
+// The thresholds of the psd-zoo guards were measured with the face the
+// document was written with (Roboto for psd-zoo). The test font only stands
+// in when the host lacks it, and the ink measures follow whatever face the
+// host substitutes, so the guards only mean something when the document's
+// own face is the one resolved. Returns why it is not (empty when it is);
+// the guard must then QSKIP with it.
+QString faceProblem(const QPsdTextLayerItem::Run &run)
+{
+    const QString postScriptName = run.originalFontName;
+    const QString wantedFamily = postScriptName.section(u'-', 0, 0);
+    const QString wantedStyle = postScriptName.section(u'-', 1);
+    const QFontInfo info(run.font);
+    if (info.family() != wantedFamily) {
+        return u"%1 is not the resolved face (got \"%2\"); install the font the document was written with (Debian/Ubuntu: fonts-roboto)"_s
+            .arg(postScriptName, info.family());
+    }
+    if (wantedStyle == "Bold"_L1 ? !info.bold() : (wantedStyle == "Regular"_L1 && (info.bold() || info.italic()))) {
+        return u"%1 is not the resolved face (got \"%2\", style \"%3\")"_s
+            .arg(postScriptName, info.family(), info.styleName());
+    }
+    const QFontMetricsF metrics(run.font);
+    const QList<uint> ucs4 = run.text.toUcs4();
+    for (const uint c : ucs4) {
+        if (!QChar::isSpace(c) && !metrics.inFontUcs4(c)) {
+            return u"%1 has no glyph for U+%2, so the host would draw it with another face"_s
+                .arg(postScriptName).arg(c, 4, 16, QLatin1Char('0'));
+        }
+    }
+    return {};
+}
+
 // A psd-zoo text file as QPsdView draws it next to Photoshop's own rendering
 // of it: the ink bounds of both, and the character formatting of the first
 // run that decides where they may differ.
@@ -432,6 +464,7 @@ private slots:
     void verticalScale();
     void horizontalScaleGuard();
     void baselineShiftGuard();
+    void rotatedText();
 
 private:
     QString psdPath(const QString &relative) const;
@@ -978,32 +1011,7 @@ void tst_TextLayout::zooText(const QString &file, ZooInk *out,
     out->horizontalScale = runs.first().horizontalScale;
     out->baselineShift = runs.first().baselineShift;
 
-    // The thresholds of these guards were measured with the face the
-    // document was written with (Roboto for psd-zoo). The test font only
-    // stands in when the host lacks it, and the ink measures follow whatever
-    // face the host substitutes, so the guards only mean something when the
-    // document's own face is the one resolved.
-    const QString postScriptName = runs.first().originalFontName;
-    const QString wantedFamily = postScriptName.section(u'-', 0, 0);
-    const QString wantedStyle = postScriptName.section(u'-', 1);
-    const QFontInfo info(runs.first().font);
-    if (info.family() != wantedFamily) {
-        out->faceProblem = u"%1 is not the resolved face (got \"%2\"); install the font the document was written with (Debian/Ubuntu: fonts-roboto)"_s
-                               .arg(postScriptName, info.family());
-    } else if (wantedStyle == "Bold"_L1 ? !info.bold() : (wantedStyle == "Regular"_L1 && (info.bold() || info.italic()))) {
-        out->faceProblem = u"%1 is not the resolved face (got \"%2\", style \"%3\")"_s
-                               .arg(postScriptName, info.family(), info.styleName());
-    } else {
-        const QFontMetricsF metrics(runs.first().font);
-        const QList<uint> ucs4 = out->text.toUcs4();
-        for (const uint c : ucs4) {
-            if (!QChar::isSpace(c) && !metrics.inFontUcs4(c)) {
-                out->faceProblem = u"%1 has no glyph for U+%2, so the host would draw it with another face"_s
-                                       .arg(postScriptName).arg(c, 4, 16, QLatin1Char('0'));
-                break;
-            }
-        }
-    }
+    out->faceProblem = faceProblem(runs.first());
     if (tweak) {
         QList<QPsdTextLayerItem::Run> tweaked = runs;
         tweak(tweaked);
@@ -1117,6 +1125,104 @@ void tst_TextLayout::baselineShiftGuard()
     QVERIFY2(qAbs((plain.ink.bottom() - shifted.ink.bottom()) - shifted.baselineShift) <= 2, qPrintable(info));
     // ... and where Photoshop's own ink ends
     QVERIFY2(qAbs(shifted.ink.bottom() - shifted.composite.bottom()) <= 2, qPrintable(info));
+}
+
+// Rotated point text: the layer transform turns the text about its text
+// origin (the translation of the TySh transform, the baseline anchor of the
+// first line) and Photoshop draws every line in that rotated frame.
+//
+// Two checks. The first holds for whatever face the host resolves: the
+// rendered ink must be the resolved face's own glyph outline at the text
+// origin, mapped by the layer transform, so the pivot, the angle and the
+// size all come from the transform and not from the rendered glyphs. A
+// face wider than Photoshop's (DejaVu Sans Bold on a host without Roboto)
+// then grows the box to the right and downwards from the same top left,
+// which is what it should do.
+//
+// The second compares with the merged Image Data of text/rotated.psd (the
+// Photoshop-merged composite): its ink spans 87 x 86 px centred on
+// (134.5, 140). Its aspect (near square for this 45 degree rotation), its
+// centre and its height depend on the face, so it only runs when the
+// document's own face (Roboto Bold) is the one resolved, and skips naming
+// the face otherwise. Drawn unrotated the text stays a horizontal strip
+// and fails both.
+void tst_TextLayout::rotatedText()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString path = QDir(m_zooDir).filePath(u"rotated.psd"_s);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+    const auto *text = firstTextLayer(model);
+    QVERIFY(text);
+    QVERIFY2(qAbs(text->rotationAngle() - 45.0) < 0.5,
+             qPrintable(QString::number(text->rotationAngle(), 'f', 2)));
+    const QTransform transform = text->transform();
+    // A pure rotation: the run's font size is the drawn size
+    QVERIFY2(qAbs(std::hypot(transform.m11(), transform.m12()) - 1.0) < 1e-3
+                 && qAbs(std::hypot(transform.m21(), transform.m22()) - 1.0) < 1e-3,
+             qPrintable(u"transform %1 %2 %3 %4"_s.arg(transform.m11()).arg(transform.m12())
+                            .arg(transform.m21()).arg(transform.m22())));
+    const auto runs = text->runs();
+    QCOMPARE(runs.size(), 1);
+    const QString runText = runs.first().text.trimmed();
+    QVERIFY(!runText.isEmpty() && !runText.contains(u'\n'));
+
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile())
+                                 .convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!composite.isNull());
+    const QImage img = renderView(&model);
+    QCOMPARE(img.size(), composite.size());
+
+    const QRect refInk = inkBounds(composite);
+    const QRect ink = inkBounds(img);
+
+    // The outline of the resolved face, its baseline origin at (0, 0) as in
+    // the layer's own coordinates, mapped into the document by the transform
+    QFont face = runs.first().font;
+    face.setPixelSize(qRound(face.pointSizeF())); // run sizes are document pixels
+    QPainterPath outline;
+    outline.addText(QPointF(0, 0), face, runText);
+    const QRectF expected = transform.map(outline).boundingRect();
+
+    const QFontInfo faceInfo(face);
+    const QString info = u"composite ink %1, rendered ink %2, resolved face %3 %4, its outline under the layer transform (%5, %6 %7 x %8)"_s
+                             .arg(describe(refInk), describe(ink), faceInfo.family(), faceInfo.styleName())
+                             .arg(expected.x(), 0, 'f', 2).arg(expected.y(), 0, 'f', 2)
+                             .arg(expected.width(), 0, 'f', 2).arg(expected.height(), 0, 'f', 2);
+    qDebug().noquote() << info;
+
+    // Photoshop's own composite, as the constants below rely on it
+    QVERIFY2(refInk == QRect(91, 97, 87, 86), qPrintable(info));
+    QVERIFY2(!ink.isEmpty(), qPrintable(info));
+
+    // Any face: the ink is that face's outline where the transform puts it.
+    // Every edge of the ink box is an edge of a glyph stem or bowl here, so
+    // the ink ends within a partly covered pixel of the outline.
+    const QRectF inkF(ink.x(), ink.y(), ink.width(), ink.height());
+    QVERIFY2(qAbs(inkF.left() - expected.left()) <= 2.0, qPrintable(info));
+    QVERIFY2(qAbs(inkF.top() - expected.top()) <= 2.0, qPrintable(info));
+    QVERIFY2(qAbs(inkF.right() - expected.right()) <= 2.0, qPrintable(info));
+    QVERIFY2(qAbs(inkF.bottom() - expected.bottom()) <= 2.0, qPrintable(info));
+
+    // The rest compares with Photoshop's ink, which only means something
+    // with the face Photoshop drew
+    const QString problem = faceProblem(runs.first());
+    if (!problem.isEmpty())
+        QSKIP(qPrintable(problem));
+
+    // Rotated: a near-square box, not a horizontal strip
+    const qreal aspect = qreal(ink.width()) / ink.height();
+    QVERIFY2(aspect >= 0.85 && aspect <= 1.15, qPrintable(info));
+    // Centred where Photoshop draws it, and as tall as Photoshop's ink
+    const QPointF centre = ink.center();
+    const qreal dx = centre.x() - 134.5, dy = centre.y() - 140.0;
+    QVERIFY2(std::hypot(dx, dy) <= 6.0, qPrintable(info));
+    QVERIFY2(ink.height() >= 0.8 * 86, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)

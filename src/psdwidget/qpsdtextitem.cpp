@@ -513,6 +513,25 @@ void QPsdTextItem::drawText(QPainter *p) const
     const bool isPointText = (layer->textType() == QPsdTextLayerItem::TextType::PointText);
     const bool hasParagraphFrame = !isPointText && !layer->textFrame().isEmpty();
 
+    // A rotated point text layer: its TySh transform rotates the text about
+    // the text origin, the point textOrigin() that the transform pins into
+    // the document (its translation, the baseline anchor of the first line).
+    // Photoshop draws the whole text block in that rotated frame — every
+    // line, advancing down the rotated vertical — with the run scales still
+    // applied inside it. The pivot and the angle come from the transform
+    // only, never from the drawn glyphs, so a substituted face of other
+    // metrics grows from the same anchor as Photoshop's.
+    //
+    // Only point text: type on a path is decoded in document coordinates,
+    // the transform included, and the frame of paragraph text,
+    // textFrame(), is the bounding box of the box already mapped by the
+    // transform, so rotating it again would turn it twice and wrap the
+    // lines at the width of that bounding box. (No Photoshop-authored
+    // sample of rotated paragraph text exists to measure it against.)
+    const qreal rotation = isPointText ? layer->rotationAngle() : 0.0;
+    const bool rotated = !qFuzzyIsNull(rotation);
+    const QPointF rotationOrigin = layer->textOrigin() - QPointF(layer->rect().topLeft());
+
     // Run font sizes are in document pixels; QFont point sizes are scaled by
     // the device DPI, so convert once here. All other run metrics (leading,
     // baseline shift, indents, spacing) are document pixels already and are
@@ -1007,6 +1026,12 @@ void QPsdTextItem::drawText(QPainter *p) const
             }
         }
     } else if (isPointText) {
+        if (rotated) {
+            p->save();
+            p->translate(rotationOrigin);
+            p->rotate(rotation);
+            p->translate(-rotationOrigin);
+        }
         // Point text: textOrigin is the baseline anchor of the first line
         const qreal anchorX = layer->textOrigin().x() - layer->rect().left();
         qreal baselineY = layer->textOrigin().y() - layer->rect().top();
@@ -1108,6 +1133,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                 }
             }
         }
+        if (rotated)
+            p->restore();
     } else {
         // Paragraph (box) text: lines wrap at the frame width; every wrapped
         // line advances by the leading, baseline to baseline.
