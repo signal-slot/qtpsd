@@ -42,49 +42,49 @@ struct Row {
 };
 
 static const Row kRows[] = {
-    {"text/align_center.psd", RowCheck::ScoreFloor, 90}, // 92.76
-    {"text/align_justify.psd", RowCheck::ScoreFloor, 91}, // 93.88
+    {"text/align_center.psd", RowCheck::ScoreFloor, 91}, // 92.76
+    {"text/align_justify.psd", RowCheck::ScoreFloor, 92}, // 93.88
     {"text/align_left.psd", RowCheck::ScoreFloor, 92}, // 94.45
     {"text/align_right.psd", RowCheck::ScoreFloor, 90}, // 92.42
-    {"text/all_caps.psd", RowCheck::ScoreFloor, 77}, // 79.55
-    {"text/anti_alias_crisp.psd", RowCheck::ScoreFloor, 93}, // 95.68
+    {"text/all_caps.psd", RowCheck::ScoreFloor, 93}, // 95.48
+    {"text/anti_alias_crisp.psd", RowCheck::ScoreFloor, 94}, // 95.68
     {"text/anti_alias_none.psd", RowCheck::ScoreFloor, 98}, // 100.00
     {"text/anti_alias_sharp.psd", RowCheck::ScoreFloor, 92}, // 94.13
-    {"text/anti_alias_smooth.psd", RowCheck::ScoreFloor, 93}, // 95.81
-    {"text/anti_alias_strong.psd", RowCheck::ScoreFloor, 96}, // 98.56
-    {"text/baseline_shift.psd", RowCheck::ScoreFloor, 95}, // 97.88
-    {"text/bold.psd", RowCheck::ScoreFloor, 83}, // 85.88
-    {"text/drop_shadow.psd", RowCheck::ScoreFloor, 97}, // 99.95
+    {"text/anti_alias_smooth.psd", RowCheck::ScoreFloor, 94}, // 95.81
+    {"text/anti_alias_strong.psd", RowCheck::ScoreFloor, 97}, // 98.56
+    {"text/baseline_shift.psd", RowCheck::ScoreFloor, 96}, // 97.88
+    {"text/bold.psd", RowCheck::ScoreFloor, 87}, // 89.33
+    {"text/drop_shadow.psd", RowCheck::ScoreFloor, 98}, // 99.95
     {"text/emoji.psd", RowCheck::ScoreFloor, 17}, // 35.09, below 50%: low floor
-    {"text/faux_bold.psd", RowCheck::ScoreFloor, 79}, // 81.83
-    {"text/faux_italic.psd", RowCheck::ScoreFloor, 94}, // 96.88
-    {"text/horizontal_scale.psd", RowCheck::ScoreFloor, 93}, // 95.75
+    {"text/faux_bold.psd", RowCheck::ScoreFloor, 84}, // 86.31
+    {"text/faux_italic.psd", RowCheck::ScoreFloor, 95}, // 96.88
+    {"text/horizontal_scale.psd", RowCheck::ScoreFloor, 94}, // 95.75
     {"text/hyphenation.psd", RowCheck::ScoreFloor, 93}, // 95.43
-    {"text/indent_lr.psd", RowCheck::ScoreFloor, 90}, // 92.57
-    {"text/italic.psd", RowCheck::ScoreFloor, 95}, // 97.93
+    {"text/indent_lr.psd", RowCheck::ScoreFloor, 91}, // 92.57
+    {"text/italic.psd", RowCheck::ScoreFloor, 96}, // 97.93
     {"text/justify_all.psd", RowCheck::ScoreFloor, 92}, // 94.17
-    {"text/large_font.psd", RowCheck::ScoreFloor, 94}, // 96.62
+    {"text/large_font.psd", RowCheck::ScoreFloor, 95}, // 96.62
     {"text/leading.psd", RowCheck::ScoreFloor, 90}, // 92.08
     {"text/list_alpha_lower.psd", RowCheck::ScoreFloor, 92}, // 94.32
-    {"text/list_alpha_upper.psd", RowCheck::ScoreFloor, 91}, // 93.62
+    {"text/list_alpha_upper.psd", RowCheck::ScoreFloor, 92}, // 93.62
     {"text/list_bullet.psd", RowCheck::ScoreFloor, 95}, // 97.23
-    {"text/list_bullet_bold_font.psd", RowCheck::ScoreFloor, 93}, // 95.78
+    {"text/list_bullet_bold_font.psd", RowCheck::ScoreFloor, 94}, // 95.78
     {"text/list_bullet_centered.psd", RowCheck::ScoreFloor, 95}, // 97.42
-    {"text/list_bullet_colored.psd", RowCheck::ScoreFloor, 97}, // 99.50
-    {"text/list_bullet_paragraph_box.psd", RowCheck::ScoreFloor, 92}, // 94.94
-    {"text/list_bullet_three_tiers.psd", RowCheck::ScoreFloor, 95}, // 97.97
+    {"text/list_bullet_colored.psd", RowCheck::ScoreFloor, 98}, // 99.50
+    {"text/list_bullet_paragraph_box.psd", RowCheck::ScoreFloor, 93}, // 94.94
+    {"text/list_bullet_three_tiers.psd", RowCheck::ScoreFloor, 96}, // 97.97
     {"text/list_bullet_with_effect.psd", RowCheck::ScoreFloor, 97}, // 99.35
     {"text/list_mixed_with_plain.psd", RowCheck::ScoreFloor, 95}, // 97.12
-    {"text/list_nested.psd", RowCheck::ScoreFloor, 95}, // 97.89
+    {"text/list_nested.psd", RowCheck::ScoreFloor, 96}, // 97.89
     {"text/list_numbered.psd", RowCheck::ScoreFloor, 92}, // 94.27
-    {"text/list_numbered_long.psd", RowCheck::ScoreFloor, 96}, // 98.72
-    {"text/list_numbered_mixed_fonts.psd", RowCheck::ScoreFloor, 94}, // 96.50
-    {"text/list_numbered_nested_alpha.psd", RowCheck::ScoreFloor, 93}, // 95.88
+    {"text/list_numbered_long.psd", RowCheck::ScoreFloor, 97}, // 98.72
+    {"text/list_numbered_mixed_fonts.psd", RowCheck::ScoreFloor, 95}, // 96.50
+    {"text/list_numbered_nested_alpha.psd", RowCheck::ScoreFloor, 94}, // 95.88
     {"text/list_numbered_paragraph_box.psd", RowCheck::ScoreFloor, 93}, // 95.21
     {"text/list_numbered_zero_prefix.psd", RowCheck::ScoreFloor, 93}, // 95.31
     {"text/list_roman_lower.psd", RowCheck::ScoreFloor, 92}, // 94.32
-    {"text/list_roman_upper.psd", RowCheck::ScoreFloor, 91}, // 93.60
-    {"text/list_two_layers.psd", RowCheck::ScoreFloor, 94}, // 96.51
+    {"text/list_roman_upper.psd", RowCheck::ScoreFloor, 92}, // 93.60
+    {"text/list_two_layers.psd", RowCheck::ScoreFloor, 95}, // 96.51
     {"text/long_content.psd", RowCheck::ScoreFloor, 90}, // 92.29
     {"text/mixed_fonts.psd", RowCheck::ScoreFloor, 92}, // 94.24
     {"text/mixed_styles.psd", RowCheck::ScoreFloor, 95}, // 97.08
@@ -92,23 +92,23 @@ static const Row kRows[] = {
     {"text/multiple_text_layers.psd", RowCheck::ScoreFloor, 93}, // 95.33
     {"text/nobreak.psd", RowCheck::ScoreFloor, 98}, // 100.00
     {"text/on_shape.psd", RowCheck::ScoreFloor, 1}, // 99.95 with a working shape fill; 2 where the fill is not decoded
-    {"text/paragraph_box.psd", RowCheck::ScoreFloor, 94}, // 96.50
-    {"text/paragraph_indent.psd", RowCheck::ScoreFloor, 91}, // 93.96
+    {"text/paragraph_box.psd", RowCheck::ScoreFloor, 95}, // 96.50
+    {"text/paragraph_indent.psd", RowCheck::ScoreFloor, 92}, // 93.96
     {"text/paragraph_spacing.psd", RowCheck::ScoreFloor, 94}, // 96.02
-    {"text/positioned.psd", RowCheck::ScoreFloor, 93}, // 95.68
+    {"text/positioned.psd", RowCheck::ScoreFloor, 94}, // 95.68
     {"text/rasterized.psd", RowCheck::ScoreFloor, 98}, // 100.00
     {"text/rotated.psd", RowCheck::ScoreFloor, 69}, // 71.19
-    {"text/single_text_layer.psd", RowCheck::ScoreFloor, 92}, // 94.58
-    {"text/small_caps.psd", RowCheck::ScoreFloor, 79}, // 81.75
-    {"text/small_font.psd", RowCheck::ScoreFloor, 93}, // 95.94
+    {"text/single_text_layer.psd", RowCheck::ScoreFloor, 93}, // 94.58
+    {"text/small_caps.psd", RowCheck::ScoreFloor, 94}, // 96.35
+    {"text/small_font.psd", RowCheck::ScoreFloor, 94}, // 95.94
     {"text/strikethrough.psd", RowCheck::ScoreFloor, 94}, // 96.43
-    {"text/tracking.psd", RowCheck::ScoreFloor, 71}, // 73.63
+    {"text/tracking.psd", RowCheck::ScoreFloor, 93}, // 95.01
     {"text/underline.psd", RowCheck::ScoreFloor, 93}, // 95.03
-    {"text/vertical.psd", RowCheck::ScoreFloor, 87}, // 89.55
-    {"text/vertical_scale.psd", RowCheck::ScoreFloor, 73}, // 75.48
-    {"text/white_on_black.psd", RowCheck::ScoreFloor, 97}, // 99.88
+    {"text/vertical.psd", RowCheck::ScoreFloor, 95}, // 97.50
+    {"text/vertical_scale.psd", RowCheck::ScoreFloor, 95}, // 96.56
+    {"text/white_on_black.psd", RowCheck::ScoreFloor, 98}, // 99.88
     {"text/with_color.psd", RowCheck::ScoreFloor, 98}, // 100.00
-    {"text/with_effect.psd", RowCheck::ScoreFloor, 97}, // 99.91
+    {"text/with_effect.psd", RowCheck::ScoreFloor, 98}, // 99.91
 };
 
 static constexpr int kPortableFloor = 30;
