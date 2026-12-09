@@ -414,16 +414,14 @@ void QPsdTextItem::drawText(QPainter *p) const
         // Apply faux styles to font
         qreal fauxBoldStroke = 0;
         if (run.fauxBold) {
-            // Photoshop dilates the base face's glyph outlines for faux
-            // bold instead of switching to a real bold face: stroke the
-            // drawn paths (emboldenedTextPath). Runs on a real bold face
-            // (a "Bold" style name or an already bold weight), paragraph
-            // text (QTextLine::draw has no path access) and runs with
-            // underline or strike-out (decorations drawn from the font,
-            // which the path does not carry) keep the old setWeight().
-            const bool realBoldFace = run.font.weight() >= QFont::Bold
-                    || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
-            if (!realBoldFace && isPointText && !run.underline && !run.strikethrough)
+            // Photoshop dilates the glyph outlines for faux bold instead of
+            // switching to a real bold face, and it does so on real Bold
+            // faces too (Roboto-Bold + Faux Bold): stroke the drawn paths
+            // (emboldenedTextPath). Paragraph text (QTextLine::draw has no
+            // path access) and runs with underline or strike-out
+            // (decorations drawn from the font, which the path does not
+            // carry) keep the old setWeight().
+            if (isPointText && !run.underline && !run.strikethrough)
                 fauxBoldStroke = QFontInfo(font).pixelSize() * FauxBoldStrokeFactor;
             else
                 font.setWeight(QFont::Bold);
