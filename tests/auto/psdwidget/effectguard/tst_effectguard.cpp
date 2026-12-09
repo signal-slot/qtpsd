@@ -48,7 +48,7 @@ static const Row kRows[] = {
     {"effect/gradient_overlay_smooth.psd", 98}, // 100.000
     {"effect/gradient_overlay_stripes.psd", 98}, // 100.000
     {"effect/inner_glow.psd", 98}, // 100.000
-    {"effect/inner_glow_center.psd", 92}, // 94.268
+    {"effect/inner_glow_center.psd", 98}, // 100.000
     {"effect/inner_shadow.psd", 97}, // 99.887
     {"effect/knockout_deep.psd", 98}, // 100.000
     {"effect/knockout_shallow.psd", 98}, // 100.000
