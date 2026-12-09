@@ -57,3 +57,8 @@ add_subdirectory(strokes)
 add_subdirectory(shapeemptyrect)
 add_subdirectory(textparagraph)
 add_subdirectory(adjustmentreadback)
+
+# QPsdView regression guards against the Photoshop composite
+add_subdirectory(textguard)
+add_subdirectory(fillshapeguard)
+add_subdirectory(groupmaskguard)
