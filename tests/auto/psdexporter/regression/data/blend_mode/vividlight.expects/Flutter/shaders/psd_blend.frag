@@ -215,33 +215,37 @@ void main() {
     vec3 Cs = fg_premul.a > 0.0 ? fg_premul.rgb / fg_premul.a : vec3(0.0);
     vec3 Cb = bg_premul.a > 0.0 ? bg_premul.rgb / bg_premul.a : vec3(0.0);
 
-    vec3 B;
-    if (mode == MULTIPLY)              B = blendMultiply(Cb, Cs);
-    else if (mode == SCREEN)           B = blendScreen(Cb, Cs);
-    else if (mode == OVERLAY)          B = blendOverlay(Cb, Cs);
-    else if (mode == DARKEN)           B = blendDarken(Cb, Cs);
-    else if (mode == LIGHTEN)          B = blendLighten(Cb, Cs);
-    else if (mode == COLOR_DODGE)      B = blendColorDodge(Cb, Cs);
-    else if (mode == COLOR_BURN)       B = blendColorBurn(Cb, Cs);
-    else if (mode == HARD_LIGHT)       B = blendHardLight(Cb, Cs);
-    else if (mode == SOFT_LIGHT)       B = blendSoftLight(Cb, Cs);
-    else if (mode == DIFFERENCE)       B = blendDifference(Cb, Cs);
-    else if (mode == EXCLUSION)        B = blendExclusion(Cb, Cs);
-    else if (mode == LINEAR_BURN)      B = blendLinearBurn(Cb, Cs);
-    else if (mode == LINEAR_DODGE)     B = blendLinearDodge(Cb, Cs);
-    else if (mode == VIVID_LIGHT)      B = blendVividLight(Cb, Cs);
-    else if (mode == LINEAR_LIGHT)     B = blendLinearLight(Cb, Cs);
-    else if (mode == PIN_LIGHT)        B = blendPinLight(Cb, Cs);
-    else if (mode == HARD_MIX)         B = blendHardMix(Cb, Cs);
-    else if (mode == SUBTRACT)         B = blendSubtract(Cb, Cs);
-    else if (mode == DIVIDE)           B = blendDivide(Cb, Cs);
-    else if (mode == DARKER_COLOR)     B = lum(Cb) <= lum(Cs) ? Cb : Cs;
-    else if (mode == LIGHTER_COLOR)    B = lum(Cb) >= lum(Cs) ? Cb : Cs;
-    else if (mode == HUE)             B = setLum(setSat(Cs, sat(Cb)), lum(Cb));
-    else if (mode == SATURATION)      B = setLum(setSat(Cb, sat(Cs)), lum(Cb));
-    else if (mode == COLOR)           B = setLum(Cs, lum(Cb));
-    else if (mode == LUMINOSITY)      B = setLum(Cb, lum(Cs));
-    else                                    B = Cs; // fallback: normal
+    // A switch, not an else-if chain: SkSL (the Skia backend) rejects the
+    // chain with "exceeded max parse depth" once it has ~25 branches.
+    vec3 B = Cs; // fallback: normal
+    switch (mode) {
+    case MULTIPLY: B = blendMultiply(Cb, Cs); break;
+    case SCREEN: B = blendScreen(Cb, Cs); break;
+    case OVERLAY: B = blendOverlay(Cb, Cs); break;
+    case DARKEN: B = blendDarken(Cb, Cs); break;
+    case LIGHTEN: B = blendLighten(Cb, Cs); break;
+    case COLOR_DODGE: B = blendColorDodge(Cb, Cs); break;
+    case COLOR_BURN: B = blendColorBurn(Cb, Cs); break;
+    case HARD_LIGHT: B = blendHardLight(Cb, Cs); break;
+    case SOFT_LIGHT: B = blendSoftLight(Cb, Cs); break;
+    case DIFFERENCE: B = blendDifference(Cb, Cs); break;
+    case EXCLUSION: B = blendExclusion(Cb, Cs); break;
+    case LINEAR_BURN: B = blendLinearBurn(Cb, Cs); break;
+    case LINEAR_DODGE: B = blendLinearDodge(Cb, Cs); break;
+    case VIVID_LIGHT: B = blendVividLight(Cb, Cs); break;
+    case LINEAR_LIGHT: B = blendLinearLight(Cb, Cs); break;
+    case PIN_LIGHT: B = blendPinLight(Cb, Cs); break;
+    case HARD_MIX: B = blendHardMix(Cb, Cs); break;
+    case SUBTRACT: B = blendSubtract(Cb, Cs); break;
+    case DIVIDE: B = blendDivide(Cb, Cs); break;
+    case DARKER_COLOR: B = lum(Cb) <= lum(Cs) ? Cb : Cs; break;
+    case LIGHTER_COLOR: B = lum(Cb) >= lum(Cs) ? Cb : Cs; break;
+    case HUE: B = setLum(setSat(Cs, sat(Cb)), lum(Cb)); break;
+    case SATURATION: B = setLum(setSat(Cb, sat(Cs)), lum(Cb)); break;
+    case COLOR: B = setLum(Cs, lum(Cb)); break;
+    case LUMINOSITY: B = setLum(Cb, lum(Cs)); break;
+    default: break;
+    }
 
     // W3C Compositing: source-over with blend mode (premultiplied output).
     // Co = (1 - αb) * Cs·αs + (1 - αs) * Cb·αb + αs·αb · B(Cb, Cs)
