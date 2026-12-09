@@ -86,6 +86,9 @@ protected:
     // ---------- Output / traversal -----------------------------------------
 
     bool outputBase(const QModelIndex &index, Element *element, ImportData *imports, QRect rectBounds = {}) const;
+    // Shift that turns the position computed for a direct child of a
+    // top-level artboard into a position relative to the artboard element.
+    QPoint artboardChildOffset(const QModelIndex &index) const;
     bool outputRect(const QRectF &rect, Element *element, bool skipEmpty = false) const;
     bool outputPath(const QPainterPath &path, Element *element) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports, QPsdBlend::Mode groupBlendMode = QPsdBlend::PassThrough) const;
