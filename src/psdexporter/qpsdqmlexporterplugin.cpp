@@ -263,6 +263,33 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     return true;
 }
 
+QPoint QPsdQmlExporterPlugin::artboardChildOffset(const QModelIndex &index) const
+{
+    // Merged layers are emitted under another parent; adjustRectForMerge
+    // handles their position.
+    if (model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged)
+        return {};
+    const QModelIndex parentIndex = index.parent();
+    if (!parentIndex.isValid() || parentIndex.parent().isValid())
+        return {};
+    const auto *parentItem = model()->layerItem(parentIndex);
+    if (!parentItem || parentItem->type() != QPsdAbstractLayerItem::Folder)
+        return {};
+    const QRect artboardRect = static_cast<const QPsdFolderLayerItem *>(parentItem)->artboardRect();
+    if (!artboardRect.isValid())
+        return {};
+    // computeBaseRect() places the top-level artboard element at its artboard
+    // rect, but positions its children relative to the folder's own rect (or,
+    // with makeCompact, to the bounding box of its children). In a Photoshop
+    // file the artboard folder's rect is empty at (0, 0), so the children of
+    // every artboard not at the document origin were shifted by the
+    // artboard's position. Rebase them on the artboard rect.
+    const QPoint childOrigin = makeCompact
+        ? childrenRectMap.value(parentIndex).topLeft()
+        : parentItem->rect().topLeft();
+    return childOrigin - artboardRect.topLeft();
+}
+
 bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *element, ImportData *imports, QRect rectBounds) const
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(index);
@@ -280,6 +307,7 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         }
         rect = adjustRectForMerge(index, rect);
     }
+    rect.translate(artboardChildOffset(index));
 
     // Check anchor mode hint
     const auto anchorMode = model()->layerHint(index).anchorMode;
