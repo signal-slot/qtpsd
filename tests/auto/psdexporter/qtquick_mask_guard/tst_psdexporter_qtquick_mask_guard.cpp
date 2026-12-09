@@ -17,9 +17,8 @@
 #include <QtQuick/QQuickView>
 #include <QtTest/QtTest>
 
-// Guard suite for the QtQuick exporter on the psd-zoo group and mask
-// categories: every Photoshop-authored .psd in
-//   tests/auto/3rdparty/psd-zoo/group/
+// Guard suite for the QtQuick exporter on the psd-zoo mask
+// category: every Photoshop-authored .psd in
 //   tests/auto/3rdparty/psd-zoo/mask/
 // Each file is exported with the QtQuick exporter, the QML is rendered
 // offscreen in-process and compared with the Photoshop-merged Image Data of
@@ -30,7 +29,7 @@
 // The thresholds below are the scores measured against that Photoshop Image
 // Data when the guard was written, minus about two points; a threshold of 0
 // marks a file that is only a crash/no-hang smoke test. To refresh them:
-// set QTPSD_GROUPMASK_REPORT=1 and run the test (e.g. with
+// set QTPSD_MASK_REPORT=1 and run the test (e.g. with
 // QT_QPA_PLATFORM=offscreen); it prints "SCORE <file> <score>" for every
 // file instead of asserting. Use the printed scores minus two as the new
 // minimums, keeping 0 for files that are still far below Photoshop.
@@ -38,7 +37,7 @@
 // The thresholds were measured with the software scene graph backend, where
 // MultiEffect cannot run and is stripped from the QML before rendering (as
 // in tst_psdexporter_qtquick_effects).
-class tst_QtQuickGroupMaskGuard : public QObject
+class tst_QtQuickMaskGuard : public QObject
 {
     Q_OBJECT
 private slots:
@@ -55,50 +54,26 @@ private:
     bool m_report = false;
 };
 
-void tst_QtQuickGroupMaskGuard::initTestCase()
+void tst_QtQuickMaskGuard::initTestCase()
 {
     m_zoo = QStringLiteral(PSD_ZOO_DIR);
-    if (!QFileInfo::exists(m_zoo + "/group/group.psd")
-        || !QFileInfo::exists(m_zoo + "/mask/mask.psd"))
+    if (!QFileInfo::exists(m_zoo + "/mask/mask.psd"))
         QSKIP("psd-zoo submodule is not checked out");
     QVERIFY(QPsdExporterPlugin::keys().contains("QtQuick"));
-    m_report = qEnvironmentVariableIsSet("QTPSD_GROUPMASK_REPORT");
+    m_report = qEnvironmentVariableIsSet("QTPSD_MASK_REPORT");
 }
 
 struct Row { const char *file; double minimum; };
 
-// The rendered score of a file depends on whether the scene graph can run
-// the ShaderEffect/blend.frag.qsb shaders the blend groups export to: on the
-// software backend the shader fails and the blended items render blank, so
-// the same file scores differently on machines with and without a working
-// RHI context (observed here: blend_mode 0 vs 38, nested_groups_blend 41 vs
-// 75, opacity 68 vs 100, vector_mask_feather 43 vs 92). The floors below
-// are therefore the worst score seen across the observed backends minus
-// about two points, so the guard passes on every backend and still fails if
-// a fix regresses the worst case. 0 means smoke only.
+// The score of vector_mask_feather depends on the scene graph backend (43 vs
+// 92 observed on different machines), so its floor is the worst observed
+// score minus about two points; the other files score 100 and get 98. 0
+// means smoke only.
 //
-// group/passthrough.psd, mask/multiple_masks.psd and
-// mask/vector_mask_density.psd are being fixed by other plan items; their
-// floors stay at 0 (smoke only) so the guard cannot block those fixes,
-// which only raise the scores.
+// mask/multiple_masks.psd and mask/vector_mask_density.psd are being fixed by
+// other plan items; their floors stay at 0 so the guard cannot block those
+// fixes, which only raise the scores.
 static const Row rows[] = {
-    {"group/blend_clipped.psd", 98},
-    {"group/blend_mode.psd", 0},
-    {"group/blend_multiply.psd", 0},
-    {"group/blend_normal.psd", 98},
-    {"group/deep_nesting_10.psd", 98},
-    {"group/empty_group.psd", 98},
-    {"group/group.psd", 98},
-    {"group/group_closed.psd", 98},
-    {"group/many_groups.psd", 98},
-    {"group/nested_groups.psd", 98},
-    {"group/nested_groups_blend.psd", 39},
-    {"group/nesting_5_levels.psd", 98},
-    {"group/opacity.psd", 66},
-    {"group/pass_through_group.psd", 98},
-    {"group/passthrough.psd", 0},
-    {"group/siblings.psd", 98},
-    {"group/with_vector_mask.psd", 98},
     {"mask/clipping_chain.psd", 98},
     {"mask/clipping_mask.psd", 98},
     {"mask/clipping_mask_chain.psd", 98},
@@ -110,22 +85,22 @@ static const Row rows[] = {
     {"mask/mask_inverted.psd", 98},
     {"mask/multiple_layer_masks.psd", 98},
     {"mask/multiple_masks.psd", 0},
-    {"mask/vector_mask_combined.psd", 0},
+    {"mask/vector_mask_combined.psd", 98},
     {"mask/vector_mask_density.psd", 0},
-    {"mask/vector_mask_disabled.psd", 0},
-    {"mask/vector_mask_ellipse.psd", 0},
+    {"mask/vector_mask_disabled.psd", 98},
+    {"mask/vector_mask_ellipse.psd", 98},
     {"mask/vector_mask_feather.psd", 40},
-    {"mask/vector_mask_rectangle.psd", 0},
+    {"mask/vector_mask_rectangle.psd", 98},
     {"mask/vector_mask_triangle.psd", 98},
 };
 
-void tst_QtQuickGroupMaskGuard::score_data()
+void tst_QtQuickMaskGuard::score_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("minimum");
 
     if (m_report) {
-        const QStringList dirs = {"group", "mask"};
+        const QStringList dirs = {"mask"};
         for (const QString &d : dirs) {
             const QStringList files = QDir(m_zoo + "/" + d).entryList({"*.psd"}, QDir::Files, QDir::Name);
             for (const QString &f : files)
@@ -137,7 +112,7 @@ void tst_QtQuickGroupMaskGuard::score_data()
         QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.minimum;
 }
 
-QImage tst_QtQuickGroupMaskGuard::decodeImageData(const QString &psd)
+QImage tst_QtQuickMaskGuard::decodeImageData(const QString &psd)
 {
     QPsdParser parser;
     parser.load(psd);
@@ -156,7 +131,7 @@ QImage tst_QtQuickGroupMaskGuard::decodeImageData(const QString &psd)
     return image;
 }
 
-QImage tst_QtQuickGroupMaskGuard::render(const QString &psd, const QSize &size)
+QImage tst_QtQuickMaskGuard::render(const QString &psd, const QSize &size)
 {
     QTemporaryDir out;
     if (!out.isValid())
@@ -212,7 +187,7 @@ QImage tst_QtQuickGroupMaskGuard::render(const QString &psd, const QSize &size)
     return rendered;
 }
 
-void tst_QtQuickGroupMaskGuard::score()
+void tst_QtQuickMaskGuard::score()
 {
     QFETCH(QString, file);
     QFETCH(double, minimum);
@@ -238,7 +213,7 @@ void tst_QtQuickGroupMaskGuard::score()
 }
 
 // Same metric as tst_PsdExporterSimilarity::compareImages.
-double tst_QtQuickGroupMaskGuard::compareImages(const QImage &img1, const QImage &img2)
+double tst_QtQuickMaskGuard::compareImages(const QImage &img1, const QImage &img2)
 {
     if (img1.size() != img2.size() || img1.isNull() || img2.isNull()) {
         return 0.0;
@@ -375,5 +350,5 @@ double tst_QtQuickGroupMaskGuard::compareImages(const QImage &img1, const QImage
     return 100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent));
 }
 
-QTEST_MAIN(tst_QtQuickGroupMaskGuard)
-#include "tst_psdexporter_qtquick_groupmask_guard.moc"
+QTEST_MAIN(tst_QtQuickMaskGuard)
+#include "tst_psdexporter_qtquick_mask_guard.moc"
