@@ -10,6 +10,7 @@
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 #include <QtGui/QPainterPath>
+#include <QtGui/QTransform>
 
 #include <QtPsdCore/QPsdTextListInfo>
 
@@ -126,6 +127,22 @@ public:
     // Photoshop draws its glyphs without anti-aliasing. The other methods
     // (Sharp, Crisp, Strong, Smooth, ...) are anti-aliased.
     bool isAntialiased() const;
+
+    // The transform from the layer's text space to document space, as
+    // stored in the TySh record: it maps the coordinates the text is laid
+    // out in (the baseline along +x, the origin at (0, 0)) to document
+    // pixels, translation included. Its translation part is textOrigin().
+    // Photoshop stores the transform as xx, xy, yx, yy, tx, ty and this is
+    // QTransform(xx, xy, yx, yy, tx, ty), so map() follows
+    // x' = xx*x + yx*y + tx, y' = xy*x + yy*y + ty.
+    QTransform transform() const;
+
+    // The angle the text is turned by, in degrees, positive clockwise on
+    // screen: 0 for the identity transform every unrotated layer has, 45
+    // for the 45 degree rotation of psd-zoo text/rotated.psd. A layer
+    // scaled unevenly or sheared keeps this angle and shows the difference
+    // in the length of transform()'s axis vectors.
+    qreal rotationAngle() const;
 
     // Returns the text origin point (tx, ty from the transform)
     // For point text, this is the baseline anchor position

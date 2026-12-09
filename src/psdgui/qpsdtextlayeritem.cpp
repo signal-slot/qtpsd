@@ -215,6 +215,18 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             transformParam[4], transformParam[5])
         : QTransform();
     d->transform = transform;
+    // Lengths of the transform's axis vectors: how many document pixels a
+    // text space unit becomes along the baseline (x) and across it (y).
+    // Every length the text engine stores (the font size, the leading, the
+    // baseline shift, the indents) is a text space length, so it has to be
+    // scaled by one of these and not by a single matrix entry: with the 45
+    // degree rotation of psd-zoo text/rotated.psd (xx 0.7071, xy 0.7071,
+    // yx -0.7071, yy 0.7071) yy alone shrinks its 30 px text to 21.21 px
+    // although Photoshop draws it at its full size, turned. Both are 1 for
+    // the identity transform of an unrotated, unscaled layer, so nothing
+    // changes there.
+    const qreal horizontalScale = std::hypot(transform.m11(), transform.m12());
+    const qreal verticalScale = std::hypot(transform.m21(), transform.m22());
     bool hasTextIndex = false;
     const int textIndex = textData.data().value("TextIndex").toInt(&hasTextIndex);
     if (hasTextIndex)
@@ -316,11 +328,13 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             }
             if (props.contains("AutoLeading"_L1))
                 pp.autoLeadingRatio = props.value("AutoLeading"_L1).toDouble();
-            pp.firstLineIndent = props.value("FirstLineIndent"_L1).toDouble() * transform.m22();
-            pp.startIndent = props.value("StartIndent"_L1).toDouble() * transform.m22();
-            pp.endIndent = props.value("EndIndent"_L1).toDouble() * transform.m22();
-            pp.spaceBefore = props.value("SpaceBefore"_L1).toDouble() * transform.m22();
-            pp.spaceAfter = props.value("SpaceAfter"_L1).toDouble() * transform.m22();
+            // The indents run along the baseline, the paragraph spacing
+            // across it
+            pp.firstLineIndent = props.value("FirstLineIndent"_L1).toDouble() * horizontalScale;
+            pp.startIndent = props.value("StartIndent"_L1).toDouble() * horizontalScale;
+            pp.endIndent = props.value("EndIndent"_L1).toDouble() * horizontalScale;
+            pp.spaceBefore = props.value("SpaceBefore"_L1).toDouble() * verticalScale;
+            pp.spaceAfter = props.value("SpaceAfter"_L1).toDouble() * verticalScale;
 
             paragraphStartPositions.append(pos);
             paragraphPropsList.append(pp);
@@ -417,7 +431,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         }
         run.font.setKerning(autoKerning);
         const auto fontSize = styleSheetData.value("FontSize"_L1).toDouble();
-        const auto scaledFontSize = transform.m22() * fontSize;
+        const auto scaledFontSize = verticalScale * fontSize;
         run.font.setPointSizeF(scaledFontSize);
         // Photoshop's Tracking is in 1/1000 em.
         const auto tracking = styleSheetData.value("Tracking"_L1).toDouble();
@@ -430,7 +444,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         run.underline = styleSheetData.value("Underline"_L1).toBool();
         run.strikethrough = styleSheetData.value("Strikethrough"_L1).toBool();
         run.fontCaps = styleSheetData.value("FontCaps"_L1).toInteger();
-        run.baselineShift = styleSheetData.value("BaselineShift"_L1).toDouble() * transform.m22();
+        run.baselineShift = styleSheetData.value("BaselineShift"_L1).toDouble() * verticalScale;
         run.horizontalScale = styleSheetData.value("HorizontalScale"_L1).toDouble(1.0);
         run.verticalScale = styleSheetData.value("VerticalScale"_L1).toDouble(1.0);
 
@@ -438,7 +452,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         const auto &paraProps = findParagraphProps(start);
         const auto autoLeadingBool = styleSheetData.value("AutoLeading"_L1).toBool();
         if (!autoLeadingBool && styleSheetData.contains("Leading"_L1)) {
-            run.lineHeight = styleSheetData.value("Leading"_L1).toDouble() * transform.m22();
+            run.lineHeight = styleSheetData.value("Leading"_L1).toDouble() * verticalScale;
         }
         // With auto leading, lineHeight stays -1 and the renderer uses
         // the paragraph's auto-leading ratio times the font size, as
@@ -456,7 +470,7 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
                 run.listId = lp.id;
                 run.listParentId = lp.parentId;
                 run.listBullet = lp.bullet;
-                run.listGap = listMarkerGap * transform.m22();
+                run.listGap = listMarkerGap * horizontalScale;
                 if (start == textParagraphStarts.at(paragraphIndex))
                     run.listMarker = lp.marker;
                 if (lp.bullet) {
@@ -587,12 +601,31 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
                 const auto top = boxBounds.at(1).toDouble();
                 const auto right = boxBounds.at(2).toDouble();
                 const auto bottom = boxBounds.at(3).toDouble();
-                // Transform from local to document coordinates using the TySh transform
-                const auto docLeft = transform.map(QPointF(left, top)).x();
-                const auto docTop = transform.map(QPointF(left, top)).y();
-                const auto docRight = transform.map(QPointF(right, bottom)).x();
-                const auto docBottom = transform.map(QPointF(right, bottom)).y();
-                d->textFrame = QRectF(docLeft, docTop, docRight - docLeft, docBottom - docTop);
+                // Map the frame through the TySh transform and keep the
+                // bounding box of its four corners: two opposite corners
+                // say nothing about the box once the text is turned. (The
+                // same as the two corner points for an axis aligned
+                // transform with a positive scale, which is every
+                // unrotated layer.)
+                const QPointF corners[4] = { { left, top }, { right, top },
+                                             { left, bottom }, { right, bottom } };
+                QPointF mapped[4];
+                bool finite = true;
+                for (int i = 0; i < 4; ++i) {
+                    mapped[i] = transform.map(corners[i]);
+                    finite = finite && qIsFinite(mapped[i].x()) && qIsFinite(mapped[i].y());
+                }
+                if (finite) {
+                    qreal minX = mapped[0].x(), minY = mapped[0].y();
+                    qreal maxX = minX, maxY = minY;
+                    for (int i = 1; i < 4; ++i) {
+                        minX = qMin(minX, mapped[i].x());
+                        maxX = qMax(maxX, mapped[i].x());
+                        minY = qMin(minY, mapped[i].y());
+                        maxY = qMax(maxY, mapped[i].y());
+                    }
+                    d->textFrame = QRectF(minX, minY, maxX - minX, maxY - minY);
+                }
             }
         }
     }
@@ -624,6 +657,16 @@ bool QPsdTextLayerItem::isWarped() const {
 
 bool QPsdTextLayerItem::isAntialiased() const {
     return d->antialiased;
+}
+
+QTransform QPsdTextLayerItem::transform() const
+{
+    return d->transform;
+}
+
+qreal QPsdTextLayerItem::rotationAngle() const
+{
+    return qRadiansToDegrees(std::atan2(d->transform.m12(), d->transform.m11()));
 }
 
 QPointF QPsdTextLayerItem::textOrigin() const {
