@@ -3661,10 +3661,36 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
     return true;
 }
 
+namespace {
+// Photoshop draws text with grayscale antialiasing. Qt Quick's native glyph
+// rendering (Text.NativeRendering, and every Text when distance fields are
+// disabled) takes subpixel (LCD) antialiasing from the system font
+// configuration instead, which tints each glyph edge with color fringes
+// that are not in the design. A Text with any style but Text.Normal has its
+// glyphs rasterized as 8-bit grayscale coverage; Text.Raised with a
+// transparent style color adds nothing visible. Texts that already have a
+// style keep it.
+void useGrayscaleTextAntialiasing(QPsdQmlExporterPlugin::Element *element)
+{
+    if (element->type == "Text"_L1 && !element->properties.contains("style"_L1)) {
+        element->properties.insert("style", "Text.Raised"_L1);
+        element->properties.insert("styleColor", "\"transparent\""_L1);
+    }
+    for (auto &child : element->children)
+        useGrayscaleTextAntialiasing(&child);
+    for (auto &layer : element->layers)
+        useGrayscaleTextAntialiasing(&layer);
+}
+} // namespace
+
 bool QPsdQmlExporterPlugin::saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const
 {
     if (imports.contains("QtQuick.Controls"_L1))
         m_usedControls = true;
+
+    // Qt for MCUs (no font.family) has no Text.style
+    if (supportsFontFamily())
+        useGrayscaleTextAntialiasing(element);
 
     QFile file(dir.absoluteFilePath(baseName + ".qml"));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))

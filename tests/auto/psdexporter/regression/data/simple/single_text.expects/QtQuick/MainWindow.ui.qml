@@ -25,6 +25,8 @@ Item {
             height: 49
             horizontalAlignment: Text.AlignHCenter
             renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "Example1"
             verticalAlignment: Text.AlignVCenter
             width: 160
