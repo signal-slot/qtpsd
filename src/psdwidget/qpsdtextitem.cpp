@@ -637,8 +637,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                     p->translate(-advance / 2, -chunk.baselineShift);
                     if (chunk.fauxItalic)
                         p->shear(fauxItalicShear, 0);
-                    if (chunk.horizontalScale != 1.0)
-                        p->scale(chunk.horizontalScale, 1.0);
+                    if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
+                        p->scale(chunk.horizontalScale, chunk.verticalScale);
                     p->drawText(QPointF(0, 0), glyph);
                     p->restore();
                 }
@@ -686,7 +686,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                 p->setPen(chunk.color);
                 const qreal adjustedY = baselineY - chunk.baselineShift;
 
-                const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0;
+                const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0
+                                           || chunk.verticalScale != 1.0;
 
                 if (chunk.fontCaps == 1) {
                     // Small caps: draw character by character
@@ -702,8 +703,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                             p->translate(cx, adjustedY);
                             if (chunk.fauxItalic)
                                 p->shear(fauxItalicShear, 0);
-                            if (chunk.horizontalScale != 1.0)
-                                p->scale(chunk.horizontalScale, 1.0);
+                            if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
+                                p->scale(chunk.horizontalScale, chunk.verticalScale);
                             p->drawText(QPointF(0, 0), drawChar);
                             p->restore();
                         } else {
@@ -717,8 +718,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                     p->translate(x, adjustedY);
                     if (chunk.fauxItalic)
                         p->shear(fauxItalicShear, 0);
-                    if (chunk.horizontalScale != 1.0)
-                        p->scale(chunk.horizontalScale, 1.0);
+                    if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
+                        p->scale(chunk.horizontalScale, chunk.verticalScale);
                     p->drawText(QPointF(0, 0), chunk.text);
                     p->restore();
                     x += chunk.width;
