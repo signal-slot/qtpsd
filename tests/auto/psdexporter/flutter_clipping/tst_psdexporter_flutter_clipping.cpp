@@ -28,7 +28,7 @@ using namespace Qt::StringLiterals;
 // A clipped layer must paint only where its base layer has alpha. The
 // export puts the base and the layers clipped to it into one PsdClipGroup
 // (an isolated layer); every clipped layer is a PsdClipped (srcATop) child
-// after the base, keeping its own Opacity.
+// after the base, carrying its own opacity in its saveLayer paint.
 //
 // The Dart is always asserted on (no Flutter SDK needed). When Flutter is
 // installed the export is also captured with scripts/flutter2png.sh and
