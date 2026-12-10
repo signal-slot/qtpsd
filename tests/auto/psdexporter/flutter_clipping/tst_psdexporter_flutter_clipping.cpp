@@ -28,7 +28,7 @@ using namespace Qt::StringLiterals;
 // A clipped layer must paint only where its base layer has alpha. The
 // export puts the base and the layers clipped to it into one PsdClipGroup
 // (an isolated layer); every clipped layer is a PsdClipped (srcATop) child
-// after the base, keeping its own Opacity.
+// after the base, carrying its own opacity in its saveLayer paint.
 //
 // The Dart is always asserted on (no Flutter SDK needed). When Flutter is
 // installed the export is also captured with scripts/flutter2png.sh and
@@ -215,10 +215,14 @@ void tst_FlutterClipping::structure()
         // nothing clipped paints outside the group
         QVERIFY(!before.contains(name));
         QVERIFY(!after.contains(name));
-        // the clipped layer's own opacity stays on it, inside the clip
+        // the clipped layer's own opacity stays on it, in PsdClipped's
+        // saveLayer paint: an Opacity widget would need a compositing
+        // layer of its own and escape the clip
         const qreal opacity = e.rows.at(clipped.at(i)).item->opacity();
         const QString layerBlock = group.mid(group.lastIndexOf("PsdClipped("_L1, pos));
-        QCOMPARE(layerBlock.left(layerBlock.indexOf(name)).contains("Opacity("_L1), opacity < 1.0);
+        const QString head = layerBlock.left(layerBlock.indexOf(name));
+        QVERIFY2(!head.contains("Opacity("_L1), qPrintable(head));
+        QCOMPARE(head.contains("opacity: "_L1), opacity < 1.0);
     }
     for (const QString &outside : outsideAssets)
         QVERIFY2(before.contains(asset(outside)), qPrintable(outside));
