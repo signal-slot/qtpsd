@@ -15,120 +15,150 @@ Item {
         color: "#ffff0000"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 1"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 4
+        y: 5
     }
     Text {
         color: "#ff00ff00"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 2"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 29
+        y: 30
     }
     Text {
         color: "#ff0000ff"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 3"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 54
+        y: 55
     }
     Text {
         color: "#ffff8000"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 4"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 79
+        y: 80
     }
     Text {
         color: "#ff8000ff"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 5"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 104
+        y: 105
     }
     Text {
         color: "#ff008080"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 6"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 129
+        y: 130
     }
     Text {
         color: "#ff808000"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 7"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 154
+        y: 155
     }
     Text {
         color: "#ff404040"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 8"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 179
+        y: 180
     }
     Text {
         color: "#ffc000c0"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 9"
         verticalAlignment: Text.AlignBottom
         width: 45
         x: 10
-        y: 204
+        y: 205
     }
     Text {
         color: "#ff00c000"
         font.family: "Roboto"
         font.pixelSize: 14
-        height: 20
+        height: 19
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Layer 10"
         verticalAlignment: Text.AlignBottom
         width: 53
         x: 10
-        y: 229
+        y: 230
     }
 }

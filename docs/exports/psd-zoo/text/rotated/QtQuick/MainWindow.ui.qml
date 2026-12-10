@@ -15,13 +15,22 @@ Item {
         color: "#ff000000"
         font.bold: true
         font.family: "Roboto"
-        font.pixelSize: 21
-        height: 30
+        font.pixelSize: 30
+        height: 41
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        rotation: 45
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Rotated"
-        verticalAlignment: Text.AlignBottom
-        width: 99
-        x: 71
-        y: 86
+        transformOrigin: Item.TopLeft
+        verticalAlignment: Text.AlignTop
+        width: 106
+        x: 112
+        y: 87
+        transform: Translate {
+            x: -0.107
+            y: 0.469
+        }
     }
 }

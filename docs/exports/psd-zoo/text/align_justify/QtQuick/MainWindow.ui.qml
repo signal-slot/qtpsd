@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 14
         height: 151
         horizontalAlignment: Text.AlignJustify
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "This is justified text that should wrap across multiple lines in a text box."
         verticalAlignment: Text.AlignBottom
         width: 253

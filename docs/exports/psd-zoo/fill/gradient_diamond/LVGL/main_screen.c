@@ -6,15 +6,6 @@ const int32_t main_screen_height = 200;
 
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
-    static lv_grad_dsc_t grad_diamond_gradient_0;
-    {
-        static const lv_color_t stops_diamond_gradient_0_colors[] = { LV_COLOR_MAKE(0x0, 0xff, 0xff), LV_COLOR_MAKE(0xff, 0x0, 0x80), };
-        static const lv_opa_t stops_diamond_gradient_0_opa[] = { 255, 255, };
-        static const uint8_t stops_diamond_gradient_0_fracs[] = { 0, 255, };
-        lv_grad_radial_init(&grad_diamond_gradient_0, 100, 100, 200, 100, LV_GRAD_EXTEND_PAD);
-        lv_grad_init_stops(&grad_diamond_gradient_0, stops_diamond_gradient_0_colors, stops_diamond_gradient_0_opa, stops_diamond_gradient_0_fracs, 2);
-    }
-
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 200, 200);
@@ -33,7 +24,7 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_1 = lv_obj_create(root);
         lv_obj_set_pos(obj_1, 0, 0);
         lv_obj_set_size(obj_1, 200, 200);
-        lv_obj_set_style_bg_grad(obj_1, &grad_diamond_gradient_0, 0);
+        lv_obj_set_style_bg_color(obj_1, lv_color_hex(0x000000), 0);
         lv_obj_set_style_bg_opa(obj_1, 255, 0);
         lv_obj_set_style_border_width(obj_1, 0, 0);
     }

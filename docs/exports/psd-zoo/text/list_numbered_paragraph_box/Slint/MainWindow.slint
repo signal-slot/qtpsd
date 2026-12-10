@@ -1,0 +1,53 @@
+export component MainWindow inherits Window {
+    height: 240px;
+    title: "";
+    width: 300px;
+    x: 0px;
+    y: 0px;
+    Image {
+        height: 240px;
+        image-fit: contain;
+        source: @image-url("images/background.png");
+        width: 300px;
+        x: 0px;
+        y: 0px;
+    }
+    Rectangle {
+        clip: true;
+        height: 222px;
+        width: 250px;
+        x: 24px;
+        y: 17px;
+        VerticalLayout {
+            padding: 0;
+            HorizontalLayout {
+                padding: 0;
+                spacing: 0;
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 18px;
+                    horizontal-alignment: left;
+                    text: "Measure the flour and sugar into a bowl";
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 18px;
+                    horizontal-alignment: left;
+                    text: "Stir until everything is combined";
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 18px;
+                    horizontal-alignment: left;
+                    text: "Bake";
+                    vertical-alignment: bottom;
+                }
+            }
+        }
+    }
+}

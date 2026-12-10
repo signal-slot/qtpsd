@@ -27,13 +27,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_1, "A:images/raster_circle.png");
     }
     {
-        lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 50, 218);
-        lv_obj_set_size(obj_2, 183, 40);
-        lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(obj_2, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_28, 0);
-        lv_label_set_text(obj_2, "Mixed Content");
+        lv_obj_t * obj_2 = lv_image_create(root);
+        lv_obj_set_pos(obj_2, 51, 229);
+        lv_obj_set_size(obj_2, 182, 22);
+        lv_image_set_src(obj_2, "A:images/mixed_content.png");
     }
     {
         lv_obj_t * obj_3 = lv_obj_create(root);

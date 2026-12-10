@@ -1,3 +1,4 @@
+import './qtpsd_path.dart';
 import 'package:flutter/material.dart';
 
 class MainWindow extends StatelessWidget {
@@ -27,10 +28,48 @@ class MainWindow extends StatelessWidget {
             left: 19,
             top: 19,
             width: 162,
-            child: Container(
-              decoration: BoxDecoration(
-                color: Color.fromARGB(255, 0, 128, 255),
-              ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  height: 200,
+                  left: -19,
+                  top: -19,
+                  width: 200,
+                  child: Container(
+                    decoration: ShapeDecoration(
+                      color: Color.fromARGB(127, 0, 128, 255),
+                      shape: QtPsdPathBorder(
+                        path: Path()
+                        ..fillType = PathFillType.evenOdd
+                        ..moveTo(20, 20)
+                        ..lineTo(180, 20)
+                        ..lineTo(180, 180)
+                        ..lineTo(20, 180)
+                        ..lineTo(20, 20)
+                        ..moveTo(0, 0)
+                        ..lineTo(200, 0)
+                        ..lineTo(200, 200)
+                        ..lineTo(0, 200)
+                        ..lineTo(0, 0)
+                        ..close(),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  height: 160,
+                  left: 1,
+                  top: 1,
+                  width: 160,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Color.fromARGB(255, 0, 128, 255),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

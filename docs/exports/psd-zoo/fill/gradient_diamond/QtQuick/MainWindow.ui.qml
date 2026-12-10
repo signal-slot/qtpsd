@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Shapes
 
 Item {
     height: 200
@@ -12,50 +11,12 @@ Item {
         x: 0
         y: 0
     }
-    Shape {
+    Image {
+        fillMode: Image.Stretch
         height: 200
+        source: "images/diamond_gradient.png"
         width: 200
         x: 0
         y: 0
-        ShapePath {
-            strokeColor: "transparent"
-            strokeWidth: 0
-            fillGradient: RadialGradient {
-                centerRadius: 100
-                centerX: 100
-                centerY: 100
-                focalRadius: 0
-                focalX: 100
-                focalY: 100
-                GradientStop {
-                    color: "#ff00ffff"
-                    position: 0
-                }
-                GradientStop {
-                    color: "#ffff0080"
-                    position: 1
-                }
-            }
-            PathMove {
-                x: 0
-                y: 0
-            }
-            PathLine {
-                x: 200
-                y: 0
-            }
-            PathLine {
-                x: 200
-                y: 200
-            }
-            PathLine {
-                x: 0
-                y: 200
-            }
-            PathLine {
-                x: 0
-                y: 0
-            }
-        }
     }
 }
