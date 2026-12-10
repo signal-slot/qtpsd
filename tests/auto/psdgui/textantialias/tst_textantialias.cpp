@@ -19,6 +19,8 @@ class tst_TextAntialias : public QObject
 private slots:
     void antialiased_data();
     void antialiased();
+    void method_data();
+    void method();
     void missing();
     void notAnEnum();
 };
@@ -74,10 +76,37 @@ void tst_TextAntialias::antialiased()
     QCOMPARE(layer.isAntialiased(), expected);
 }
 
+// The AntA values Photoshop writes (psd-zoo text/anti_alias_*.psd)
+void tst_TextAntialias::method_data()
+{
+    QTest::addColumn<QByteArray>("mode");
+    QTest::addColumn<QPsdTextLayerItem::AntiAliasMethod>("expected");
+
+    using M = QPsdTextLayerItem::AntiAliasMethod;
+    QTest::newRow("Anno (none)") << QByteArray("Anno") << M::None;
+    QTest::newRow("antiAliasSharp") << QByteArray("antiAliasSharp") << M::Sharp;
+    QTest::newRow("AnCr (crisp)") << QByteArray("AnCr") << M::Crisp;
+    QTest::newRow("AnSt (strong)") << QByteArray("AnSt") << M::Strong;
+    QTest::newRow("AnSm (smooth)") << QByteArray("AnSm") << M::Smooth;
+    QTest::newRow("antiAliasPlatformLCD") << QByteArray("antiAliasPlatformLCD") << M::Other;
+}
+
+void tst_TextAntialias::method()
+{
+    QFETCH(QByteArray, mode);
+    QFETCH(QPsdTextLayerItem::AntiAliasMethod, expected);
+
+    QHash<QByteArray, QVariant> data;
+    data.insert("AntA", antAValue(mode));
+    const QPsdTextLayerItem layer(makeRecord(data));
+    QCOMPARE(layer.antiAliasMethod(), expected);
+}
+
 void tst_TextAntialias::missing()
 {
     const QPsdTextLayerItem layer(makeRecord({}));
     QVERIFY(layer.isAntialiased());
+    QCOMPARE(layer.antiAliasMethod(), QPsdTextLayerItem::AntiAliasMethod::Other);
 }
 
 // A value that is not an enum is ignored and leaves antialiasing on

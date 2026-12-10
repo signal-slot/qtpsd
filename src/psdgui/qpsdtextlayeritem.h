@@ -80,6 +80,19 @@ public:
         ParagraphText
     };
 
+    // The text descriptor's anti-aliasing method (AntA): None (Anno),
+    // Sharp (antiAliasSharp), Crisp (AnCr), Strong (AnSt), Smooth (AnSm).
+    // Other: anti-aliased with a method not listed here (the platform
+    // LCD/gray methods), or no AntA at all.
+    enum class AntiAliasMethod {
+        None,
+        Sharp,
+        Crisp,
+        Strong,
+        Smooth,
+        Other
+    };
+
     // Horizontal alignment of a paragraph for Photoshop's Justification
     // value: 0 left, 1 right, 2 centre, 3 to 6 justified (Qt::AlignJustify)
     // with the last line left (3), right (4), centred (5) or justified too
@@ -127,6 +140,7 @@ public:
     // Photoshop draws its glyphs without anti-aliasing. The other methods
     // (Sharp, Crisp, Strong, Smooth, ...) are anti-aliased.
     bool isAntialiased() const;
+    AntiAliasMethod antiAliasMethod() const;
 
     // The writing direction of the text. Qt::Vertical for text that runs
     // top to bottom (psd-zoo text/vertical.psd), read from the text
