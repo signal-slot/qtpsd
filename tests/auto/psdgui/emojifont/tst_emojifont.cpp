@@ -378,15 +378,16 @@ void tst_EmojiFont::renderMatchesPhotoshopComposite()
     QVERIFY2(root.cdUp(), qPrintable(u"cannot reach the psd-zoo root from %1"_s
                                      .arg(QFileInfo(probe).absolutePath())));
 
-    // Floor: 30, measured 2026-12-09 on Linux (offscreen, with and without
-    // fonts-noto-color-emoji, before and after the font-mapper fix). The
-    // QPsdView rendering of this file is currently blank: qtpsd decodes no
-    // text runs from its engine data (a run of a single space in the default
-    // font), so no glyph of any font is drawn and no font choice moves this
-    // score. The floor only catches gross regressions of the composite path
-    // (e.g. monochrome fallback boxes); raise it once the text-layer decode
-    // of this file feeds real runs to the text item.
-    constexpr int kFloor = 30; // measured 2026-12-09: 36.18
+    // Floor: 30 for any colour-emoji family, which only catches gross
+    // regressions (e.g. monochrome fallback boxes): other families draw
+    // other artwork than the Noto emoji Photoshop set this file with
+    // (NotoColorEmoji-SVG). With Noto Color Emoji installed the glyphs must
+    // also be set at the run's em like Photoshop's: measured 2026-12-10 on
+    // Linux (offscreen), 66.27 while Qt scaled the colour bitmap strike by
+    // its line height instead of its ppem (glyphs 0.85 times too small),
+    // 99.81 after QPsdTextItem corrected it.
+    const bool notoColorEmoji = QFontDatabase::families().contains("Noto Color Emoji"_L1);
+    const int kFloor = notoColorEmoji ? 95 : 30;
 
     const QString path = root.filePath(u"text/emoji.psd"_s);
     QVERIFY2(QFile::exists(path), qPrintable(path));

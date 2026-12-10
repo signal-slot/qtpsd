@@ -4,6 +4,7 @@
 #include "qpsdtextitem.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QtEndian>
 #include <memory>
 #include <QtGui/QFontInfo>
 #include <QtGui/QGuiApplication>
@@ -163,6 +164,62 @@ bool featureSubstitutesGlyphs(const QFont &font, QFont::Tag tag, const QString &
     QFont withFeature = font;
     withFeature.setFeature(tag, 1);
     return glyphs(font) != glyphs(withFeature);
+}
+
+// Colour bitmap fonts (CBDT/CBLC, e.g. Noto Color Emoji) hold their glyphs
+// as fixed-size strikes. Qt's FreeType engine scales a strike to the
+// requested pixel size by dividing by the strike's line height (hori
+// ascender + descender in CBLC; 128 for Noto Color Emoji) rather than by its
+// ppem (109), so the glyphs, their advances and their ascent all come out
+// ppem / height (about 0.85) times too small. Photoshop sets colour emoji at
+// the run's font size as the em, like any other font (psd-zoo text/emoji:
+// a 36 px run advances about 1.25 em per emoji in the Image Data). Returns
+// the factor to multiply the font size by so that the strike is scaled by
+// pixel size / ppem, or 1 when `font` is not a colour bitmap font.
+qreal colorBitmapEmScale(const QFont &font)
+{
+    const QRawFont raw = QRawFont::fromFont(font);
+    if (!raw.isValid())
+        return 1;
+    // Fonts with outlines are scaled by their outlines
+    if (!raw.fontTable("glyf").isEmpty() || !raw.fontTable("CFF ").isEmpty()
+        || !raw.fontTable("CFF2").isEmpty())
+        return 1;
+    const QByteArray cblc = raw.fontTable("CBLC");
+    // Header: version (4), numSizes (4); then 48-byte BitmapSize records
+    if (cblc.size() < 8)
+        return 1;
+    const auto *data = reinterpret_cast<const uchar *>(cblc.constData());
+    const quint32 numSizes = qFromBigEndian<quint32>(data + 4);
+    struct Strike { int height; int ppem; };
+    QList<Strike> strikes;
+    for (quint32 i = 0; i < numSizes && 8 + (i + 1) * 48 <= quint32(cblc.size()); ++i) {
+        const uchar *record = data + 8 + i * 48;
+        // hori sbitLineMetrics at 16: ascender, descender (signed bytes);
+        // ppemY at 45. FreeType takes the line height as ascender minus a
+        // negative descender, whichever sign the font stores it with.
+        const int ascender = qint8(record[16]);
+        const int descender = qint8(record[17]);
+        const int height = ascender + qAbs(descender);
+        const int ppem = record[45];
+        if (height > 0 && ppem > 0)
+            strikes.append({height, ppem});
+    }
+    if (strikes.isEmpty())
+        return 1;
+    // The strike Qt picks: the shortest one at least as tall as the pixel
+    // size, or else the tallest
+    const qreal pixelSize = QFontInfo(font).pixelSize();
+    Strike best = strikes.first();
+    for (const Strike &s : std::as_const(strikes)) {
+        if (s.height >= pixelSize) {
+            if (s.height < best.height || best.height < pixelSize)
+                best = s;
+        } else if (s.height > best.height) {
+            best = s;
+        }
+    }
+    return qreal(best.height) / best.ppem;
 }
 
 // Photoshop's small cap size when the font has no small caps of its own
@@ -410,6 +467,10 @@ void QPsdTextItem::drawText(QPainter *p) const
     for (const auto &run : runs) {
         QFont font = run.font;
         font.setPointSizeF(run.font.pointSizeF() / dpiScale);
+        // Colour bitmap (emoji) fonts: make the run size the em, not the
+        // strike's line height
+        if (const qreal emScale = colorBitmapEmScale(font); emScale != 1)
+            font.setPointSizeF(font.pointSizeF() * emScale);
         font.setStyleStrategy(styleStrategy);
         font.setHintingPreference(QFont::PreferNoHinting);
         // Apply faux styles to font
