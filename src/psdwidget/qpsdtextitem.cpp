@@ -348,6 +348,18 @@ void QPsdTextItem::drawText(QPainter *p) const
     const bool isPointText = (layer->textType() == QPsdTextLayerItem::TextType::PointText);
     const bool hasParagraphFrame = !isPointText && !layer->textFrame().isEmpty();
 
+    // A rotated layer: its TySh transform rotates the text about the text
+    // origin, the point textOrigin() that the transform pins into the
+    // document (0 for unrotated text). Photoshop draws the whole text block
+    // in that rotated frame — every line, advancing down the rotated
+    // vertical — with the run scales still applied inside it. Type on a
+    // path is excluded: its path is decoded in document coordinates, the
+    // transform included. Item coordinates are document coordinates minus
+    // the layer's top left.
+    const qreal rotation = layer->rotationAngle();
+    const bool rotated = !qFuzzyIsNull(rotation);
+    const QPointF rotationOrigin = layer->textOrigin() - QPointF(layer->rect().topLeft());
+
     // Run font sizes are in document pixels; QFont point sizes are scaled by
     // the device DPI, so convert once here. All other run metrics (leading,
     // baseline shift, indents, spacing) are document pixels already and are
@@ -816,6 +828,12 @@ void QPsdTextItem::drawText(QPainter *p) const
             }
         }
     } else if (isPointText) {
+        if (rotated) {
+            p->save();
+            p->translate(rotationOrigin);
+            p->rotate(rotation);
+            p->translate(-rotationOrigin);
+        }
         // Point text: textOrigin is the baseline anchor of the first line
         const qreal anchorX = layer->textOrigin().x() - layer->rect().left();
         qreal baselineY = layer->textOrigin().y() - layer->rect().top();
@@ -917,7 +935,15 @@ void QPsdTextItem::drawText(QPainter *p) const
                 }
             }
         }
+        if (rotated)
+            p->restore();
     } else {
+        if (rotated) {
+            p->save();
+            p->translate(rotationOrigin);
+            p->rotate(rotation);
+            p->translate(-rotationOrigin);
+        }
         // Paragraph (box) text: lines wrap at the frame width; every wrapped
         // line advances by the leading, baseline to baseline.
         qreal drawLeft, drawTop, drawWidth;
@@ -1050,6 +1076,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                 p->restore();
             }
         }
+        if (rotated)
+            p->restore();
     }
 }
 
