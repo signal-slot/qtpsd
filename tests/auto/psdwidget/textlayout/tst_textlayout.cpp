@@ -436,6 +436,9 @@ private slots:
     void glyphPlacement_data();
     void glyphPlacement();
 
+    void largeText_data();
+    void largeText();
+
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
@@ -1197,6 +1200,127 @@ void tst_TextLayout::glyphPlacement()
         .arg(file).arg(misplaced, 0, 'f', 3).arg(maxMisplaced, 0, 'f', 3);
     qDebug().noquote() << info;
     QVERIFY2(misplaced <= maxMisplaced, qPrintable(info));
+}
+
+// Guard: text of 1024 px and more is drawn, and as wide as its face makes
+// it. The glyphs are laid out with the font enlarged for the precision of
+// the advances (up to 64 times), and Qt answers a font request above
+// 0xffff px with a placeholder face that draws boxes with advances of a
+// few pixels: with a fixed factor of 64 every run above 1023 px was laid
+// out with it, and QPsdView crashed in QRawFont::familyName() of that
+// placeholder (SIGSEGV in all four 1100 px rows below).
+//
+// The documents are psd-zoo's (Photoshop-authored); only the size and the
+// text of the layer's runs are changed here, so nothing is compared with
+// the Image Data. Photoshop's largest text is 1296 pt. 1000 px is the
+// largest row that still gets the factor 64.
+//
+// Measure: the ink of the layer set to `count` times "i" is `count` - 1
+// advances wider than the ink of a single "i", whatever the alignment. The
+// advance is QFontMetricsF's of the same face at the text's own size; the
+// tolerance is 1 px, as each end of the ink is counted in whole pixels
+// (measured: 0.06 to 0.47 px).
+// `count` 0: a list in its own layout (the marker columns are measured in
+// the enlarged font too). At these sizes it lies outside its 300 x 200
+// canvas, so the rows only show that drawing it does not crash.
+void tst_TextLayout::largeText_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("count");
+    QTest::addColumn<double>("pixelSize");
+
+    for (const double size : { 1000.0, 1100.0, 1296.0 }) {
+        const QByteArray tag = QByteArray::number(int(size)) + " px";
+        // 1920 x 1080, point text
+        QTest::newRow(("point text, " + tag).constData()) << u"../canvas/landscape.psd"_s << 3 << size;
+        // 600 x 400, paragraph text
+        QTest::newRow(("paragraph text, " + tag).constData()) << u"long_content.psd"_s << 2 << size;
+        QTest::newRow(("bullet list, " + tag).constData()) << u"list_bullet.psd"_s << 0 << size;
+        QTest::newRow(("numbered list, " + tag).constData()) << u"list_numbered.psd"_s << 0 << size;
+    }
+}
+
+void tst_TextLayout::largeText()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(int, count);
+    QFETCH(double, pixelSize);
+
+    // The widths follow the advances of the document's own face
+    ZooInk zoo;
+    zooText(file, &zoo);
+    if (!zoo.faceProblem.isEmpty())
+        QSKIP(qPrintable(zoo.faceProblem));
+
+    QFont face;
+    // The rendering with the runs at `pixelSize`, reading `string` if not
+    // empty
+    auto render = [&](const QString &string) {
+        QPsdParser parser;
+        QPsdWidgetTreeItemModel model;
+        loadModelFromPath(QDir(m_zooDir).filePath(file), &parser, &model);
+        auto *text = const_cast<QPsdTextLayerItem *>(firstTextLayer(model));
+        if (!text)
+            return QImage();
+        QList<QPsdTextLayerItem::Run> runs = text->runs();
+        if (!string.isNull())
+            runs.resize(1);
+        for (auto &run : runs) {
+            run.font.setPointSizeF(pixelSize);
+            run.listMarkerFont.setPointSizeF(pixelSize);
+            if (!string.isNull())
+                run.text = string;
+        }
+        face = runs.first().font;
+        text->setRuns(runs);
+        return renderView(&model).convertToFormat(QImage::Format_ARGB32);
+    };
+    // Where `image` is not `blank`
+    auto difference = [](const QImage &image, const QImage &blank) {
+        QRect bounds;
+        for (int y = 0; y < image.height(); ++y) {
+            const QRgb *a = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            const QRgb *b = reinterpret_cast<const QRgb *>(blank.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                if (a[x] != b[x])
+                    bounds |= QRect(x, y, 1, 1);
+            }
+        }
+        return bounds;
+    };
+
+    if (count == 0) {
+        // The marker column alone is wider than the 300 px canvas: there
+        // is no ink to look at
+        QVERIFY(!render(QString()).isNull());
+        return;
+    }
+
+    const QImage blank = render(u" "_s);
+    const QImage one = render(u"i"_s);
+    const QImage many = render(QString(count, u'i'));
+    QVERIFY(!blank.isNull());
+    QCOMPARE(one.size(), blank.size());
+    QCOMPARE(many.size(), blank.size());
+    const QRect oneInk = difference(one, blank);
+    const QRect manyInk = difference(many, blank);
+    QVERIFY2(!oneInk.isEmpty() && !manyInk.isEmpty(), "nothing is drawn");
+
+    // The face as QPsdView sets it, at its own size
+    face.setPointSizeF(pixelSize / (QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0));
+    face.setHintingPreference(QFont::PreferNoHinting);
+    const qreal expected = (count - 1) * QFontMetricsF(face).horizontalAdvance(u'i');
+    const qreal measured = manyInk.width() - oneInk.width();
+    const QString info = u"%1 at %2 px: %3 x \"i\" is %4 px wider than one, %5 px by QFontMetricsF; ink %6 and %7 of %8 x %9"_s
+        .arg(file).arg(pixelSize).arg(count).arg(measured).arg(expected, 0, 'f', 2)
+        .arg(describe(oneInk), describe(manyInk)).arg(many.width()).arg(many.height());
+    qDebug().noquote() << info;
+    // The measure needs both ends of the ink inside the canvas
+    QVERIFY2(manyInk.left() > 0 && manyInk.right() < many.width() - 1, qPrintable(info));
+    QVERIFY2(expected > pixelSize / 8, qPrintable(info));
+    QVERIFY2(qAbs(measured - expected) <= 1.0, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
