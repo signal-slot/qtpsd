@@ -291,21 +291,91 @@ constexpr qreal FauxBoldAdvanceFactor = 0.025;
 // not yet known.
 constexpr qreal StrongAntiAliasStroke = 0.25;
 
-// The glyph outlines of `text` with its baseline at `pos`, dilated by a
-// centred stroke of `strokeWidth` pixels the way Photoshop dilates faux
-// bold outlines (strokeWidth 0: the plain outlines).
-QPainterPath emboldenedTextPath(const QPointF &pos, const QFont &font,
-                                const QString &text, qreal strokeWidth)
-{
-    QPainterPath path;
-    path.addText(pos, font, text);
-    if (strokeWidth > 0) {
-        QPainterPathStroker stroker;
-        stroker.setWidth(strokeWidth);
-        stroker.setJoinStyle(Qt::RoundJoin);
-        path = stroker.createStroke(path).united(path);
+// Photoshop faux italic: shear regular glyphs by 10 degrees. In the
+// Image Data of psd-zoo text/italic (36 px) and text/faux_italic (30 px)
+// the glyphs sit left of ones sheared by tan(12 degrees) by 0.0369 and
+// 0.0364 px per pixel of height of their centre over the baseline
+// (through the origin; residual 0.004 and 0.016 px), i.e. the shear is
+// 0.2126 - 0.037 = 0.176 = tan(10 degrees).
+constexpr qreal FauxItalicShear = -0.17633; // tan(10°)
+
+// What Photoshop does to the glyphs of a run besides placing them: the
+// dilation of the "Strong" anti-aliasing method and of faux bold, the wider
+// advances of faux bold and the shear of faux italic. This is the one place
+// that decides them; every path that puts text ink down (point text, upright,
+// rotated and vertical, type on a path, paragraph text, list markers, runs
+// with underline or strike-out, runs that fall back to another face) draws
+// through it (appendGlyphInk(), fillGlyphInk()).
+//
+// Only outlines are dilated. A colour bitmap glyph (emoji) has none and is
+// drawn as it is: psd-zoo has colour emoji with the Crisp method and without
+// faux bold only (text/emoji), so what Photoshop does to them under Strong
+// or faux bold is not known and nothing is made up for it.
+struct GlyphStyle {
+    QPsdTextLayerItem::AntiAliasMethod method = QPsdTextLayerItem::AntiAliasMethod::Other;
+    bool fauxBold = false;
+    bool fauxItalic = false;
+
+    // The style of a run of the layer drawn with `method`. `outlineFont`:
+    // the run's font has outlines; a run set in a colour bitmap font takes
+    // no faux bold (neither the dilation nor the advances, see above).
+    static GlyphStyle forRun(QPsdTextLayerItem::AntiAliasMethod method, bool fauxBold,
+                             bool fauxItalic, bool outlineFont)
+    {
+        GlyphStyle style;
+        style.method = method;
+        style.fauxBold = fauxBold && outlineFont;
+        style.fauxItalic = fauxItalic;
+        return style;
     }
-    return path;
+
+    // Whether the outlines are dilated at all
+    bool dilates() const
+    {
+        return fauxBold || method == QPsdTextLayerItem::AntiAliasMethod::Strong;
+    }
+    // The width in pixels of the centred stroke that dilates the outlines
+    // of glyphs set at `em` pixels: faux bold in proportion to the em
+    // (FauxBoldStrokeFactor), Strong a fixed amount on top of it
+    // (StrongAntiAliasStroke).
+    qreal dilation(qreal em) const
+    {
+        qreal stroke = 0;
+        if (fauxBold)
+            stroke += em * FauxBoldStrokeFactor;
+        if (method == QPsdTextLayerItem::AntiAliasMethod::Strong)
+            stroke += StrongAntiAliasStroke;
+        return stroke;
+    }
+    // What faux bold adds to every advance of glyphs set at `em` pixels
+    // (FauxBoldAdvanceFactor); Strong leaves the advances alone
+    qreal extraAdvance(qreal em) const
+    {
+        return fauxBold ? em * FauxBoldAdvanceFactor : 0;
+    }
+    // Shears what `p` draws next for faux italic, about the baseline y = 0
+    // (or `baseline`) of its coordinates
+    void shear(QPainter *p, qreal baseline = 0) const
+    {
+        if (!fauxItalic)
+            return;
+        p->translate(0, baseline);
+        p->shear(FauxItalicShear, 0);
+        p->translate(0, -baseline);
+    }
+};
+
+// `outlines` dilated by a centred stroke of `strokeWidth` pixels, the way
+// Photoshop dilates faux bold and Strong outlines (strokeWidth 0: the plain
+// outlines)
+QPainterPath dilatedOutlines(const QPainterPath &outlines, qreal strokeWidth)
+{
+    if (strokeWidth <= 0 || outlines.isEmpty())
+        return outlines;
+    QPainterPathStroker stroker;
+    stroker.setWidth(strokeWidth);
+    stroker.setJoinStyle(Qt::RoundJoin);
+    return stroker.createStroke(outlines).united(outlines);
 }
 
 // Glyph placement. Photoshop advances along the line by the fonts'
@@ -367,6 +437,25 @@ bool hasOutlineGlyphs(const QRawFont &font)
 // UseFractionalGlyphWidths true and textGridding None), so this follows
 // Photoshop's description of the options and is not measured.
 // Returns the grid step in document pixels, 0 for none.
+//
+// What the size ranges below rest on (9a57946e4, the list above; all Roboto,
+// upright text, psd-zoo):
+//   measured      whole pixels at 32, 36, 48, 50, 72, 100 and 200 px;
+//                 half pixels at 24, 28 and 30 px;
+//                 quarter pixels at 14, 16 and 20 px.
+//   extrapolated  - between 30 and 32 px and between 20 and 24 px no size
+//                   was measured: each limit is the upper end of its gap
+//                   (32 and 24), which is a choice, not a measurement;
+//                 - above 200 px: taken to stay on whole pixels;
+//                 - below 14 px: 12 and 8 px text fits a quarter pixel and
+//                   no grid equally well, so the quarter pixel there (and
+//                   at any size below 8 px) is carried down from 14 px;
+//                 - per method: Crisp is measured at all the sizes above
+//                   but 32 px, Sharp at 20, 24, 32 and 36 px only, None at
+//                   36 px only; the other sizes of Sharp and None follow
+//                   Crisp's;
+//                 - other faces than Roboto, and text that is not upright,
+//                   were not measured.
 qreal glyphPositionGrid(QPsdTextLayerItem::AntiAliasMethod method, qreal em, bool wholePixels)
 {
     if (wholePixels)
@@ -470,45 +559,190 @@ qreal designAdvance(const QFont &font, const QString &text)
     return QFontMetricsF(designFont(font, k)).horizontalAdvance(text) / k;
 }
 
-// Appends the outlines of the glyphs of `runs`, moved by `offset`, to
-// `path`. False when a run has no outlines to draw (hasOutlineGlyphs()).
-bool appendGlyphOutlines(QPainterPath *path, const QList<QGlyphRun> &runs, const QPointF &offset,
-                         const GlyphSnap &snap, qreal scale = 1)
+// The ink of a piece of text: the outlines of its glyphs, dilated as its
+// GlyphStyle says, its underline and strike-out, and the glyphs that have
+// no outlines (colour emoji a run fell back to), which QPainter draws.
+struct GlyphInk {
+    // An underline or a strike-out: its centre line and its thickness
+    struct Bar {
+        QLineF line;
+        qreal thickness = 0;
+    };
+    // Characters whose glyphs have no outlines: QPainter::drawText() draws
+    // `text` in `font` with its baseline starting at `pos`
+    struct Bitmap {
+        QPointF pos;
+        QFont font;
+        QString text;
+    };
+    // Filled one after the other: one path per glyph run
+    QList<QPainterPath> outlines;
+    QList<Bar> bars;
+    QList<Bitmap> bitmaps;
+
+    bool isEmpty() const { return outlines.isEmpty() && bars.isEmpty() && bitmaps.isEmpty(); }
+};
+
+// What a layout is asked for, for appendGlyphInk()
+constexpr QTextLayout::GlyphRunRetrievalFlags GlyphInkRuns = QTextLayout::RetrieveAll;
+
+// Appends the glyphs of `runs` (GlyphInkRuns of a layout set 1 / `scale`
+// times larger, the characters up to `textEnd` of its text), moved by
+// `offset`, to `ink`: outlines on the grid `snap` names and dilated as
+// `style` says for the size of their run. The characters of glyphs without
+// outlines (hasOutlineGlyphs(): colour emoji of a face the run fell back
+// to) are left to QPainter::drawText() in `font`, the run's font at its
+// own size, neither moved onto the grid nor dilated. False when a run has
+// no face to draw (Qt's placeholder engine).
+bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, const QFont &font,
+                    const QPointF &offset, const GlyphSnap &snap, const GlyphStyle &style,
+                    qreal scale = 1)
 {
     const QTransform toSize = QTransform::fromScale(scale, scale);
-    // Glyph contours may overlap (and so may neighbouring glyphs)
-    path->setFillRule(Qt::WindingFill);
     for (const QGlyphRun &run : runs) {
-        const QRawFont font = run.rawFont();
-        if (!hasOutlineGlyphs(font))
+        const QRawFont rawFont = run.rawFont();
+        if (!rawFont.isValid() || rawFont.fontTable("head").isEmpty())
             return false;
         const QList<quint32> indexes = run.glyphIndexes();
         const QList<QPointF> positions = run.positions();
-        const qreal grid = glyphPositionGrid(snap.method, font.pixelSize() * scale, snap.wholePixels);
-        for (qsizetype i = 0; i < indexes.size() && i < positions.size(); ++i) {
-            const QPainterPath glyph = font.pathForGlyph(indexes.at(i));
+        if (indexes.isEmpty() || positions.size() < indexes.size())
+            continue;
+        const qreal em = rawFont.pixelSize() * scale;
+        if (!hasOutlineGlyphs(rawFont)) {
+            // The characters of this run: from its first one up to the
+            // first one of what follows it in the text
+            const QList<qsizetype> stringIndexes = run.stringIndexes();
+            if (stringIndexes.isEmpty())
+                return false;
+            const auto [first, last] = std::minmax_element(stringIndexes.cbegin(), stringIndexes.cend());
+            qsizetype end = textEnd;
+            for (const QGlyphRun &other : runs) {
+                for (const qsizetype index : other.stringIndexes()) {
+                    if (index > *last && index < end)
+                        end = index;
+                }
+            }
+            GlyphInk::Bitmap bitmap;
+            bitmap.pos = positions.first();
+            for (qsizetype i = 1; i < indexes.size(); ++i) {
+                if (positions.at(i).x() < bitmap.pos.x())
+                    bitmap.pos = positions.at(i);
+            }
+            bitmap.pos = bitmap.pos * scale + offset;
+            bitmap.font = font;
+            // The decorations are drawn with the outlines (appendDecorations())
+            bitmap.font.setUnderline(false);
+            bitmap.font.setStrikeOut(false);
+            bitmap.text = run.sourceString().mid(*first, end - *first);
+            ink->bitmaps.append(bitmap);
+            continue;
+        }
+        QPainterPath path;
+        // Glyph contours may overlap (and so may neighbouring glyphs)
+        path.setFillRule(Qt::WindingFill);
+        const qreal grid = glyphPositionGrid(snap.method, em, snap.wholePixels);
+        for (qsizetype i = 0; i < indexes.size(); ++i) {
+            const QPainterPath glyph = rawFont.pathForGlyph(indexes.at(i));
             QPointF position = positions.at(i) * scale + offset;
             if (grid > 0 && snap.hScale > 0) {
                 const qreal x = snap.originX + position.x() * snap.hScale;
                 position.setX((std::floor(x / grid + 0.5) * grid - snap.originX) / snap.hScale);
             }
             if (!glyph.isEmpty())
-                path->addPath((scale == 1 ? glyph : toSize.map(glyph)).translated(position));
+                path.addPath((scale == 1 ? glyph : toSize.map(glyph)).translated(position));
         }
+        if (!path.isEmpty())
+            ink->outlines.append(dilatedOutlines(path, style.dilation(em)));
     }
     return true;
 }
 
-// The glyph outlines of `text` set in `font` with its baseline starting at
-// `pos`, each glyph at its fractional position. False when the text has
-// glyphs without outlines.
-bool textOutlines(QPainterPath *path, const QPointF &pos, const QFont &font, const QString &text,
-                  const GlyphSnap &snap)
+// Appends the underline and the strike-out of `font` to `ink`, for text of
+// `width` pixels whose baseline starts at `pos`. The text is filled from its
+// outlines, which carry no decorations, so they are drawn here, exactly
+// where and how QPainter::drawText() draws them for a font with
+// QFont::underline() or strikeOut() (drawTextItemDecoration() in
+// qpainter.cpp): a line as thick as the font's line thickness between the
+// whole pixels the text starts and ends in, the underline's top at the
+// font's underline position rounded up but kept inside the descent, the
+// strike-out a third of the ascent over the baseline. They are not dilated
+// with the glyphs.
+//
+// That is Qt's placement, not Photoshop's. In the Image Data of psd-zoo
+// text/underline (Roboto 36 px, baseline at row 100) the underline is
+// anti-aliased over rows 105 and 106 (5.2 to 7 px below the baseline),
+// where this fills rows 103 and 104; in text/strikethrough (30 px) the bar
+// is on rows 84 and 85, where this fills row 89. Where Photoshop takes its
+// decorations from is not worked out (one size of one face each), and
+// psd-zoo has them with the Crisp method and without faux bold only, so
+// neither their place nor a dilation is made up here.
+void appendDecorations(GlyphInk *ink, const QFont &font, const QPointF &pos, qreal width)
 {
-    const qreal k = designLayoutScale(font, text);
-    QTextLayout layout(text, designFont(font, k));
+    if ((!font.underline() && !font.strikeOut()) || width <= 0)
+        return;
+    const QFontMetricsF metrics(font);
+    GlyphInk::Bar bar;
+    bar.thickness = metrics.lineWidth();
+    const QLineF line(std::floor(pos.x()), pos.y(), std::floor(pos.x() + width), pos.y());
+    if (font.underline()) {
+        const qreal offset = metrics.underlinePos();
+        qreal adjusted = std::ceil(offset) + bar.thickness / 2;
+        if (offset <= metrics.descent())
+            adjusted = qMin(adjusted, metrics.descent() - 0.5);
+        bar.line = line.translated(0, adjusted);
+        ink->bars.append(bar);
+    }
+    if (font.strikeOut()) {
+        bar.line = line.translated(0, -metrics.ascent() / 3);
+        ink->bars.append(bar);
+    }
+}
+
+// Fills `ink` with `brush`: the outlines anti-aliased or not as the layer's
+// method says, the decorations and the glyphs without outlines the way
+// QPainter draws them for text.
+void fillGlyphInk(QPainter *p, const GlyphInk &ink, const QBrush &brush, bool antialiased)
+{
+    const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
+    p->setRenderHint(QPainter::Antialiasing, antialiased);
+    for (const QPainterPath &path : ink.outlines)
+        p->fillPath(path, brush);
+    p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
+    if (!ink.bars.isEmpty()) {
+        p->save();
+        p->setBrush(Qt::NoBrush);
+        for (const GlyphInk::Bar &bar : ink.bars) {
+            p->setPen(QPen(brush, bar.thickness, Qt::SolidLine, Qt::FlatCap));
+            p->drawLine(bar.line);
+        }
+        p->restore();
+    }
+    for (const GlyphInk::Bitmap &bitmap : ink.bitmaps) {
+        p->setFont(bitmap.font);
+        p->setPen(brush.color());
+        p->drawText(bitmap.pos, bitmap.text);
+    }
+}
+
+// The ink of `text` set in `font` with its baseline starting at `pos`: each
+// glyph at its fractional position, moved onto the grid of `snap` and
+// dilated as `style` says, with the font's underline and strike-out. False
+// when the text is not drawn that way: a colour bitmap font, whose strikes
+// do not scale with the layout (designAdvance()), or no face at all.
+bool textInk(GlyphInk *ink, const QPointF &pos, const QFont &font, const QString &text,
+             const GlyphSnap &snap, const GlyphStyle &style)
+{
+    if (colorBitmapEmScale(font) != 1)
+        return false;
+    // Faux bold text is laid out at its own size, with the advances its
+    // dilation and its wider advances were fitted with (see chunkAdvance in
+    // QPsdTextItem::drawText())
+    const qreal k = style.fauxBold ? 1 : designLayoutScale(font, text);
+    const QFont layoutFont = designFont(font, k);
+    QTextLayout layout(text, layoutFont);
     QTextOption option;
     option.setWrapMode(QTextOption::NoWrap);
+    option.setUseDesignMetrics(style.fauxBold);
     layout.setTextOption(option);
     layout.beginLayout();
     QTextLine line = layout.createLine();
@@ -518,42 +752,69 @@ bool textOutlines(QPainterPath *path, const QPointF &pos, const QFont &font, con
     if (!line.isValid())
         return false;
     // Glyph run positions have the baseline at the line's ascent
-    return appendGlyphOutlines(path, line.glyphRuns(),
-                               pos - QPointF(0, (line.y() + line.ascent()) / k), snap, 1 / k);
+    if (!appendGlyphInk(ink, line.glyphRuns(-1, -1, GlyphInkRuns), text.size(), font,
+                        pos - QPointF(0, (line.y() + line.ascent()) / k), snap, style, 1 / k))
+        return false;
+    appendDecorations(ink, font, pos, line.horizontalAdvance() / k);
+    return true;
 }
 
-// Fills line `line` of `layout` from its glyph outlines, where
-// QTextLine::draw() would draw it (at `line`'s position) scaled by `scale`
-// (1 / k for a layout set k times larger, designLayoutScale()), in the
-// foreground colours of the layout's formats. False, with nothing drawn,
-// when the line cannot be drawn that way: glyphs without outlines, or
-// underline and strike-out, which QTextLine::draw() draws from the font.
-bool drawLineOutlines(QPainter *p, const QTextLayout &layout, const QTextLine &line, bool antialiased,
-                      const GlyphSnap &snap, qreal scale)
+// Faux bold and faux italic of a run, carried by the character formats of
+// a paragraph's layout to where its lines are drawn (drawLineInk())
+enum GlyphStyleProperty {
+    FauxBoldProperty = QTextFormat::UserProperty + 1,
+    FauxItalicProperty,
+};
+
+// Draws line `line` of `layout` from its glyphs, where QTextLine::draw()
+// would draw it (at `line`'s position) scaled by `scale` (1 / k for a layout
+// set k times larger, designLayoutScale()), in the foreground colours of the
+// layout's formats, every run styled as GlyphStyle says for the layer's
+// `method` and the run's faux styles (GlyphStyleProperty), with its
+// underline and strike-out. False, with nothing drawn, when the line cannot
+// be drawn that way (no formats, no face).
+bool drawLineInk(QPainter *p, const QTextLayout &layout, const QTextLine &line, bool antialiased,
+                 const GlyphSnap &snap, qreal scale)
 {
     struct Part {
-        QPainterPath path;
+        GlyphInk ink;
         QBrush brush;
+        GlyphStyle style;
     };
     QList<Part> parts;
     const auto formats = layout.formats();
     if (formats.isEmpty())
         return false;
+    const int lineStart = line.textStart();
+    const int lineEnd = lineStart + line.textLength();
+    const qreal baseline = (line.y() + line.ascent()) * scale;
     for (const auto &range : formats) {
-        if (range.format.fontUnderline() || range.format.fontStrikeOut())
-            return false;
         Part part;
-        if (!appendGlyphOutlines(&part.path, line.glyphRuns(range.start, range.length), QPointF(), snap, scale))
+        part.style = GlyphStyle::forRun(snap.method, range.format.boolProperty(FauxBoldProperty),
+                                        range.format.boolProperty(FauxItalicProperty), true);
+        // Faux bold glyphs are not moved onto the grid (see chunkAdvance)
+        const int from = qMax(range.start, lineStart);
+        const int to = qMin(range.start + range.length, lineEnd);
+        if (from >= to)
+            continue;
+        // The format's font is the one of the enlarged layout
+        const QFont font = designFont(range.format.font(), scale);
+        if (!appendGlyphInk(&part.ink, line.glyphRuns(from, to - from, GlyphInkRuns), to, font,
+                            QPointF(), part.style.fauxBold ? GlyphSnap() : snap, part.style, scale))
             return false;
+        const qreal x1 = line.cursorToX(from) * scale;
+        const qreal x2 = line.cursorToX(to) * scale;
+        appendDecorations(&part.ink, font, QPointF(qMin(x1, x2), baseline), qAbs(x2 - x1));
         part.brush = range.format.foreground();
-        if (!part.path.isEmpty())
+        if (!part.ink.isEmpty())
             parts.append(part);
     }
-    const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
-    p->setRenderHint(QPainter::Antialiasing, antialiased);
-    for (const Part &part : std::as_const(parts))
-        p->fillPath(part.path, part.brush);
-    p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
+    for (const Part &part : std::as_const(parts)) {
+        p->save();
+        part.style.shear(p, baseline);
+        fillGlyphInk(p, part.ink, part.brush, antialiased);
+        p->restore();
+    }
     return true;
 }
 
@@ -813,6 +1074,11 @@ void QPsdTextItem::drawText(QPainter *p) const
             ? QFont::PreferTypoLineMetrics
             : QFont::StyleStrategy(QFont::PreferTypoLineMetrics | QFont::NoAntialias);
 
+    // Rotated and vertical point text keep QPainter's glyph placement (see
+    // drawGlyphs)
+    const bool keepsPainterText = rotated
+            || (isPointText && layer->orientation() == Qt::Vertical && layer->textPath().isEmpty());
+
     // Where Photoshop puts the glyphs of this layer (GlyphSnap)
     const bool wholePixelGlyphs = !layer->fractionalWidths() || layer->systemLayout();
     auto glyphSnap = [&](qreal originX, qreal hScale) {
@@ -824,54 +1090,34 @@ void QPsdTextItem::drawText(QPainter *p) const
         return snap;
     };
 
-    // Faux bold glyphs are filled paths, which QPainter anti-aliases only
-    // with the Antialiasing hint (drawText follows TextAntialiasing):
-    // smooth them like the other glyphs of the layer.
-    auto fillEmboldened = [&](const QPointF &pos, const QFont &font, const QString &text,
-                              qreal strokeWidth, const QColor &color) {
-        const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
-        p->setRenderHint(QPainter::Antialiasing, antialiased);
-        p->fillPath(emboldenedTextPath(pos, font, text, strokeWidth), color);
-        p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
-    };
-    // Draws `text` with its baseline starting at `pos`, from its glyph
-    // outlines at their fractional positions (textOutlines()) moved onto
-    // Photoshop's grid as `snap` says, dilated by `strokeWidth`
-    // (emboldenedTextPath()). Runs with underline or strike-out
-    // (decorations QPainter draws from the font) and glyphs without
-    // outlines (colour emoji) go through QPainter::drawText().
+    // Draws `text` with its baseline starting at `pos`, from its glyphs at
+    // their fractional positions moved onto Photoshop's grid as `snap` says
+    // and styled as `style` says (textInk(): dilated outlines, underline
+    // and strike-out, colour glyphs of a fallback face as they are). A run
+    // set in a colour bitmap font goes through QPainter::drawText().
     //
-    // So does rotated point text. The glyph grid and the whole-pixel
-    // baseline were measured on upright text, where the text's axes are the
-    // document's; how Photoshop places the glyphs of a rotated line is not
-    // measured. On psd-zoo text/rotated (36 px, 45 degrees) the outlines put
-    // 8.8 % of the Image Data's ink elsewhere without the grid and 9.5 %
-    // with it, QPainter::drawText() 6.5 %, so rotated text keeps the drawing
-    // and the unrounded baseline it had.
+    // So does rotated point text that is not dilated. The glyph grid and
+    // the whole-pixel baseline were measured on upright text, where the
+    // text's axes are the document's; how Photoshop places the glyphs of a
+    // rotated line is not measured. On psd-zoo text/rotated (36 px, 45
+    // degrees) the outlines put 8.8 % of the Image Data's ink elsewhere
+    // without the grid and 9.5 % with it, QPainter::drawText() 6.5 %, so
+    // rotated text keeps the drawing and the unrounded baseline it had.
+    // Vertical point text keeps QPainter's drawing likewise (its placement
+    // from outlines is not measured either). QPainter cannot dilate glyphs,
+    // so rotated or vertical text that is dilated (Strong, faux bold) is
+    // filled from its outlines, without the grid, as it was before.
     auto drawGlyphs = [&](const QPointF &pos, const QFont &font, const QString &text,
-                          qreal strokeWidth, const QColor &color, const GlyphSnap &snap) {
-        QPainterPath path;
-        if (rotated || font.underline() || font.strikeOut()
-                || !textOutlines(&path, pos, font, text, snap)) {
-            if (strokeWidth > 0) {
-                fillEmboldened(pos, font, text, strokeWidth, color);
-            } else {
-                p->setFont(font);
-                p->setPen(color);
-                p->drawText(pos, text);
-            }
+                          const GlyphStyle &style, const QColor &color, const GlyphSnap &snap) {
+        GlyphInk ink;
+        const bool painterText = keepsPainterText && !style.dilates();
+        if (painterText || !textInk(&ink, pos, font, text, keepsPainterText ? GlyphSnap() : snap, style)) {
+            p->setFont(font);
+            p->setPen(color);
+            p->drawText(pos, text);
             return;
         }
-        if (strokeWidth > 0) {
-            QPainterPathStroker stroker;
-            stroker.setWidth(strokeWidth);
-            stroker.setJoinStyle(Qt::RoundJoin);
-            path = stroker.createStroke(path).united(path);
-        }
-        const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
-        p->setRenderHint(QPainter::Antialiasing, antialiased);
-        p->fillPath(path, color);
-        p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
+        fillGlyphInk(p, ink, color, antialiased);
     };
 
     const auto runs = layer->runs();
@@ -891,15 +1137,8 @@ void QPsdTextItem::drawText(QPainter *p) const
         qreal verticalScale = 1.0;
         // Small caps drawn as scaled-down capitals (the font has no "smcp")
         bool syntheticSmallCaps = false;
-        bool fauxItalic = false;
-        // Faux bold: dilate the glyph outlines by this many pixels (0: draw
-        // the text normally). See emboldenedTextPath().
-        qreal fauxBoldStroke = 0;
-        // The dilation of the "Strong" anti-aliasing method, added to the
-        // faux bold one (StrongAntiAliasStroke, 0 for the other methods)
-        qreal strongStroke = 0;
-        // The total dilation the glyphs are drawn with
-        qreal emboldenStroke() const { return fauxBoldStroke + strongStroke; }
+        // Strong dilation, faux bold and faux italic of the run
+        GlyphStyle style;
     };
     // A line ends at every '\n'. A paragraph ends at every '\n' that is not
     // a soft line break (Shift+Enter); paragraph spacing and the first-line
@@ -938,15 +1177,13 @@ void QPsdTextItem::drawText(QPainter *p) const
     // fitted with (FauxBoldStrokeFactor, FauxBoldAdvanceFactor) and are not
     // moved onto the glyph grid.
     auto chunkAdvance = [](const Chunk &chunk, const QFont &font, const QString &text) {
-        return chunk.fauxBoldStroke > 0 ? QFontMetricsF(font).horizontalAdvance(text)
-                                        : designAdvance(font, text);
+        return chunk.style.fauxBold ? QFontMetricsF(font).horizontalAdvance(text)
+                                    : designAdvance(font, text);
     };
     auto drawChunk = [&](const QPointF &pos, const QFont &font, const QString &text,
                          const Chunk &chunk, const GlyphSnap &snap) {
-        if (chunk.fauxBoldStroke > 0)
-            fillEmboldened(pos, font, text, chunk.emboldenStroke(), chunk.color);
-        else
-            drawGlyphs(pos, font, text, chunk.emboldenStroke(), chunk.color, snap);
+        drawGlyphs(pos, font, text, chunk.style, chunk.color,
+                   chunk.style.fauxBold ? GlyphSnap() : snap);
     };
 
     const auto softLineBreaks = layer->softLineBreaks();
@@ -962,36 +1199,18 @@ void QPsdTextItem::drawText(QPainter *p) const
         // strike's line height
         if (const qreal emScale = colorBitmapEmScale(font); emScale != 1)
             font.setPointSizeF(font.pointSizeF() * emScale);
-        // Apply faux styles to font
-        qreal fauxBoldStroke = 0;
-        if (run.fauxBold) {
-            // Photoshop dilates the glyph outlines for faux bold instead of
-            // switching to a real bold face, and it does so on real Bold
-            // faces too (Roboto-Bold + Faux Bold): stroke the drawn paths
-            // (emboldenedTextPath). Paragraph text (QTextLine::draw has no
-            // path access) and runs with underline or strike-out
-            // (decorations drawn from the font, which the path does not
-            // carry) keep the old setWeight().
-            if (isPointText && !run.underline && !run.strikethrough) {
-                const qreal em = QFontInfo(font).pixelSize();
-                fauxBoldStroke = em * FauxBoldStrokeFactor;
-                const qreal tracking = font.letterSpacingType() == QFont::AbsoluteSpacing
-                        ? font.letterSpacing() : 0;
-                font.setLetterSpacing(QFont::AbsoluteSpacing, tracking + em * FauxBoldAdvanceFactor);
-            } else {
-                font.setWeight(QFont::Bold);
-            }
-        }
-        // "Strong" anti-aliasing: dilated outlines (StrongAntiAliasStroke),
-        // drawn as paths like faux bold. Paragraph text and runs with
-        // underline or strike-out are not drawn from paths (see above) and
-        // keep the plain outlines; colour bitmap glyphs (emoji) have no
-        // outlines to dilate.
-        qreal strongStroke = 0;
-        if (antiAliasMethod == QPsdTextLayerItem::AntiAliasMethod::Strong
-            && isPointText && !run.underline && !run.strikethrough
-            && colorBitmapEmScale(font) == 1) {
-            strongStroke = StrongAntiAliasStroke;
+        // Strong dilation and the faux styles: GlyphStyle decides them for
+        // every kind of text (point, paragraph, on a path) and every run,
+        // decorated or not. Photoshop dilates the glyph outlines for faux
+        // bold instead of switching to a real bold face, and it does so on
+        // real Bold faces too (Roboto-Bold + Faux Bold); it also widens
+        // every advance.
+        const GlyphStyle style = GlyphStyle::forRun(antiAliasMethod, run.fauxBold, run.fauxItalic,
+                                                    colorBitmapEmScale(font) == 1);
+        if (const qreal extra = style.extraAdvance(fontPixelSize(font)); extra > 0) {
+            const qreal tracking = font.letterSpacingType() == QFont::AbsoluteSpacing
+                    ? font.letterSpacing() : 0;
+            font.setLetterSpacing(QFont::AbsoluteSpacing, tracking + extra);
         }
         if (run.underline)
             font.setUnderline(true);
@@ -1101,11 +1320,9 @@ void QPsdTextItem::drawText(QPainter *p) const
             Chunk chunk;
             chunk.font = font;
             chunk.em = run.font.pointSizeF();
-            // Faux italic: use shear transform like Photoshop, not font italic
+            // Faux italic is a shear like Photoshop's, not the font's italic
             // (Photoshop shears regular glyphs; Qt italic loads different glyphs)
-            chunk.fauxItalic = run.fauxItalic;
-            chunk.fauxBoldStroke = fauxBoldStroke;
-            chunk.strongStroke = strongStroke;
+            chunk.style = style;
             chunk.color = run.color;
             chunk.text = part;
             chunk.alignment = run.alignment;
@@ -1235,10 +1452,16 @@ void QPsdTextItem::drawText(QPainter *p) const
             p->restore();
             return;
         }
+        // The marker is text of the layer: its glyphs are rasterized with
+        // the layer's anti-aliasing method, dilated for Strong. It is drawn
+        // upright and at its own weight whatever the faux styles of the
+        // item's text: psd-zoo has no list with faux bold or faux italic
+        // text to tell whether Photoshop passes them on to the marker.
+        const GlyphStyle markerStyle = GlyphStyle::forRun(antiAliasMethod, false, false, true);
         // Text baselines sit on whole pixels (upright text, see drawGlyphs)
         drawGlyphs(QPointF(origin.x(), rotated ? origin.y() : std::round(origin.y())),
                    line.listMarkerFont, line.listMarker,
-                   0, line.listMarkerColor, glyphSnap(0, 1));
+                   markerStyle, line.listMarkerColor, glyphSnap(0, 1));
     };
 
     // Vertical advance from the previous line's baseline to this line's
@@ -1253,14 +1476,6 @@ void QPsdTextItem::drawText(QPainter *p) const
         }
         return advance;
     };
-
-    // Photoshop faux italic: shear regular glyphs by 10 degrees. In the
-    // Image Data of psd-zoo text/italic (36 px) and text/faux_italic (30 px)
-    // the glyphs sit left of ones sheared by tan(12 degrees) by 0.0369 and
-    // 0.0364 px per pixel of height of their centre over the baseline
-    // (through the origin; residual 0.004 and 0.016 px), i.e. the shear is
-    // 0.2126 - 0.037 = 0.176 = tan(10 degrees).
-    constexpr qreal fauxItalicShear = -0.17633; // tan(10°)
 
     const QPainterPath textPath = layer->textPath();
     if (!textPath.isEmpty()) {
@@ -1326,11 +1541,10 @@ void QPsdTextItem::drawText(QPainter *p) const
                     p->translate(path.pointAtPercent(percent));
                     p->rotate(-path.angleAtPercent(percent));
                     p->translate(-advance / 2, -chunk.baselineShift);
-                    if (chunk.fauxItalic)
-                        p->shear(fauxItalicShear, 0);
+                    chunk.style.shear(p);
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
-                    drawGlyphs(QPointF(0, 0), chunk.font, glyph, chunk.emboldenStroke(), chunk.color,
+                    drawGlyphs(QPointF(0, 0), chunk.font, glyph, chunk.style, chunk.color,
                                GlyphSnap());
                     p->restore();
                 }
@@ -1379,15 +1593,11 @@ void QPsdTextItem::drawText(QPainter *p) const
                 p->setPen(chunk.color);
                 p->translate(baselineX, y);
                 p->rotate(90);
-                if (chunk.fauxItalic)
-                    p->shear(fauxItalicShear, 0);
+                chunk.style.shear(p);
                 if (chunk.horizontalScale != 1.0)
                     p->scale(chunk.horizontalScale, 1.0);
-                if (chunk.emboldenStroke() > 0)
-                    fillEmboldened(QPointF(0, 0), chunk.font, chunk.text,
-                                   chunk.emboldenStroke(), chunk.color);
-                else
-                    p->drawText(QPointF(0, 0), chunk.text);
+                drawGlyphs(QPointF(0, 0), chunk.font, chunk.text, chunk.style, chunk.color,
+                           GlyphSnap());
                 p->restore();
                 y += chunk.width;
             }
@@ -1437,7 +1647,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 const qreal adjustedY = rotated ? baselineY - chunk.baselineShift
                                                 : std::round(baselineY - chunk.baselineShift);
 
-                const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0
+                const bool needsTransform = chunk.style.fauxItalic || chunk.horizontalScale != 1.0
                                            || chunk.verticalScale != 1.0;
 
                 if (chunk.syntheticSmallCaps) {
@@ -1450,27 +1660,18 @@ void QPsdTextItem::drawText(QPainter *p) const
                             f.setPointSizeF(f.pointSizeF() * SyntheticSmallCapRatio);
                         p->setFont(f);
                         // The dilation follows the character's own em size
-                        const qreal charStroke = chunk.strongStroke + (chunk.fauxBoldStroke > 0
-                                ? QFontInfo(f).pixelSize() * FauxBoldStrokeFactor
-                                : 0);
+                        // (GlyphStyle::dilation() of the glyphs' size)
                         if (needsTransform) {
                             p->save();
                             p->translate(cx, adjustedY);
-                            if (chunk.fauxItalic)
-                                p->shear(fauxItalicShear, 0);
+                            chunk.style.shear(p);
                             if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                                 p->scale(chunk.horizontalScale, chunk.verticalScale);
-                            if (chunk.fauxBoldStroke > 0)
-                                fillEmboldened(QPointF(0, 0), f, drawChar, charStroke, chunk.color);
-                            else
-                                drawGlyphs(QPointF(0, 0), f, drawChar, charStroke, chunk.color,
-                                           glyphSnap(cx, chunk.horizontalScale));
+                            drawChunk(QPointF(0, 0), f, drawChar, chunk,
+                                      glyphSnap(cx, chunk.horizontalScale));
                             p->restore();
-                        } else if (chunk.fauxBoldStroke > 0) {
-                            fillEmboldened(QPointF(cx, adjustedY), f, drawChar, charStroke, chunk.color);
                         } else {
-                            drawGlyphs(QPointF(cx, adjustedY), f, drawChar, charStroke, chunk.color,
-                                       glyphSnap(0, 1));
+                            drawChunk(QPointF(cx, adjustedY), f, drawChar, chunk, glyphSnap(0, 1));
                         }
                         cx += chunkAdvance(chunk, f, drawChar) * chunk.horizontalScale;
                     }
@@ -1478,8 +1679,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 } else if (needsTransform) {
                     p->save();
                     p->translate(x, adjustedY);
-                    if (chunk.fauxItalic)
-                        p->shear(fauxItalicShear, 0);
+                    chunk.style.shear(p);
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
                     drawChunk(QPointF(0, 0), chunk.font, chunk.text, chunk,
@@ -1531,15 +1731,15 @@ void QPsdTextItem::drawText(QPainter *p) const
 
             // Laid out larger for the fonts' own advances
             // (designLayoutScale(): one scale for the paragraph, the one of
-            // its largest font) when the line is drawn from outlines;
-            // decorated text and bitmap glyphs are drawn by QTextLine at
-            // their own size.
+            // its largest font); a paragraph with a run set in a colour
+            // bitmap font is laid out at its own size, as the strikes do
+            // not scale with the layout.
             bool designLayout = true;
             qreal largestPixelSize = 0;
             // A word wider than the box stays in one line
             qreal extent = drawWidth;
             for (const auto &chunk : line.chunks) {
-                if (chunk.font.underline() || chunk.font.strikeOut() || colorBitmapEmScale(chunk.font) != 1)
+                if (colorBitmapEmScale(chunk.font) != 1)
                     designLayout = false;
                 largestPixelSize = qMax(largestPixelSize, fontPixelSize(chunk.font));
                 extent = qMax(extent, lineExtentBound(chunk.font, chunk.text.size()));
@@ -1560,6 +1760,9 @@ void QPsdTextItem::drawText(QPainter *p) const
                     chunkFont.setCapitalization(QFont::SmallCaps);
                 fmt.setFont(layoutFont(chunkFont));
                 fmt.setForeground(chunk.color);
+                // The run's faux styles, for drawLineInk()
+                fmt.setProperty(FauxBoldProperty, chunk.style.fauxBold);
+                fmt.setProperty(FauxItalicProperty, chunk.style.fauxItalic);
                 range.format = fmt;
                 formats.append(range);
                 lineText += chunk.text;
@@ -1635,16 +1838,13 @@ void QPsdTextItem::drawText(QPainter *p) const
                 const qreal lineBaseline = (textLine.y() + textLine.ascent()) / k;
                 p->save();
                 p->translate(drawLeft, 0);
-                if (firstChunk.fauxItalic) {
-                    p->translate(0, lineBaseline);
-                    p->shear(fauxItalicShear, 0);
-                    p->translate(0, -lineBaseline);
-                }
-                // From the glyph outlines, at their fractional positions
+                // From the glyph outlines, at their fractional positions,
+                // every run in its own style (GlyphStyle)
                 const QTextLayout &drawn = stretched ? *stretched : layout;
                 const QTextLine drawnLine = stretched ? stretched->lineAt(0) : textLine;
-                if (!drawLineOutlines(p, drawn, drawnLine, antialiased,
-                                      glyphSnap(drawLeft, 1), 1 / k)) {
+                if (!drawLineInk(p, drawn, drawnLine, antialiased,
+                                 glyphSnap(drawLeft, 1), 1 / k)) {
+                    firstChunk.style.shear(p, lineBaseline);
                     p->scale(1 / k, 1 / k);
                     drawnLine.draw(p, QPointF(0, 0));
                 }
