@@ -211,9 +211,11 @@ void tst_FlutterGuardMisc::opacity()
     for (const Node &node : e.nodes)
         any |= painted(node) && node.opacity.has_value();
     if (any) {
-        QVERIFY2(e.dart.contains(u"Opacity("_s), "layer opacity is not emitted");
+        QVERIFY2(e.dart.contains(u"Opacity("_s) || e.dart.contains(u"opacity: "_s),
+                 "layer opacity is not emitted");
     } else {
-        QVERIFY2(!e.dart.contains(u"Opacity("_s), "Opacity emitted for fully opaque layers");
+        QVERIFY2(!e.dart.contains(u"Opacity("_s) && !e.dart.contains(u"opacity: "_s),
+                 "opacity emitted for fully opaque layers");
     }
     static const QRegularExpression re(u"opacity:\\s*([0-9.]+)"_s);
     for (const Node &node : e.nodes) {
