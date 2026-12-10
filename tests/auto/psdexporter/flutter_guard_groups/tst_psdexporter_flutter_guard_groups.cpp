@@ -331,6 +331,9 @@ void tst_FlutterGuardGroups::opacity()
         qreal emitted = 1;
         for (qsizetype open : enclosing(e.dart, u"Opacity"_s, pos))
             emitted *= argValue(e.dart, open, u"opacity"_s).value_or(1.0);
+        // a clipped layer carries it in PsdLayerOpacity, inside its PsdClipped
+        for (qsizetype open : enclosing(e.dart, u"PsdLayerOpacity"_s, pos))
+            emitted *= argValue(e.dart, open, u"opacity"_s).value_or(1.0);
         // a blending layer carries its opacity in PsdNativeBlend itself
         for (qsizetype open : enclosing(e.dart, u"PsdNativeBlend"_s, pos))
             emitted *= argValue(e.dart, open, u"opacity"_s).value_or(1.0);

@@ -509,6 +509,45 @@ class _PsdClipLayerRender extends RenderProxyBox {
     context.canvas.restore();
   }
 }
+
+// The opacity of a clipped layer, painted on the canvas in a saveLayer:
+// unlike Opacity it pushes no compositing layer, so it stays inside the
+// saveLayer of the enclosing PsdClipped
+class PsdLayerOpacity extends SingleChildRenderObjectWidget {
+  const PsdLayerOpacity({super.key, required this.opacity, super.child});
+
+  final double opacity;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _PsdLayerOpacityRender(opacity);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdLayerOpacityRender renderObject) {
+    renderObject.opacity = opacity;
+  }
+}
+
+class _PsdLayerOpacityRender extends RenderProxyBox {
+  _PsdLayerOpacityRender(this._opacity);
+
+  double _opacity;
+  set opacity(double value) {
+    if (value == _opacity) return;
+    _opacity = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    context.canvas
+        .saveLayer(offset & size, Paint()..color = Color.fromRGBO(0, 0, 0, _opacity));
+    context.paintChild(child!, offset);
+    context.canvas.restore();
+  }
+}
 )";
     }
 
@@ -1333,6 +1372,20 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             borderElement.properties.insert("width"_L1, dw);
             borderElement.properties.insert("color"_L1, colorValue(shape->pen().color()));
             decorationElement.properties.insert("border"_L1, QVariant::fromValue(borderElement));
+        } else if (!path.rect.isEmpty()) {
+            // The Container fills the layer rect, which can be larger than
+            // the rectangle path (e.g. 1 px around it): inset it to the path
+            const QSizeF size = shape->rect().size();
+            const qreal left = qMax(0.0, path.rect.left());
+            const qreal top = qMax(0.0, path.rect.top());
+            const qreal right = qMax(0.0, size.width() - path.rect.right());
+            const qreal bottom = qMax(0.0, size.height() - path.rect.bottom());
+            if (left > 0.5 || top > 0.5 || right > 0.5 || bottom > 0.5) {
+                containerElement.properties.insert("margin"_L1,
+                    u"EdgeInsets.fromLTRB(%1, %2, %3, %4)"_s
+                        .arg(left * horizontalScale).arg(top * verticalScale)
+                        .arg(right * horizontalScale).arg(bottom * verticalScale));
+            }
         }
         if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
             decorationElement.properties.insert("borderRadius"_L1, u"BorderRadius.circular(%1)"_s.arg(path.radius * unitScale));
@@ -1429,6 +1482,8 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
     QString name = saveLayerImage(image);
+    if (name.isEmpty())
+        return false;  // no image data: Image.asset("assets/images/") would paint an error box
 
     element->type = "Image.asset";
     element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
@@ -1744,7 +1799,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &element);
+            if (!outputImage(index, &element))
+                return true;  // Skip image layers with no image data
             outputRasterEffects(item, &element, imports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
@@ -1839,14 +1895,29 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             pElement = &visibilityElement;
         }
 
+        // Clipping mask: a layer clipped to the base below it is painted
+        // only where the base has alpha (see PsdClipped below)
+        const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+        const auto *exporterModel = static_cast<const QPsdExporterTreeItemModel *>(model());
+        const QModelIndex clipBaseSource = guiModel->clippingMaskIndex(exporterModel->mapToSource(index));
+        const QModelIndex baseIndex = clipBaseSource.isValid()
+            ? exporterModel->mapFromSource(clipBaseSource) : QModelIndex();
+        const bool clipped = baseIndex.isValid() && !parent->children.isEmpty()
+            && (baseIndex == m_clipLastLayer || baseIndex == m_clipGroupBase)
+            && shaderBlendMode(item->record().blendMode()) < 0;
+
         // A blending layer carries its opacity in the blend's own saveLayer
-        // paint: a nested Opacity widget would blend against nothing
+        // paint: a nested Opacity widget would blend against nothing.
+        // A clipped layer uses PsdLayerOpacity, a canvas saveLayer: Opacity
+        // pushes a compositing layer, which ends the picture PsdClipped's
+        // srcATop saveLayer is recorded in, so the layer would paint
+        // unclipped.
         const QString nativeBlend = flutterBlendMode(item->record().blendMode());
         const auto layerOpacity = displayOpacity(item);
         Element opacityElement;
         if (layerOpacity && nativeBlend.isEmpty()) {
             const auto opac = layerOpacity;
-            opacityElement.type = "Opacity";
+            opacityElement.type = clipped ? "PsdLayerOpacity"_L1 : "Opacity"_L1;
             opacityElement.properties.insert("opacity", *opac);
             opacityElement.properties.insert("child", QVariant::fromValue(*pElement));
             pElement = &opacityElement;
@@ -1916,13 +1987,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         // only where the base has alpha. The base and its clipped layers
         // become one isolated PsdClipGroup in place of the base.
         {
-            const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
-            const auto *exporterModel = static_cast<const QPsdExporterTreeItemModel *>(model());
-            const QModelIndex clipBaseSource = guiModel->clippingMaskIndex(exporterModel->mapToSource(index));
-            const QModelIndex baseIndex = clipBaseSource.isValid()
-                ? exporterModel->mapFromSource(clipBaseSource) : QModelIndex();
-            if (baseIndex.isValid() && !parent->children.isEmpty()
-                && (baseIndex == m_clipLastLayer || baseIndex == m_clipGroupBase)) {
+            if (clipped) {
                 imports->insert("package:flutter/rendering.dart");
                 m_needsClipWidget = true;
 
@@ -2062,7 +2127,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &component);
+            if (!outputImage(index, &component))
+                return true;  // Skip image layers with no image data
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         default:
