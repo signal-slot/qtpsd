@@ -38,6 +38,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtGui/QFontDatabase>
+#include <QtGui/QFontInfo>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
@@ -275,8 +276,20 @@ void tst_FauxBold::initTestCase()
     m_zooDir = QFINDTESTDATA("../../3rdparty/psd-zoo/text/");
     if (m_zooDir.isEmpty())
         QSKIP("the psd-zoo submodule is not checked out");
+    // The expected ink numbers are those of the real Roboto Regular (faux_bold.psd)
+    // and Roboto Bold (bold.psd). A fallback family, or a Bold the host
+    // would synthesise from the Regular, measures something else.
     if (!QFontDatabase::families().contains(u"Roboto"_s))
-        QSKIP("Roboto is not installed; the expected ink numbers are Roboto-specific");
+        QSKIP("Roboto is not installed (Debian/Ubuntu: fonts-roboto); the expected ink numbers are Roboto-specific");
+    const QFontInfo regular(QFont(u"Roboto"_s));
+    if (regular.family() != "Roboto"_L1)
+        QSKIP(qPrintable(u"Roboto Regular is not the resolved face (got \"%1\")"_s.arg(regular.family())));
+    const QStringList styles = QFontDatabase::styles(u"Roboto"_s);
+    for (const QString &style : {u"Regular"_s, u"Bold"_s}) {
+        if (!styles.contains(style))
+            QSKIP(qPrintable(u"Roboto %1 is not installed (found styles: %2)"_s
+                                 .arg(style, styles.join(u", "))));
+    }
 
     auto *fontMapper = QPsdFontMapper::instance();
     const auto mappings = fontMapper->globalMappings();

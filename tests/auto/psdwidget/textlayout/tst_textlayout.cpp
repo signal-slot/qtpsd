@@ -24,6 +24,7 @@
 #include <QtWidgets/QStyleOptionGraphicsItem>
 #include <QtGui/QFontDatabase>
 #include <QtGui/QFontInfo>
+#include <QtGui/QFontMetricsF>
 #include <QtPsdCore/QPsdParser>
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/QPsdFontMapper>
@@ -391,6 +392,9 @@ struct ZooInk {
     qreal verticalScale = 1.0;
     qreal horizontalScale = 1.0;
     qreal baselineShift = 0;
+    // Not empty when the face the rendering needs is not the one the host
+    // resolved; the guard must then QSKIP with it (see zooText)
+    QString faceProblem;
 
     // Not "describe": that name is the free function over QRect in this
     // namespace, and a member would hide it from the calls below.
@@ -911,8 +915,16 @@ void tst_TextLayout::caps()
     const QPsdTextLayerItem::Run &run = runs.first();
     QCOMPARE(run.originalFontName, u"Roboto-Regular"_s);
     QCOMPARE(run.fontCaps, file == "all_caps.psd"_L1 ? 2 : 1);
-    if (QFontInfo(run.font).family() != "Roboto"_L1)
-        QSKIP("Roboto is not installed");
+    // The face must be the real Roboto Regular, not a fallback: a different
+    // family, or a Regular the host fakes from another weight, measures
+    // other capitals
+    const QFontInfo faceInfo(run.font);
+    if (faceInfo.family() != "Roboto"_L1)
+        QSKIP(qPrintable(u"Roboto Regular is not the resolved face (got \"%1\"); install fonts-roboto"_s
+                             .arg(faceInfo.family())));
+    if (faceInfo.bold() || faceInfo.italic() || faceInfo.styleName() != "Regular"_L1)
+        QSKIP(qPrintable(u"Roboto Regular is not the resolved face (got Roboto, style \"%1\")"_s
+                             .arg(faceInfo.styleName())));
 
     const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
                                                         parser.colorModeData(), parser.iccProfile())
@@ -965,6 +977,33 @@ void tst_TextLayout::zooText(const QString &file, ZooInk *out,
     out->verticalScale = runs.first().verticalScale;
     out->horizontalScale = runs.first().horizontalScale;
     out->baselineShift = runs.first().baselineShift;
+
+    // The thresholds of these guards were measured with the face the
+    // document was written with (Roboto for psd-zoo). The test font only
+    // stands in when the host lacks it, and the ink measures follow whatever
+    // face the host substitutes, so the guards only mean something when the
+    // document's own face is the one resolved.
+    const QString postScriptName = runs.first().originalFontName;
+    const QString wantedFamily = postScriptName.section(u'-', 0, 0);
+    const QString wantedStyle = postScriptName.section(u'-', 1);
+    const QFontInfo info(runs.first().font);
+    if (info.family() != wantedFamily) {
+        out->faceProblem = u"%1 is not the resolved face (got \"%2\"); install the font the document was written with (Debian/Ubuntu: fonts-roboto)"_s
+                               .arg(postScriptName, info.family());
+    } else if (wantedStyle == "Bold"_L1 ? !info.bold() : (wantedStyle == "Regular"_L1 && (info.bold() || info.italic()))) {
+        out->faceProblem = u"%1 is not the resolved face (got \"%2\", style \"%3\")"_s
+                               .arg(postScriptName, info.family(), info.styleName());
+    } else {
+        const QFontMetricsF metrics(runs.first().font);
+        const QList<uint> ucs4 = out->text.toUcs4();
+        for (const uint c : ucs4) {
+            if (!QChar::isSpace(c) && !metrics.inFontUcs4(c)) {
+                out->faceProblem = u"%1 has no glyph for U+%2, so the host would draw it with another face"_s
+                                       .arg(postScriptName).arg(c, 4, 16, QLatin1Char('0'));
+                break;
+            }
+        }
+    }
     if (tweak) {
         QList<QPsdTextLayerItem::Run> tweaked = runs;
         tweak(tweaked);
@@ -998,6 +1037,8 @@ void tst_TextLayout::verticalScale()
             run.verticalScale = 1.0;
     });
 
+    if (!scaled.faceProblem.isEmpty())
+        QSKIP(qPrintable(scaled.faceProblem));
     QVERIFY2(scaled.verticalScale > 1.0, qPrintable(scaled.facts()));
     QVERIFY(!scaled.ink.isEmpty() && !scaled.composite.isEmpty());
     QVERIFY(!plain.ink.isEmpty());
@@ -1032,6 +1073,8 @@ void tst_TextLayout::horizontalScaleGuard()
             run.horizontalScale = 1.0;
     });
 
+    if (!scaled.faceProblem.isEmpty())
+        QSKIP(qPrintable(scaled.faceProblem));
     QVERIFY2(scaled.horizontalScale != 1.0, qPrintable(scaled.facts()));
     QVERIFY(!scaled.ink.isEmpty() && !plain.ink.isEmpty());
     const QString info = u"%1\n  without horizontal scale: %2"_s.arg(scaled.facts(), plain.facts());
@@ -1058,6 +1101,8 @@ void tst_TextLayout::baselineShiftGuard()
             run.baselineShift = 0;
     });
 
+    if (!shifted.faceProblem.isEmpty())
+        QSKIP(qPrintable(shifted.faceProblem));
     QVERIFY2(!qFuzzyIsNull(shifted.baselineShift), qPrintable(shifted.facts()));
     QVERIFY(!shifted.ink.isEmpty() && !plain.ink.isEmpty());
     const QString info = u"%1\n  without baseline shift: %2"_s.arg(shifted.facts(), plain.facts());

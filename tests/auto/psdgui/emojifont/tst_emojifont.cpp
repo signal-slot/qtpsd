@@ -7,6 +7,7 @@
 #include <QtCore/QFileInfo>
 #include <QtGui/QFont>
 #include <QtGui/QFontDatabase>
+#include <QtGui/QFontInfo>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtPsdCore/QPsdFileHeader>
@@ -388,7 +389,17 @@ void tst_EmojiFont::renderMatchesPhotoshopComposite()
     // (glyphs 0.85 times too small), 99.81 after QPsdTextItem corrected it.
     // The floor leaves room for the artwork of other Noto Color Emoji
     // versions.
-    const bool notoColorEmoji = QFontDatabase::families().contains("Noto Color Emoji"_L1);
+    // The strict floor is for Noto Color Emoji's artwork: it needs the face
+    // the mapper really resolves for the document's NotoColorEmoji-SVG to be
+    // that family, not merely installed next to a fallback.
+    const QString resolvedEmoji =
+        QFontInfo(QPsdFontMapper::instance()->resolveFont("NotoColorEmoji-SVG")).family();
+    if (QFontDatabase::families().contains("Noto Color Emoji"_L1)
+        && resolvedEmoji != "Noto Color Emoji"_L1) {
+        QSKIP(qPrintable(u"Noto Color Emoji is installed but not the resolved face for NotoColorEmoji-SVG (got \"%1\")"_s
+                             .arg(resolvedEmoji)));
+    }
+    const bool notoColorEmoji = resolvedEmoji == "Noto Color Emoji"_L1;
     const int kFloor = notoColorEmoji ? 85 : 30;
 
     const QString path = root.filePath(u"text/emoji.psd"_s);

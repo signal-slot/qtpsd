@@ -53,6 +53,25 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
+      # The text guards measure glyph ink against Photoshop's composite, so the
+      # runner must have the same faces as the machine the numbers were
+      # measured on (see docker/similarity/Dockerfile).
+      - name: Install fonts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-roboto fonts-liberation fonts-noto-color-emoji fonts-noto-core fonts-dejavu
+          sudo fc-cache -f
+
+      - name: Fonts in this job (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dpkg -l fonts-roboto fonts-liberation fonts-noto-color-emoji fonts-noto-core fonts-dejavu | grep '^ii'
+          fc-list | sort
+          for f in Roboto 'Roboto:bold' 'Noto Color Emoji' 'Noto Sans JP' sans-serif; do
+            echo "fc-match '$f' -> $(fc-match "$f" family style file)"
+          done
+
       - name: Configure
         run: |
           cmake -S . -B build -G "Ninja" -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR" -DCMAKE_BUILD_TYPE=RelWithDebInfo ${{ matrix.no-error }} -DQT_BUILD_EXAMPLES=1 -DQT_BUILD_TESTS=1
@@ -96,6 +115,23 @@ jobs:
           cache: true
           setup-python: 'true'
           install-deps: 'true'
+
+      # The text guards measure glyph ink against Photoshop's composite, so the
+      # runner must have the same faces as the machine the numbers were
+      # measured on (see docker/similarity/Dockerfile).
+      - name: Install fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-roboto fonts-liberation fonts-noto-color-emoji fonts-noto-core fonts-dejavu
+          sudo fc-cache -f
+
+      - name: Fonts in this job
+        run: |
+          dpkg -l fonts-roboto fonts-liberation fonts-noto-color-emoji fonts-noto-core fonts-dejavu | grep '^ii'
+          fc-list | sort
+          for f in Roboto 'Roboto:bold' 'Noto Color Emoji' 'Noto Sans JP' sans-serif; do
+            echo "fc-match '$f' -> $(fc-match "$f" family style file)"
+          done
 
       - name: Configure
         run: |
