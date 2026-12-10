@@ -376,6 +376,100 @@ void gaussianBlur(Field &f, qreal sigma)
     }
 }
 
+// Separable box blur of `width` pixels, `passes` times. A width that is not
+// an odd number of pixels weighs the two end pixels by the part of them the
+// box covers.
+void boxBlur(Field &f, qreal width, int passes)
+{
+    if (!qIsFinite(width) || width <= 1.0 || f.v.isEmpty())
+        return;
+    const qreal half = width / 2.0;
+    const int radius = int(std::ceil(half - 0.5));
+    QVector<float> kernel(2 * radius + 1);
+    float sum = 0.0f;
+    for (int i = -radius; i <= radius; ++i) {
+        kernel[i + radius] = float(qBound(0.0, qMin(i + 0.5, half) - qMax(i - 0.5, -half), 1.0));
+        sum += kernel[i + radius];
+    }
+    for (auto &k : kernel)
+        k /= sum;
+
+    QVector<float> tmp(f.v.size());
+    for (int pass = 0; pass < passes; ++pass) {
+        for (int y = 0; y < f.h; ++y) {
+            const float *row = f.v.constData() + y * f.w;
+            for (int x = 0; x < f.w; ++x) {
+                float acc = 0.0f;
+                for (int i = -radius; i <= radius; ++i)
+                    acc += kernel[i + radius] * row[qBound(0, x + i, f.w - 1)];
+                tmp[y * f.w + x] = acc;
+            }
+        }
+        for (int x = 0; x < f.w; ++x) {
+            for (int y = 0; y < f.h; ++y) {
+                float acc = 0.0f;
+                for (int i = -radius; i <= radius; ++i)
+                    acc += kernel[i + radius] * tmp[qBound(0, y + i, f.h - 1) * f.w + x];
+                f.v[y * f.w + x] = acc;
+            }
+        }
+    }
+}
+
+// Softens the mask of a drop shadow of `size` pixels (the size less the
+// spread) the way Photoshop does: with a box as wide as the size, twice,
+// i.e. a tent that ends `size` pixels from the edge; not a Gaussian.
+// Fitted to the shadow in the Image Data of psd-zoo, outside the layer, over
+// the widths of a box applied once, twice or three times and of a Gaussian
+// (RMS of the residual in levels, and the width that fits best):
+//   effect/drop_shadow, an image layer, size 5   twice 5.0 px: 0.12
+//                                                Gaussian, sigma 2.13: 0.60
+//   text/with_effect, size 5                     twice 5.0 px: 0.37
+//                                                Gaussian, sigma 2.06: 0.59
+//   text/list_bullet_with_effect, size 3         twice 3.0 px: 0.45
+//                                                Gaussian, sigma 1.24: 0.51
+//   psb/text_and_effects, size 4                 twice 3.8 px: 0.32
+//                                                Gaussian, sigma 1.65: 0.40
+// A Gaussian of a third of the size, as used before, is narrower than any
+// of these (sigma 1.67, 1.67, 1 and 1.33). With the tent QPsdView draws
+// effect/drop_shadow, multiple_effects, multiple_styled_layers and scaled
+// pixel for pixel as the Image Data has them.
+// Only the drop shadow was measured, and without a spread: outer glows and
+// inner shadows keep their Gaussian, and a shadow with a spread is softened
+// like this over what the spread leaves of its size, as before.
+void softenDropShadow(Field &mask, qreal size)
+{
+    boxBlur(mask, size, 2);
+}
+
+// How much of a drop shadow that the layer knocks out stays visible at a
+// pixel the layer covers by `coverage`, when the layer's content is drawn
+// over it at `contentOpacity` (the fill opacity).
+// Knocked out means the shadow does not show through the layer's own
+// shape: of a pixel covered by `coverage`, that part shows the layer (or,
+// for the share the fill opacity leaves open, the backdrop without the
+// shadow) and the rest shows the backdrop with the shadow at full strength,
+//   coverage * (fill * layer + (1 - fill) * backdrop)
+//     + (1 - coverage) * shadowed backdrop.
+// Drawing the content over the shadow at coverage * fill already hides that
+// much of the shadow, so the shadow is drawn at
+//   (1 - coverage) / (1 - coverage * fill)
+// of its strength to end up there: untouched under opaque content (fill 1)
+// and at 1 - coverage only when the fill is fully open. Taking it down to
+// 1 - coverage whatever the fill hides the shadow twice at the partly
+// covered pixels of an edge. Measured on the anti-aliased glyph edges of
+// psd-zoo text with a drop shadow, as the mean of the rendering minus the
+// Image Data over the partly covered pixels (levels; fill 1 in all of them,
+// the text blended with the text gamma in both): text/with_effect 14.1 with
+// 1 - coverage and 1.9 with this, text/list_bullet_with_effect 7.6 and
+// -0.9, psb/text_and_effects 9.2 and -1.3. psd-zoo has no drop shadow under
+// a layer with an open fill, so only fill 1 is measured.
+float knockoutFactor(float coverage, qreal contentOpacity)
+{
+    const float open = 1.0f - coverage * float(qBound(0.0, contentOpacity, 1.0));
+    return open > 0.0f ? qBound(0.0f, (1.0f - coverage) / open, 1.0f) : 0.0f;
+}
+
 // Two-pass chamfer (3-4) distance, in pixels, from every pixel to the
 // nearest pixel whose coverage is at least one half
 QVector<float> distanceToCovered(const Field &f)
@@ -431,6 +525,28 @@ QPointF shadowOffset(const LayerEffect &e)
 {
     const qreal a = qDegreesToRadians(e.angle);
     return QPointF(-qCos(a) * e.distance, qSin(a) * e.distance);
+}
+
+// The shadow offset in whole pixels, as Photoshop moves a shadow: each
+// component rounded to the nearest pixel, a half away from zero. In the
+// Image Data of psd-zoo text/list_bullet_with_effect (120 degrees, 3 px:
+// 1.5 and 2.598 px) the shadow lies 2 px right and 3 px below the text, in
+// psb/text_and_effects (120 degrees, 4 px: 2 and 3.464 px) 2 and 3 px; a
+// shadow fitted at quarter pixels lands on these whole pixels in both.
+// The cosine of 120 degrees is not exactly one half in floating point
+// (0.4999999999999998), so the 1.5 px above comes out a hair short of it:
+// the offset is rounded with that error taken out, or the shadow would land
+// a pixel off.
+QPoint shadowShift(const LayerEffect &e)
+{
+    auto pixels = [](qreal v) {
+        // 2^-20 px: far above the error of the product, far below any
+        // offset an angle and a distance can make on purpose
+        constexpr qreal grain = 1048576.0;
+        return int(std::lround(std::round(v * grain) / grain));
+    };
+    const QPointF offset = shadowOffset(e);
+    return QPoint(pixels(offset.x()), pixels(offset.y()));
 }
 
 QImage colorImage(const Field &f, const QColor &color, qreal opacity)
@@ -492,6 +608,10 @@ public:
     const QModelIndex index;
     QPainter::CompositionMode groupCompositionMode = QPainter::CompositionMode_SourceOver;
     QList<LayerEffect> layerEffects;
+    // QPsdAbstractItem::paintEffectsBehind() for content that is drawn over
+    // the effects at `contentOpacity`
+    void paintEffectsBehind(QPainter *painter, const QImage &content, const QPoint &topLeft,
+                            qreal contentOpacity) const;
     // Set while QPsdVectorMaskDensityEffect paints the layer outside its
     // own vector mask
     bool ignoreOwnVectorMask = false;
@@ -858,7 +978,8 @@ protected:
         unit.fill(Qt::transparent);
         {
             QPainter up(&unit);
-            m_item->paintEffectsBehind(&up, content, QPoint(extent, extent));
+            // The subtree goes over its effects at full opacity
+            m_item->d->paintEffectsBehind(&up, content, QPoint(extent, extent), 1.0);
             m_item->applyEffectsInside(content);
             up.drawImage(extent, extent, content);
         }
@@ -913,8 +1034,16 @@ int QPsdAbstractItem::layerEffectsExtent() const
 
 void QPsdAbstractItem::paintEffectsBehind(QPainter *painter, const QImage &content, const QPoint &topLeft) const
 {
+    // The callers draw the content over the effects at the fill opacity
+    d->paintEffectsBehind(painter, content, topLeft, d->layer ? d->layer->fillOpacity() : 1.0);
+}
+
+void QPsdAbstractItem::Private::paintEffectsBehind(QPainter *painter, const QImage &content,
+                                                   const QPoint &topLeft, qreal contentOpacity) const
+{
     if (content.isNull())
         return;
+    const auto *d = this;
     // Outer glows sit above drop shadows
     for (const auto kind : {LayerEffect::DropShadow, LayerEffect::OuterGlow}) {
         for (const auto &e : d->layerEffects) {
@@ -927,7 +1056,7 @@ void QPsdAbstractItem::paintEffectsBehind(QPainter *painter, const QImage &conte
             if (kind == LayerEffect::DropShadow && e.knockout
                 && d->layer && !d->layer->transparencyShapesLayer())
                 continue;
-            const QPointF offset = kind == LayerEffect::DropShadow ? shadowOffset(e) : QPointF();
+            const QPoint shift = kind == LayerEffect::DropShadow ? shadowShift(e) : QPoint();
             const int margin = qCeil(e.size + 2);
             Field mask = alphaField(content, margin);
             if (mask.isEmpty())
@@ -935,18 +1064,27 @@ void QPsdAbstractItem::paintEffectsBehind(QPainter *painter, const QImage &conte
             const Field coverage = mask;
             const qreal spreadPx = e.size * e.spread;
             dilate(mask, spreadPx);
-            gaussianBlur(mask, (e.size - spreadPx) * SizeToSigma);
+            if (kind == LayerEffect::DropShadow) {
+                // Photoshop softens a drop shadow with a box as wide as the
+                // size, twice: a tent that ends `size` pixels from the edge
+                // (softenDropShadow())
+                softenDropShadow(mask, e.size - spreadPx);
+            } else {
+                gaussianBlur(mask, (e.size - spreadPx) * SizeToSigma);
+            }
             if (e.range < 1.0) {
                 // The contour spans `range` of the glow: the inner part saturates
                 for (auto &v : mask.v)
                     v = qMin(1.0f, float(v / e.range));
             }
-            const QPoint shift = offset.toPoint();
             if (kind == LayerEffect::DropShadow && e.knockout) {
                 // The layer knocks the shadow out where it covers it
-                for (int y = 0; y < mask.h; ++y)
-                    for (int x = 0; x < mask.w; ++x)
-                        mask.at(x, y) *= 1.0f - coverage.sample(x + shift.x(), y + shift.y(), 0.0f);
+                for (int y = 0; y < mask.h; ++y) {
+                    for (int x = 0; x < mask.w; ++x) {
+                        mask.at(x, y) *= knockoutFactor(
+                                coverage.sample(x + shift.x(), y + shift.y(), 0.0f), contentOpacity);
+                    }
+                }
             }
             const QImage effectImage = colorImage(mask, e.color, 1.0);
             if (effectImage.isNull())
@@ -981,7 +1119,7 @@ void QPsdAbstractItem::applyEffectsInside(QImage &content) const
         if (e.kind == LayerEffect::InnerShadow) {
             // The area outside the layer, shifted along the light direction,
             // choked and blurred, seen through the layer's coverage
-            const QPoint shift = shadowOffset(e).toPoint();
+            const QPoint shift = shadowShift(e);
             const int margin = qCeil(e.size + qAbs(shift.x()) + qAbs(shift.y()) + 2);
             Field outside(w + 2 * margin, h + 2 * margin, 1.0f);
             if (outside.isEmpty())

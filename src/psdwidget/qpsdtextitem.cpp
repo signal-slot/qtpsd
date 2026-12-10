@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "qpsdtextitem.h"
+#include "qpsdcustomblend_p.h"
 
 #include <QtCore/QHash>
 #include <QtCore/QtEndian>
@@ -892,6 +893,35 @@ void blendTextWithGamma(QImage &dest, const QImage &text, qreal opacity)
     }
 }
 
+// Composites `image`, whose top left is the device pixel `deviceTopLeft`,
+// onto `backbuffer`, the image `painter` paints on, at `opacity`: with
+// Photoshop's text gamma (`textGamma`, blendTextWithGamma()) or with the
+// custom blend mode `mode`. The result is written through `painter`, so its
+// clip still applies.
+void blendOntoBackbuffer(QPainter *painter, QImage *backbuffer, const QImage &image,
+                         const QPoint &deviceTopLeft, QPsdBlend::Mode mode, qreal opacity,
+                         bool textGamma)
+{
+    const QRect deviceRect(deviceTopLeft, image.size());
+    const QRect clipped = deviceRect.intersected(backbuffer->rect());
+    if (clipped.isEmpty())
+        return;
+    QImage destRegion = backbuffer->copy(clipped).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const QImage srcRegion = image.copy(clipped.x() - deviceRect.x(), clipped.y() - deviceRect.y(),
+                                        clipped.width(), clipped.height())
+                                     .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (textGamma)
+        blendTextWithGamma(destRegion, srcRegion, opacity);
+    else
+        QtPsdGui::customBlend(destRegion, srcRegion, mode, opacity);
+    painter->save();
+    painter->resetTransform();
+    painter->setCompositionMode(QPainter::CompositionMode_Source);
+    painter->setOpacity(1.0);
+    painter->drawImage(clipped.topLeft(), destRegion);
+    painter->restore();
+}
+
 }
 
 QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
@@ -955,6 +985,44 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 cp.drawImage(QRect(QPoint(0, 0), layer->rect().size()), layer->image());
             else
                 drawText(&cp);
+        }
+        // The effects change nothing about how Photoshop puts the text
+        // itself down: it goes over the backdrop and the effects behind it
+        // (drop shadow, outer glow) with the text gamma, like text without
+        // effects (blendTextWithGamma()), not with QPainter's sRGB blend.
+        // Mean of the rendering minus the Image Data over the partly
+        // covered pixels of the glyphs, in levels, sRGB blend / text gamma
+        // (psd-zoo, the drop shadow drawn alike in both):
+        //   text/list_bullet_with_effect  black on white  -19.7 / -0.9
+        //   psb/text_and_effects          black on white  -20.4 / -1.3
+        //   text/drop_shadow              white on grey   -17.7 /  1.6
+        //   text/with_effect              red on white     -2.5 /  1.9
+        // and the ink of the first two is 5.9 % and 4.7 % over the Image
+        // Data's against 0.2 % and 0.3 % (text/list_bullet, the same text
+        // without effects: -1.1 levels and 0.5 %).
+        // Under the conditions of the gamma blend of text without effects
+        // (a Normal layer drawn straight into an image), for a layer at
+        // full opacity, without Blend If ranges, on whole device pixels.
+        // Everything else keeps paintContentWithEffects(): a layer below
+        // full opacity fades as one unit with its effects there, and no
+        // Photoshop-authored sample shows what the text gamma does then.
+        // Warped text is the layer's raster, not glyph coverage drawn here.
+        QImage *backbuffer = dynamic_cast<QImage *>(painter->device());
+        const QTransform xf = painter->combinedTransform();
+        const QPointF devicePos = xf.map(QPointF(rect.topLeft()));
+        const bool wholePixels = xf.type() <= QTransform::TxTranslate
+                && devicePos == QPointF(devicePos.toPoint());
+        const auto blendMode = layer->record().blendMode();
+        const bool normal = groupCompositionMode() == QPainter::CompositionMode_SourceOver
+                && !psdNeedsCustomBlend(blendMode, layer->record().layerBlendingRangesData())
+                && QtPsdGui::compositionMode(blendMode) == QPainter::CompositionMode_SourceOver;
+        const bool drawnHere = !(layer->isWarped() && !layer->image().isNull());
+        if (backbuffer && wholePixels && normal && drawnHere && layer->opacity() >= 1.0) {
+            paintEffectsBehind(painter, content, rect.topLeft());
+            applyEffectsInside(content);
+            blendOntoBackbuffer(painter, backbuffer, content, devicePos.toPoint(),
+                                QPsdBlend::Mode::Normal, layer->fillOpacity(), true);
+            return;
         }
         paintContentWithEffects(painter, content, rect.topLeft());
         return;
@@ -1027,27 +1095,10 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
     // Blend temp image back to backbuffer
     if (p != painter) {
         tempPainter.end();
-        if (backbuffer) {
-            const QRect clipped = deviceRect.intersected(backbuffer->rect());
-            if (!clipped.isEmpty()) {
-                QImage destRegion = backbuffer->copy(clipped).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                QImage srcRegion = tempImage.copy(
-                    clipped.x() - deviceRect.x(),
-                    clipped.y() - deviceRect.y(),
-                    clipped.width(), clipped.height()
-                ).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                if (useCustomBlend)
-                    QtPsdGui::customBlend(destRegion, srcRegion, blendMode, opacity);
-                else
-                    blendTextWithGamma(destRegion, srcRegion, opacity);
-                painter->save();
-                painter->resetTransform();
-                painter->setCompositionMode(QPainter::CompositionMode_Source);
-                painter->setOpacity(1.0);
-                painter->drawImage(clipped.topLeft(), destRegion);
-                painter->restore();
-            }
-        }
+        if (backbuffer)
+            blendOntoBackbuffer(painter, backbuffer, tempImage, deviceRect.topLeft(),
+                                useCustomBlend ? blendMode : QPsdBlend::Mode::Normal, opacity,
+                                !useCustomBlend);
     }
 }
 

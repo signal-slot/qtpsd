@@ -470,6 +470,9 @@ private slots:
     void glyphPlacement_data();
     void glyphPlacement();
 
+    void textOverEffects_data();
+    void textOverEffects();
+
     void largeText_data();
     void largeText();
 
@@ -904,20 +907,23 @@ void tst_TextLayout::dropShadow()
     QVERIFY2(out.textPixels > 0 && out.shadowPixels > ref.shadowPixels / 3 && out.fit > 0.5,
              qPrintable(info));
 
-    // Offset from the text: downwards (light from above), as in the composite
+    // Offset from the text: downwards (light from above), and on the same
+    // whole pixels as in the composite. list_bullet_with_effect: 3 px at
+    // 120 degrees, 1.5 px to the right, which Photoshop draws 2 px to the
+    // right (composite (2, 3); (1, 3) when the 1.5 is rounded down).
     QVERIFY2(ref.offset.y() > 0, qPrintable(info));
-    QVERIFY2(qAbs(out.offset.x() - ref.offset.x()) <= 1, qPrintable(info));
-    QVERIFY2(qAbs(out.offset.y() - ref.offset.y()) <= 1, qPrintable(info));
+    QVERIFY2(out.offset == ref.offset, qPrintable(info));
 
     // Colour: the same share of darkening in each channel
     for (int i = 0; i < 3; ++i)
         QVERIFY2(qAbs(out.tint[i] - ref.tint[i]) <= 0.05, qPrintable(info));
 
-    // Blur and opacity: about the same spread and darkness. The shared
-    // drop shadow of QPsdAbstractItem blurs a little less than Photoshop for
-    // image layers too (one fit step of 0.5 px sigma on effect/drop_shadow),
-    // so this allows a step or two.
-    QVERIFY2(out.sigma > 0 && qAbs(out.sigma - ref.sigma) <= 1.0, qPrintable(info));
+    // Blur and opacity: the same spread, to the step of the fit (0.5 px of
+    // sigma), and about the same darkness. Composite / rendered with the
+    // shadow softened by a Gaussian of a third of its size / by Photoshop's
+    // box applied twice: list_bullet_with_effect 1.5 / 1.0 / 1.5,
+    // drop_shadow 3.5 / 2.5 / 3.5.
+    QVERIFY2(out.sigma > 0 && qAbs(out.sigma - ref.sigma) <= 0.25, qPrintable(info));
     QVERIFY2(qAbs(out.strength - ref.strength) <= 0.25, qPrintable(info));
 }
 
@@ -1317,6 +1323,100 @@ void tst_TextLayout::glyphPlacement()
     const QString info = u"%1: misplaced ink %2 of the Image Data's (limit %3)"_s
         .arg(file).arg(misplaced, 0, 'f', 3).arg(maxMisplaced, 0, 'f', 3);
     qDebug().noquote() << info;
+    QVERIFY2(misplaced <= maxMisplaced, qPrintable(info));
+}
+
+// Guard: text that carries a layer effect is the same ink as Photoshop's.
+// The four psd-zoo files with an effect on a text layer (a drop shadow in
+// all of them) against the Photoshop-merged Image Data of the same file, in
+// gray levels over white:
+//   ink        the summed distance from the background (the corner pixel)
+//              of the rendering, relative to the Image Data's
+//   misplaced  the summed difference between the two, over the ink of the
+//              Image Data (the measure of glyphPlacement)
+// Measured with Roboto (fonts-roboto), ink in percent / misplaced:
+//                            before          now
+//   list_bullet_with_effect   1.12 / 0.162    0.21 / 0.049
+//   psb/text_and_effects      3.41 / 0.077    0.30 / 0.041
+//   with_effect              -1.74 / 0.056   -0.27 / 0.012
+//   drop_shadow              -3.58 / 0.044    0.08 / 0.020
+// and with one of the four things that make the difference taken back:
+//   the text over its effects blended in sRGB, not with the text gamma
+//                             5.94, 4.66, 0.31, -3.56 / 0.080, 0.069, 0.013, 0.038
+//   a knocked-out shadow hidden once more under partly covered pixels
+//                             -2.40, -2.11, -1.83, 0.19 / 0.056, 0.051, 0.024, 0.021
+//   the shadow softened by a Gaussian of a third of its size
+//                             0.87, 0.75, -0.98, -0.25 / 0.077, 0.065, 0.051, 0.028
+//   the shadow offset of 1.5 px rounded down (list_bullet_with_effect only)
+//                             -2.45 / 0.131
+// The ink limit, 0.6 %, sits between "now" and every one of these for at
+// least one file; the limits of the misplaced ink sit between "before" and
+// "now".
+void tst_TextLayout::textOverEffects_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("maxInkError");
+    QTest::addColumn<double>("maxMisplaced");
+
+    QTest::newRow("list_bullet_with_effect") << u"list_bullet_with_effect.psd"_s << 0.006 << 0.10;
+    QTest::newRow("psb/text_and_effects") << u"../psb/text_and_effects.psb"_s << 0.006 << 0.055;
+    QTest::newRow("with_effect") << u"with_effect.psd"_s << 0.006 << 0.03;
+    QTest::newRow("drop_shadow") << u"drop_shadow.psd"_s << 0.006 << 0.03;
+}
+
+void tst_TextLayout::textOverEffects()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(double, maxInkError);
+    QFETCH(double, maxMisplaced);
+
+    // The face check of the other psd-zoo guards: the ink follows the face
+    // the document was written with
+    ZooInk zoo;
+    zooText(file, &zoo);
+    if (!zoo.faceProblem.isEmpty())
+        QSKIP(qPrintable(zoo.faceProblem));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(QDir(m_zooDir).filePath(file), &parser, &model);
+    auto overWhite = [](const QImage &image) {
+        QImage out(image.size(), QImage::Format_Grayscale8);
+        out.fill(Qt::white);
+        QPainter painter(&out);
+        painter.drawImage(0, 0, image);
+        return out;
+    };
+    const QImage composite = overWhite(QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                                  parser.colorModeData(), parser.iccProfile()));
+    const QImage rendered = overWhite(renderView(&model));
+    QVERIFY(!composite.isNull());
+    QCOMPARE(rendered.size(), composite.size());
+
+    const int background = composite.constScanLine(0)[0];
+    QCOMPARE(int(rendered.constScanLine(0)[0]), background);
+    qint64 difference = 0;
+    qint64 inkComposite = 0;
+    qint64 inkRendered = 0;
+    for (int y = 0; y < composite.height(); ++y) {
+        const uchar *a = composite.constScanLine(y);
+        const uchar *b = rendered.constScanLine(y);
+        for (int x = 0; x < composite.width(); ++x) {
+            difference += qAbs(int(a[x]) - int(b[x]));
+            inkComposite += qAbs(int(a[x]) - background);
+            inkRendered += qAbs(int(b[x]) - background);
+        }
+    }
+    QVERIFY(inkComposite > 0);
+    const double inkError = double(inkRendered - inkComposite) / double(inkComposite);
+    const double misplaced = double(difference) / double(inkComposite);
+    const QString info = u"%1: ink %2 % off the Image Data's (limit %3 %), misplaced ink %4 of the Image Data's (limit %5)"_s
+        .arg(file).arg(100.0 * inkError, 0, 'f', 2).arg(100.0 * maxInkError, 0, 'f', 2)
+        .arg(misplaced, 0, 'f', 3).arg(maxMisplaced, 0, 'f', 3);
+    qDebug().noquote() << info;
+    QVERIFY2(qAbs(inkError) <= maxInkError, qPrintable(info));
     QVERIFY2(misplaced <= maxMisplaced, qPrintable(info));
 }
 
