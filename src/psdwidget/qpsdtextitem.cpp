@@ -840,10 +840,19 @@ void QPsdTextItem::drawText(QPainter *p) const
     // (emboldenedTextPath()). Runs with underline or strike-out
     // (decorations QPainter draws from the font) and glyphs without
     // outlines (colour emoji) go through QPainter::drawText().
+    //
+    // So does rotated point text. The glyph grid and the whole-pixel
+    // baseline were measured on upright text, where the text's axes are the
+    // document's; how Photoshop places the glyphs of a rotated line is not
+    // measured. On psd-zoo text/rotated (36 px, 45 degrees) the outlines put
+    // 8.8 % of the Image Data's ink elsewhere without the grid and 9.5 %
+    // with it, QPainter::drawText() 6.5 %, so rotated text keeps the drawing
+    // and the unrounded baseline it had.
     auto drawGlyphs = [&](const QPointF &pos, const QFont &font, const QString &text,
                           qreal strokeWidth, const QColor &color, const GlyphSnap &snap) {
         QPainterPath path;
-        if (font.underline() || font.strikeOut() || !textOutlines(&path, pos, font, text, snap)) {
+        if (rotated || font.underline() || font.strikeOut()
+                || !textOutlines(&path, pos, font, text, snap)) {
             if (strokeWidth > 0) {
                 fillEmboldened(pos, font, text, strokeWidth, color);
             } else {
@@ -1226,8 +1235,9 @@ void QPsdTextItem::drawText(QPainter *p) const
             p->restore();
             return;
         }
-        // Text baselines sit on whole pixels
-        drawGlyphs(QPointF(origin.x(), std::round(origin.y())), line.listMarkerFont, line.listMarker,
+        // Text baselines sit on whole pixels (upright text, see drawGlyphs)
+        drawGlyphs(QPointF(origin.x(), rotated ? origin.y() : std::round(origin.y())),
+                   line.listMarkerFont, line.listMarker,
                    0, line.listMarkerColor, glyphSnap(0, 1));
     };
 
@@ -1422,8 +1432,10 @@ void QPsdTextItem::drawText(QPainter *p) const
             for (const auto &chunk : line.chunks) {
                 p->setFont(chunk.font);
                 p->setPen(chunk.color);
-                // Photoshop places baselines on whole pixels
-                const qreal adjustedY = std::round(baselineY - chunk.baselineShift);
+                // Photoshop places baselines on whole pixels (upright
+                // text, see drawGlyphs)
+                const qreal adjustedY = rotated ? baselineY - chunk.baselineShift
+                                                : std::round(baselineY - chunk.baselineShift);
 
                 const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0
                                            || chunk.verticalScale != 1.0;
