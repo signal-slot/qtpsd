@@ -215,10 +215,13 @@ void tst_FlutterClipping::structure()
         // nothing clipped paints outside the group
         QVERIFY(!before.contains(name));
         QVERIFY(!after.contains(name));
-        // the clipped layer's own opacity stays on it, inside the clip
+        // the clipped layer's own opacity stays on it, on its PsdClipped:
+        // an Opacity widget composites outside the clip's saveLayer
         const qreal opacity = e.rows.at(clipped.at(i)).item->opacity();
         const QString layerBlock = group.mid(group.lastIndexOf("PsdClipped("_L1, pos));
-        QCOMPARE(layerBlock.left(layerBlock.indexOf(name)).contains("Opacity("_L1), opacity < 1.0);
+        const QString wrappers = layerBlock.left(layerBlock.indexOf(name));
+        QCOMPARE(wrappers.contains("opacity: "_L1), opacity < 1.0);
+        QVERIFY(!wrappers.contains("Opacity("_L1));
     }
     for (const QString &outside : outsideAssets)
         QVERIFY2(before.contains(asset(outside)), qPrintable(outside));
