@@ -32,6 +32,11 @@
 // same Roboto without faux bold (text/faux_italic.psd) lands on the Image
 // Data's glyph positions. With both, faux_bold.psd scores 97.482 and
 // bold.psd 99.385.
+//
+// QPsdTextItem then took over Photoshop's text gamma (blendTextWithGamma),
+// which lightens the anti-aliased edges of dark text on a light background;
+// the stroke was refitted from 1/50 to 1/36 em under it, and faux_bold.psd
+// scores 97.973, bold.psd 99.456.
 
 #include <QtTest/QtTest>
 #include <QtCore/QDir>
@@ -67,7 +72,8 @@ constexpr int rightEdgeAllowance = 2;
 
 // The ink mass of the rendering must stay within this fraction of the Image
 // Data's: the real bold face overshot it by 24% (faux_bold.psd), the
-// anti-aliased emboldening (1102 ink pixels, rendering 1200) by 9%.
+// anti-aliased emboldening (1102 ink pixels, rendering 1200) by 9%; with
+// the text gamma the rendering has 1192.
 constexpr int inkMassTolerancePercent = 10;
 
 bool isInk(QRgb p)
@@ -254,8 +260,8 @@ struct Row {
 };
 
 static const Row kRows[] = {
-    {"faux_bold.psd", 97.4}, // 81.831 before the stroke; 86.310 after it; 97.482 with the advance
-    {"bold.psd", 99.3},      // 85.883 before the real-Bold stroke; 89.334 after it; 99.385 with the advance
+    {"faux_bold.psd", 97.9}, // 81.831 before the stroke; 86.310 after it; 97.482 with the advance; 97.973 with the text gamma
+    {"bold.psd", 99.4},      // 85.883 before the real-Bold stroke; 89.334 after it; 99.385 with the advance; 99.456 with the text gamma
 };
 
 class tst_FauxBold : public QObject
