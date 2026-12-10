@@ -29,12 +29,15 @@ Item {
         font.bold: true
         font.family: "Roboto"
         font.pixelSize: 24
-        height: 35
+        height: 32
         horizontalAlignment: Text.AlignHCenter
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "CLICK ME"
         verticalAlignment: Text.AlignBottom
         width: 107
         x: 21
-        y: 87
+        y: 90
     }
 }

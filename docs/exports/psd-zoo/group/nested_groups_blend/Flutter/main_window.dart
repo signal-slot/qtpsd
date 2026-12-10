@@ -35,12 +35,12 @@ class MainWindow extends StatelessWidget {
               width: 200,
             ),
           ),
-          PsdBlend(
+          PsdNativeBlend(
             blendMode: BlendMode.screen,
             child: Container(
               child: Stack(
                 children: [
-                  PsdBlend(
+                  PsdNativeBlend(
                     blendMode: BlendMode.multiply,
                     child: Container(
                       child: Stack(
@@ -72,24 +72,33 @@ class MainWindow extends StatelessWidget {
 }
 
 // Composites its child against the backdrop with a Photoshop blend mode
-class PsdBlend extends SingleChildRenderObjectWidget {
-  const PsdBlend({super.key, required this.blendMode, super.child});
+class PsdNativeBlend extends SingleChildRenderObjectWidget {
+  const PsdNativeBlend({super.key, required this.blendMode, this.opacity = 1.0, super.child});
 
   final BlendMode blendMode;
+  final double opacity;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _PsdBlendRender(blendMode);
+      _PsdNativeBlendRender(blendMode, opacity);
 
   @override
   void updateRenderObject(
-      BuildContext context, covariant _PsdBlendRender renderObject) {
+      BuildContext context, covariant _PsdNativeBlendRender renderObject) {
     renderObject.blendMode = blendMode;
+    renderObject.opacity = opacity;
   }
 }
 
-class _PsdBlendRender extends RenderProxyBox {
-  _PsdBlendRender(this._blendMode);
+class _PsdNativeBlendRender extends RenderProxyBox {
+  _PsdNativeBlendRender(this._blendMode, this._opacity);
+
+  double _opacity;
+  set opacity(double value) {
+    if (value == _opacity) return;
+    _opacity = value;
+    markNeedsPaint();
+  }
 
   BlendMode _blendMode;
   set blendMode(BlendMode value) {
@@ -102,7 +111,9 @@ class _PsdBlendRender extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()..blendMode = _blendMode);
+        .saveLayer(offset & size, Paint()
+          ..blendMode = _blendMode
+          ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
     context.canvas.restore();
   }

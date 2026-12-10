@@ -21,12 +21,13 @@ Item {
         x: 10
         y: 30
         layer.effect: MultiEffect {
-            shadowBlur: 5
+            blurMax: 64
+            shadowBlur: 0.15625
             shadowColor: "#bf000000"
             shadowEnabled: true
-            shadowHorizontalOffset: -1.5
-            shadowOpacity: 0.749996
-            shadowVerticalOffset: 2.59808
+            shadowHorizontalOffset: 1.83697e-16
+            shadowOpacity: 1
+            shadowVerticalOffset: 3
         }
     }
     Image {
@@ -38,12 +39,13 @@ Item {
         x: 100
         y: 30
         layer.effect: MultiEffect {
-            shadowBlur: 5
+            blurMax: 64
+            shadowBlur: 0.15625
             shadowColor: "#bf000000"
             shadowEnabled: true
-            shadowHorizontalOffset: -1.5
-            shadowOpacity: 0.749996
-            shadowVerticalOffset: 2.59808
+            shadowHorizontalOffset: 1.83697e-16
+            shadowOpacity: 1
+            shadowVerticalOffset: 3
         }
     }
     Image {
@@ -55,12 +57,13 @@ Item {
         x: 190
         y: 30
         layer.effect: MultiEffect {
-            shadowBlur: 5
+            blurMax: 64
+            shadowBlur: 0.15625
             shadowColor: "#bf000000"
             shadowEnabled: true
-            shadowHorizontalOffset: -1.5
-            shadowOpacity: 0.749996
-            shadowVerticalOffset: 2.59808
+            shadowHorizontalOffset: 1.83697e-16
+            shadowOpacity: 1
+            shadowVerticalOffset: 3
         }
     }
 }

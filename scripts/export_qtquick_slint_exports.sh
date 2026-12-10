@@ -10,6 +10,7 @@ export_root="${3:-${repo_root}/docs/exports/psd-zoo}"
 
 psdexporter_bin=""
 for candidate in \
+  "${build_dir}/lib/qt6/bin/psdexporter" \
   "${build_dir}/lib64/qt6/bin/psdexporter" \
   "${build_dir}/bin/psdexporter"; do
   if [[ -x "${candidate}" ]]; then

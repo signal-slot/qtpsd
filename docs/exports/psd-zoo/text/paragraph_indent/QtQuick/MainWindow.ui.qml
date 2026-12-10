@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 14
         height: 261
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "First paragraph with indent. This is a longer text to test paragraph formatting.\n\nSecond paragraph."
         verticalAlignment: Text.AlignBottom
         width: 360

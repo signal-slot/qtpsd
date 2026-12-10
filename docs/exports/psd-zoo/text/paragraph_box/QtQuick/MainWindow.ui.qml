@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 16
         height: 252
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Paragraph text in a bounding box. This text wraps automatically when it reaches the edge of the box."
         verticalAlignment: Text.AlignBottom
         width: 354

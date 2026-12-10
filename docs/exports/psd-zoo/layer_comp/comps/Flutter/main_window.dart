@@ -27,11 +27,14 @@ class MainWindow extends StatelessWidget {
             left: 0,
             top: 0,
             width: 200,
-            child: Image.asset(
-              "assets/images/red.png", 
-              fit: BoxFit.contain,
-              height: 200,
-              width: 200,
+            child: Visibility(
+              visible: false,
+              child: Image.asset(
+                "assets/images/red.png", 
+                fit: BoxFit.contain,
+                height: 200,
+                width: 200,
+              ),
             ),
           ),
           Positioned(

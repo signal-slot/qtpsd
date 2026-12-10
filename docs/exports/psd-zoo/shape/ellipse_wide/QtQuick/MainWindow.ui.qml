@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Shapes
 
 Item {
     height: 200
@@ -12,23 +11,18 @@ Item {
         x: 0
         y: 0
     }
-    Shape {
+    Item {
         height: 102
         width: 262
         x: 19
         y: 49
-        ShapePath {
-            fillColor: "#ffff8000"
-            strokeColor: "transparent"
-            strokeWidth: 0
-            PathAngleArc {
-                centerX: 131
-                centerY: 51
-                radiusX: 130
-                radiusY: 50
-                startAngle: 0
-                sweepAngle: 360
-            }
+        Rectangle {
+            color: "#ffff8000"
+            height: 100
+            radius: 130
+            width: 260
+            x: 0.999999
+            y: 1
         }
     }
 }

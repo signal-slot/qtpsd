@@ -1,0 +1,60 @@
+export component MainWindow inherits Window {
+    height: 200px;
+    title: "";
+    width: 300px;
+    x: 0px;
+    y: 0px;
+    Rectangle {
+        background: #ffffff;
+        height: 200px;
+        width: 300px;
+        x: 0px;
+        y: 0px;
+    }
+    Rectangle {
+        height: 200px;
+        width: 300px;
+        x: 0px;
+        y: 0px;
+        Rectangle {
+            background: #ffffff;
+            height: 200px;
+            width: 300px;
+            x: 0px;
+            y: 0px;
+        }
+    }
+    Rectangle {
+        height: 200px;
+        width: 300px;
+        x: 0px;
+        y: 0px;
+        Rectangle {
+            background: @linear-gradient(90.000deg, #ff0000 0%, #fd0a0e 1.5873%, #fb1218 3.1746%, #f91920 4.7619%, #f61e26 6.34921%, #f4232d 7.93651%, #f12732 9.52381%, #ee2b38 11.1111%, #eb2f3d 12.6984%, #e83242 14.2857%, #e53547 15.873%, #e2384c 17.4603%, #de3b50 19.0476%, #db3e55 20.6349%, #d74059 22.2222%, #d3425e 23.8095%, #d04562 25.3968%, #cc4667 26.9841%, #c8486b 28.5714%, #c44a6f 30.1587%, #bf4b74 31.746%, #bb4d78 33.3333%, #b74e7c 34.9206%, #b34f80 36.5079%, #ae5084 38.0952%, #aa5188 39.6825%, #a5528c 41.2698%, #a15290 42.8571%, #9c5395 44.4444%, #985398 46.0317%, #93539c 47.619%, #8f53a0 49.2063%, #8a53a4 50.7937%, #8553a8 52.381%, #8152ac 53.9683%, #7c52b0 55.5556%, #7751b4 57.1429%, #7351b7 58.7302%, #6e50bb 60.3175%, #6a4fbe 61.9048%, #654ec2 63.4921%, #614cc6 65.0794%, #5c4bc9 66.6667%, #584acc 68.254%, #5348d0 69.8413%, #4f46d3 71.4286%, #4a44d6 73.0159%, #4642d9 74.6032%, #4240dc 76.1905%, #3d3ee0 77.7778%, #393be2 79.3651%, #3539e5 80.9524%, #3136e8 82.5397%, #2c33eb 84.127%, #2830ed 85.7143%, #242df0 87.3016%, #2029f2 88.8889%, #1b25f4 90.4762%, #1721f6 92.0635%, #131cf8 93.6508%, #0e17fa 95.2381%, #0911fc 96.8254%, #0409fe 98.4127%, #0000ff 100%);
+            height: 200px;
+            width: 300px;
+            x: 0px;
+            y: 0px;
+        }
+    }
+    Text {
+        color: #ffffff;
+        font-family: "Roboto";
+        font-size: 40px;
+        height: 53px;
+        horizontal-alignment: left;
+        text: "Card";
+        vertical-alignment: bottom;
+        width: 84px;
+        x: 105px;
+        y: 68px;
+    }
+    Image {
+        height: 200px;
+        image-fit: fill;
+        source: @image-url("images/grain_1_baked.png");
+        width: 300px;
+        x: 0px;
+        y: 0px;
+    }
+}

@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 14
         height: 181
         horizontalAlignment: Text.AlignJustify
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "This text is fully justified including the last line of each paragraph."
         verticalAlignment: Text.AlignBottom
         width: 283

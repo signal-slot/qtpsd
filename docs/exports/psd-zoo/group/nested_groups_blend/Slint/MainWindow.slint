@@ -20,12 +20,16 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
     }
-    Image {
-        height: 200px;
-        image-fit: contain;
-        source: @image-url("images/content.png");
-        width: 200px;
+    Rectangle {
         x: 0px;
         y: 0px;
+        Image {
+            height: 200px;
+            image-fit: fill;
+            source: @image-url("images/outer_baked.png");
+            width: 200px;
+            x: 0px;
+            y: 0px;
+        }
     }
 }

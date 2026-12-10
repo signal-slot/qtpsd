@@ -24,13 +24,16 @@ Item {
         font.bold: true
         font.family: "Roboto"
         font.pixelSize: 28
-        height: 40
+        height: 37
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Mixed Content"
         verticalAlignment: Text.AlignBottom
         width: 183
         x: 50
-        y: 218
+        y: 221
     }
     Item {
         height: 152
