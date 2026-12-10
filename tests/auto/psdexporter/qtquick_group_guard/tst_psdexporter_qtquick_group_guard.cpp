@@ -76,8 +76,9 @@ struct Row { const char *file; double minimum; };
 // about two points, so the guard passes on every backend and still fails if
 // a fix regresses the worst case. 0 means smoke only.
 //
-// group/passthrough.psd is being fixed by another plan item, which only
-// raises its score; the floor is the measured 52.39 minus two.
+// group/passthrough.psd: its Multiply layer is now blended against the
+// background below the pass-through group by the ShaderEffect, so like
+// blend_mode it scores 0 on the software backend (100 with RHI); smoke only.
 static const Row rows[] = {
     {"group/blend_clipped.psd", 98},
     {"group/blend_mode.psd", 0},
@@ -93,7 +94,7 @@ static const Row rows[] = {
     {"group/nesting_5_levels.psd", 98},
     {"group/opacity.psd", 66},
     {"group/pass_through_group.psd", 98},
-    {"group/passthrough.psd", 50},
+    {"group/passthrough.psd", 0},
     {"group/siblings.psd", 98},
     {"group/with_vector_mask.psd", 98},
 };
