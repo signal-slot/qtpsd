@@ -173,9 +173,14 @@ constexpr qreal SyntheticSmallCapRatio = 0.7;
 // Photoshop's faux bold synthetically emboldens the base face by dilating
 // its glyph outlines; it does not switch to a real bold face. The dilation
 // fitted to the Photoshop Image Data of psd-zoo text/faux_bold.psd is about
-// 1/60 of the em size: at a 30 px em the ink mass lands within 2% of the
-// Image Data's, while the real bold face overshoots it by 24%.
-constexpr qreal FauxBoldStrokeFactor = 1.0 / 60.0;
+// 1/50 of the em size: at a 30 px em the anti-aliased ink mass lands within
+// 2% of the Image Data's, while the real bold face overshoots it by 24%.
+constexpr qreal FauxBoldStrokeFactor = 1.0 / 50.0;
+// It also widens every advance by about 2.5% of the em size: the glyphs of
+// text/faux_bold.psd (30 px) and text/bold.psd (36 px) drift right by
+// 0.75-0.9 px per glyph in the Image Data, while the same Roboto without
+// faux bold (text/faux_italic.psd) lands on the Image Data's positions.
+constexpr qreal FauxBoldAdvanceFactor = 0.025;
 
 // The glyph outlines of `text` with its baseline at `pos`, dilated by a
 // centred stroke of `strokeWidth` pixels the way Photoshop dilates faux
@@ -354,6 +359,17 @@ void QPsdTextItem::drawText(QPainter *p) const
             ? QFont::PreferTypoLineMetrics
             : QFont::StyleStrategy(QFont::PreferTypoLineMetrics | QFont::NoAntialias);
 
+    // Faux bold glyphs are filled paths, which QPainter anti-aliases only
+    // with the Antialiasing hint (drawText follows TextAntialiasing):
+    // smooth them like the other glyphs of the layer.
+    auto fillEmboldened = [&](const QPointF &pos, const QFont &font, const QString &text,
+                              qreal strokeWidth, const QColor &color) {
+        const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
+        p->setRenderHint(QPainter::Antialiasing, antialiased);
+        p->fillPath(emboldenedTextPath(pos, font, text, strokeWidth), color);
+        p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
+    };
+
     const auto runs = layer->runs();
     struct Chunk {
         QFont font;
@@ -422,10 +438,15 @@ void QPsdTextItem::drawText(QPainter *p) const
             // path access) and runs with underline or strike-out
             // (decorations drawn from the font, which the path does not
             // carry) keep the old setWeight().
-            if (isPointText && !run.underline && !run.strikethrough)
-                fauxBoldStroke = QFontInfo(font).pixelSize() * FauxBoldStrokeFactor;
-            else
+            if (isPointText && !run.underline && !run.strikethrough) {
+                const qreal em = QFontInfo(font).pixelSize();
+                fauxBoldStroke = em * FauxBoldStrokeFactor;
+                const qreal tracking = font.letterSpacingType() == QFont::AbsoluteSpacing
+                        ? font.letterSpacing() : 0;
+                font.setLetterSpacing(QFont::AbsoluteSpacing, tracking + em * FauxBoldAdvanceFactor);
+            } else {
                 font.setWeight(QFont::Bold);
+            }
         }
         if (run.underline)
             font.setUnderline(true);
@@ -730,9 +751,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
                     if (chunk.fauxBoldStroke > 0)
-                        p->fillPath(emboldenedTextPath(QPointF(0, 0), chunk.font, glyph,
-                                                       chunk.fauxBoldStroke),
-                                    chunk.color);
+                        fillEmboldened(QPointF(0, 0), chunk.font, glyph,
+                                       chunk.fauxBoldStroke, chunk.color);
                     else
                         p->drawText(QPointF(0, 0), glyph);
                     p->restore();
@@ -787,9 +807,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                 if (chunk.horizontalScale != 1.0)
                     p->scale(chunk.horizontalScale, 1.0);
                 if (chunk.fauxBoldStroke > 0)
-                    p->fillPath(emboldenedTextPath(QPointF(0, 0), chunk.font, chunk.text,
-                                                   chunk.fauxBoldStroke),
-                                chunk.color);
+                    fillEmboldened(QPointF(0, 0), chunk.font, chunk.text,
+                                   chunk.fauxBoldStroke, chunk.color);
                 else
                     p->drawText(QPointF(0, 0), chunk.text);
                 p->restore();
@@ -860,16 +879,14 @@ void QPsdTextItem::drawText(QPainter *p) const
                             if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                                 p->scale(chunk.horizontalScale, chunk.verticalScale);
                             if (charStroke > 0)
-                                p->fillPath(emboldenedTextPath(QPointF(0, 0), f, drawChar,
-                                                               charStroke),
-                                            chunk.color);
+                                fillEmboldened(QPointF(0, 0), f, drawChar,
+                                               charStroke, chunk.color);
                             else
                                 p->drawText(QPointF(0, 0), drawChar);
                             p->restore();
                         } else if (charStroke > 0) {
-                            p->fillPath(emboldenedTextPath(QPointF(cx, adjustedY), f, drawChar,
-                                                           charStroke),
-                                        chunk.color);
+                            fillEmboldened(QPointF(cx, adjustedY), f, drawChar,
+                                           charStroke, chunk.color);
                         } else {
                             p->drawText(QPointF(cx, adjustedY), drawChar);
                         }
@@ -884,17 +901,15 @@ void QPsdTextItem::drawText(QPainter *p) const
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
                     if (chunk.fauxBoldStroke > 0)
-                        p->fillPath(emboldenedTextPath(QPointF(0, 0), chunk.font, chunk.text,
-                                                       chunk.fauxBoldStroke),
-                                    chunk.color);
+                        fillEmboldened(QPointF(0, 0), chunk.font, chunk.text,
+                                       chunk.fauxBoldStroke, chunk.color);
                     else
                         p->drawText(QPointF(0, 0), chunk.text);
                     p->restore();
                     x += chunk.width;
                 } else if (chunk.fauxBoldStroke > 0) {
-                    p->fillPath(emboldenedTextPath(QPointF(x, adjustedY), chunk.font, chunk.text,
-                                                   chunk.fauxBoldStroke),
-                                chunk.color);
+                    fillEmboldened(QPointF(x, adjustedY), chunk.font, chunk.text,
+                                   chunk.fauxBoldStroke, chunk.color);
                     x += chunk.width;
                 } else {
                     p->drawText(QPointF(x, adjustedY), chunk.text);
