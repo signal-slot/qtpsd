@@ -9,9 +9,19 @@
 // vertically, the ink bounds and the text colour.
 //
 // Glyph widths still change the ink bounds and where box text wraps, so the
-// fonts of the documents are mapped to the font that ships with the exporter
-// regression test (tests/auto/psdexporter/regression/fonts). That keeps the
-// results the same on every host, whatever fonts it has installed.
+// layout checks map every font of their documents to the font that ships with
+// the exporter regression test (tests/auto/psdexporter/regression/fonts):
+// that face is the same file on every host, whatever fonts it has installed.
+// It is registered only while such a check runs, so it never becomes the
+// fallback of a family another check asks for.
+//
+// The checks that measure the document's own face (caps, the psd-zoo
+// scale/shift guards and rotated text) do not pin; they need the face
+// Photoshop used.
+//
+// Either way every check states the face it needs and QSKIPs, naming the
+// needed and the resolved face, when the host resolves another one
+// (tests/auto/shared/textface.h).
 
 #include <QtTest/QtTest>
 #include <array>
@@ -33,6 +43,8 @@
 #include <QtPsdWidget/QPsdAbstractItem>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
+
+#include "../../shared/textface.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -383,37 +395,6 @@ double imageSimilarity(const QImage &img1, const QImage &img2)
     return 100.0 * (1.0 - totalDiff / double(pixelsWithContent));
 }
 
-// The thresholds of the psd-zoo guards were measured with the face the
-// document was written with (Roboto for psd-zoo). The test font only stands
-// in when the host lacks it, and the ink measures follow whatever face the
-// host substitutes, so the guards only mean something when the document's
-// own face is the one resolved. Returns why it is not (empty when it is);
-// the guard must then QSKIP with it.
-QString faceProblem(const QPsdTextLayerItem::Run &run)
-{
-    const QString postScriptName = run.originalFontName;
-    const QString wantedFamily = postScriptName.section(u'-', 0, 0);
-    const QString wantedStyle = postScriptName.section(u'-', 1);
-    const QFontInfo info(run.font);
-    if (info.family() != wantedFamily) {
-        return u"%1 is not the resolved face (got \"%2\"); install the font the document was written with (Debian/Ubuntu: fonts-roboto)"_s
-            .arg(postScriptName, info.family());
-    }
-    if (wantedStyle == "Bold"_L1 ? !info.bold() : (wantedStyle == "Regular"_L1 && (info.bold() || info.italic()))) {
-        return u"%1 is not the resolved face (got \"%2\", style \"%3\")"_s
-            .arg(postScriptName, info.family(), info.styleName());
-    }
-    const QFontMetricsF metrics(run.font);
-    const QList<uint> ucs4 = run.text.toUcs4();
-    for (const uint c : ucs4) {
-        if (!QChar::isSpace(c) && !metrics.inFontUcs4(c)) {
-            return u"%1 has no glyph for U+%2, so the host would draw it with another face"_s
-                .arg(postScriptName).arg(c, 4, 16, QLatin1Char('0'));
-        }
-    }
-    return {};
-}
-
 // A psd-zoo text file as QPsdView draws it next to Photoshop's own rendering
 // of it: the ink bounds of both, and the character formatting of the first
 // run that decides where they may differ.
@@ -445,6 +426,7 @@ class tst_TextLayout : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
+    void cleanup();
 
     void carriageReturnLineBreaks();
     void paragraphRunsFollowParagraphs();
@@ -469,16 +451,17 @@ private slots:
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
-    QImage render(const QString &relative) const;
-    QImage renderTextLayer(const QString &relative) const;
-    void loadModel(const QString &relative, QPsdParser *parser,
-                   QPsdWidgetTreeItemModel *model) const;
-    void loadModelFromPath(const QString &path, QPsdParser *parser,
-                           QPsdWidgetTreeItemModel *model) const;
+    QImage render(const QString &relative, QString *faceProblem) const;
+    QImage renderTextLayer(const QString &relative, QString *faceProblem) const;
+    QString loadModel(const QString &relative, QPsdParser *parser,
+                      QPsdWidgetTreeItemModel *model) const;
+    QString loadModelFromPath(const QString &path, QPsdParser *parser,
+                              QPsdWidgetTreeItemModel *model) const;
     QImage renderView(QPsdWidgetTreeItemModel *model) const;
     void skipWithoutAgPsd() const;
-    void pinFonts(const QString &path, const QPsdWidgetTreeItemModel &model,
-                  const QModelIndex &parent = {}) const;
+    bool registerTestFont() const;
+    void pinFonts(const QPsdWidgetTreeItemModel &model, const QModelIndex &parent = {}) const;
+    void unpinFonts() const;
     const QPsdTextLayerItem *firstTextLayer(const QPsdWidgetTreeItemModel &model,
                                             const QModelIndex &parent = {}) const;
     void zooText(const QString &file, ZooInk *out,
@@ -487,7 +470,9 @@ private:
     QString m_zooDir;
     QString m_agPsdDir;
     QString m_referenceDir;
-    QString m_fontFamily;
+    QString m_fontFile;
+    mutable int m_fontId = -1;
+    mutable QString m_fontFamily;
 };
 
 void tst_TextLayout::initTestCase()
@@ -498,38 +483,69 @@ void tst_TextLayout::initTestCase()
     if (m_agPsdDir.isEmpty() && m_zooDir.isEmpty())
         QSKIP("neither the ag-psd nor the psd-zoo submodule is checked out");
 
-    const QString fontFile = QFINDTESTDATA("../../psdexporter/regression/fonts/LINESeedJP_A_OTF_Rg.otf");
-    QVERIFY2(!fontFile.isEmpty(), "test font not found");
-    const int fontId = QFontDatabase::addApplicationFont(fontFile);
-    QVERIFY2(fontId >= 0, qPrintable(fontFile));
-    const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
-    QVERIFY(!families.isEmpty());
-    m_fontFamily = families.first();
+    m_fontFile = QFINDTESTDATA("../../psdexporter/regression/fonts/LINESeedJP_A_OTF_Rg.otf");
+    QVERIFY2(!m_fontFile.isEmpty(), "test font not found");
 
     // Font mappings saved by a user in QSettings would change the result
-    auto *fontMapper = QPsdFontMapper::instance();
-    const auto mappings = fontMapper->globalMappings();
-    for (auto it = mappings.cbegin(); it != mappings.cend(); ++it)
-        fontMapper->removeGlobalMapping(it.key());
+    unpinFonts();
 }
 
-// Maps every font used by the text layers of the document to the test font.
-void tst_TextLayout::pinFonts(const QString &path, const QPsdWidgetTreeItemModel &model,
-                              const QModelIndex &parent) const
+void tst_TextLayout::cleanup()
+{
+    unpinFonts();
+}
+
+// The test font is registered only for the checks that pin their documents
+// to it (and unregistered after each of them, see unpinFonts()): registered
+// for the whole run it would become the fallback of the families other
+// checks ask for on a host whose fontconfig has no fonts of its own.
+bool tst_TextLayout::registerTestFont() const
+{
+    if (m_fontId >= 0)
+        return true;
+    m_fontId = QFontDatabase::addApplicationFont(m_fontFile);
+    if (m_fontId < 0)
+        return false;
+    const QStringList families = QFontDatabase::applicationFontFamilies(m_fontId);
+    if (families.isEmpty())
+        return false;
+    m_fontFamily = families.first();
+    return true;
+}
+
+// Maps every font used by the text layers of the document, and the bullet
+// font of its lists, to the test font. The mappings are global ones:
+// QPsdGuiLayerTreeItemModel::fromParser() resolves fonts with the path of a
+// model it loaded itself (none here), so per-document mappings would never
+// apply.
+void tst_TextLayout::pinFonts(const QPsdWidgetTreeItemModel &model, const QModelIndex &parent) const
 {
     auto *fontMapper = QPsdFontMapper::instance();
+    fontMapper->setGlobalMapping(TextFace::bulletFontName(), m_fontFamily);
     for (int row = 0; row < model.rowCount(parent); ++row) {
         const QModelIndex index = model.index(row, 0, parent);
         const auto *item = model.layerItem(index);
         if (item && item->type() == QPsdAbstractLayerItem::Text) {
-            QHash<QString, QString> mappings = fontMapper->contextMappings(path);
             for (const auto &run : static_cast<const QPsdTextLayerItem *>(item)->runs()) {
                 if (!run.originalFontName.isEmpty())
-                    mappings.insert(run.originalFontName, m_fontFamily);
+                    fontMapper->setGlobalMapping(run.originalFontName, m_fontFamily);
             }
-            fontMapper->setContextMappings(path, mappings);
         }
-        pinFonts(path, model, index);
+        pinFonts(model, index);
+    }
+}
+
+void tst_TextLayout::unpinFonts() const
+{
+    auto *fontMapper = QPsdFontMapper::instance();
+    const auto mappings = fontMapper->globalMappings();
+    for (auto it = mappings.cbegin(); it != mappings.cend(); ++it)
+        fontMapper->removeGlobalMapping(it.key());
+    fontMapper->clearCache();
+    if (m_fontId >= 0) {
+        QFontDatabase::removeApplicationFont(m_fontId);
+        m_fontId = -1;
+        m_fontFamily.clear();
     }
 }
 
@@ -555,15 +571,20 @@ void tst_TextLayout::skipWithoutAgPsd() const
         QSKIP("Photoshop reference images not found");
 }
 
-void tst_TextLayout::loadModel(const QString &relative, QPsdParser *parser,
-                               QPsdWidgetTreeItemModel *model) const
+QString tst_TextLayout::loadModel(const QString &relative, QPsdParser *parser,
+                                  QPsdWidgetTreeItemModel *model) const
 {
-    loadModelFromPath(psdPath(relative), parser, model);
+    return loadModelFromPath(psdPath(relative), parser, model);
 }
 
-void tst_TextLayout::loadModelFromPath(const QString &path, QPsdParser *parser,
-                                       QPsdWidgetTreeItemModel *model) const
+// Loads the document with every font pinned to the test font. Returns why
+// not when a run does not resolve to the test font after all; the check must
+// then QSKIP with it.
+QString tst_TextLayout::loadModelFromPath(const QString &path, QPsdParser *parser,
+                                          QPsdWidgetTreeItemModel *model) const
 {
+    if (!registerTestFont())
+        return u"the test font %1 cannot be registered"_s.arg(m_fontFile);
     QPsdTextLayerItem::setCurrentPsdPath(path);
     parser->load(path);
 
@@ -572,17 +593,23 @@ void tst_TextLayout::loadModelFromPath(const QString &path, QPsdParser *parser,
     {
         QPsdWidgetTreeItemModel probe;
         probe.fromParser(*parser);
-        pinFonts(path, probe);
+        pinFonts(probe);
         QPsdFontMapper::instance()->clearCache();
     }
     model->fromParser(*parser);
+
+    // The bundled file: LINE Seed JP (App, OTF) Regular
+    const TextFace::FaceTable pinned{
+        { u"*"_s, { m_fontFamily, u"Regular"_s, u"1.003"_s } },
+    };
+    return TextFace::modelMismatch(*model, pinned);
 }
 
-QImage tst_TextLayout::render(const QString &relative) const
+QImage tst_TextLayout::render(const QString &relative, QString *faceProblem) const
 {
     QPsdParser parser;
     QPsdWidgetTreeItemModel model;
-    loadModel(relative, &parser, &model);
+    *faceProblem = loadModel(relative, &parser, &model);
     return renderView(&model);
 }
 
@@ -610,11 +637,11 @@ QImage tst_TextLayout::renderView(QPsdWidgetTreeItemModel *model) const
 // without the rest of the scene. QPsdScene clips documents with a
 // transparent background to the alpha of the merged image, i.e. to the
 // glyphs Photoshop drew, which would hide where the text really is.
-QImage tst_TextLayout::renderTextLayer(const QString &relative) const
+QImage tst_TextLayout::renderTextLayer(const QString &relative, QString *faceProblem) const
 {
     QPsdParser parser;
     QPsdWidgetTreeItemModel model;
-    loadModel(relative, &parser, &model);
+    *faceProblem = loadModel(relative, &parser, &model);
 
     const QSize canvasSize = model.size();
     QPsdView view;
@@ -666,7 +693,9 @@ void tst_TextLayout::carriageReturnLineBreaks()
     const QString file = u"read/text-carriage-return/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
-    const QImage img = render(file);
+    QString faceProblem;
+    const QImage img = render(file, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QCOMPARE(img.size(), ref.size());
 
     const auto refBands = lineBands(ref);
@@ -730,7 +759,9 @@ void tst_TextLayout::multiParagraphLineSpacing()
     const QString file = u"read/text-simple2/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
-    const QImage img = render(file);
+    QString faceProblem;
+    const QImage img = render(file, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QCOMPARE(img.size(), ref.size());
 
     const auto refBands = lineBands(ref);
@@ -763,7 +794,9 @@ void tst_TextLayout::boxTextBounds()
     const QString file = u"read-write/text-box/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
-    const QImage img = renderTextLayer(file);
+    QString faceProblem;
+    const QImage img = renderTextLayer(file, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QCOMPARE(img.size(), ref.size());
 
     const QRect refInk = inkBounds(ref);
@@ -782,7 +815,9 @@ void tst_TextLayout::boxTextAutoLeading()
     const QString file = u"read/text-paragraph-align/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
-    const QImage img = render(file);
+    QString faceProblem;
+    const QImage img = render(file, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QCOMPARE(img.size(), ref.size());
 
     const auto refBands = lineBands(ref);
@@ -814,7 +849,7 @@ void tst_TextLayout::justifyAllLastLine()
 
     QPsdParser parser;
     QPsdWidgetTreeItemModel model;
-    loadModelFromPath(path, &parser, &model);
+    QPSD_REQUIRE_FACES(loadModelFromPath(path, &parser, &model));
     const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
                                                         parser.colorModeData(), parser.iccProfile())
                                  .convertToFormat(QImage::Format_ARGB32);
@@ -868,7 +903,7 @@ void tst_TextLayout::dropShadow()
 
     QPsdParser parser;
     QPsdWidgetTreeItemModel model;
-    loadModelFromPath(path, &parser, &model);
+    QPSD_REQUIRE_FACES(loadModelFromPath(path, &parser, &model));
     const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
                                                         parser.colorModeData(), parser.iccProfile());
     QVERIFY(!composite.isNull());
@@ -934,8 +969,6 @@ void tst_TextLayout::caps()
 
     // The document's own font, not the pinned test font
     QPsdTextLayerItem::setCurrentPsdPath(path);
-    QPsdFontMapper::instance()->setContextMappings(path, {});
-    QPsdFontMapper::instance()->clearCache();
     QPsdParser parser;
     parser.load(path);
     QPsdWidgetTreeItemModel model;
@@ -948,16 +981,10 @@ void tst_TextLayout::caps()
     const QPsdTextLayerItem::Run &run = runs.first();
     QCOMPARE(run.originalFontName, u"Roboto-Regular"_s);
     QCOMPARE(run.fontCaps, file == "all_caps.psd"_L1 ? 2 : 1);
-    // The face must be the real Roboto Regular, not a fallback: a different
-    // family, or a Regular the host fakes from another weight, measures
-    // other capitals
-    const QFontInfo faceInfo(run.font);
-    if (faceInfo.family() != "Roboto"_L1)
-        QSKIP(qPrintable(u"Roboto Regular is not the resolved face (got \"%1\"); install fonts-roboto"_s
-                             .arg(faceInfo.family())));
-    if (faceInfo.bold() || faceInfo.italic() || faceInfo.styleName() != "Regular"_L1)
-        QSKIP(qPrintable(u"Roboto Regular is not the resolved face (got Roboto, style \"%1\")"_s
-                             .arg(faceInfo.styleName())));
+    // The face must be the real Roboto Regular the similarity floor was
+    // measured with, not a fallback: a different family, version, or a
+    // Regular the host fakes from another weight, measures other capitals
+    QPSD_REQUIRE_FACES(TextFace::modelMismatch(model, TextFace::measuredFaces(true)));
 
     const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
                                                         parser.colorModeData(), parser.iccProfile())
@@ -972,6 +999,7 @@ void tst_TextLayout::caps()
     const QString info = u"composite ink %1, rendered ink %2, similarity %3 %"_s
         .arg(describe(refInk), describe(ink)).arg(similarity, 0, 'f', 2);
     qDebug().noquote() << file << info;
+    qInfo().noquote() << "SCORE" << file << QString::number(similarity, 'f', 3);
 
     QVERIFY2(similarity >= minSimilarity, qPrintable(info));
     QVERIFY2(qAbs(ink.left() - refInk.left()) <= 2, qPrintable(info));
@@ -997,9 +1025,12 @@ void tst_TextLayout::zooText(const QString &file, ZooInk *out,
     const QString path = QDir(m_zooDir).filePath(file);
     QVERIFY2(QFile::exists(path), qPrintable(path));
 
+    // The document's own fonts, not the pinned test font
+    QPsdTextLayerItem::setCurrentPsdPath(path);
     QPsdParser parser;
+    parser.load(path);
     QPsdWidgetTreeItemModel model;
-    loadModelFromPath(path, &parser, &model);
+    model.fromParser(parser);
 
     // setRuns() copies: the layer item is kept alive by the model
     auto *text = const_cast<QPsdTextLayerItem *>(firstTextLayer(model));
@@ -1011,7 +1042,11 @@ void tst_TextLayout::zooText(const QString &file, ZooInk *out,
     out->horizontalScale = runs.first().horizontalScale;
     out->baselineShift = runs.first().baselineShift;
 
-    out->faceProblem = faceProblem(runs.first());
+    // The thresholds of these guards were measured with the face the
+    // document was written with (Roboto for psd-zoo), and the ink measures
+    // follow whatever face the host substitutes, so the guards only mean
+    // something when the document's own face is the one resolved
+    out->faceProblem = TextFace::modelMismatch(model, TextFace::measuredFaces(false));
     if (tweak) {
         QList<QPsdTextLayerItem::Run> tweaked = runs;
         tweak(tweaked);
@@ -1153,9 +1188,12 @@ void tst_TextLayout::rotatedText()
     const QString path = QDir(m_zooDir).filePath(u"rotated.psd"_s);
     QVERIFY2(QFile::exists(path), qPrintable(path));
 
+    // The document's own fonts, not the pinned test font
+    QPsdTextLayerItem::setCurrentPsdPath(path);
     QPsdParser parser;
+    parser.load(path);
     QPsdWidgetTreeItemModel model;
-    loadModelFromPath(path, &parser, &model);
+    model.fromParser(parser);
     const auto *text = firstTextLayer(model);
     QVERIFY(text);
     QVERIFY2(qAbs(text->rotationAngle() - 45.0) < 0.5,
@@ -1211,7 +1249,7 @@ void tst_TextLayout::rotatedText()
 
     // The rest compares with Photoshop's ink, which only means something
     // with the face Photoshop drew
-    const QString problem = faceProblem(runs.first());
+    const QString problem = TextFace::runMismatch(runs.first(), TextFace::measuredFaces(false));
     if (!problem.isEmpty())
         QSKIP(qPrintable(problem));
 

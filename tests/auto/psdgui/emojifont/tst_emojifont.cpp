@@ -21,6 +21,8 @@
 
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 // Emoji-aware PostScript font resolution in QPsdFontMapper. text/emoji.psd
@@ -183,10 +185,13 @@ void tst_EmojiFont::noEmojiForTextFonts()
 // ---------------------------------------------------------------------------
 // Render check against the Photoshop merged composite of text/emoji.psd.
 
-static QImage renderPsdView(const QPsdParser &parser)
+// faceProblem: why the faces of the rendering are not the ones the floor
+// was measured with (empty when they are)
+static QImage renderPsdView(const QPsdParser &parser, QString *faceProblem)
 {
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
+    *faceProblem = TextFace::modelMismatch(model, TextFace::measuredFaces(true));
     const QSize canvasSize = model.size();
     if (canvasSize.isEmpty())
         return QImage();
@@ -369,39 +374,22 @@ void tst_EmojiFont::renderMatchesPhotoshopComposite()
     if (probe.isEmpty() || !QFile::exists(probe))
         QSKIP("psd-zoo submodule is not available");
 
-    // A colour-emoji font must be installed for this comparison to mean
-    // anything; hosts without one (and without any way to render colour
-    // emoji) skip it.
-    if (installedColorEmojiFamily().isEmpty())
-        QSKIP("no colour-emoji font is installed");
+    // The floor is for the face the score was measured with: Noto Color
+    // Emoji 2.051 (Ubuntu 26.04's fonts-noto-color-emoji 2.051-1build1, the
+    // package of the CI runner too), resolved for the document's
+    // NotoColorEmoji-SVG, and Noto Sans 2.004 standing in for the
+    // NotoSansJP-Regular of its spaces (TextFace::measuredFaces). Measured
+    // 2026-12-10 on Linux (offscreen): 66.27 while Qt scaled the colour
+    // bitmap strike by its line height instead of its ppem (glyphs 0.85
+    // times too small), 99.81 after QPsdTextItem corrected it. Other emoji
+    // artwork (another version of Noto Color Emoji, Apple Color Emoji, Segoe
+    // UI Emoji, a monochrome fallback) is another face: the test skips,
+    // naming the needed and the resolved face, rather than lowering the floor.
+    constexpr double kFloor = 95;
 
     QDir root(QFileInfo(probe).absolutePath());
     QVERIFY2(root.cdUp(), qPrintable(u"cannot reach the psd-zoo root from %1"_s
                                      .arg(QFileInfo(probe).absolutePath())));
-
-    // Floor: 30 for any colour-emoji family, which only catches gross
-    // regressions (e.g. monochrome fallback boxes): other families draw
-    // other artwork than the Noto emoji Photoshop set this file with
-    // (NotoColorEmoji-SVG). With Noto Color Emoji installed the glyphs must
-    // also be set at the run's em like Photoshop's: measured 2026-12-10 on
-    // Linux (offscreen, Ubuntu 26.04's Noto Color Emoji), 66.27 while Qt
-    // scaled the colour bitmap strike by its line height instead of its ppem
-    // (glyphs 0.85 times too small), 99.81 after QPsdTextItem corrected it.
-    // The floor leaves room for the artwork of other Noto Color Emoji
-    // versions.
-    // The strict floor is for Noto Color Emoji's artwork: it needs the face
-    // the mapper really resolves for the document's NotoColorEmoji-SVG to be
-    // that family, not merely installed next to a fallback.
-    const QString resolvedEmoji =
-        QFontInfo(QPsdFontMapper::instance()->resolveFont("NotoColorEmoji-SVG")).family();
-    if (QFontDatabase::families().contains("Noto Color Emoji"_L1)
-        && resolvedEmoji != "Noto Color Emoji"_L1) {
-        QSKIP(qPrintable(u"Noto Color Emoji is installed but not the resolved face for NotoColorEmoji-SVG (got \"%1\")"_s
-                             .arg(resolvedEmoji)));
-    }
-    const bool notoColorEmoji = resolvedEmoji == "Noto Color Emoji"_L1;
-    const int kFloor = notoColorEmoji ? 85 : 30;
-
     const QString path = root.filePath(u"text/emoji.psd"_s);
     QVERIFY2(QFile::exists(path), qPrintable(path));
 
@@ -414,7 +402,9 @@ void tst_EmojiFont::renderMatchesPhotoshopComposite()
     QVERIFY2(!composite.isNull(), "no Image Data composite");
     QVERIFY2(composite.size() == docSize, "composite is not the document size");
 
-    const QImage rendered = renderPsdView(parser);
+    QString faceProblem;
+    const QImage rendered = renderPsdView(parser, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY2(!rendered.isNull(), "QPsdView rendering is empty");
     QVERIFY2(rendered.size() == docSize, "rendering is not the document size");
 
@@ -422,7 +412,7 @@ void tst_EmojiFont::renderMatchesPhotoshopComposite()
     qInfo().noquote() << "SCORE text/emoji.psd" << QString::number(score, 'f', 3);
     QVERIFY2(score >= kFloor,
              qPrintable(u"text/emoji.psd: similarity %1 < floor %2"_s
-                            .arg(score, 0, 'f', 2).arg(kFloor)));
+                            .arg(score, 0, 'f', 2).arg(kFloor, 0, 'f', 0)));
 }
 
 QTEST_MAIN(tst_EmojiFont)

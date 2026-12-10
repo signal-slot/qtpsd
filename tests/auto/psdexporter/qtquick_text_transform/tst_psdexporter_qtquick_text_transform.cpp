@@ -23,6 +23,8 @@
 #include <cmath>
 #include <functional>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 // Rotated and tracked point text exported to Qt Quick. Expected values are
@@ -231,6 +233,10 @@ void tst_QtQuickTextTransform::rotatedRender()
     QVERIFY(out.isValid());
     const QString dir = exportPsd(u"rotated"_s, out);
     QVERIFY(!dir.isEmpty());
+    // The ink tolerances were measured with the faces of
+    // TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, m_zoo + "/rotated.psd"_L1,
+                                             TextFace::measuredFaces(false)));
     const QImage truth = imageData(u"rotated"_s);
     QVERIFY(!truth.isNull());
     QString skipReason;
@@ -323,6 +329,10 @@ void tst_QtQuickTextTransform::trackingRender()
     QVERIFY(out.isValid());
     const QString dir = exportPsd(u"tracking"_s, out);
     QVERIFY(!dir.isEmpty());
+    // The ink tolerances were measured with the faces of
+    // TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, m_zoo + "/tracking.psd"_L1,
+                                             TextFace::measuredFaces(false)));
     const QImage truth = imageData(u"tracking"_s);
     QVERIFY(!truth.isNull());
     QString skipReason;

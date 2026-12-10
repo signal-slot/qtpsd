@@ -39,6 +39,8 @@
 
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
@@ -236,11 +238,14 @@ double compareImages(const QImage &img1, const QImage &img2)
 
 // The QPsdView rendering of the whole document, like tst_effectguard's. The
 // text runs need the file path for the TySh engine data.
-QImage renderPsdView(const QString &path, const QPsdParser &parser)
+// faceProblem: why the faces of the rendering are not the ones the floors
+// were measured with (empty when they are)
+QImage renderPsdView(const QString &path, const QPsdParser &parser, QString *faceProblem)
 {
     QPsdTextLayerItem::setCurrentPsdPath(path);
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
+    *faceProblem = TextFace::modelMismatch(model, TextFace::measuredFaces(true));
     const QSize canvasSize = model.size();
     if (canvasSize.isEmpty())
         return QImage();
@@ -319,8 +324,8 @@ void tst_TextTracking::initTestCase()
     m_zooDir = QFINDTESTDATA("../../3rdparty/psd-zoo/text/");
     if (m_zooDir.isEmpty())
         QSKIP("the psd-zoo submodule is not checked out");
-    if (!QFontDatabase::families().contains(u"Roboto"_s))
-        QSKIP("Roboto is not installed; the expected scores are Roboto-specific");
+    // The expected scores are Roboto Regular 2.138's; guard() checks that
+    // each document resolves to it
 
     auto *fontMapper = QPsdFontMapper::instance();
     const auto mappings = fontMapper->globalMappings();
@@ -355,7 +360,9 @@ void tst_TextTracking::guard()
     QVERIFY2(!composite.isNull(), qPrintable(u"%1: no Image Data composite"_s.arg(file)));
     QCOMPARE(composite.size(), docSize);
 
-    const QImage rendered = renderPsdView(path, parser);
+    QString faceProblem;
+    const QImage rendered = renderPsdView(path, parser, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY2(!rendered.isNull(), qPrintable(u"%1: QPsdView rendering is empty"_s.arg(file)));
     QCOMPARE(rendered.size(), docSize);
 

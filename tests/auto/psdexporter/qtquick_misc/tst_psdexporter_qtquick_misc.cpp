@@ -17,6 +17,8 @@
 #include <QtQuick/QQuickView>
 #include <QtTest/QtTest>
 
+#include "../../shared/textface.h"
+
 // Guard suite for the QtQuick exporter on the psd-zoo categories that no other
 // suite covers. Covered categories (every Photoshop-authored .psd in them):
 //   adjustment, bevel, blend_mode, channel, color_mode, filter, layer,
@@ -47,7 +49,7 @@ private slots:
 private:
     static double compareImages(const QImage &img1, const QImage &img2);
     static QImage decodeImageData(const QString &psd);
-    QImage render(const QString &psd, const QSize &size);
+    QImage render(const QString &psd, const QSize &size, QString *faceProblem);
 
     QString m_zoo;
     bool m_report = false;
@@ -289,7 +291,7 @@ QImage tst_QtQuickMisc::decodeImageData(const QString &psd)
     return image;
 }
 
-QImage tst_QtQuickMisc::render(const QString &psd, const QSize &size)
+QImage tst_QtQuickMisc::render(const QString &psd, const QSize &size, QString *faceProblem)
 {
     QTemporaryDir out;
     if (!out.isValid())
@@ -305,6 +307,7 @@ QImage tst_QtQuickMisc::render(const QString &psd, const QSize &size)
         if (!exporter)
             return {};
         exporter->exportTo(&model, out.path(), config);
+        *faceProblem = TextFace::qmlMismatch(out.path(), guiModel, TextFace::measuredFaces(true));
     }
     const QString qmlPath = out.filePath("MainWindow.ui.qml");
     if (!QFileInfo::exists(qmlPath))
@@ -353,7 +356,8 @@ void tst_QtQuickMisc::score()
     const QImage truth = decodeImageData(psd);
     QVERIFY(!truth.isNull());
 
-    const QImage rendered = render(psd, truth.size());
+    QString faceProblem;
+    const QImage rendered = render(psd, truth.size(), &faceProblem);
     double s = 0;
     if (!rendered.isNull())
         s = compareImages(truth, rendered);
@@ -364,6 +368,8 @@ void tst_QtQuickMisc::score()
     }
     if (minimum <= 0)
         return; // smoke only: must export and render without crashing
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY2(s >= minimum, qPrintable(QStringLiteral("%1: %2 < %3").arg(file).arg(s).arg(minimum)));
 }
 
