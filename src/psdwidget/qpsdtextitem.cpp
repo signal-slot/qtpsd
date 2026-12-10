@@ -4,6 +4,8 @@
 #include "qpsdtextitem.h"
 
 #include <QtCore/QHash>
+#include <QtCore/QtEndian>
+#include <algorithm>
 #include <memory>
 #include <QtGui/QFontInfo>
 #include <QtGui/QGuiApplication>
@@ -163,6 +165,77 @@ bool featureSubstitutesGlyphs(const QFont &font, QFont::Tag tag, const QString &
     QFont withFeature = font;
     withFeature.setFeature(tag, 1);
     return glyphs(font) != glyphs(withFeature);
+}
+
+// Colour bitmap fonts (CBDT/CBLC without outlines, e.g. Noto Color Emoji)
+// hold their glyphs as fixed-size strikes, which Qt's FreeType engine scales
+// to the requested pixel size. Qt divides by the strike's line height
+// (ascender + descender, 128 px for Noto Color Emoji's 109 ppem strike)
+// instead of its ppem, so the glyphs, their advances and their ascent come
+// out about 0.85 times too small. Photoshop sets colour emoji at the run's
+// font size as the em, like any other font (psd-zoo text/emoji: the 36 px
+// emoji advance 2550/2048 em plus a space in the Image Data, and are
+// 39-41 px wide). Returns the factor to multiply the font size by so that
+// Qt's glyph advances match the font's own hmtx advances at that em, i.e.
+// 1 for fonts Qt already scales correctly.
+qreal colorBitmapEmScale(const QFont &font)
+{
+    thread_local QHash<QString, qreal> cache;
+    const QString key = font.key();
+    if (const auto it = cache.constFind(key); it != cache.constEnd())
+        return it.value();
+
+    auto compute = [&font]() -> qreal {
+        const QRawFont raw = QRawFont::fromFont(font);
+        if (!raw.isValid() || raw.pixelSize() <= 0)
+            return 1;
+        // Only fonts whose glyphs are CBDT bitmaps (the large tables of other
+        // fonts are never copied: their CBLC is absent)
+        if (raw.fontTable("CBLC").isEmpty())
+            return 1;
+        if (!raw.fontTable("glyf").isEmpty() || !raw.fontTable("CFF ").isEmpty()
+            || !raw.fontTable("CFF2").isEmpty())
+            return 1;
+        // QRawFont::unitsPerEm() is the strike's ppem for bitmap-only
+        // fonts; hmtx is in the units of the head table
+        const QByteArray head = raw.fontTable("head");
+        const QByteArray hhea = raw.fontTable("hhea");
+        const QByteArray hmtx = raw.fontTable("hmtx");
+        if (head.size() < 20 || hhea.size() < 36)
+            return 1;
+        const qreal unitsPerEm = qFromBigEndian<quint16>(
+                reinterpret_cast<const uchar *>(head.constData()) + 18);
+        if (unitsPerEm <= 0)
+            return 1;
+        const auto *hheaData = reinterpret_cast<const uchar *>(hhea.constData());
+        const quint32 numberOfHMetrics = qFromBigEndian<quint16>(hheaData + 34);
+        const quint32 count = std::min<quint32>({ numberOfHMetrics, quint32(hmtx.size() / 4), 64u });
+        QList<quint32> glyphs;
+        QList<qreal> designAdvances;
+        const auto *hmtxData = reinterpret_cast<const uchar *>(hmtx.constData());
+        for (quint32 g = 1; g < count; ++g) {
+            const quint16 advance = qFromBigEndian<quint16>(hmtxData + 4 * g);
+            if (advance > 0) {
+                glyphs.append(g);
+                designAdvances.append(advance * raw.pixelSize() / unitsPerEm);
+            }
+        }
+        const QList<QPointF> advances = raw.advancesForGlyphIndexes(glyphs);
+        QList<qreal> ratios;
+        for (qsizetype i = 0; i < glyphs.size() && i < advances.size(); ++i) {
+            if (advances.at(i).x() > 0)
+                ratios.append(designAdvances.at(i) / advances.at(i).x());
+        }
+        if (ratios.isEmpty())
+            return 1;
+        std::sort(ratios.begin(), ratios.end());
+        const qreal ratio = ratios.at(ratios.size() / 2);
+        // Within rounding of the advances: already at the em
+        return qAbs(ratio - 1) < 0.01 ? 1 : ratio;
+    };
+    const qreal scale = compute();
+    cache.insert(key, scale);
+    return scale;
 }
 
 // Photoshop's small cap size when the font has no small caps of its own
@@ -379,6 +452,9 @@ void QPsdTextItem::drawText(QPainter *p) const
         bool justifyAll = false;
         Qt::Alignment lastLineAlignment = Qt::AlignLeft;
         qreal width;
+        // The run's font size in pixels (font may be set larger, see
+        // colorBitmapEmScale())
+        qreal em = 0;
         qreal baselineShift = 0;
         qreal horizontalScale = 1.0;
         qreal verticalScale = 1.0;
@@ -428,6 +504,10 @@ void QPsdTextItem::drawText(QPainter *p) const
         font.setPointSizeF(run.font.pointSizeF() / dpiScale);
         font.setStyleStrategy(styleStrategy);
         font.setHintingPreference(QFont::PreferNoHinting);
+        // Colour bitmap (emoji) fonts: make the run size the em, not the
+        // strike's line height
+        if (const qreal emScale = colorBitmapEmScale(font); emScale != 1)
+            font.setPointSizeF(font.pointSizeF() * emScale);
         // Apply faux styles to font
         qreal fauxBoldStroke = 0;
         if (run.fauxBold) {
@@ -530,6 +610,7 @@ void QPsdTextItem::drawText(QPainter *p) const
 
             Chunk chunk;
             chunk.font = font;
+            chunk.em = run.font.pointSizeF();
             // Faux italic: use shear transform like Photoshop, not font italic
             // (Photoshop shears regular glyphs; Qt italic loads different glyphs)
             chunk.fauxItalic = run.fauxItalic;
@@ -794,7 +875,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 y = anchorY - columnLength;
 
             for (const auto &chunk : line.chunks) {
-                const qreal em = chunk.font.pointSizeF() * dpiScale;
+                const qreal em = chunk.em;
                 const qreal baselineX = columnX - em / 2 + em * VerticalEmBoxDescent
                         + chunk.baselineShift;
                 p->save();
