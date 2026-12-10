@@ -8,6 +8,8 @@
 #include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTextStream>
+#include <QtPsdCore/QPsdLayerInfo>
+#include <QtPsdCore/QPsdParser>
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +23,14 @@ private slots:
     void generateReport();
 
 private:
+    // Extra numbers of compareImages() for the detail TSV
+    struct CompareStats {
+        double strict = 0.0;         // the score without the 3x3 search
+        double exact = 0.0;          // % of content pixels identical over white
+        qint64 contentPixels = 0;    // pixels below 250 in either image
+        bool compared = false;       // false: sizes differ or an image is null
+    };
+
     struct Result {
         QString fileName;
         qint64 fileSize = 0;
@@ -65,6 +75,10 @@ private:
         QString flutterDiffRel;
         QString lvglRel;
         QString lvglDiffRel;
+        // QPsdView details for QTPSD_SIMILARITY_DETAIL_TSV
+        CompareStats psdViewStats;
+        int layerRecords = -1;     // -1 = not read
+        bool noReference = false;  // the Image Data test left a <name>.noref marker
     };
 
     enum class Metric {
@@ -85,7 +99,8 @@ private:
     QString findLvglCaptureScript() const;
 
     QString formatFileSize(qint64 fileSize) const;
-    double compareImages(const QImage &img1, const QImage &img2) const;
+    double compareImages(const QImage &img1, const QImage &img2, CompareStats *stats = nullptr) const;
+    void writeDetailTsv(const QList<Result> &results) const;
     QImage createDiffImage(const QImage &img1, const QImage &img2) const;
 
     bool runProcess(const QString &program,
@@ -134,6 +149,7 @@ private:
     QString m_sourceId;
     QString m_psdRoot;
     QString m_reportPath;
+    QString m_detailTsvPath;
 
     QString m_psdExporterBin;
     QString m_qmlCaptureScript;
@@ -281,7 +297,7 @@ QString tst_PsdExporterSimilarity::formatFileSize(qint64 fileSize) const
     return QString::number(fileSize / (1024.0 * 1024.0), 'f', 1) + QStringLiteral(" MB");
 }
 
-double tst_PsdExporterSimilarity::compareImages(const QImage &img1, const QImage &img2) const
+double tst_PsdExporterSimilarity::compareImages(const QImage &img1, const QImage &img2, CompareStats *stats) const
 {
     if (img1.size() != img2.size() || img1.isNull() || img2.isNull()) {
         return 0.0;
@@ -368,6 +384,8 @@ double tst_PsdExporterSimilarity::compareImages(const QImage &img1, const QImage
     }
 
     double totalDiff = 0.0;
+    double totalStrictDiff = 0.0; // without the 3x3 search
+    qint64 exactPixels = 0;
     qint64 pixelsWithContent = 0;
 
     for (int y = 0; y < h; ++y) {
@@ -389,6 +407,11 @@ double tst_PsdExporterSimilarity::compareImages(const QImage &img1, const QImage
             ++pixelsWithContent;
 
             double d = pixelDist(p1, p2);
+            if (stats) {
+                totalStrictDiff += ramp(d);
+                if (cr1 == cr2 && cg1 == cg2 && cb1 == cb2)
+                    ++exactPixels;
+            }
             if (d > rampStart) {
                 // Tolerate one-pixel misalignment (font hinting, rounding):
                 // look for a better match in the 3x3 neighborhood, in both
@@ -409,6 +432,17 @@ double tst_PsdExporterSimilarity::compareImages(const QImage &img1, const QImage
 
             totalDiff += ramp(d);
         }
+    }
+
+    if (stats) {
+        stats->compared = true;
+        stats->contentPixels = pixelsWithContent;
+        stats->strict = pixelsWithContent == 0
+            ? 100.0
+            : 100.0 * (1.0 - totalStrictDiff / static_cast<double>(pixelsWithContent));
+        stats->exact = pixelsWithContent == 0
+            ? 100.0
+            : 100.0 * static_cast<double>(exactPixels) / static_cast<double>(pixelsWithContent);
     }
 
     if (pixelsWithContent == 0) {
@@ -1036,6 +1070,10 @@ void tst_PsdExporterSimilarity::initTestCase()
 
     m_reportPath = m_outputBaseDir + QString("/similarity_report_%1.md").arg(m_sourceId);
 
+    // Per-file QPsdView details (strict score, exact matches, labels) for
+    // scripts/measure_qpsdview_similarity.sh; written only when set
+    m_detailTsvPath = qEnvironmentVariable("QTPSD_SIMILARITY_DETAIL_TSV");
+
     m_runExport = qEnvironmentVariableIntValue("QTPSD_SIMILARITY_RUN_EXPORT") != 0;
     m_exportOnly = qEnvironmentVariableIntValue("QTPSD_SIMILARITY_EXPORT_ONLY") != 0;
     if (m_exportOnly) {
@@ -1182,8 +1220,15 @@ void tst_PsdExporterSimilarity::generateReport()
             result.hasImageData = !imageDataImage.isNull();
             result.hasPsdView = !psdViewImage.isNull();
 
+            if (!m_detailTsvPath.isEmpty()) {
+                result.noReference = QFileInfo::exists(m_outputBaseDir + "/images/imagedata/" + m_sourceId + "/" + relNoExt + ".noref");
+                QPsdParser parser;
+                parser.load(psdPath);
+                result.layerRecords = parser.layerAndMaskInformation().layerInfo().records().size();
+            }
             if (result.hasImageData && result.hasPsdView && imageDataImage.size() == psdViewImage.size()) {
-                result.similarityImageDataVsPsdView = compareImages(imageDataImage, psdViewImage);
+                result.similarityImageDataVsPsdView = compareImages(imageDataImage, psdViewImage,
+                                                                    m_detailTsvPath.isEmpty() ? nullptr : &result.psdViewStats);
                 result.passedImageDataVsPsdView = result.similarityImageDataVsPsdView > 50.0;
                 QDir().mkpath(QFileInfo(psdViewDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, psdViewImage).save(psdViewDiffAbs);
@@ -1353,6 +1398,41 @@ void tst_PsdExporterSimilarity::generateReport()
 
     writeReport(results);
     qInfo() << "Similarity report written to" << m_reportPath;
+    if (!m_detailTsvPath.isEmpty()) {
+        writeDetailTsv(results);
+        qInfo() << "QPsdView details written to" << m_detailTsvPath;
+    }
+}
+
+// One line per file: relative path, strict score, exact-match percentage,
+// label. The strict score is the score without the 3x3 neighborhood search;
+// the exact-match percentage counts the content pixels (the pixels the score
+// covers) whose colors over white are identical. Labels:
+//   "no reference"    the file has no Photoshop composite to compare with
+//   "composite only"  the file has no layer records, only the composite
+//   "n/a"             neither image has content (every pixel 250 or more)
+// "-" stands for a number that was not measured.
+void tst_PsdExporterSimilarity::writeDetailTsv(const QList<Result> &results) const
+{
+    QFile file(m_detailTsvPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        qWarning() << "Cannot write" << m_detailTsvPath;
+        return;
+    }
+    QTextStream out(&file);
+    for (const auto &r : results) {
+        const CompareStats &st = r.psdViewStats;
+        QString label;
+        if (r.noReference)
+            label = QStringLiteral("no reference");
+        else if (r.layerRecords == 0)
+            label = QStringLiteral("composite only");
+        else if (st.compared && st.contentPixels == 0)
+            label = QStringLiteral("n/a");
+        const QString strict = st.compared ? QString::number(st.strict, 'f', 2) : QStringLiteral("-");
+        const QString exact = st.compared ? QString::number(st.exact, 'f', 2) : QStringLiteral("-");
+        out << r.fileName << '\t' << strict << '\t' << exact << '\t' << label << '\n';
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterSimilarity)

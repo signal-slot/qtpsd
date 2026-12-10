@@ -486,25 +486,44 @@ class PsdClipGroup extends SingleChildRenderObjectWidget {
       _PsdClipLayerRender(BlendMode.srcOver);
 }
 
-// Paints its child only where the backdrop (the base layer) has alpha
+// Paints its child only where the backdrop (the base layer) has alpha, at
+// the clipped layer's opacity (an Opacity widget inside would push a
+// compositing layer that escapes this saveLayer)
 class PsdClipped extends SingleChildRenderObjectWidget {
-  const PsdClipped({super.key, super.child});
+  const PsdClipped({super.key, this.opacity = 1.0, super.child});
+
+  final double opacity;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _PsdClipLayerRender(BlendMode.srcATop);
+      _PsdClipLayerRender(BlendMode.srcATop, opacity);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdClipLayerRender renderObject) {
+    renderObject.opacity = opacity;
+  }
 }
 
 class _PsdClipLayerRender extends RenderProxyBox {
-  _PsdClipLayerRender(this._blendMode);
+  _PsdClipLayerRender(this._blendMode, [this._opacity = 1.0]);
 
   final BlendMode _blendMode;
+
+  double _opacity;
+  set opacity(double value) {
+    if (value == _opacity) return;
+    _opacity = value;
+    markNeedsPaint();
+  }
 
   @override
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()..blendMode = _blendMode);
+        .saveLayer(offset & size, Paint()
+          ..blendMode = _blendMode
+          ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
     context.canvas.restore();
   }
@@ -1250,12 +1269,26 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     outputRectProp(QRectF(-QPointF(rect.topLeft()), canvas.size()), &outsidePositioned, false, true);
     outsidePositioned.properties.insert("child"_L1, QVariant::fromValue(outsideFill));
 
+    // Inside, the full fill is limited to the vector mask: the layer box
+    // can be larger than the mask (Photoshop's anti-aliasing margin), and
+    // there the outside fill alone shows
+    Element maskBorder;
+    maskBorder.type = "QtPsdPathBorder"_L1;
+    outputPathProp(maskPath, &maskBorder, imports, exports);
+    Element clipper;
+    clipper.type = "ShapeBorderClipper"_L1;
+    clipper.properties.insert("shape"_L1, QVariant::fromValue(maskBorder));
+    Element insideClip;
+    insideClip.type = "ClipPath"_L1;
+    insideClip.properties.insert("clipper"_L1, QVariant::fromValue(clipper));
+    insideClip.properties.insert("child"_L1, QVariant::fromValue(*element));
+
     Element stack;
     stack.type = "Stack"_L1;
     stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
     stack.properties.insert("fit"_L1, "StackFit.expand"_L1);
     stack.children.append(outsidePositioned);
-    stack.children.append(*element);
+    stack.children.append(insideClip);
     *element = stack;
     return true;
 }
@@ -1429,6 +1462,14 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
     QString name = saveLayerImage(image);
+    if (name.isEmpty()) {
+        // An empty raster (e.g. a pixel-less layer) has no asset: an
+        // Image.asset on the bare directory fails to load and Flutter paints
+        // its error box there instead. Keep the geometry, draw nothing.
+        element->type = "SizedBox";
+        outputRectProp(image->rect(), element);
+        return true;
+    }
 
     element->type = "Image.asset";
     element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
@@ -1839,12 +1880,32 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             pElement = &visibilityElement;
         }
 
+        // Clipping mask: a layer clipped to the base below it is painted
+        // only where the base has alpha (see below). Blend modes drawn by
+        // psd_blend.frag take precedence over clipping.
+        const int shaderMode = shaderBlendMode(item->record().blendMode());
+        QModelIndex clipBaseIndex;
+        {
+            const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+            const auto *exporterModel = static_cast<const QPsdExporterTreeItemModel *>(model());
+            const QModelIndex clipBaseSource = guiModel->clippingMaskIndex(exporterModel->mapToSource(index));
+            const QModelIndex baseIndex = clipBaseSource.isValid()
+                ? exporterModel->mapFromSource(clipBaseSource) : QModelIndex();
+            if (shaderMode < 0 && baseIndex.isValid() && !parent->children.isEmpty()
+                && (baseIndex == m_clipLastLayer || baseIndex == m_clipGroupBase))
+                clipBaseIndex = baseIndex;
+        }
+
         // A blending layer carries its opacity in the blend's own saveLayer
-        // paint: a nested Opacity widget would blend against nothing
+        // paint: a nested Opacity widget would blend against nothing. So does
+        // a clipped layer, in PsdClipped's saveLayer: an Opacity widget pushes
+        // a compositing layer, which ends the canvas the clip's saveLayer is
+        // recorded on, and the faded content would escape the clip.
         const QString nativeBlend = flutterBlendMode(item->record().blendMode());
         const auto layerOpacity = displayOpacity(item);
+        const bool opacityInClip = clipBaseIndex.isValid() && nativeBlend.isEmpty() && layerOpacity;
         Element opacityElement;
-        if (layerOpacity && nativeBlend.isEmpty()) {
+        if (layerOpacity && nativeBlend.isEmpty() && !opacityInClip) {
             const auto opac = layerOpacity;
             opacityElement.type = "Opacity";
             opacityElement.properties.insert("opacity", *opac);
@@ -1891,7 +1952,6 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         // Blend modes without a native BlendMode: composite the layer over
         // everything below it in the parent stack with psd_blend.frag. The
         // layer's opacity stays in the foreground so the shader sees it.
-        const int shaderMode = shaderBlendMode(item->record().blendMode());
         if (shaderMode >= 0 && !parent->children.isEmpty()) {
             Element background;
             background.type = "Stack"_L1;
@@ -1916,13 +1976,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         // only where the base has alpha. The base and its clipped layers
         // become one isolated PsdClipGroup in place of the base.
         {
-            const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
-            const auto *exporterModel = static_cast<const QPsdExporterTreeItemModel *>(model());
-            const QModelIndex clipBaseSource = guiModel->clippingMaskIndex(exporterModel->mapToSource(index));
-            const QModelIndex baseIndex = clipBaseSource.isValid()
-                ? exporterModel->mapFromSource(clipBaseSource) : QModelIndex();
-            if (baseIndex.isValid() && !parent->children.isEmpty()
-                && (baseIndex == m_clipLastLayer || baseIndex == m_clipGroupBase)) {
+            const QModelIndex &baseIndex = clipBaseIndex;
+            if (baseIndex.isValid()) {
                 imports->insert("package:flutter/rendering.dart");
                 m_needsClipWidget = true;
 
@@ -1933,6 +1988,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 clippedStack.children.append(*pElement);
                 Element clipped;
                 clipped.type = "PsdClipped"_L1;
+                if (opacityInClip)
+                    clipped.properties.insert("opacity"_L1, *layerOpacity);
                 clipped.properties.insert("child"_L1, QVariant::fromValue(clippedStack));
 
                 Element &last = parent->children.last();
