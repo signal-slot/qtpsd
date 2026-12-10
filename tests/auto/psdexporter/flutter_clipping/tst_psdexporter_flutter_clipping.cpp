@@ -210,18 +210,23 @@ void tst_FlutterClipping::structure()
         const QString name = asset(e.rows.at(clipped.at(i)).asset);
         const qsizetype pos = group.indexOf(name);
         QVERIFY2(pos > last, qPrintable(name + " is not clipped, after the base"));
-        QVERIFY2(group.lastIndexOf("PsdClipped("_L1, pos) > last, qPrintable(name + " is outside PsdClipped"));
+        // the clipped layer's own opacity rides on its PsdClipped saveLayer
+        // (an Opacity widget would push a compositing layer that escapes
+        // the srcATop blend): inside the group no Opacity may appear, and
+        // PsdClipped carries opacity: exactly when the layer is translucent
+        const qreal opacity = e.rows.at(clipped.at(i)).item->opacity();
+        const qsizetype clipPos = group.lastIndexOf("PsdClipped("_L1, pos);
+        QVERIFY2(clipPos > last, qPrintable(name + " is outside PsdClipped"));
+        const qsizetype clipEnd = matchingBracket(group, clipPos + qsizetype(strlen("PsdClipped")));
+        QVERIFY(clipEnd > clipPos);
+        const QString clipBlock = group.mid(clipPos, clipEnd - clipPos + 1);
+        QVERIFY2(clipBlock.contains(name), qPrintable(name + " is outside its PsdClipped"));
+        QCOMPARE(clipBlock.contains("opacity: "_L1), opacity < 1.0);
+        QVERIFY(!clipBlock.contains("Opacity("_L1));
         last = pos;
         // nothing clipped paints outside the group
         QVERIFY(!before.contains(name));
         QVERIFY(!after.contains(name));
-        // the clipped layer's own opacity stays on it, on its PsdClipped:
-        // an Opacity widget composites outside the clip's saveLayer
-        const qreal opacity = e.rows.at(clipped.at(i)).item->opacity();
-        const QString layerBlock = group.mid(group.lastIndexOf("PsdClipped("_L1, pos));
-        const QString wrappers = layerBlock.left(layerBlock.indexOf(name));
-        QCOMPARE(wrappers.contains("opacity: "_L1), opacity < 1.0);
-        QVERIFY(!wrappers.contains("Opacity("_L1));
     }
     for (const QString &outside : outsideAssets)
         QVERIFY2(before.contains(asset(outside)), qPrintable(outside));
