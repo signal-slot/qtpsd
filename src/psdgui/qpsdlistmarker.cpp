@@ -114,7 +114,12 @@ BulletShape bulletShape(QChar bullet, qreal emSize, bool bold)
     case 0x25AA:
         shape.kind = BulletShapeKind::Square;
         shape.size = emSize * 0.215;
-        shape.dx = -0.03 * emSize;
+        // Centred in its column, like the ring: with the first tier's column
+        // as wide as the text font's own bullet (QPsdTextItem), the square
+        // and the ring of psd-zoo text/list_bullet_three_tiers and
+        // text/list_nested (20 px) sit 0.60 px and 1.00 px right of the
+        // -0.03 em and -0.05 em these had, i.e. at 0
+        shape.dx = 0;
         shape.dy = -0.30 * emSize;
         break;
     case 0x25E6:
@@ -122,7 +127,7 @@ BulletShape bulletShape(QChar bullet, qreal emSize, bool bold)
         shape.kind = BulletShapeKind::Ring;
         shape.size = emSize * 0.26;
         shape.stroke = emSize * 0.045;
-        shape.dx = -0.05 * emSize;
+        shape.dx = 0;
         shape.dy = -0.325 * emSize;
         break;
     default:
