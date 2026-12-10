@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <memory>
 #include <QtGui/QFontInfo>
+#include <QtGui/QGlyphRun>
 #include <QtGui/QGuiApplication>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtGui/QPainter>
@@ -239,6 +240,22 @@ qreal colorBitmapEmScale(const QFont &font)
     return scale;
 }
 
+// The advance of the bullets Photoshop takes from Times New Roman, as a
+// fraction of the em (its hmtx: 717 and 726 of 2048 units; the same in the
+// metric-compatible Liberation Serif). 0 for other characters.
+qreal timesNewRomanBulletAdvance(QChar bullet)
+{
+    switch (bullet.unicode()) {
+    case 0x2022:
+        return 717.0 / 2048.0;
+    case 0x25AA:
+    case 0x25E6:
+        return 726.0 / 2048.0;
+    default:
+        return 0;
+    }
+}
+
 // Photoshop's small cap size when the font has no small caps of its own
 // (Type preferences, "Small Cap Size" 70%)
 constexpr qreal SyntheticSmallCapRatio = 0.7;
@@ -269,6 +286,9 @@ constexpr qreal FauxBoldAdvanceFactor = 0.025;
 // psd-zoo has Strong text at that one size only; the dilation is taken as
 // a fixed amount of document pixels, like the anti-aliasing it belongs to,
 // not as a fraction of the em like faux bold.
+// The value was measured at one font size only (36 px,
+// text/anti_alias_strong.psd); whether Photoshop scales it with the size is
+// not yet known.
 constexpr qreal StrongAntiAliasStroke = 0.25;
 
 // The glyph outlines of `text` with its baseline at `pos`, dilated by a
@@ -286,6 +306,200 @@ QPainterPath emboldenedTextPath(const QPointF &pos, const QFont &font,
         path = stroker.createStroke(path).united(path);
     }
     return path;
+}
+
+// Glyph placement. Photoshop advances along the line by the fonts'
+// fractional advances ("Fractional Widths", the engine data's
+// UseFractionalGlyphWidths, on by default) and rasterizes each glyph's
+// outline at its fractional position or on a grid of its own
+// (glyphPositionGrid()). QPainter::drawText() can do neither: its glyph
+// cache holds a glyph at four horizontal sub-pixel positions only, so every
+// glyph lands up to a quarter pixel left of where it is asked to be, and at
+// whole pixels vertically. The text is therefore filled from its glyph
+// outlines, which QPainter rasterizes exactly where they are put.
+
+// Whether the glyphs of `font` are plain outlines. Colour fonts (bitmap
+// strikes, colour layers, SVG) are drawn by QPainter::drawText().
+bool hasOutlineGlyphs(const QRawFont &font)
+{
+    if (!font.isValid())
+        return false;
+    thread_local QHash<QString, bool> cache;
+    const QString key = font.familyName() + u'/' + font.styleName();
+    if (const auto it = cache.constFind(key); it != cache.constEnd())
+        return it.value();
+    // Only the tables of colour fonts are copied: the others have none
+    const bool outlines = font.fontTable("CBLC").isEmpty() && font.fontTable("COLR").isEmpty()
+            && font.fontTable("sbix").isEmpty() && font.fontTable("SVG ").isEmpty();
+    cache.insert(key, outlines);
+    return outlines;
+}
+
+// With the anti-aliasing methods None, Sharp and Crisp, Photoshop does not
+// leave a glyph at its fractional position along the line either: it moves
+// the glyph's origin to the nearest point of a grid whose step depends on
+// the font size. The advances stay fractional (the next glyph is placed
+// from the unrounded position), so the offsets do not add up along the line.
+// Measured on the Image Data of psd-zoo, as the distance between the
+// coverage-weighted centres of each glyph there and of the same glyph drawn
+// at its unrounded position (Roboto, text gamma taken out), the residual
+// left by the grid named, against 0.2 to 0.35 px without one:
+//   whole pixels  200, 100, 72, 50, 48, 36 px (Crisp), 36 and 32 px (Sharp),
+//                 36 px (None): 0.02 to 0.06 px
+//   half pixels   30, 28, 24 px (Crisp), 24 px (Sharp): 0.02 to 0.09 px
+//   quarter pixels 20 px (Sharp, Crisp), 16, 14 px (Crisp): 0.02 to 0.07 px;
+//                 12 and 8 px text fits a quarter pixel and no grid alike
+// The steps change somewhere between 30 and 32 px and between 20 and 24 px;
+// no file has a size in between, so the limits below are the upper ends of
+// those two gaps, and None is known at 36 px only.
+// Strong and Smooth (36 px, the only size psd-zoo has them at) fit the
+// unrounded positions (0.06 px) and no pixel grid; they are not moved.
+// With "Fractional Widths" off (QPsdTextLayerItem::fractionalWidths()) or
+// "System Layout" on (systemLayout()) Photoshop spaces the glyphs in whole
+// pixels: `wholePixels` puts every glyph on a whole pixel, whatever the
+// method and size. psd-zoo has no such file (all 68 text files have
+// UseFractionalGlyphWidths true and textGridding None), so this follows
+// Photoshop's description of the options and is not measured.
+// Returns the grid step in document pixels, 0 for none.
+qreal glyphPositionGrid(QPsdTextLayerItem::AntiAliasMethod method, qreal em, bool wholePixels)
+{
+    if (wholePixels)
+        return 1.0;
+    switch (method) {
+    case QPsdTextLayerItem::AntiAliasMethod::None:
+    case QPsdTextLayerItem::AntiAliasMethod::Sharp:
+    case QPsdTextLayerItem::AntiAliasMethod::Crisp:
+        return em >= 32 ? 1.0 : em >= 24 ? 0.5 : 0.25;
+    default:
+        return 0;
+    }
+}
+
+// How the glyphs of a piece of text are moved onto glyphPositionGrid().
+// The grid is one of document pixels: originX is the document x (any whole
+// pixel offset aside) of x = 0 of the coordinates the glyphs are placed in,
+// hScale the horizontal scale between the two.
+struct GlyphSnap {
+    QPsdTextLayerItem::AntiAliasMethod method = QPsdTextLayerItem::AntiAliasMethod::Other;
+    qreal originX = 0;
+    qreal hScale = 1;
+    // "Fractional Widths" off or "System Layout" on: whole pixels, see
+    // glyphPositionGrid()
+    bool wholePixels = false;
+};
+
+// Qt's FreeType engine keeps glyph advances in 1/64 px, cut off, so a line
+// set at its own size comes out up to 1/64 px per glyph short of the font's
+// advances. Text is laid out with the font DesignLayoutScale times larger
+// instead and scaled back, which leaves 1/4096 px per glyph.
+constexpr qreal DesignLayoutScale = 64;
+
+// `font` for laying out at DesignLayoutScale times its size
+QFont designFont(const QFont &font)
+{
+    QFont f = font;
+    f.setPointSizeF(font.pointSizeF() * DesignLayoutScale);
+    if (font.letterSpacingType() == QFont::AbsoluteSpacing && !qFuzzyIsNull(font.letterSpacing()))
+        f.setLetterSpacing(QFont::AbsoluteSpacing, font.letterSpacing() * DesignLayoutScale);
+    if (!qFuzzyIsNull(font.wordSpacing()))
+        f.setWordSpacing(font.wordSpacing() * DesignLayoutScale);
+    return f;
+}
+
+// The advance of `text` set in `font`, from a layout at DesignLayoutScale
+qreal designAdvance(const QFont &font, const QString &text)
+{
+    // Bitmap strikes do not scale with the layout: keep their own advances
+    if (colorBitmapEmScale(font) != 1)
+        return QFontMetricsF(font).horizontalAdvance(text);
+    return QFontMetricsF(designFont(font)).horizontalAdvance(text) / DesignLayoutScale;
+}
+
+// Appends the outlines of the glyphs of `runs`, moved by `offset`, to
+// `path`. False when a run has no outlines to draw (hasOutlineGlyphs()).
+bool appendGlyphOutlines(QPainterPath *path, const QList<QGlyphRun> &runs, const QPointF &offset,
+                         const GlyphSnap &snap, qreal scale = 1)
+{
+    const QTransform toSize = QTransform::fromScale(scale, scale);
+    // Glyph contours may overlap (and so may neighbouring glyphs)
+    path->setFillRule(Qt::WindingFill);
+    for (const QGlyphRun &run : runs) {
+        const QRawFont font = run.rawFont();
+        if (!hasOutlineGlyphs(font))
+            return false;
+        const QList<quint32> indexes = run.glyphIndexes();
+        const QList<QPointF> positions = run.positions();
+        const qreal grid = glyphPositionGrid(snap.method, font.pixelSize() * scale, snap.wholePixels);
+        for (qsizetype i = 0; i < indexes.size() && i < positions.size(); ++i) {
+            const QPainterPath glyph = font.pathForGlyph(indexes.at(i));
+            QPointF position = positions.at(i) * scale + offset;
+            if (grid > 0 && snap.hScale > 0) {
+                const qreal x = snap.originX + position.x() * snap.hScale;
+                position.setX((std::floor(x / grid + 0.5) * grid - snap.originX) / snap.hScale);
+            }
+            if (!glyph.isEmpty())
+                path->addPath((scale == 1 ? glyph : toSize.map(glyph)).translated(position));
+        }
+    }
+    return true;
+}
+
+// The glyph outlines of `text` set in `font` with its baseline starting at
+// `pos`, each glyph at its fractional position. False when the text has
+// glyphs without outlines.
+bool textOutlines(QPainterPath *path, const QPointF &pos, const QFont &font, const QString &text,
+                  const GlyphSnap &snap)
+{
+    const qreal k = DesignLayoutScale;
+    QTextLayout layout(text, designFont(font));
+    QTextOption option;
+    option.setWrapMode(QTextOption::NoWrap);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    QTextLine line = layout.createLine();
+    if (line.isValid())
+        line.setLineWidth(1e6);
+    layout.endLayout();
+    if (!line.isValid())
+        return false;
+    // Glyph run positions have the baseline at the line's ascent
+    return appendGlyphOutlines(path, line.glyphRuns(),
+                               pos - QPointF(0, (line.y() + line.ascent()) / k), snap, 1 / k);
+}
+
+// Fills line `line` of `layout` from its glyph outlines, where
+// QTextLine::draw() would draw it (at `line`'s position) scaled by `scale`
+// (1 / DesignLayoutScale for a layout set that much larger), in the
+// foreground colours of the layout's formats. False, with nothing drawn,
+// when the line cannot be drawn that way: glyphs without outlines, or
+// underline and strike-out, which QTextLine::draw() draws from the font.
+bool drawLineOutlines(QPainter *p, const QTextLayout &layout, const QTextLine &line, bool antialiased,
+                      const GlyphSnap &snap, qreal scale)
+{
+    struct Part {
+        QPainterPath path;
+        QBrush brush;
+    };
+    QList<Part> parts;
+    const auto formats = layout.formats();
+    if (formats.isEmpty())
+        return false;
+    for (const auto &range : formats) {
+        if (range.format.fontUnderline() || range.format.fontStrikeOut())
+            return false;
+        Part part;
+        if (!appendGlyphOutlines(&part.path, line.glyphRuns(range.start, range.length), QPointF(), snap, scale))
+            return false;
+        part.brush = range.format.foreground();
+        if (!part.path.isEmpty())
+            parts.append(part);
+    }
+    const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
+    p->setRenderHint(QPainter::Antialiasing, antialiased);
+    for (const Part &part : std::as_const(parts))
+        p->fillPath(part.path, part.brush);
+    p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
+    return true;
 }
 
 // Photoshop composites text in a gamma 1.45 space of linear light (Color
@@ -544,6 +758,17 @@ void QPsdTextItem::drawText(QPainter *p) const
             ? QFont::PreferTypoLineMetrics
             : QFont::StyleStrategy(QFont::PreferTypoLineMetrics | QFont::NoAntialias);
 
+    // Where Photoshop puts the glyphs of this layer (GlyphSnap)
+    const bool wholePixelGlyphs = !layer->fractionalWidths() || layer->systemLayout();
+    auto glyphSnap = [&](qreal originX, qreal hScale) {
+        GlyphSnap snap;
+        snap.method = antiAliasMethod;
+        snap.originX = originX;
+        snap.hScale = hScale;
+        snap.wholePixels = wholePixelGlyphs;
+        return snap;
+    };
+
     // Faux bold glyphs are filled paths, which QPainter anti-aliases only
     // with the Antialiasing hint (drawText follows TextAntialiasing):
     // smooth them like the other glyphs of the layer.
@@ -552,6 +777,36 @@ void QPsdTextItem::drawText(QPainter *p) const
         const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
         p->setRenderHint(QPainter::Antialiasing, antialiased);
         p->fillPath(emboldenedTextPath(pos, font, text, strokeWidth), color);
+        p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
+    };
+    // Draws `text` with its baseline starting at `pos`, from its glyph
+    // outlines at their fractional positions (textOutlines()) moved onto
+    // Photoshop's grid as `snap` says, dilated by `strokeWidth`
+    // (emboldenedTextPath()). Runs with underline or strike-out
+    // (decorations QPainter draws from the font) and glyphs without
+    // outlines (colour emoji) go through QPainter::drawText().
+    auto drawGlyphs = [&](const QPointF &pos, const QFont &font, const QString &text,
+                          qreal strokeWidth, const QColor &color, const GlyphSnap &snap) {
+        QPainterPath path;
+        if (font.underline() || font.strikeOut() || !textOutlines(&path, pos, font, text, snap)) {
+            if (strokeWidth > 0) {
+                fillEmboldened(pos, font, text, strokeWidth, color);
+            } else {
+                p->setFont(font);
+                p->setPen(color);
+                p->drawText(pos, text);
+            }
+            return;
+        }
+        if (strokeWidth > 0) {
+            QPainterPathStroker stroker;
+            stroker.setWidth(strokeWidth);
+            stroker.setJoinStyle(Qt::RoundJoin);
+            path = stroker.createStroke(path).united(path);
+        }
+        const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
+        p->setRenderHint(QPainter::Antialiasing, antialiased);
+        p->fillPath(path, color);
         p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
     };
 
@@ -609,7 +864,25 @@ void QPsdTextItem::drawText(QPainter *p) const
         QFont listMarkerFont;
         QColor listMarkerColor;
         QtPsdGui::BulletShape listBulletShape; // kind None: draw listMarker as text
-        qreal listBulletAdvance = 0;           // advance of "•" in the marker font
+        qreal listBulletAdvance = 0;           // width of the bullet's marker column
+    };
+
+    // Faux bold glyphs are not where this places them in the Image Data
+    // (psd-zoo text/faux_bold and text/bold: about 0.3 to 1.1 px further
+    // right, growing along the line, and 0.25 px lower), in a way that is
+    // not yet understood: they keep the drawing and the advances they were
+    // fitted with (FauxBoldStrokeFactor, FauxBoldAdvanceFactor) and are not
+    // moved onto the glyph grid.
+    auto chunkAdvance = [](const Chunk &chunk, const QFont &font, const QString &text) {
+        return chunk.fauxBoldStroke > 0 ? QFontMetricsF(font).horizontalAdvance(text)
+                                        : designAdvance(font, text);
+    };
+    auto drawChunk = [&](const QPointF &pos, const QFont &font, const QString &text,
+                         const Chunk &chunk, const GlyphSnap &snap) {
+        if (chunk.fauxBoldStroke > 0)
+            fillEmboldened(pos, font, text, chunk.emboldenStroke(), chunk.color);
+        else
+            drawGlyphs(pos, font, text, chunk.emboldenStroke(), chunk.color, snap);
     };
 
     const auto softLineBreaks = layer->softLineBreaks();
@@ -691,9 +964,34 @@ void QPsdTextItem::drawText(QPainter *p) const
                         // have them much wider, so scale them down. This
                         // sets the width of the marker column; the shapes
                         // themselves are drawn as vectors.
+                        // A marker the text's own font has is set in that
+                        // font, and its column is as wide as its advance
+                        // there: in the Image Data of psd-zoo
+                        // text/list_bullet, list_bullet_colored and
+                        // list_bullet_centered (Roboto 24 px) the item text
+                        // starts 0.30 to 0.37 px left of where Times New
+                        // Roman's "•" (0.350 em) puts it and the dots sit
+                        // 0.15 px left; Roboto's is 0.337 em, 0.30 px
+                        // narrower. Numbered lists, whose markers are in
+                        // the text font, start within 0.06 px. A marker
+                        // the text font lacks (Roboto has no U+25AA and
+                        // U+25E6) comes from Times New Roman and its column
+                        // is as wide as its advance there
+                        // (timesNewRomanBulletAdvance()): the item text of
+                        // the second and third tier of psd-zoo
+                        // text/list_bullet_three_tiers and text/list_nested
+                        // (20 px) starts 0.09 px further right per tier
+                        // than with columns as wide as "•" (0.06 to 0.20
+                        // and 0.23 px measured).
                         const QChar defaultBullet(u'\u2022');
                         const QFontMetricsF mfm(line.listMarkerFont);
-                        const qreal bulletAdvance = mfm.horizontalAdvance(defaultBullet);
+                        qreal bulletAdvance = mfm.horizontalAdvance(defaultBullet);
+                        QFont columnFont = font;
+                        columnFont.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+                        if (QRawFont::fromFont(columnFont).supportsCharacter(line.listMarker.at(0)))
+                            bulletAdvance = designAdvance(columnFont, line.listMarker.left(1));
+                        else if (const qreal times = timesNewRomanBulletAdvance(line.listMarker.at(0)); times > 0)
+                            bulletAdvance = times * run.listMarkerFont.pointSizeF();
                         const bool bold = run.fauxBold || run.font.bold()
                             || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
                         line.listBulletShape = QtPsdGui::bulletShape(line.listMarker.at(0),
@@ -772,16 +1070,14 @@ void QPsdTextItem::drawText(QPainter *p) const
             if (chunk.syntheticSmallCaps) {
                 QFont smallFont = chunk.font;
                 smallFont.setPointSizeF(chunk.font.pointSizeF() * SyntheticSmallCapRatio);
-                const QFontMetricsF capsMetrics(chunk.font);
-                const QFontMetricsF smallMetrics(smallFont);
                 qreal width = 0;
                 for (const QChar &ch : std::as_const(chunk.text)) {
                     const QString drawChar(ch.toUpper());
-                    width += (ch.isLower() ? smallMetrics : capsMetrics).horizontalAdvance(drawChar);
+                    width += chunkAdvance(chunk, ch.isLower() ? smallFont : chunk.font, drawChar);
                 }
                 chunk.width = width * chunk.horizontalScale;
             } else {
-                chunk.width = QFontMetricsF(chunk.font).horizontalAdvance(chunk.text) * chunk.horizontalScale;
+                chunk.width = chunkAdvance(chunk, chunk.font, chunk.text) * chunk.horizontalScale;
             }
             currentLine.chunks.append(chunk);
         }
@@ -827,8 +1123,12 @@ void QPsdTextItem::drawText(QPainter *p) const
             continue;
         auto &g = listGeometry[line.listId];
         g.bullet = line.listBullet;
-        if (!line.listMarker.isEmpty())
-            g.widest = qMax(g.widest, QFontMetricsF(line.listMarkerFont).horizontalAdvance(line.listMarker));
+        // Bullets drawn as shapes: the column width, whatever the marker
+        // font installed here measures
+        if (line.listBulletShape.kind != QtPsdGui::BulletShapeKind::None)
+            g.widest = qMax(g.widest, line.listBulletAdvance);
+        else if (!line.listMarker.isEmpty())
+            g.widest = qMax(g.widest, designAdvance(line.listMarkerFont, line.listMarker));
     }
     for (const auto &line : std::as_const(lines)) {
         if (line.listId < 0 || listGeometry[line.listId].placed)
@@ -871,9 +1171,9 @@ void QPsdTextItem::drawText(QPainter *p) const
             p->restore();
             return;
         }
-        p->setFont(line.listMarkerFont);
-        p->setPen(line.listMarkerColor);
-        p->drawText(origin, line.listMarker);
+        // Text baselines sit on whole pixels
+        drawGlyphs(QPointF(origin.x(), std::round(origin.y())), line.listMarkerFont, line.listMarker,
+                   0, line.listMarkerColor, glyphSnap(0, 1));
     };
 
     // Vertical advance from the previous line's baseline to this line's
@@ -889,8 +1189,13 @@ void QPsdTextItem::drawText(QPainter *p) const
         return advance;
     };
 
-    // Photoshop faux italic: shear regular glyphs by ~12°
-    constexpr qreal fauxItalicShear = -0.2126; // tan(12°)
+    // Photoshop faux italic: shear regular glyphs by 10 degrees. In the
+    // Image Data of psd-zoo text/italic (36 px) and text/faux_italic (30 px)
+    // the glyphs sit left of ones sheared by tan(12 degrees) by 0.0369 and
+    // 0.0364 px per pixel of height of their centre over the baseline
+    // (through the origin; residual 0.004 and 0.016 px), i.e. the shear is
+    // 0.2126 - 0.037 = 0.176 = tan(10 degrees).
+    constexpr qreal fauxItalicShear = -0.17633; // tan(10°)
 
     const QPainterPath textPath = layer->textPath();
     if (!textPath.isEmpty()) {
@@ -960,11 +1265,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                         p->shear(fauxItalicShear, 0);
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
-                    if (chunk.emboldenStroke() > 0)
-                        fillEmboldened(QPointF(0, 0), chunk.font, glyph,
-                                       chunk.emboldenStroke(), chunk.color);
-                    else
-                        p->drawText(QPointF(0, 0), glyph);
+                    drawGlyphs(QPointF(0, 0), chunk.font, glyph, chunk.emboldenStroke(), chunk.color,
+                               GlyphSnap());
                     p->restore();
                 }
                 if (overflow)
@@ -1057,10 +1359,6 @@ void QPsdTextItem::drawText(QPainter *p) const
                 x = anchorX - lineWidth / 2;
             else if (hAlign == Qt::AlignRight)
                 x = anchorX - lineWidth;
-            // Snap centred lines to whole pixels (list lines keep the
-            // fractional start: psd-zoo text/list_bullet_centered)
-            if (hAlign == Qt::AlignHCenter && qFuzzyIsNull(listTextX(line)))
-                x = std::round(x);
             // List items: the text moves right by the marker column, also
             // for centered text (psd-zoo text/list_bullet_centered)
             x += listTextX(line);
@@ -1069,7 +1367,8 @@ void QPsdTextItem::drawText(QPainter *p) const
             for (const auto &chunk : line.chunks) {
                 p->setFont(chunk.font);
                 p->setPen(chunk.color);
-                const qreal adjustedY = baselineY - chunk.baselineShift;
+                // Photoshop places baselines on whole pixels
+                const qreal adjustedY = std::round(baselineY - chunk.baselineShift);
 
                 const bool needsTransform = chunk.fauxItalic || chunk.horizontalScale != 1.0
                                            || chunk.verticalScale != 1.0;
@@ -1094,19 +1393,19 @@ void QPsdTextItem::drawText(QPainter *p) const
                                 p->shear(fauxItalicShear, 0);
                             if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                                 p->scale(chunk.horizontalScale, chunk.verticalScale);
-                            if (charStroke > 0)
-                                fillEmboldened(QPointF(0, 0), f, drawChar,
-                                               charStroke, chunk.color);
+                            if (chunk.fauxBoldStroke > 0)
+                                fillEmboldened(QPointF(0, 0), f, drawChar, charStroke, chunk.color);
                             else
-                                p->drawText(QPointF(0, 0), drawChar);
+                                drawGlyphs(QPointF(0, 0), f, drawChar, charStroke, chunk.color,
+                                           glyphSnap(cx, chunk.horizontalScale));
                             p->restore();
-                        } else if (charStroke > 0) {
-                            fillEmboldened(QPointF(cx, adjustedY), f, drawChar,
-                                           charStroke, chunk.color);
+                        } else if (chunk.fauxBoldStroke > 0) {
+                            fillEmboldened(QPointF(cx, adjustedY), f, drawChar, charStroke, chunk.color);
                         } else {
-                            p->drawText(QPointF(cx, adjustedY), drawChar);
+                            drawGlyphs(QPointF(cx, adjustedY), f, drawChar, charStroke, chunk.color,
+                                       glyphSnap(0, 1));
                         }
-                        cx += QFontMetricsF(f).horizontalAdvance(drawChar) * chunk.horizontalScale;
+                        cx += chunkAdvance(chunk, f, drawChar) * chunk.horizontalScale;
                     }
                     x = cx;
                 } else if (needsTransform) {
@@ -1116,19 +1415,13 @@ void QPsdTextItem::drawText(QPainter *p) const
                         p->shear(fauxItalicShear, 0);
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
-                    if (chunk.emboldenStroke() > 0)
-                        fillEmboldened(QPointF(0, 0), chunk.font, chunk.text,
-                                       chunk.emboldenStroke(), chunk.color);
-                    else
-                        p->drawText(QPointF(0, 0), chunk.text);
+                    drawChunk(QPointF(0, 0), chunk.font, chunk.text, chunk,
+                              glyphSnap(x, chunk.horizontalScale));
                     p->restore();
                     x += chunk.width;
-                } else if (chunk.emboldenStroke() > 0) {
-                    fillEmboldened(QPointF(x, adjustedY), chunk.font, chunk.text,
-                                   chunk.emboldenStroke(), chunk.color);
-                    x += chunk.width;
                 } else {
-                    p->drawText(QPointF(x, adjustedY), chunk.text);
+                    drawChunk(QPointF(x, adjustedY), chunk.font, chunk.text, chunk,
+                              glyphSnap(0, 1));
                     x += chunk.width;
                 }
             }
@@ -1169,6 +1462,18 @@ void QPsdTextItem::drawText(QPainter *p) const
                 continue;
             }
 
+            // Laid out DesignLayoutScale times larger for the fonts' own
+            // advances (see there) when the line is drawn from outlines;
+            // decorated text and bitmap glyphs are drawn by QTextLine at
+            // their own size.
+            bool designLayout = true;
+            for (const auto &chunk : line.chunks) {
+                if (chunk.font.underline() || chunk.font.strikeOut() || colorBitmapEmScale(chunk.font) != 1)
+                    designLayout = false;
+            }
+            const qreal k = designLayout ? DesignLayoutScale : 1;
+            auto layoutFont = [k](const QFont &f) { return k == 1 ? f : designFont(f); };
+
             QString lineText;
             QList<QTextLayout::FormatRange> formats;
             for (const auto &chunk : line.chunks) {
@@ -1180,7 +1485,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 // Qt's synthesized small caps: capitals at 70 % of the size
                 if (chunk.syntheticSmallCaps)
                     chunkFont.setCapitalization(QFont::SmallCaps);
-                fmt.setFont(chunkFont);
+                fmt.setFont(layoutFont(chunkFont));
                 fmt.setForeground(chunk.color);
                 range.format = fmt;
                 formats.append(range);
@@ -1190,7 +1495,7 @@ void QPsdTextItem::drawText(QPainter *p) const
             const auto &firstChunk = line.chunks.first();
             const auto hAlign = static_cast<Qt::Alignment>(firstChunk.alignment & Qt::AlignHorizontal_Mask);
 
-            QTextLayout layout(lineText, firstChunk.font);
+            QTextLayout layout(lineText, layoutFont(firstChunk.font));
             QTextOption textOption;
             textOption.setWrapMode(QTextOption::WordWrap);
             textOption.setAlignment(hAlign);
@@ -1207,7 +1512,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 if (firstLineOfParagraph)
                     indentLeft += line.firstLineIndent;
                 const qreal lineWidth = qMax<qreal>(0, drawWidth - indentLeft - line.endIndent);
-                textLine.setLineWidth(lineWidth);
+                textLine.setLineWidth(lineWidth * k);
                 if (!firstVisualLine)
                     baselineY += line.leading;
                 // "Justify Last Right / Centered": Qt leaves the last line
@@ -1223,8 +1528,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                     qsizetype blanks = 0;
                     while (blanks < lineString.size() && lineString.at(lineString.size() - 1 - blanks).isSpace())
                         ++blanks;
-                    const qreal inkWidth = textLine.cursorToX(int(textLine.textStart() + lineString.size() - blanks))
-                        - textLine.cursorToX(textLine.textStart());
+                    const qreal inkWidth = (textLine.cursorToX(int(textLine.textStart() + lineString.size() - blanks))
+                        - textLine.cursorToX(textLine.textStart())) / k;
                     const qreal free = qMax<qreal>(0, lineWidth - inkWidth);
                     if (lastAlign == Qt::AlignRight)
                         shift = free;
@@ -1232,7 +1537,8 @@ void QPsdTextItem::drawText(QPainter *p) const
                         shift = free / 2;
                 }
                 // Photoshop places baselines on whole pixels
-                textLine.setPosition(QPointF(indentLeft + shift, std::round(baselineY) - textLine.ascent()));
+                textLine.setPosition(QPointF((indentLeft + shift) * k,
+                                             std::round(baselineY) * k - textLine.ascent()));
                 firstVisualLine = false;
                 firstLineOfParagraph = false;
             }
@@ -1240,8 +1546,8 @@ void QPsdTextItem::drawText(QPainter *p) const
 
             if (line.startsParagraph && layout.lineCount() > 0) {
                 const QTextLine firstTextLine = layout.lineAt(0);
-                drawListMarker(line, drawLeft + firstTextLine.naturalTextRect().left(),
-                               firstTextLine.y() + firstTextLine.ascent());
+                drawListMarker(line, drawLeft + firstTextLine.naturalTextRect().left() / k,
+                               (firstTextLine.y() + firstTextLine.ascent()) / k);
             }
 
             for (int li = 0; li < layout.lineCount(); ++li) {
@@ -1253,7 +1559,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                     && (li + 1 < layout.lineCount() || (line.justifyAll && line.endsParagraph))) {
                     stretched = justifiedLine(layout, formats, li, textLine.width(), line.maxWordSpacing);
                 }
-                const qreal lineBaseline = textLine.y() + textLine.ascent();
+                const qreal lineBaseline = (textLine.y() + textLine.ascent()) / k;
                 p->save();
                 p->translate(drawLeft, 0);
                 if (firstChunk.fauxItalic) {
@@ -1261,10 +1567,14 @@ void QPsdTextItem::drawText(QPainter *p) const
                     p->shear(fauxItalicShear, 0);
                     p->translate(0, -lineBaseline);
                 }
-                if (stretched)
-                    stretched->lineAt(0).draw(p, QPointF(0, 0));
-                else
-                    textLine.draw(p, QPointF(0, 0));
+                // From the glyph outlines, at their fractional positions
+                const QTextLayout &drawn = stretched ? *stretched : layout;
+                const QTextLine drawnLine = stretched ? stretched->lineAt(0) : textLine;
+                if (!drawLineOutlines(p, drawn, drawnLine, antialiased,
+                                      glyphSnap(drawLeft, 1), 1 / k)) {
+                    p->scale(1 / k, 1 / k);
+                    drawnLine.draw(p, QPointF(0, 0));
+                }
                 p->restore();
             }
         }

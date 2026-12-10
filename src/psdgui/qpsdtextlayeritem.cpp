@@ -37,6 +37,8 @@ public:
     bool warped = false;
     bool antialiased = true;
     QPsdTextLayerItem::AntiAliasMethod antiAliasMethod = QPsdTextLayerItem::AntiAliasMethod::Other;
+    bool fractionalWidths = true;
+    bool systemLayout = false;
     Qt::Orientation orientation = Qt::Horizontal;
     // Type on a path
     QTransform transform; // text space -> document
@@ -221,6 +223,11 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         else if (method == "AnSm")
             d->antiAliasMethod = AntiAliasMethod::Smooth;
     }
+    const auto gridding = textData.data().value("textGridding");
+    if (gridding.canConvert<QPsdEnum>()) {
+        const auto value = gridding.value<QPsdEnum>().value();
+        d->systemLayout = !value.isEmpty() && value != "None";
+    }
     const auto ornt = textData.data().value("Ornt");
     if (ornt.canConvert<QPsdEnum>() && ornt.value<QPsdEnum>().value() == "Vrtc")
         d->orientation = Qt::Vertical;
@@ -269,6 +276,8 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
 
     const auto engineDict = engineData.value("EngineDict"_L1).toMap();
     const auto editor = engineDict.value("Editor"_L1).toMap();
+    if (engineDict.contains("UseFractionalGlyphWidths"_L1))
+        d->fractionalWidths = engineDict.value("UseFractionalGlyphWidths"_L1).toBool();
     // '\r' ends a paragraph, ETX (0x03) is a forced line break inside a
     // paragraph (Shift+Enter). Both become '\n' in the runs; the ETX
     // positions are kept in softLineBreaks so the renderer applies
@@ -652,6 +661,16 @@ bool QPsdTextLayerItem::isAntialiased() const {
 QPsdTextLayerItem::AntiAliasMethod QPsdTextLayerItem::antiAliasMethod() const
 {
     return d->antiAliasMethod;
+}
+
+bool QPsdTextLayerItem::fractionalWidths() const
+{
+    return d->fractionalWidths;
+}
+
+bool QPsdTextLayerItem::systemLayout() const
+{
+    return d->systemLayout;
 }
 
 Qt::Orientation QPsdTextLayerItem::orientation() const

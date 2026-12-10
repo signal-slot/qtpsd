@@ -466,6 +466,9 @@ private slots:
     void baselineShiftGuard();
     void rotatedText();
 
+    void glyphPlacement_data();
+    void glyphPlacement();
+
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
@@ -1223,6 +1226,83 @@ void tst_TextLayout::rotatedText()
     const qreal dx = centre.x() - 134.5, dy = centre.y() - 140.0;
     QVERIFY2(std::hypot(dx, dy) <= 6.0, qPrintable(info));
     QVERIFY2(ink.height() >= 0.8 * 86, qPrintable(info));
+}
+
+// Guard: QPsdView puts the glyphs where Photoshop puts them, to a fraction
+// of a pixel. The measure is the ink that is not where Photoshop's is: the
+// summed difference of the gray levels of the rendering and of the
+// Photoshop-merged Image Data of the same file, over the ink of the Image
+// Data. Measured with Roboto (fonts-roboto), with QPainter::drawText()
+// placing the glyphs / with the glyphs drawn from their outlines on
+// Photoshop's position grid:
+//   anti_alias_crisp  36 px Crisp, whole pixel grid  0.131 / 0.033
+//   anti_alias_sharp  36 px Sharp, whole pixel grid  0.093 / 0.034
+//   long_content      12 px Crisp, paragraph text    0.503 / 0.127
+//   italic            36 px faux italic (10 degrees) 0.167 / 0.028
+// The limits sit between the two.
+void tst_TextLayout::glyphPlacement_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("maxMisplaced");
+
+    QTest::newRow("crisp") << u"anti_alias_crisp.psd"_s << 0.07;
+    QTest::newRow("sharp") << u"anti_alias_sharp.psd"_s << 0.06;
+    QTest::newRow("paragraph text") << u"long_content.psd"_s << 0.25;
+    QTest::newRow("faux italic") << u"italic.psd"_s << 0.08;
+}
+
+void tst_TextLayout::glyphPlacement()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(double, maxMisplaced);
+
+    // The face check of the other psd-zoo guards: the positions follow the
+    // advances of the face the document was written with
+    ZooInk ink;
+    zooText(file, &ink);
+    if (!ink.faceProblem.isEmpty())
+        QSKIP(qPrintable(ink.faceProblem));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(QDir(m_zooDir).filePath(file), &parser, &model);
+    // Every psd-zoo text file has "Fractional Widths" on and "System
+    // Layout" off, the setting the grid was measured with
+    const auto *text = firstTextLayer(model);
+    QVERIFY(text);
+    QVERIFY(text->fractionalWidths());
+    QVERIFY(!text->systemLayout());
+    auto overWhite = [](const QImage &image) {
+        QImage out(image.size(), QImage::Format_Grayscale8);
+        out.fill(Qt::white);
+        QPainter painter(&out);
+        painter.drawImage(0, 0, image);
+        return out;
+    };
+    const QImage composite = overWhite(QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                                  parser.colorModeData(), parser.iccProfile()));
+    const QImage rendered = overWhite(renderView(&model));
+    QVERIFY(!composite.isNull());
+    QCOMPARE(rendered.size(), composite.size());
+
+    qint64 difference = 0;
+    qint64 inkSum = 0;
+    for (int y = 0; y < composite.height(); ++y) {
+        const uchar *a = composite.constScanLine(y);
+        const uchar *b = rendered.constScanLine(y);
+        for (int x = 0; x < composite.width(); ++x) {
+            difference += qAbs(int(a[x]) - int(b[x]));
+            inkSum += 255 - a[x];
+        }
+    }
+    QVERIFY(inkSum > 0);
+    const double misplaced = double(difference) / double(inkSum);
+    const QString info = u"%1: misplaced ink %2 of the Image Data's (limit %3)"_s
+        .arg(file).arg(misplaced, 0, 'f', 3).arg(maxMisplaced, 0, 'f', 3);
+    qDebug().noquote() << info;
+    QVERIFY2(misplaced <= maxMisplaced, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
