@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "qpsdadjustmentitem.h"
+#include "qpsdscene.h"
 
 #include <QtPsdGui/qpsdadjustments.h>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -496,9 +497,13 @@ void QPsdAdjustmentItem::paint(QPainter *painter, const QStyleOptionGraphicsItem
     const auto *adj = layer<QPsdAdjustmentLayerItem>();
 
     if (adj->adjustmentKey() == "grnA") {
-        if (!d->grainBuilt)
+        // The grain is drawn from the merged composite, one of the scene's
+        // composite fallbacks
+        const auto *psdScene = qobject_cast<const QPsdScene *>(scene());
+        const bool compositeAllowed = !psdScene || psdScene->compositeFallbackEnabled();
+        if (compositeAllowed && !d->grainBuilt)
             d->buildGrain(modelIndex());
-        if (!d->grainImage.isNull() && d->sceneAsAuthored(scene())) {
+        if (compositeAllowed && !d->grainImage.isNull() && d->sceneAsAuthored(scene())) {
             painter->save();
             painter->setOpacity(1.0);
             painter->setCompositionMode(QPainter::CompositionMode_SourceOver);
@@ -508,8 +513,9 @@ void QPsdAdjustmentItem::paint(QPainter *painter, const QStyleOptionGraphicsItem
             return;
         }
         if (!d->warnedUnsupported) {
-            const QString why = d->grainImage.isNull() ? d->grainSkipReason
-                                                       : QStringLiteral("a layer's visibility was changed");
+            const QString why = !compositeAllowed ? QStringLiteral("the scene's composite fallbacks are off")
+                : d->grainImage.isNull()              ? d->grainSkipReason
+                                                      : QStringLiteral("a layer's visibility was changed");
             qWarning("QPsdAdjustmentItem: grain layer '%s' is not drawn: %s",
                      qPrintable(adj->name()), qPrintable(why));
             d->warnedUnsupported = true;

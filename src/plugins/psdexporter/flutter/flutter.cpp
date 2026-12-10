@@ -497,13 +497,25 @@ class PsdClipped extends SingleChildRenderObjectWidget {
   @override
   RenderObject createRenderObject(BuildContext context) =>
       _PsdClipLayerRender(BlendMode.srcATop, opacity);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdClipLayerRender renderObject) {
+    renderObject.opacity = opacity;
+  }
 }
 
 class _PsdClipLayerRender extends RenderProxyBox {
   _PsdClipLayerRender(this._blendMode, [this._opacity = 1.0]);
 
   final BlendMode _blendMode;
-  final double _opacity;
+
+  double _opacity;
+  set opacity(double value) {
+    if (value == _opacity) return;
+    _opacity = value;
+    markNeedsPaint();
+  }
 
   @override
   void paint(PaintingContext context, Offset offset) {

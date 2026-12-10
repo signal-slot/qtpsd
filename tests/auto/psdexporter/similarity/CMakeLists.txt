@@ -8,4 +8,5 @@ qt_internal_add_test(tst_psdexporter_similarity
         Qt::Test
         Qt::Gui
         Qt::Widgets
+        Qt::PsdCore
 )
