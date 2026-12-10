@@ -21,13 +21,22 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
+        lv_obj_t * obj_1 = lv_obj_create(root);
         lv_obj_set_pos(obj_1, 30, 30);
         lv_obj_set_size(obj_1, 140, 140);
-        lv_image_set_src(obj_1, "A:images/stroke_inside.png");
+        lv_obj_set_scrollbar_mode(obj_1, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_opa(obj_1, 0, 0);
         lv_obj_set_style_border_color(obj_1, lv_color_hex(0xff0000), 0);
         lv_obj_set_style_border_opa(obj_1, 255, 0);
         lv_obj_set_style_border_width(obj_1, 5, 0);
+        lv_obj_set_style_pad_all(obj_1, 0, 0);
+        lv_obj_set_style_radius(obj_1, 0, 0);
+        {
+            lv_obj_t * obj_2 = lv_image_create(obj_1);
+            lv_obj_set_pos(obj_2, 0, 0);
+            lv_obj_set_size(obj_2, 130, 130);
+            lv_image_set_src(obj_2, "A:images/stroke_inside.png");
+        }
     }
     return root;
 }

@@ -10,12 +10,6 @@ class MainWindow extends StatelessWidget {
       width: 200,
       child: Stack(
         children: [
-          Image.asset(
-            "assets/images/", 
-            fit: BoxFit.contain,
-            height: 0,
-            width: 0,
-          ),
           Positioned(
             height: 150,
             left: 25,

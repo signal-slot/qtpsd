@@ -15,12 +15,17 @@ Item {
         color: "#ff000000"
         font.family: "Roboto"
         font.pixelSize: 24
-        height: 105
+        height: 117
         horizontalAlignment: Text.AlignLeft
+        lineHeight: 42
+        lineHeightMode: Text.FixedHeight
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Line One\nLine Two\nLine Three"
-        verticalAlignment: Text.AlignBottom
+        verticalAlignment: Text.AlignTop
         width: 111
         x: 50
-        y: 52
+        y: 55
     }
 }

@@ -35,13 +35,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_border_width(obj_2, 0, 0);
     }
     {
-        lv_obj_t * obj_3 = lv_label_create(root);
-        lv_obj_set_pos(obj_3, 80, 57);
-        lv_obj_set_size(obj_3, 87, 29);
-        lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(obj_3, lv_color_hex(0x1e1e1e), 0);
-        lv_obj_set_style_text_font(obj_3, &lv_font_montserrat_20, 0);
-        lv_label_set_text(obj_3, "Card Title");
+        lv_obj_t * obj_3 = lv_image_create(root);
+        lv_obj_set_pos(obj_3, 80, 65);
+        lv_obj_set_size(obj_3, 87, 16);
+        lv_image_set_src(obj_3, "A:images/title.png");
     }
     {
         lv_obj_t * obj_4 = lv_label_create(root);

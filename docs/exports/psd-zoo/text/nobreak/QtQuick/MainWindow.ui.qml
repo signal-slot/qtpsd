@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 14
         height: 180
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: ""
         verticalAlignment: Text.AlignBottom
         width: 180

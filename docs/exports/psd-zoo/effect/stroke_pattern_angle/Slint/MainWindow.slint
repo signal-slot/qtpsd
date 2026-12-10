@@ -1,0 +1,29 @@
+export component MainWindow inherits Window {
+    height: 200px;
+    title: "";
+    width: 200px;
+    x: 0px;
+    y: 0px;
+    Image {
+        height: 200px;
+        image-fit: contain;
+        source: @image-url("images/background.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+    Rectangle {
+        height: 122px;
+        width: 122px;
+        x: 39px;
+        y: 39px;
+        Rectangle {
+            background: #f0f0f0;
+            border-radius: 60px;
+            height: 120px;
+            width: 120px;
+            x: 1px;
+            y: 1px;
+        }
+    }
+}

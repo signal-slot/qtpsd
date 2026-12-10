@@ -1,0 +1,36 @@
+export component MainWindow inherits Window {
+    height: 200px;
+    title: "";
+    width: 200px;
+    x: 0px;
+    y: 0px;
+    Image {
+        height: 200px;
+        image-fit: contain;
+        source: @image-url("images/background.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+    Rectangle {
+        height: 200px;
+        width: 200px;
+        x: 0px;
+        y: 0px;
+        Rectangle {
+            background: @radial-gradient(circle, #e6e6e6 0%, #e4e4e4 1.12239%, #e3e3e3 2.24478%, #e1e1e1 3.36718%, #dfdfdf 4.48957%, #dddddd 5.61196%, #dbdbdb 6.73435%, #d8d8d8 7.85674%, #d6d6d6 8.97913%, #d3d3d3 10.1015%, #d1d1d1 11.2239%, #cecece 12.3463%, #cbcbcb 13.4687%, #c8c8c8 14.5911%, #c5c5c5 15.7135%, #c2c2c2 16.8359%, #bfbfbf 17.9583%, #bbbbbb 19.0807%, #b8b8b8 20.2031%, #b5b5b5 21.3254%, #b1b1b1 22.4478%, #aeaeae 23.5702%, #aaaaaa 24.6926%, #a7a7a7 25.815%, #a3a3a3 26.9374%, #9f9f9f 28.0598%, #9c9c9c 29.1822%, #989898 30.3046%, #949494 31.427%, #909090 32.5494%, #8d8d8d 33.6718%, #898989 34.7941%, #858585 35.9165%, #818181 37.0389%, #7e7e7e 38.1613%, #7a7a7a 39.2837%, #767676 40.4061%, #727272 41.5285%, #6f6f6f 42.6509%, #6b6b6b 43.7733%, #676767 44.8957%, #646464 46.0181%, #606060 47.1405%, #5d5d5d 48.2628%, #595959 49.3852%, #565656 50.5076%, #535353 51.63%, #4f4f4f 52.7524%, #4c4c4c 53.8748%, #494949 54.9972%, #464646 56.1196%, #434343 57.242%, #404040 58.3644%, #3d3d3d 59.4868%, #3b3b3b 60.6092%, #383838 61.7315%, #363636 62.8539%, #333333 63.9763%, #313131 65.0987%, #2f2f2f 66.2211%, #2d2d2d 67.3435%, #2b2b2b 68.4659%, #2a2a2a 69.5883%, #282828 70.7107%, #282828 100%);
+            height: 200px;
+            width: 200px;
+            x: 0px;
+            y: 0px;
+        }
+    }
+    Image {
+        height: 200px;
+        image-fit: fill;
+        source: @image-url("images/clarity_and_dehaze_1_baked.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+}

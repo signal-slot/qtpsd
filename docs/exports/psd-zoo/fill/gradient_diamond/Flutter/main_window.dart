@@ -27,21 +27,11 @@ class MainWindow extends StatelessWidget {
             left: 0,
             top: 0,
             width: 200,
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(0, 0),
-                  colors: [
-                    Color.fromARGB(255, 0, 255, 255),
-                    Color.fromARGB(255, 255, 0, 128),
-                  ],
-                  radius: 0.5,
-                  stops: [
-                    0,
-                    1,
-                  ],
-                ),
-              ),
+            child: Image.asset(
+              "assets/images/diamond_gradient.png", 
+              fit: BoxFit.contain,
+              height: 200,
+              width: 200,
             ),
           ),
         ],

@@ -29,13 +29,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_border_width(obj_1, 0, 0);
     }
     {
-        lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 21, 87);
-        lv_obj_set_size(obj_2, 107, 35);
-        lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_2, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_24, 0);
-        lv_label_set_text(obj_2, "CLICK ME");
+        lv_obj_t * obj_2 = lv_image_create(root);
+        lv_obj_set_pos(obj_2, 22, 97);
+        lv_obj_set_size(obj_2, 106, 19);
+        lv_image_set_src(obj_2, "A:images/button_label.png");
     }
     return root;
 }

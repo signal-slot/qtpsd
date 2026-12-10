@@ -27,13 +27,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_1, "A:images/dark_bg.png");
     }
     {
-        lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 30, 78);
-        lv_obj_set_size(obj_2, 129, 52);
-        lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(obj_2, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_36, 0);
-        lv_label_set_text(obj_2, "Shadow");
+        lv_obj_t * obj_2 = lv_image_create(root);
+        lv_obj_set_pos(obj_2, 31, 93);
+        lv_obj_set_size(obj_2, 127, 28);
+        lv_image_set_src(obj_2, "A:images/shadow.png");
     }
     return root;
 }

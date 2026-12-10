@@ -27,21 +27,32 @@ class MainWindow extends StatelessWidget {
             left: 30,
             top: 30,
             width: 140,
-            child: Container(
-              height: 140,
-              width: 140,
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: Color.fromARGB(255, 255, 0, 0),
-                  width: 5,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: Image.asset(
+                    "assets/images/stroke_inside.png", 
+                    fit: BoxFit.contain,
+                    height: 140,
+                    width: 140,
+                  ),
                 ),
-              ),
-              child: Image.asset(
-                "assets/images/stroke_inside.png", 
-                fit: BoxFit.contain,
-                height: 140,
-                width: 140,
-              ),
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: Color.fromARGB(255, 255, 0, 0),
+                        width: 5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

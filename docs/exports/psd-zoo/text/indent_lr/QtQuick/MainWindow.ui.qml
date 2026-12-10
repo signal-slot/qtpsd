@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 12
         height: 181
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "This paragraph has left and right indentation applied for testing margin parameters."
         verticalAlignment: Text.AlignBottom
         width: 281
