@@ -1541,6 +1541,13 @@ void applyPath(StylePath path, QList<QPsdTextLayerItem::Run> &runs)
 // which must be authored with a four-character one (Crisp, as all psd-zoo
 // text files used here are). Such a copy is no Photoshop file any more: its
 // Image Data is that of the original and is not looked at.
+//
+// The patched copy is for code-path guards only: it shows that a path of
+// QPsdTextItem reacts to the method, by comparing QPsdView with itself.
+// The patched data is not a Photoshop file, and no score, floor or
+// composite may ever be drawn from it; the files' Photoshop pixels are
+// only those of the unpatched originals. Do not extend the technique to
+// other fields.
 void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias, QImage *out,
                                 QString *faceProblem,
                                 const std::function<void(QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &)> &tweak) const
@@ -1597,9 +1604,13 @@ void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias
 // compared, never a made-up expectation: Photoshop's own Strong and faux
 // bold are in psd-zoo as point text only (text/anti_alias_strong, faux_bold,
 // bold; tst_fauxbold and the similarity measurement hold those).
+// This is a code-path guard, every row of it: its limits are QPsdView's
+// own, not Photoshop's, and say nothing about how close it comes to
+// Photoshop's pixels.
 //
-// Measured with Roboto (fonts-roboto), before / with QPsdTextItem's
-// GlyphStyle deciding the dilation for all paths:
+// Measured with Roboto (fonts-roboto) by this test, before (run on
+// 2cdd2a737) / with QPsdTextItem's GlyphStyle deciding the dilation for
+// all paths:
 //                               Strong          faux bold
 //   point text (36 px)          1.095 / 1.095   1.376 / 1.376
 //   paragraph text (16 px)      1.000 / 1.222   1.000 / 1.393
@@ -1710,8 +1721,10 @@ void tst_TextLayout::glyphStyle()
 // nothing with faux bold, and an emoji that a run of another face fell back
 // for disappeared with Strong and with faux bold. The coloured pixels of the
 // rendering are the emoji's (the text is black).
-// Measured with Noto Color Emoji, coloured pixels plain / Strong / faux bold,
-// before and with the fix:
+// This is a code-path guard: it compares QPsdView with itself, and its
+// limits are QPsdView's own, not Photoshop's.
+// Measured with Noto Color Emoji by this test, coloured pixels plain /
+// Strong / faux bold, before (run on 2cdd2a737) and with the fix:
 //   emoji face run (text/emoji, 36 px)  3227 / 3227 / 0     3227 / 3227 / 3227
 //   emoji in a Roboto run (36 px)       718 / 0 / 0         718 / 718 / 718
 //   the same in paragraph text (16 px)  150 / 150 / 150     150 / 150 / 150
@@ -1775,9 +1788,11 @@ void tst_TextLayout::emojiKeepsColour()
 // Photoshop list). The first paragraph of the file is made a list item with
 // the marker "1." set 40 px before its text; the marker's ink is what is
 // left of that gap.
-// Measured with Roboto, the marker's ink Strong over Smooth, before / with
-// the fix: point text (24 px) 1.000 / 1.162, paragraph text (16 px)
-// 1.000 / 1.274.
+// This is a code-path guard: it compares QPsdView with itself, and its
+// limits are QPsdView's own, not Photoshop's.
+// Measured with Roboto by this test, the marker's ink Strong over Smooth,
+// before (run on 2cdd2a737) / with the fix: point text (24 px)
+// 1.000 / 1.162, paragraph text (16 px) 1.000 / 1.274.
 void tst_TextLayout::listMarkerStrong_data()
 {
     QTest::addColumn<QString>("file");
@@ -1854,7 +1869,10 @@ void tst_TextLayout::listMarkerStrong()
 // what its first run said. The paragraph of text/paragraph_box is split in
 // two runs; the measure is the share of the ink that one rendering has
 // elsewhere than another (inkMoved).
-// Measured with Roboto, before / with the fix:
+// This is a code-path guard: it compares QPsdView with itself, and its
+// limits are QPsdView's own, not Photoshop's.
+// Measured with Roboto by this test, before (run on 2cdd2a737) / with the
+// fix:
 //   all italic against no italic           0.804 / 0.804
 //   second half italic against no italic   0.000 / 0.410
 //   second half italic against all italic  0.803 / 0.394
@@ -1919,13 +1937,13 @@ void tst_TextLayout::paragraphFauxItalicPerRun()
 // Why: the grid and the baseline were measured on upright text, whose axes
 // are the document's; how Photoshop places the glyphs of a rotated line is
 // not measured. Against the Photoshop-merged Image Data of psd-zoo
-// text/rotated (30 px, 45 degrees) the outlines put 8.8 % of the ink
-// elsewhere without the grid and 9.5 % with it, QPainter 6.5 %; the file
-// scores 98.54 (strict 91.17) with QPainter and 97.42 (85.51) with the
-// outlines on the grid.
+// text/rotated (30 px, 45 degrees) QPainter puts 6.5 % of the ink
+// elsewhere and the file scores 98.54 (strict 91.17); with the outlines on
+// the grid (9a57946e4) it was 9.5 % and 97.42 (85.51). Both measured with
+// this test and scripts/measure_qpsdview_similarity.sh on each revision.
 //
-// - The ink that is not where Photoshop's is stays at QPainter's 0.066;
-//   the limit sits below the 0.088 of the outline fill.
+// - The ink that is not where Photoshop's is stays at QPainter's 0.065;
+//   the limit sits below the 0.095 of the outline fill on the grid.
 // - A rotated run with an underline is not dilated: QPainter draws it and
 //   its bar and cannot thicken a glyph, so Strong and faux bold leave its
 //   ink as it is (1.000, 1.000). Rotated text is not to be given a style
@@ -1981,7 +1999,7 @@ void tst_TextLayout::rotatedTextExcluded()
     const double strongRatio = inkSum(strong) / plainInk;
     const double fauxBoldRatio = inkSum(fauxBold) / plainInk;
 
-    const QString info = u"%1: ink not where Photoshop's is %2 (QPainter 0.066, outline fill 0.088); underlined run, Strong %3 and faux bold %4 of the plain ink"_s
+    const QString info = u"%1: ink not where Photoshop's is %2 (QPainter 0.065, outline fill on the grid 0.095); underlined run, Strong %3 and faux bold %4 of the plain ink"_s
         .arg(file).arg(misplaced, 0, 'f', 3).arg(strongRatio, 0, 'f', 3).arg(fauxBoldRatio, 0, 'f', 3);
     qDebug().noquote() << info;
     QVERIFY2(misplaced <= 0.075, qPrintable(info));

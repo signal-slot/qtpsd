@@ -668,14 +668,28 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
 // strike-out a third of the ascent over the baseline. They are not dilated
 // with the glyphs.
 //
-// That is Qt's placement, not Photoshop's. In the Image Data of psd-zoo
-// text/underline (Roboto 36 px, baseline at row 100) the underline is
-// anti-aliased over rows 105 and 106 (5.2 to 7 px below the baseline),
-// where this fills rows 103 and 104; in text/strikethrough (30 px) the bar
-// is on rows 84 and 85, where this fills row 89. Where Photoshop takes its
-// decorations from is not worked out (one size of one face each), and
-// psd-zoo has them with the Crisp method and without faux bold only, so
-// neither their place nor a dilation is made up here.
+// That is Qt's placement, not Photoshop's. In the text layers' own pixels
+// of psd-zoo (scripts/measure_text_decorations.py --summary; Roboto 2.138,
+// Crisp, text origin on whole pixels, baseline y = 100):
+//   text/underline (36 px): rows 105 and 106 covered 0.753 and 1.000, the
+//     bar from 5.247 to 7.000 px below the baseline (1.753 thick), x from
+//     the origin to 151.502 px after it;
+//   text/strikethrough (30 px): rows 84 and 85 covered 0.753 each, the bar
+//     from 15.753 to 14.247 px above the baseline (1.506 thick), x from the
+//     origin to 179.250 px after it.
+// The thickness is the font's (post underlineThickness 100, OS/2
+// yStrikeoutSize 102 of 2048: 1.758 and 1.494 px) and the bar spans the
+// run's advance (151.30 and 179.14 px), but its place is not the font's
+// position read either way: post underlinePosition -150 is 2.637 px and
+// OS/2 yStrikeoutPosition 512 is 7.500 px, whether taken as the bar's top
+// (the OpenType reading) or its centre (the PostScript one, Qt's). The
+// measured places are close to twice those values, but the underline at
+// its top edge (5.247 / 2.637 = 1.990) and the strike-out at its centre
+// (15.000 / 7.500 = 2.000); with one edge for both the factors differ
+// (top 1.990 / 2.100, centre 2.322 / 2.000, bottom 2.655 / 1.900). No one
+// rule from the font's data explains both, and psd-zoo has nothing else
+// to tell them apart (one size of one face each, Crisp only, no faux
+// bold), so neither their place nor a dilation is made up here.
 void appendDecorations(GlyphInk *ink, const QFont &font, const QPointF &pos, qreal width)
 {
     if ((!font.underline() && !font.strikeOut()) || width <= 0)
@@ -1103,11 +1117,12 @@ void QPsdTextItem::drawText(QPainter *p) const
     // (2cdd2a737). The glyph grid and the whole-pixel baseline were
     // measured on upright text, where the text's axes are the document's;
     // how Photoshop places the glyphs of a rotated line is not measured. On
-    // psd-zoo text/rotated (30 px, 45 degrees) the outlines put 8.8 % of
-    // the Image Data's ink elsewhere without the grid and 9.5 % with it,
-    // QPainter::drawText() 6.5 %, and the file scores 98.54 (strict 91.17)
-    // this way against 97.42 (85.51). tst_textlayout rotatedTextExcluded
-    // holds this. Do not route rotated text through the outline fill to
+    // psd-zoo text/rotated (30 px, 45 degrees) QPainter::drawText() puts
+    // 6.5 % of the Image Data's ink elsewhere and the file scores 98.54
+    // (strict 91.17); filled from its outlines on the grid (9a57946e4) it
+    // was 9.5 % and 97.42 (85.51) (tst_textlayout rotatedTextExcluded and
+    // scripts/measure_qpsdview_similarity.sh, run on each revision).
+    // rotatedTextExcluded holds this. Do not route rotated text through the outline fill to
     // give it a style: GlyphStyle is not what decides for it.
     //
     // What rotated text gets instead is what it had: a run that is dilated
