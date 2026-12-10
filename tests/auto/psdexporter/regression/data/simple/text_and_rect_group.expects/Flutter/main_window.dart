@@ -25,6 +25,7 @@ class MainWindow extends StatelessWidget {
                         top: 79,
                         width: 163,
                         child: Container(
+                          margin: EdgeInsets.fromLTRB(2, 0.999995, 1, 1),
                           decoration: BoxDecoration(
                             color: Color.fromARGB(255, 245, 245, 237),
                           ),
@@ -36,6 +37,7 @@ class MainWindow extends StatelessWidget {
                         top: 80,
                         width: 157,
                         child: Container(
+                          margin: EdgeInsets.fromLTRB(0.999992, 0.999994, 1.00001, 0.999993),
                           decoration: BoxDecoration(
                             color: Color.fromARGB(255, 247, 231, 144),
                           ),

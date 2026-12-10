@@ -1349,6 +1349,20 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             borderElement.properties.insert("width"_L1, dw);
             borderElement.properties.insert("color"_L1, colorValue(shape->pen().color()));
             decorationElement.properties.insert("border"_L1, QVariant::fromValue(borderElement));
+        } else if (!path.rect.isEmpty()) {
+            // The Container fills the layer rect, which can be larger than
+            // the rectangle path (e.g. 1 px around it): inset it to the path
+            const QSizeF size = shape->rect().size();
+            const qreal left = qMax(0.0, path.rect.left());
+            const qreal top = qMax(0.0, path.rect.top());
+            const qreal right = qMax(0.0, size.width() - path.rect.right());
+            const qreal bottom = qMax(0.0, size.height() - path.rect.bottom());
+            if (left > 0.5 || top > 0.5 || right > 0.5 || bottom > 0.5) {
+                containerElement.properties.insert("margin"_L1,
+                    u"EdgeInsets.fromLTRB(%1, %2, %3, %4)"_s
+                        .arg(left * horizontalScale).arg(top * verticalScale)
+                        .arg(right * horizontalScale).arg(bottom * verticalScale));
+            }
         }
         if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
             decorationElement.properties.insert("borderRadius"_L1, u"BorderRadius.circular(%1)"_s.arg(path.radius * unitScale));
@@ -2093,7 +2107,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &component);
+            if (!outputImage(index, &component))
+                return true;  // Skip image layers with no image data
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         default:
