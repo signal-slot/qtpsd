@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <QtCore/QTemporaryDir>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -472,6 +473,14 @@ private slots:
     void largeText_data();
     void largeText();
 
+    void glyphStyle_data();
+    void glyphStyle();
+    void emojiKeepsColour_data();
+    void emojiKeepsColour();
+    void listMarkerStrong_data();
+    void listMarkerStrong();
+    void paragraphFauxItalicPerRun();
+
 private:
     QString psdPath(const QString &relative) const;
     QImage reference(const QString &relative) const;
@@ -489,6 +498,8 @@ private:
                                             const QModelIndex &parent = {}) const;
     void zooText(const QString &file, ZooInk *out,
                  const std::function<void(QList<QPsdTextLayerItem::Run> &)> &tweak = {}) const;
+    void styledText(const QString &file, const QByteArray &antiAlias, QImage *out, QString *faceProblem,
+                    const std::function<void(QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &)> &tweak = {}) const;
 
     QString m_zooDir;
     QString m_agPsdDir;
@@ -1427,6 +1438,479 @@ void tst_TextLayout::largeText()
     QVERIFY2(manyInk.left() > 0 && manyInk.right() < many.width() - 1, qPrintable(info));
     QVERIFY2(expected > pixelSize / 8, qPrintable(info));
     QVERIFY2(qAbs(measured - expected) <= 1.0, qPrintable(info));
+}
+
+namespace {
+
+// The ink of a rendering: the darkness of every pixel over white paper,
+// summed, in pixels of full ink (the coverage the text put down, as the
+// text gamma leaves it)
+double inkSum(const QImage &image)
+{
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    double sum = 0;
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            const int a = qAlpha(line[x]);
+            sum += (255 - qGray(line[x])) * a / (255.0 * 255.0);
+        }
+    }
+    return sum;
+}
+
+// The pixels of a rendering that are coloured, as those of a colour emoji
+// are and those of black text are not
+int colouredPixels(const QImage &image)
+{
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    int count = 0;
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            const QRgb p = line[x];
+            if (qAlpha(p) > 128
+                && qMax(qMax(qRed(p), qGreen(p)), qBlue(p)) - qMin(qMin(qRed(p), qGreen(p)), qBlue(p)) > 64)
+                ++count;
+        }
+    }
+    return count;
+}
+
+// The share of the ink of `b` that `a` has elsewhere: the summed difference
+// of the gray levels over white, over the ink of `b`
+double inkMoved(const QImage &a, const QImage &b)
+{
+    auto overWhite = [](const QImage &image) {
+        QImage out(image.size(), QImage::Format_Grayscale8);
+        out.fill(Qt::white);
+        QPainter painter(&out);
+        painter.drawImage(0, 0, image);
+        return out;
+    };
+    const QImage ga = overWhite(a), gb = overWhite(b);
+    qint64 difference = 0, ink = 0;
+    for (int y = 0; y < gb.height(); ++y) {
+        const uchar *la = ga.constScanLine(y);
+        const uchar *lb = gb.constScanLine(y);
+        for (int x = 0; x < gb.width(); ++x) {
+            difference += qAbs(int(la[x]) - int(lb[x]));
+            ink += 255 - lb[x];
+        }
+    }
+    return ink > 0 ? double(difference) / double(ink) : 0.0;
+}
+
+// How the runs of a psd-zoo file are changed to reach one of QPsdTextItem's
+// drawing paths
+enum class StylePath {
+    AsAuthored,
+    Underline,
+    Strikethrough,
+    EmojiInRun,   // a colour emoji the run's face lacks: drawn from a fallback face
+};
+
+constexpr char32_t GrinningFace = 0x1F600;
+
+void applyPath(StylePath path, QList<QPsdTextLayerItem::Run> &runs)
+{
+    for (auto &run : runs) {
+        if (path == StylePath::Underline)
+            run.underline = true;
+        else if (path == StylePath::Strikethrough)
+            run.strikethrough = true;
+    }
+    if (path == StylePath::EmojiInRun) {
+        // Before the line break the run may end with: on the text's own line
+        QString &text = runs.last().text;
+        qsizetype at = text.size();
+        while (at > 0 && text.at(at - 1) == u'\n')
+            --at;
+        text.insert(at, u' ' + QString::fromUcs4(&GrinningFace, 1));
+    }
+}
+
+} // namespace
+
+// Renders the psd-zoo text file `file` with its first text layer changed:
+// drawn with the anti-aliasing method `antiAlias` (the four-character code of
+// the text descriptor's AntA enum: "AnSm" Smooth, "AnSt" Strong; empty: as
+// authored) and with its runs passed through `tweak`. QPsdTextLayerItem has
+// no setter for the method, so the code is replaced in a copy of the file,
+// which must be authored with a four-character one (Crisp, as all psd-zoo
+// text files used here are). Such a copy is no Photoshop file any more: its
+// Image Data is that of the original and is not looked at.
+void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias, QImage *out,
+                                QString *faceProblem,
+                                const std::function<void(QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &)> &tweak) const
+{
+    QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+
+    QTemporaryDir dir;
+    if (!antiAlias.isEmpty()) {
+        QVERIFY(dir.isValid());
+        QCOMPARE(antiAlias.size(), 4);
+        QFile source(path);
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QByteArray data = source.readAll();
+        // 'AntA' 'enum', the type ('Annt', with its zero length before it),
+        // then the value: a zero length and the four-character code
+        const QByteArray key("AntAenum\0\0\0\0Annt\0\0\0\0", 20);
+        const qsizetype at = data.indexOf(key);
+        QVERIFY2(at >= 0, qPrintable(file));
+        QCOMPARE(data.indexOf(key, at + 1), -1);
+        QCOMPARE(data.mid(at + key.size(), 4), QByteArray("AnCr"));
+        data.replace(at + key.size(), 4, antiAlias);
+        path = dir.filePath(QFileInfo(file).fileName());
+        QFile copy(path);
+        QVERIFY(copy.open(QIODevice::WriteOnly));
+        QCOMPARE(copy.write(data), data.size());
+    }
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(path, &parser, &model);
+    auto *text = const_cast<QPsdTextLayerItem *>(firstTextLayer(model));
+    QVERIFY2(text, qPrintable(file));
+    if (antiAlias == "AnSt")
+        QCOMPARE(text->antiAliasMethod(), QPsdTextLayerItem::AntiAliasMethod::Strong);
+    else if (antiAlias == "AnSm")
+        QCOMPARE(text->antiAliasMethod(), QPsdTextLayerItem::AntiAliasMethod::Smooth);
+    QList<QPsdTextLayerItem::Run> runs = text->runs();
+    QVERIFY(!runs.isEmpty());
+    *faceProblem = ::faceProblem(runs.first());
+    if (tweak) {
+        tweak(text, runs);
+        text->setRuns(runs);
+    }
+    *out = renderView(&model).convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!out->isNull());
+}
+
+// Guard: the dilation of the "Strong" anti-aliasing method and of faux bold
+// reaches every path of QPsdTextItem that draws text, not point text alone.
+// The measure is the ink (inkSum) of one and the same text drawn Strong, and
+// drawn with faux bold, over its ink drawn Smooth without faux bold (Smooth
+// places the glyphs like Strong does). Two renderings of QPsdView are
+// compared, never a made-up expectation: Photoshop's own Strong and faux
+// bold are in psd-zoo as point text only (text/anti_alias_strong, faux_bold,
+// bold; tst_fauxbold and the similarity measurement hold those).
+//
+// Measured with Roboto (fonts-roboto), before / with QPsdTextItem's
+// GlyphStyle deciding the dilation for all paths:
+//                               Strong          faux bold
+//   point text (36 px)          1.095 / 1.095   1.376 / 1.376
+//   paragraph text (16 px)      1.000 / 1.222   1.000 / 1.393
+//   justified paragraph (14 px) 1.000 / 1.266   1.000 / 1.415
+//   underline (36 px)           1.000 / 1.072   1.435 / 1.297
+//   strike-out (30 px)          1.000 / 1.099   1.487 / 1.329
+//   paragraph, underlined       1.000 / 1.163   1.451 / 1.305
+//   rotated (30 px)             1.077 / 1.077   1.243 / 1.243
+//   rotated, underlined         1.000 / 1.082   1.000 / 1.234
+//   vertical (24 px)            1.137 / 1.137   1.386 / 1.386
+//   vertical, underlined        1.000 / 1.113   1.474 / 1.329
+//   emoji in the run (36 px)    0.761 / 1.066   0.957 / 1.261
+//   paragraph, emoji in the run 1.000 / 1.216   1.000 / 1.383
+// Before, paragraph text was not dilated at all, decorated runs took the
+// real bold face for faux bold (heavier, and it thickens the bar too) and no
+// Strong, and a run with a colour emoji lost the emoji when dilated. The
+// fixed amount of Strong (StrongAntiAliasStroke, measured at 36 px) weighs
+// more on small text. The limits sit between the two columns where they
+// differ; the three rows that did not change (point text, rotated,
+// vertical) hold what was there.
+void tst_TextLayout::glyphStyle_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<StylePath>("path");
+    QTest::addColumn<double>("minStrong");
+    QTest::addColumn<double>("maxStrong");
+    QTest::addColumn<double>("minFauxBold");
+    QTest::addColumn<double>("maxFauxBold");
+
+    QTest::newRow("point text") << u"anti_alias_crisp.psd"_s << StylePath::AsAuthored
+                                << 1.05 << 1.15 << 1.25 << 1.50;
+    QTest::newRow("paragraph text") << u"paragraph_box.psd"_s << StylePath::AsAuthored
+                                    << 1.10 << 1.35 << 1.20 << 1.55;
+    QTest::newRow("justified paragraph") << u"align_justify.psd"_s << StylePath::AsAuthored
+                                         << 1.10 << 1.40 << 1.20 << 1.60;
+    QTest::newRow("underline") << u"underline.psd"_s << StylePath::AsAuthored
+                               << 1.035 << 1.15 << 1.15 << 1.37;
+    QTest::newRow("strike-out") << u"strikethrough.psd"_s << StylePath::AsAuthored
+                                << 1.05 << 1.16 << 1.15 << 1.40;
+    QTest::newRow("paragraph, underlined") << u"paragraph_box.psd"_s << StylePath::Underline
+                                           << 1.08 << 1.30 << 1.15 << 1.38;
+    QTest::newRow("rotated") << u"rotated.psd"_s << StylePath::AsAuthored
+                             << 1.04 << 1.15 << 1.12 << 1.40;
+    QTest::newRow("rotated, underlined") << u"rotated.psd"_s << StylePath::Underline
+                                         << 1.04 << 1.16 << 1.10 << 1.40;
+    QTest::newRow("vertical") << u"vertical.psd"_s << StylePath::AsAuthored
+                              << 1.06 << 1.22 << 1.20 << 1.55;
+    QTest::newRow("vertical, underlined") << u"vertical.psd"_s << StylePath::Underline
+                                          << 1.05 << 1.20 << 1.15 << 1.40;
+    QTest::newRow("emoji in the run") << u"anti_alias_crisp.psd"_s << StylePath::EmojiInRun
+                                      << 1.03 << 1.12 << 1.12 << 1.40;
+    QTest::newRow("paragraph, emoji in the run") << u"paragraph_box.psd"_s << StylePath::EmojiInRun
+                                                 << 1.10 << 1.35 << 1.20 << 1.55;
+}
+
+void tst_TextLayout::glyphStyle()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(StylePath, path);
+    QFETCH(double, minStrong);
+    QFETCH(double, maxStrong);
+    QFETCH(double, minFauxBold);
+    QFETCH(double, maxFauxBold);
+
+    QImage plain, strong, fauxBold;
+    QString problem;
+    styledText(file, "AnSm", &plain, &problem, [&](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+        applyPath(path, runs);
+    });
+    if (QTest::currentTestFailed())
+        return;
+    if (!problem.isEmpty())
+        QSKIP(qPrintable(problem));
+    styledText(file, "AnSt", &strong, &problem, [&](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+        applyPath(path, runs);
+    });
+    if (QTest::currentTestFailed())
+        return;
+    styledText(file, "AnSm", &fauxBold, &problem, [&](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+        applyPath(path, runs);
+        for (auto &run : runs)
+            run.fauxBold = true;
+    });
+    if (QTest::currentTestFailed())
+        return;
+    if (path == StylePath::EmojiInRun && colouredPixels(plain) == 0)
+        QSKIP("no colour emoji face draws U+1F600 here; install Noto Color Emoji (Debian/Ubuntu: fonts-noto-color-emoji)");
+
+    const double plainInk = inkSum(plain);
+    QVERIFY(plainInk > 100);
+    const double strongRatio = inkSum(strong) / plainInk;
+    const double fauxBoldRatio = inkSum(fauxBold) / plainInk;
+    const QString info = u"%1: ink %2; Strong %3 of it (%4 to %5), faux bold %6 of it (%7 to %8)"_s
+        .arg(file).arg(plainInk, 0, 'f', 1)
+        .arg(strongRatio, 0, 'f', 3).arg(minStrong).arg(maxStrong)
+        .arg(fauxBoldRatio, 0, 'f', 3).arg(minFauxBold).arg(maxFauxBold);
+    qDebug().noquote() << info;
+    QVERIFY2(strongRatio >= minStrong && strongRatio <= maxStrong, qPrintable(info));
+    QVERIFY2(fauxBoldRatio >= minFauxBold && fauxBoldRatio <= maxFauxBold, qPrintable(info));
+}
+
+// Guard: a colour bitmap emoji has no outline to dilate, and is drawn as it
+// is whatever the anti-aliasing method and the faux styles of its run say.
+// psd-zoo has colour emoji with the Crisp method and without faux bold only
+// (text/emoji), so what Photoshop does to them under Strong or faux bold is
+// not known; QPsdView used to drop them: a run set in the emoji face drew
+// nothing with faux bold, and an emoji that a run of another face fell back
+// for disappeared with Strong and with faux bold. The coloured pixels of the
+// rendering are the emoji's (the text is black).
+// Measured with Noto Color Emoji, coloured pixels plain / Strong / faux bold,
+// before and with the fix:
+//   emoji face run (text/emoji, 36 px)  3227 / 3227 / 0     3227 / 3227 / 3227
+//   emoji in a Roboto run (36 px)       718 / 0 / 0         718 / 718 / 718
+//   the same in paragraph text (16 px)  150 / 150 / 150     150 / 150 / 150
+void tst_TextLayout::emojiKeepsColour_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<StylePath>("path");
+
+    QTest::newRow("emoji face run") << u"emoji.psd"_s << StylePath::AsAuthored;
+    QTest::newRow("emoji in the run") << u"anti_alias_crisp.psd"_s << StylePath::EmojiInRun;
+    QTest::newRow("paragraph, emoji in the run") << u"paragraph_box.psd"_s << StylePath::EmojiInRun;
+}
+
+void tst_TextLayout::emojiKeepsColour()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(StylePath, path);
+
+    QImage plain, strong, fauxBold;
+    QString problem;
+    auto tweak = [&](bool bold) {
+        return [=](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+            applyPath(path, runs);
+            for (auto &run : runs)
+                run.fauxBold = bold;
+        };
+    };
+    styledText(file, "AnSm", &plain, &problem, tweak(false));
+    if (QTest::currentTestFailed())
+        return;
+    // text/emoji is set in the emoji face itself (whichever the host has:
+    // the check below), the others in Roboto
+    if (path == StylePath::EmojiInRun && !problem.isEmpty())
+        QSKIP(qPrintable(problem));
+    const int plainColour = colouredPixels(plain);
+    if (plainColour == 0)
+        QSKIP("no colour emoji face draws the emoji here; install Noto Color Emoji (Debian/Ubuntu: fonts-noto-color-emoji)");
+    styledText(file, "AnSt", &strong, &problem, tweak(false));
+    if (QTest::currentTestFailed())
+        return;
+    styledText(file, "AnSm", &fauxBold, &problem, tweak(true));
+    if (QTest::currentTestFailed())
+        return;
+
+    const int strongColour = colouredPixels(strong);
+    const int fauxBoldColour = colouredPixels(fauxBold);
+    const QString info = u"%1: coloured pixels %2, Strong %3, faux bold %4"_s
+        .arg(file).arg(plainColour).arg(strongColour).arg(fauxBoldColour);
+    qDebug().noquote() << info;
+    // The same glyphs, neither dropped nor dilated; a line of other
+    // advances may clip or wrap them elsewhere, hence not to the pixel
+    QVERIFY2(qAbs(strongColour - plainColour) <= 0.05 * plainColour, qPrintable(info));
+    QVERIFY2(qAbs(fauxBoldColour - plainColour) <= 0.05 * plainColour, qPrintable(info));
+}
+
+// Guard: the marker of a numbered list is text of its layer and is dilated
+// with it under the Strong method (psd-zoo has lists with the Sharp method
+// only, so this follows from the method being the layer's, not from a
+// Photoshop list). The first paragraph of the file is made a list item with
+// the marker "1." set 40 px before its text; the marker's ink is what is
+// left of that gap.
+// Measured with Roboto, the marker's ink Strong over Smooth, before / with
+// the fix: point text (24 px) 1.000 / 1.162, paragraph text (16 px)
+// 1.000 / 1.274.
+void tst_TextLayout::listMarkerStrong_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("minStrong");
+    QTest::addColumn<double>("maxStrong");
+
+    QTest::newRow("point text") << u"multiline.psd"_s << 1.05 << 1.25;
+    QTest::newRow("paragraph text") << u"paragraph_box.psd"_s << 1.08 << 1.35;
+}
+
+void tst_TextLayout::listMarkerStrong()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(double, minStrong);
+    QFETCH(double, maxStrong);
+
+    constexpr int gap = 40;
+    auto numbered = [](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+        auto &run = runs.first();
+        run.listMarker = u"1."_s;
+        run.listMarkerFont = run.font;
+        run.listId = 1;
+        run.listLevel = 0;
+        run.listBullet = false;
+        run.listGap = gap;
+    };
+    // The ink before the first run of at least gap / 2 columns without any
+    auto markerInk = [](const QImage &image) {
+        QList<double> columns(image.width(), 0.0);
+        for (int y = 0; y < image.height(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+                columns[x] += (255 - qGray(line[x])) * qAlpha(line[x]) / (255.0 * 255.0);
+        }
+        double ink = 0;
+        int empty = 0;
+        for (int x = 0; x < image.width(); ++x) {
+            if (columns.at(x) > 0.01) {
+                ink += columns.at(x);
+                empty = 0;
+            } else if (ink > 0 && ++empty >= gap / 2) {
+                return ink;
+            }
+        }
+        return 0.0; // no gap: no marker column to tell from the text
+    };
+
+    QImage plain, strong;
+    QString problem;
+    styledText(file, "AnSm", &plain, &problem, numbered);
+    if (QTest::currentTestFailed())
+        return;
+    if (!problem.isEmpty())
+        QSKIP(qPrintable(problem));
+    styledText(file, "AnSt", &strong, &problem, numbered);
+    if (QTest::currentTestFailed())
+        return;
+
+    const double plainInk = markerInk(plain);
+    const double strongInk = markerInk(strong);
+    const QString info = u"%1: ink of the marker \"1.\" %2, Strong %3 (%4 of it, %5 to %6)"_s
+        .arg(file).arg(plainInk, 0, 'f', 1).arg(strongInk, 0, 'f', 1)
+        .arg(plainInk > 0 ? strongInk / plainInk : 0.0, 0, 'f', 3).arg(minStrong).arg(maxStrong);
+    qDebug().noquote() << info;
+    QVERIFY2(plainInk > 5, qPrintable(info));
+    const double ratio = strongInk / plainInk;
+    QVERIFY2(ratio >= minStrong && ratio <= maxStrong, qPrintable(info));
+}
+
+// Guard: faux italic shears the runs that carry it and no others, in
+// paragraph text too. QPsdView used to shear every line of a paragraph by
+// what its first run said. The paragraph of text/paragraph_box is split in
+// two runs; the measure is the share of the ink that one rendering has
+// elsewhere than another (inkMoved).
+// Measured with Roboto, before / with the fix:
+//   all italic against no italic           0.804 / 0.804
+//   second half italic against no italic   0.000 / 0.410
+//   second half italic against all italic  0.803 / 0.394
+//   first half italic against no italic    0.804 / 0.395
+//   first half italic against all italic   0.000 / 0.409
+void tst_TextLayout::paragraphFauxItalicPerRun()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString file = u"paragraph_box.psd"_s;
+
+    // The first run cut in two halves, each italic or not
+    auto halves = [](bool first, bool second) {
+        return [=](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+            QPsdTextLayerItem::Run a = runs.first();
+            QPsdTextLayerItem::Run b = a;
+            const qsizetype half = a.text.size() / 2;
+            b.text = a.text.mid(half);
+            a.text.truncate(half);
+            a.fauxItalic = first;
+            b.fauxItalic = second;
+            runs.removeFirst();
+            runs.prepend(b);
+            runs.prepend(a);
+        };
+    };
+    QImage none, firstOnly, secondOnly, both;
+    QString problem;
+    styledText(file, {}, &none, &problem, halves(false, false));
+    if (QTest::currentTestFailed())
+        return;
+    if (!problem.isEmpty())
+        QSKIP(qPrintable(problem));
+    styledText(file, {}, &firstOnly, &problem, halves(true, false));
+    if (QTest::currentTestFailed())
+        return;
+    styledText(file, {}, &secondOnly, &problem, halves(false, true));
+    if (QTest::currentTestFailed())
+        return;
+    styledText(file, {}, &both, &problem, halves(true, true));
+    if (QTest::currentTestFailed())
+        return;
+
+    const double secondFromNone = inkMoved(secondOnly, none);
+    const double secondFromBoth = inkMoved(secondOnly, both);
+    const double firstFromNone = inkMoved(firstOnly, none);
+    const double firstFromBoth = inkMoved(firstOnly, both);
+    const double bothFromNone = inkMoved(both, none);
+    const QString info = u"ink moved: all italic against none %1; second half italic against none %2, against all %3; first half italic against none %4, against all %5"_s
+        .arg(bothFromNone, 0, 'f', 3).arg(secondFromNone, 0, 'f', 3).arg(secondFromBoth, 0, 'f', 3)
+        .arg(firstFromNone, 0, 'f', 3).arg(firstFromBoth, 0, 'f', 3);
+    qDebug().noquote() << info;
+    QVERIFY2(bothFromNone > 0.5, qPrintable(info));
+    // Half of the text moves, the other half stays
+    for (const double moved : { secondFromNone, secondFromBoth, firstFromNone, firstFromBoth })
+        QVERIFY2(moved > 0.2 * bothFromNone && moved < 0.8 * bothFromNone, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
