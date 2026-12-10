@@ -1,0 +1,66 @@
+export component MainWindow inherits Window {
+    height: 200px;
+    title: "";
+    width: 200px;
+    x: 0px;
+    y: 0px;
+    Image {
+        height: 200px;
+        image-fit: contain;
+        source: @image-url("images/background.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+    Rectangle {
+        height: 200px;
+        width: 200px;
+        x: 0px;
+        y: 0px;
+        Rectangle {
+            background: @radial-gradient(circle, #282828 0%, #292929 1.12239%, #2b2b2b 2.24478%, #2d2d2d 3.36718%, #2f2f2f 4.48957%, #313131 5.61196%, #333333 6.73435%, #353535 7.85674%, #373737 8.97913%, #3a3a3a 10.1015%, #3c3c3c 11.2239%, #3f3f3f 12.3463%, #424242 13.4687%, #444444 14.5911%, #474747 15.7135%, #4a4a4a 16.8359%, #4d4d4d 17.9583%, #505050 19.0807%, #545454 20.2031%, #575757 21.3254%, #5a5a5a 22.4478%, #5d5d5d 23.5702%, #616161 24.6926%, #646464 25.815%, #686868 26.9374%, #6b6b6b 28.0598%, #6e6e6e 29.1822%, #727272 30.3046%, #767676 31.427%, #797979 32.5494%, #7d7d7d 33.6718%, #808080 34.7941%, #848484 35.9165%, #878787 37.0389%, #8b8b8b 38.1613%, #8e8e8e 39.2837%, #929292 40.4061%, #969696 41.5285%, #999999 42.6509%, #9c9c9c 43.7733%, #a0a0a0 44.8957%, #a3a3a3 46.0181%, #a7a7a7 47.1405%, #aaaaaa 48.2628%, #adadad 49.3852%, #b0b0b0 50.5076%, #b4b4b4 51.63%, #b7b7b7 52.7524%, #bababa 53.8748%, #bdbdbd 54.9972%, #c0c0c0 56.1196%, #c2c2c2 57.242%, #c5c5c5 58.3644%, #c8c8c8 59.4868%, #cacaca 60.6092%, #cdcdcd 61.7315%, #cfcfcf 62.8539%, #d1d1d1 63.9763%, #d3d3d3 65.0987%, #d5d5d5 66.2211%, #d7d7d7 67.3435%, #d9d9d9 68.4659%, #dbdbdb 69.5883%, #dcdcdc 70.7107%, #dcdcdc 100%);
+            height: 200px;
+            width: 200px;
+            x: 0px;
+            y: 0px;
+        }
+    }
+    Rectangle {
+        height: 82px;
+        width: 82px;
+        x: 59px;
+        y: 59px;
+        Rectangle {
+            background: #c83c28;
+            border-radius: 40px;
+            height: 80px;
+            width: 80px;
+            x: 1px;
+            y: 1px;
+        }
+    }
+    Image {
+        height: 200px;
+        image-fit: fill;
+        source: @image-url("images/clarity_and_dehaze_1_baked.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+    Image {
+        height: 200px;
+        image-fit: fill;
+        source: @image-url("images/grain_1_baked.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+    Image {
+        height: 200px;
+        image-fit: fill;
+        source: @image-url("images/invert_1_baked.png");
+        width: 200px;
+        x: 0px;
+        y: 0px;
+    }
+}

@@ -27,16 +27,11 @@ class MainWindow extends StatelessWidget {
             left: 27,
             top: 27,
             width: 146,
-            child: Container(
-              height: 143,
-              width: 143,
-              decoration: BoxDecoration(
-                color: Color.fromARGB(255, 0, 0, 0),
-                border: Border.all(
-                  color: Color.fromARGB(255, 255, 0, 0),
-                  width: 3,
-                ),
-              ),
+            child: Image.asset(
+              "assets/images/no_fill_stroke_only.png", 
+              fit: BoxFit.contain,
+              height: 146,
+              width: 146,
             ),
           ),
         ],

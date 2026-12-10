@@ -1,3 +1,4 @@
+import './qtpsd_path.dart';
 import 'package:flutter/material.dart';
 
 class MainWindow extends StatelessWidget {
@@ -28,9 +29,18 @@ class MainWindow extends StatelessWidget {
             top: 49,
             width: 262,
             child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(130),
+              decoration: ShapeDecoration(
                 color: Color.fromARGB(255, 255, 128, 0),
+                shape: QtPsdPathBorder(
+                  path: Path()
+                  ..fillType = PathFillType.evenOdd
+                  ..moveTo(261, 51)
+                  ..cubicTo(261, 78.6142, 202.797, 101, 131, 101)
+                  ..cubicTo(59.203, 101, 0.999999, 78.6142, 0.999999, 51)
+                  ..cubicTo(0.999999, 23.3858, 59.203, 1, 131, 1)
+                  ..cubicTo(202.797, 1, 261, 23.3858, 261, 51)
+                  ..close(),
+                ),
               ),
             ),
           ),

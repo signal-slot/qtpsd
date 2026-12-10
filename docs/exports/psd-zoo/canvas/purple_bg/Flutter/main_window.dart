@@ -22,12 +22,6 @@ class MainWindow extends StatelessWidget {
               width: 200,
             ),
           ),
-          Image.asset(
-            "assets/images/", 
-            fit: BoxFit.contain,
-            height: 0,
-            width: 0,
-          ),
         ],
       ),
     );

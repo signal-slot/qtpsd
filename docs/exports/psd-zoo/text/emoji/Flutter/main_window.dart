@@ -23,101 +23,97 @@ class MainWindow extends StatelessWidget {
             ),
           ),
           Positioned(
-            height: 42,
+            height: 36,
             left: 30,
-            top: 67,
+            top: -527.523,
             width: 203,
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      "😀", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Color Emoji",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: "😀",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Color Emoji",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                    Text(
-                      "", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Sans",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+                  ),
+                  TextSpan(
+                    text: " ",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Sans",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                    Text(
-                      "🚀", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Color Emoji",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+                  ),
+                  TextSpan(
+                    text: "🚀",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Color Emoji",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                    Text(
-                      "", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Sans",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+                  ),
+                  TextSpan(
+                    text: " ",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Sans",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                    Text(
-                      "❤", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Color Emoji",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+                  ),
+                  TextSpan(
+                    text: "❤",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Color Emoji",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                    Text(
-                      "", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Sans",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+                  ),
+                  TextSpan(
+                    text: " ",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Sans",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                    Text(
-                      "🌟", 
-                      textAlign: TextAlign.left,
-                      textScaler: TextScaler.linear(1),
-                      style: TextStyle(
-                        color: Color.fromARGB(255, 0, 0, 0),
-                        fontFamily: "Noto Color Emoji",
-                        fontSize: 36,
-                        fontVariations: [FontVariation.weight(600)],
-                        height: 1,
-                      ),
+                  ),
+                  TextSpan(
+                    text: "🌟",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Noto Color Emoji",
+                      fontSize: 36,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.75,
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
+              overflow: TextOverflow.visible,
+              softWrap: false,
+              textAlign: TextAlign.left,
+              textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: false),
+              textScaler: TextScaler.linear(1),
             ),
           ),
         ],

@@ -15,25 +15,31 @@ Item {
         color: "#ff000000"
         font.family: "Roboto"
         font.pixelSize: 24
-        height: 35
+        height: 32
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Regular"
         verticalAlignment: Text.AlignBottom
         width: 87
         x: 20
-        y: 72
+        y: 75
     }
     Text {
         color: "#ff000000"
         font.bold: true
         font.family: "Roboto"
         font.pixelSize: 24
-        height: 35
+        height: 32
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Bold"
         verticalAlignment: Text.AlignBottom
         width: 55
         x: 145
-        y: 72
+        y: 75
     }
 }

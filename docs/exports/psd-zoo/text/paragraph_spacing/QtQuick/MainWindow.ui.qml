@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 14
         height: 261
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "First paragraph.\n\nSecond paragraph.\n\nThird paragraph."
         verticalAlignment: Text.AlignBottom
         width: 360

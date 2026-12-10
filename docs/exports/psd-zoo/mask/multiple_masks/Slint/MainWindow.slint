@@ -12,17 +12,12 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
     }
-    Rectangle {
+    Image {
         height: 162px;
+        image-fit: contain;
+        source: @image-url("images/dual_mask.png");
         width: 162px;
         x: 19px;
         y: 19px;
-        Rectangle {
-            background: #ff0000;
-            height: 160px;
-            width: 160px;
-            x: 1px;
-            y: 1px;
-        }
     }
 }
