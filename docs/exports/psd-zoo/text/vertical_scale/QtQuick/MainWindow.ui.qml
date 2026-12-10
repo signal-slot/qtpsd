@@ -14,13 +14,19 @@ Item {
     Text {
         color: "#ff000000"
         font.family: "Roboto"
-        font.pixelSize: 36
-        height: 52
+        font.pixelSize: 72
+        height: 95
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Tall"
         verticalAlignment: Text.AlignBottom
-        width: 57
+        width: 114
         x: 100
-        y: 78
+        y: 45
+        transform: Scale {
+            xScale: 0.5
+        }
     }
 }

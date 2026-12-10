@@ -17,6 +17,9 @@ Item {
         font.pixelSize: 14
         height: 161
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Internationalization implementation characterization extraordinarily"
         verticalAlignment: Text.AlignBottom
         width: 160

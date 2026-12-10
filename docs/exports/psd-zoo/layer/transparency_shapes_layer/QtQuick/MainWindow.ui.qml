@@ -21,12 +21,13 @@ Item {
         x: 30
         y: 30
         layer.effect: MultiEffect {
-            shadowBlur: 5
+            blurMax: 64
+            shadowBlur: 0.15625
             shadowColor: "#bf000000"
             shadowEnabled: true
-            shadowHorizontalOffset: -2.5
-            shadowOpacity: 0.749996
-            shadowVerticalOffset: 4.33013
+            shadowHorizontalOffset: 3.06162e-16
+            shadowOpacity: 1
+            shadowVerticalOffset: 5
         }
     }
 }

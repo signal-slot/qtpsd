@@ -14,14 +14,19 @@ Item {
     Text {
         color: "#ff000000"
         font.family: "Roboto"
-        font.italic: true
         font.pixelSize: 36
-        height: 52
+        height: 48
         horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
         text: "Italic"
         verticalAlignment: Text.AlignBottom
         width: 79
         x: 50
-        y: 58
+        y: 62
+        transform: Matrix4x4 {
+            matrix: Qt.matrix4x4(1, -0.25, 0, 9.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        }
     }
 }

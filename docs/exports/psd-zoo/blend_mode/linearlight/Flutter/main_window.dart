@@ -1,3 +1,4 @@
+import './psd_blend.dart';
 import 'package:flutter/material.dart';
 
 class MainWindow extends StatelessWidget {
@@ -10,28 +11,39 @@ class MainWindow extends StatelessWidget {
       width: 200,
       child: Stack(
         children: [
-          Positioned(
-            height: 200,
-            left: 0,
-            top: 0,
-            width: 200,
-            child: Image.asset(
-              "assets/images/background.png", 
-              fit: BoxFit.contain,
-              height: 200,
-              width: 200,
+          PsdBlend(
+            mode: 14,
+            background: Stack(
+              children: [
+                Positioned(
+                  height: 200,
+                  left: 0,
+                  top: 0,
+                  width: 200,
+                  child: Image.asset(
+                    "assets/images/background.png", 
+                    fit: BoxFit.contain,
+                    height: 200,
+                    width: 200,
+                  ),
+                ),
+              ],
             ),
-          ),
-          Positioned(
-            height: 200,
-            left: 0,
-            top: 0,
-            width: 200,
-            child: Image.asset(
-              "assets/images/linear_light_layer.png", 
-              fit: BoxFit.contain,
-              height: 200,
-              width: 200,
+            foreground: Stack(
+              children: [
+                Positioned(
+                  height: 200,
+                  left: 0,
+                  top: 0,
+                  width: 200,
+                  child: Image.asset(
+                    "assets/images/linear_light_layer.png", 
+                    fit: BoxFit.contain,
+                    height: 200,
+                    width: 200,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

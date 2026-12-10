@@ -1,0 +1,68 @@
+export component MainWindow inherits Window {
+    height: 220px;
+    title: "";
+    width: 300px;
+    x: 0px;
+    y: 0px;
+    Image {
+        height: 220px;
+        image-fit: contain;
+        source: @image-url("images/background.png");
+        width: 300px;
+        x: 0px;
+        y: 0px;
+    }
+    Rectangle {
+        height: 130px;
+        width: 116px;
+        x: 30px;
+        y: 23px;
+        VerticalLayout {
+            padding: 0;
+            HorizontalLayout {
+                padding: 0;
+                spacing: 0;
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 20px;
+                    horizontal-alignment: left;
+                    text: "Plan";
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 20px;
+                    horizontal-alignment: left;
+                    text: "Draft";
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 20px;
+                    horizontal-alignment: left;
+                    text: "Review";
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 20px;
+                    horizontal-alignment: left;
+                    text: "Build";
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    color: #000000;
+                    font-family: "Roboto";
+                    font-size: 20px;
+                    horizontal-alignment: left;
+                    text: "Ship";
+                    vertical-alignment: bottom;
+                }
+            }
+        }
+    }
+}

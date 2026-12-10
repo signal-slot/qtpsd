@@ -17,14 +17,8 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_0 = lv_image_create(root);
         lv_obj_set_pos(obj_0, 0, 0);
-        lv_obj_set_size(obj_0, 0, 0);
-        lv_image_set_src(obj_0, "A:images/");
-    }
-    {
-        lv_obj_t * obj_1 = lv_image_create(root);
-        lv_obj_set_pos(obj_1, 0, 0);
-        lv_obj_set_size(obj_1, 200, 200);
-        lv_image_set_src(obj_1, "A:images/red_square.png");
+        lv_obj_set_size(obj_0, 200, 200);
+        lv_image_set_src(obj_0, "A:images/red_square.png");
     }
     return root;
 }
