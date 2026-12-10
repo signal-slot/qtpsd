@@ -730,19 +730,20 @@ void fillGlyphInk(QPainter *p, const GlyphInk &ink, const QBrush &brush, bool an
 // when the text is not drawn that way: a colour bitmap font, whose strikes
 // do not scale with the layout (designAdvance()), or no face at all.
 bool textInk(GlyphInk *ink, const QPointF &pos, const QFont &font, const QString &text,
-             const GlyphSnap &snap, const GlyphStyle &style)
+             const GlyphSnap &snap, const GlyphStyle &style, bool ownSize = false)
 {
     if (colorBitmapEmScale(font) != 1)
         return false;
     // Faux bold text is laid out at its own size, with the advances its
     // dilation and its wider advances were fitted with (see chunkAdvance in
-    // QPsdTextItem::drawText())
-    const qreal k = style.fauxBold ? 1 : designLayoutScale(font, text);
+    // QPsdTextItem::drawText()); so is what `ownSize` asks for
+    ownSize = ownSize || style.fauxBold;
+    const qreal k = ownSize ? 1 : designLayoutScale(font, text);
     const QFont layoutFont = designFont(font, k);
     QTextLayout layout(text, layoutFont);
     QTextOption option;
     option.setWrapMode(QTextOption::NoWrap);
-    option.setUseDesignMetrics(style.fauxBold);
+    option.setUseDesignMetrics(ownSize);
     layout.setTextOption(option);
     layout.beginLayout();
     QTextLine line = layout.createLine();
@@ -1096,22 +1097,33 @@ void QPsdTextItem::drawText(QPainter *p) const
     // and strike-out, colour glyphs of a fallback face as they are). A run
     // set in a colour bitmap font goes through QPainter::drawText().
     //
-    // So does rotated point text that is not dilated. The glyph grid and
-    // the whole-pixel baseline were measured on upright text, where the
-    // text's axes are the document's; how Photoshop places the glyphs of a
-    // rotated line is not measured. On psd-zoo text/rotated (36 px, 45
-    // degrees) the outlines put 8.8 % of the Image Data's ink elsewhere
-    // without the grid and 9.5 % with it, QPainter::drawText() 6.5 %, so
-    // rotated text keeps the drawing and the unrounded baseline it had.
-    // Vertical point text keeps QPainter's drawing likewise (its placement
-    // from outlines is not measured either). QPainter cannot dilate glyphs,
-    // so rotated or vertical text that is dilated (Strong, faux bold) is
-    // filled from its outlines, without the grid, as it was before.
+    // EXCLUDED ON PURPOSE: rotated point text. It is not filled from its
+    // outlines and neither its glyphs nor its baseline are moved onto the
+    // grid; QPainter::drawText() draws it, as before the glyph placement
+    // (2cdd2a737). The glyph grid and the whole-pixel baseline were
+    // measured on upright text, where the text's axes are the document's;
+    // how Photoshop places the glyphs of a rotated line is not measured. On
+    // psd-zoo text/rotated (30 px, 45 degrees) the outlines put 8.8 % of
+    // the Image Data's ink elsewhere without the grid and 9.5 % with it,
+    // QPainter::drawText() 6.5 %, and the file scores 98.54 (strict 91.17)
+    // this way against 97.42 (85.51). tst_textlayout rotatedTextExcluded
+    // holds this. Do not route rotated text through the outline fill to
+    // give it a style: GlyphStyle is not what decides for it.
+    //
+    // What rotated text gets instead is what it had: a run that is dilated
+    // (Strong, faux bold) and has no underline or strike-out cannot be
+    // drawn by QPainter, which has no way to thicken a glyph, so it is
+    // filled from the outlines of its own-size layout, off the grid, as
+    // QPainterPath::addText() gave them; a run with underline or strike-out
+    // is drawn by QPainter and is not dilated (see where the runs' styles
+    // are set). Vertical point text keeps QPainter's drawing likewise (its
+    // placement from outlines is not measured either).
     auto drawGlyphs = [&](const QPointF &pos, const QFont &font, const QString &text,
                           const GlyphStyle &style, const QColor &color, const GlyphSnap &snap) {
         GlyphInk ink;
         const bool painterText = keepsPainterText && !style.dilates();
-        if (painterText || !textInk(&ink, pos, font, text, keepsPainterText ? GlyphSnap() : snap, style)) {
+        if (painterText || !textInk(&ink, pos, font, text, keepsPainterText ? GlyphSnap() : snap,
+                                    style, keepsPainterText)) {
             p->setFont(font);
             p->setPen(color);
             p->drawText(pos, text);
@@ -1205,8 +1217,18 @@ void QPsdTextItem::drawText(QPainter *p) const
         // bold instead of switching to a real bold face, and it does so on
         // real Bold faces too (Roboto-Bold + Faux Bold); it also widens
         // every advance.
-        const GlyphStyle style = GlyphStyle::forRun(antiAliasMethod, run.fauxBold, run.fauxItalic,
-                                                    colorBitmapEmScale(font) == 1);
+        GlyphStyle style = GlyphStyle::forRun(antiAliasMethod, run.fauxBold, run.fauxItalic,
+                                              colorBitmapEmScale(font) == 1);
+        // Rotated point text is excluded from the outline fill (see
+        // drawGlyphs): a rotated run with underline or strike-out stays
+        // with QPainter::drawText(), which draws its decoration, and so is
+        // not dilated. It keeps what it had for faux bold, the bold weight.
+        if (rotated && (run.underline || run.strikethrough)) {
+            if (run.fauxBold)
+                font.setWeight(QFont::Bold);
+            style = GlyphStyle::forRun(QPsdTextLayerItem::AntiAliasMethod::Other, false,
+                                       run.fauxItalic, true);
+        }
         if (const qreal extra = style.extraAdvance(fontPixelSize(font)); extra > 0) {
             const qreal tracking = font.letterSpacingType() == QFont::AbsoluteSpacing
                     ? font.letterSpacing() : 0;
@@ -1457,7 +1479,9 @@ void QPsdTextItem::drawText(QPainter *p) const
         // upright and at its own weight whatever the faux styles of the
         // item's text: psd-zoo has no list with faux bold or faux italic
         // text to tell whether Photoshop passes them on to the marker.
-        const GlyphStyle markerStyle = GlyphStyle::forRun(antiAliasMethod, false, false, true);
+        // Not in rotated point text, which QPainter draws (see drawGlyphs).
+        const GlyphStyle markerStyle = GlyphStyle::forRun(
+                rotated ? QPsdTextLayerItem::AntiAliasMethod::Other : antiAliasMethod, false, false, true);
         // Text baselines sit on whole pixels (upright text, see drawGlyphs)
         drawGlyphs(QPointF(origin.x(), rotated ? origin.y() : std::round(origin.y())),
                    line.listMarkerFont, line.listMarker,

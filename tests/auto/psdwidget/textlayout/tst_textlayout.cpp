@@ -480,6 +480,7 @@ private slots:
     void listMarkerStrong_data();
     void listMarkerStrong();
     void paragraphFauxItalicPerRun();
+    void rotatedTextExcluded();
 
 private:
     QString psdPath(const QString &relative) const;
@@ -1607,7 +1608,6 @@ void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias
 //   strike-out (30 px)          1.000 / 1.099   1.487 / 1.329
 //   paragraph, underlined       1.000 / 1.163   1.451 / 1.305
 //   rotated (30 px)             1.077 / 1.077   1.243 / 1.243
-//   rotated, underlined         1.000 / 1.082   1.000 / 1.234
 //   vertical (24 px)            1.137 / 1.137   1.386 / 1.386
 //   vertical, underlined        1.000 / 1.113   1.474 / 1.329
 //   emoji in the run (36 px)    0.761 / 1.066   0.957 / 1.261
@@ -1618,7 +1618,9 @@ void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias
 // fixed amount of Strong (StrongAntiAliasStroke, measured at 36 px) weighs
 // more on small text. The limits sit between the two columns where they
 // differ; the three rows that did not change (point text, rotated,
-// vertical) hold what was there.
+// vertical) hold what was there. Rotated point text is excluded from the
+// outline fill on purpose (rotatedTextExcluded): its row is what it had,
+// the dilated outlines of its own-size layout off the grid.
 void tst_TextLayout::glyphStyle_data()
 {
     QTest::addColumn<QString>("file");
@@ -1642,8 +1644,6 @@ void tst_TextLayout::glyphStyle_data()
                                            << 1.08 << 1.30 << 1.15 << 1.38;
     QTest::newRow("rotated") << u"rotated.psd"_s << StylePath::AsAuthored
                              << 1.04 << 1.15 << 1.12 << 1.40;
-    QTest::newRow("rotated, underlined") << u"rotated.psd"_s << StylePath::Underline
-                                         << 1.04 << 1.16 << 1.10 << 1.40;
     QTest::newRow("vertical") << u"vertical.psd"_s << StylePath::AsAuthored
                               << 1.06 << 1.22 << 1.20 << 1.55;
     QTest::newRow("vertical, underlined") << u"vertical.psd"_s << StylePath::Underline
@@ -1911,6 +1911,82 @@ void tst_TextLayout::paragraphFauxItalicPerRun()
     // Half of the text moves, the other half stays
     for (const double moved : { secondFromNone, secondFromBoth, firstFromNone, firstFromBoth })
         QVERIFY2(moved > 0.2 * bothFromNone && moved < 0.8 * bothFromNone, qPrintable(info));
+}
+
+// Guard: rotated point text is EXCLUDED, on purpose, from the glyph grid,
+// the whole-pixel baseline and the outline fill of QPsdTextItem.
+// QPainter::drawText() draws it, as before the glyph placement (2cdd2a737).
+// Why: the grid and the baseline were measured on upright text, whose axes
+// are the document's; how Photoshop places the glyphs of a rotated line is
+// not measured. Against the Photoshop-merged Image Data of psd-zoo
+// text/rotated (30 px, 45 degrees) the outlines put 8.8 % of the ink
+// elsewhere without the grid and 9.5 % with it, QPainter 6.5 %; the file
+// scores 98.54 (strict 91.17) with QPainter and 97.42 (85.51) with the
+// outlines on the grid.
+//
+// - The ink that is not where Photoshop's is stays at QPainter's 0.066;
+//   the limit sits below the 0.088 of the outline fill.
+// - A rotated run with an underline is not dilated: QPainter draws it and
+//   its bar and cannot thicken a glyph, so Strong and faux bold leave its
+//   ink as it is (1.000, 1.000). Rotated text is not to be given a style
+//   through the outline fill.
+// What rotated text does get, as it did: a run without decoration that is
+// dilated is filled from the outlines of its own-size layout, off the grid
+// (glyphStyle "rotated": Strong 1.077, faux bold 1.243).
+void tst_TextLayout::rotatedTextExcluded()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    const QString file = u"rotated.psd"_s;
+
+    QImage rendered;
+    QString problem;
+    styledText(file, {}, &rendered, &problem);
+    if (QTest::currentTestFailed())
+        return;
+    if (!problem.isEmpty())
+        QSKIP(qPrintable(problem));
+
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    loadModelFromPath(QDir(m_zooDir).filePath(file), &parser, &model);
+    const auto *text = firstTextLayer(model);
+    QVERIFY(text);
+    QVERIFY2(!qFuzzyIsNull(text->rotationAngle()), "text/rotated is not rotated");
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile());
+    QCOMPARE(rendered.size(), composite.size());
+    const double misplaced = inkMoved(rendered, composite);
+
+    auto underlined = [](bool fauxBold) {
+        return [=](QPsdTextLayerItem *, QList<QPsdTextLayerItem::Run> &runs) {
+            for (auto &run : runs) {
+                run.underline = true;
+                run.fauxBold = fauxBold;
+            }
+        };
+    };
+    QImage plain, strong, fauxBold;
+    styledText(file, "AnSm", &plain, &problem, underlined(false));
+    if (QTest::currentTestFailed())
+        return;
+    styledText(file, "AnSt", &strong, &problem, underlined(false));
+    if (QTest::currentTestFailed())
+        return;
+    styledText(file, "AnSm", &fauxBold, &problem, underlined(true));
+    if (QTest::currentTestFailed())
+        return;
+    const double plainInk = inkSum(plain);
+    QVERIFY(plainInk > 100);
+    const double strongRatio = inkSum(strong) / plainInk;
+    const double fauxBoldRatio = inkSum(fauxBold) / plainInk;
+
+    const QString info = u"%1: ink not where Photoshop's is %2 (QPainter 0.066, outline fill 0.088); underlined run, Strong %3 and faux bold %4 of the plain ink"_s
+        .arg(file).arg(misplaced, 0, 'f', 3).arg(strongRatio, 0, 'f', 3).arg(fauxBoldRatio, 0, 'f', 3);
+    qDebug().noquote() << info;
+    QVERIFY2(misplaced <= 0.075, qPrintable(info));
+    QVERIFY2(qAbs(strongRatio - 1.0) <= 0.005, qPrintable(info));
+    QVERIFY2(qAbs(fauxBoldRatio - 1.0) <= 0.005, qPrintable(info));
 }
 
 QTEST_MAIN(tst_TextLayout)
