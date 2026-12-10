@@ -142,6 +142,15 @@ public:
     bool isAntialiased() const;
     AntiAliasMethod antiAliasMethod() const;
 
+    // False when "Fractional Widths" is off for the layer (the engine
+    // data's UseFractionalGlyphWidths false): Photoshop then spaces the
+    // glyphs in whole pixels instead of at their fractional advances. True
+    // when the flag is on or missing.
+    bool fractionalWidths() const;
+    // True when "System Layout" is on (the text descriptor's textGridding
+    // is not None): glyphs sit on whole pixels as well.
+    bool systemLayout() const;
+
     // The writing direction of the text. Qt::Vertical for text that runs
     // top to bottom (psd-zoo text/vertical.psd), read from the text
     // descriptor's Ornt enum (Vrtc) and, when that is missing, from the
