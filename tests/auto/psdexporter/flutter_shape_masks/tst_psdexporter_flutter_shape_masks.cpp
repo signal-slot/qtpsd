@@ -18,6 +18,9 @@
 #include <QtGui/QPainterPath>
 #include <QtTest/QtTest>
 
+#include <memory>
+#include <vector>
+
 using namespace Qt::StringLiterals;
 
 // Masks on Flutter shape layers, checked against Photoshop: the merged
@@ -56,9 +59,9 @@ private:
 
     QString m_zoo;
     QTemporaryDir m_out;
-    QPsdGuiLayerTreeItemModel m_guiModels[3];
-    QPsdExporterTreeItemModel m_models[3];
-    int m_used = 0;
+    // one pair per export; the exported items must outlive the call
+    std::vector<std::unique_ptr<QPsdGuiLayerTreeItemModel>> m_guiModels;
+    std::vector<std::unique_ptr<QPsdExporterTreeItemModel>> m_models;
 };
 
 void tst_FlutterShapeMasks::initTestCase()
@@ -190,11 +193,12 @@ static double matchPercent(const QImage &actual, const QImage &merged, const QRe
 bool tst_FlutterShapeMasks::exportPsd(const QString &file, Export *out)
 {
     const QString path = m_zoo + "/" + file + ".psd";
-    if (!QFileInfo::exists(path) || m_used >= 3)
+    if (!QFileInfo::exists(path))
         return false;
-    auto &guiModel = m_guiModels[m_used];
-    auto &model = m_models[m_used];
-    ++m_used;
+    m_guiModels.push_back(std::make_unique<QPsdGuiLayerTreeItemModel>());
+    m_models.push_back(std::make_unique<QPsdExporterTreeItemModel>());
+    auto &guiModel = *m_guiModels.back();
+    auto &model = *m_models.back();
     model.setSourceModel(&guiModel);
     model.load(path);
     if (model.rowCount() != 2)

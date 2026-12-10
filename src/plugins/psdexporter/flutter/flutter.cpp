@@ -486,25 +486,33 @@ class PsdClipGroup extends SingleChildRenderObjectWidget {
       _PsdClipLayerRender(BlendMode.srcOver);
 }
 
-// Paints its child only where the backdrop (the base layer) has alpha
+// Paints its child only where the backdrop (the base layer) has alpha.
+// The clipped layer's own opacity rides on this saveLayer's paint: an
+// Opacity widget here would push a compositing layer that escapes the
+// srcATop blend and paints outside the base.
 class PsdClipped extends SingleChildRenderObjectWidget {
-  const PsdClipped({super.key, super.child});
+  const PsdClipped({super.key, this.opacity = 1.0, super.child});
+
+  final double opacity;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _PsdClipLayerRender(BlendMode.srcATop);
+      _PsdClipLayerRender(BlendMode.srcATop, opacity);
 }
 
 class _PsdClipLayerRender extends RenderProxyBox {
-  _PsdClipLayerRender(this._blendMode);
+  _PsdClipLayerRender(this._blendMode, [this._opacity = 1.0]);
 
   final BlendMode _blendMode;
+  final double _opacity;
 
   @override
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()..blendMode = _blendMode);
+        .saveLayer(offset & size, Paint()
+          ..blendMode = _blendMode
+          ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
     context.canvas.restore();
   }
@@ -1250,12 +1258,32 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     outputRectProp(QRectF(-QPointF(rect.topLeft()), canvas.size()), &outsidePositioned, false, true);
     outsidePositioned.properties.insert("child"_L1, QVariant::fromValue(outsideFill));
 
+    // Inside the mask the fill paints at full colour, clipped by the mask:
+    // Photoshop's merged Image Data stops the opaque fill exactly at the
+    // vector mask rect, not at the layer box. For a rectangular mask and a
+    // rectangular fill that is their intersection, emitted as a Positioned
+    // box. A fill with path or rounded geometry carries its own coordinates
+    // and stays in the full layer box.
+    Element shapeChild = *element;
+    if (vmask.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+        && shape->pathInfo().type == QPsdAbstractLayerItem::PathInfo::Rectangle
+        && !shapeChild.properties.contains("left"_L1)) {
+        const QRectF inner = QRectF(QPointF(0, 0), QSizeF(rect.size())).intersected(vmask.rect);
+        if (!inner.isEmpty()) {
+            Element clipPositioned;
+            clipPositioned.type = "Positioned"_L1;
+            outputRectProp(inner, &clipPositioned, false, true);
+            clipPositioned.properties.insert("child"_L1, QVariant::fromValue(shapeChild));
+            shapeChild = clipPositioned;
+        }
+    }
+
     Element stack;
     stack.type = "Stack"_L1;
     stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
     stack.properties.insert("fit"_L1, "StackFit.expand"_L1);
     stack.children.append(outsidePositioned);
-    stack.children.append(*element);
+    stack.children.append(shapeChild);
     *element = stack;
     return true;
 }
@@ -1429,6 +1457,12 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
     QString name = saveLayerImage(image);
+    if (name.isEmpty()) {
+        // The layer has no raster: no asset was written, and an Image.asset
+        // for a missing file fails to load and paints Flutter's error banner
+        // over the capture. The layer paints nothing: skip it.
+        return false;
+    }
 
     element->type = "Image.asset";
     element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
@@ -1744,7 +1778,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &element);
+            if (!outputImage(index, &element))
+                return true;
             outputRasterEffects(item, &element, imports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
@@ -1926,13 +1961,44 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 imports->insert("package:flutter/rendering.dart");
                 m_needsClipWidget = true;
 
+                // The layer's opacity must ride on PsdClipped's own
+                // saveLayer paint: an Opacity widget inside the clipped
+                // layer would push a compositing layer that escapes the
+                // srcATop blend and paints outside the base.
+                Element clippedContent = *pElement;
+                std::function<std::optional<qreal>(Element *)> peelOpacity
+                    = [&peelOpacity](Element *wrapper) -> std::optional<qreal> {
+                    if (wrapper->type == "Opacity"_L1) {
+                        QVariant inner = wrapper->properties.value("child"_L1);
+                        if (!inner.canConvert<Element>())
+                            return std::nullopt;
+                        const qreal op = wrapper->properties.value("opacity"_L1).toReal();
+                        *wrapper = inner.value<Element>();
+                        return op;
+                    }
+                    if (wrapper->type == "Positioned"_L1 || wrapper->type == "Visibility"_L1) {
+                        QVariant inner = wrapper->properties.value("child"_L1);
+                        if (inner.canConvert<Element>()) {
+                            Element child = inner.value<Element>();
+                            if (const auto op = peelOpacity(&child)) {
+                                wrapper->properties.insert("child"_L1, QVariant::fromValue(child));
+                                return op;
+                            }
+                        }
+                    }
+                    return std::nullopt;
+                };
+                const auto clippedOpacity = peelOpacity(&clippedContent);
+
                 Element clippedStack;
                 clippedStack.type = "Stack"_L1;
                 clippedStack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
                 clippedStack.properties.insert("fit"_L1, "StackFit.expand"_L1);
-                clippedStack.children.append(*pElement);
+                clippedStack.children.append(clippedContent);
                 Element clipped;
                 clipped.type = "PsdClipped"_L1;
+                if (clippedOpacity.has_value())
+                    clipped.properties.insert("opacity"_L1, *clippedOpacity);
                 clipped.properties.insert("child"_L1, QVariant::fromValue(clippedStack));
 
                 Element &last = parent->children.last();
@@ -2000,8 +2066,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                         break; }
                     case QPsdAbstractLayerItem::Image:
                     case QPsdAbstractLayerItem::Shape: {
-                        Element imageElem;
                         const QString name = saveLayerImage(i);
+                        if (name.isEmpty())
+                            break;      // empty raster: nothing to paint
+                        Element imageElem;
                         imageElem.type = "Image.asset"_L1;
                         imageElem.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
                         imageElem.properties.insert("fit", "BoxFit.contain");
@@ -2062,7 +2130,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &component);
+            if (!outputImage(index, &component))
+                return true;
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         default:

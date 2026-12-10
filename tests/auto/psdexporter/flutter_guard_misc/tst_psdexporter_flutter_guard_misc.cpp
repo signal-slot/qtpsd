@@ -203,17 +203,22 @@ void tst_FlutterGuardMisc::opacity()
     const Export e = exportPsd(category, name);
     QVERIFY(e.ok);
 
+    // A layer whose decoded rect is empty paints nothing (checked against the
+    // merged Image Data of layer/50.psd: the composite is exactly its
+    // background), so there is no place for its opacity in the Dart.
     bool any = false;
     for (const Node &node : e.nodes)
-        any |= node.shown && node.opacity.has_value();
+        any |= node.shown && !node.empty && node.opacity.has_value();
     if (any) {
-        QVERIFY2(e.dart.contains(u"Opacity("_s), "layer opacity is not emitted");
+        QVERIFY2(e.dart.contains(u"Opacity("_s) || e.dart.contains(u"opacity: "_s),
+                 "layer opacity is not emitted");
     } else {
-        QVERIFY2(!e.dart.contains(u"Opacity("_s), "Opacity emitted for fully opaque layers");
+        QVERIFY2(!e.dart.contains(u"Opacity("_s) && !e.dart.contains(u"opacity: "_s),
+                 "opacity emitted for fully opaque layers");
     }
     static const QRegularExpression re(u"opacity:\\s*([0-9.]+)"_s);
     for (const Node &node : e.nodes) {
-        if (!node.shown || !node.opacity)
+        if (!node.shown || !node.opacity || node.empty)
             continue;
         bool found = false;
         auto it = re.globalMatch(e.dart);
