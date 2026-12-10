@@ -151,6 +151,10 @@ protected:
     // True once any saved QML file imports QtQuick.Controls. Lets the Qt for
     // MCUs subclass emit `MCU.qulModules: ["Controls"]` only when needed.
     mutable bool m_usedControls = false;
+    // Outer glows with a blend mode other than Normal, emitted by
+    // outputImage() as their own Image: traverseTree() places it right
+    // below the layer so the blend mode composites it with the backdrop.
+    mutable QList<Element> m_pendingGlows;
 };
 
 QT_END_NAMESPACE
