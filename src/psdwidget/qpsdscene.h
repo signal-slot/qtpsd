@@ -31,6 +31,14 @@ public:
     // result (adjustment layers, document alpha mask) and therefore must be
     // rendered onto a QImage paint device
     bool needsImageBackbuffer() const;
+    // True (the default) when the scene may show the Photoshop-merged
+    // composite ("Image Data") in place of, or on top of, its layers: for
+    // CMYK documents, for documents without layer records, as the document
+    // alpha mask, and over grain adjustment layers. Turning it off renders
+    // the layers only; similarity measurements use that to score what the
+    // layers alone produce, since the composite is the reference itself.
+    bool compositeFallbackEnabled() const;
+    void setCompositeFallbackEnabled(bool enabled);
 
 protected:
     void drawBackground(QPainter *painter, const QRectF &rect) override;
