@@ -288,12 +288,11 @@ void tst_ImageDataToImage::generateImages()
             image = image.convertToFormat(QImage::Format_RGB32);
         }
     }
-    // 32-bit files may carry a blank merged preview; fall back to the flattened layers.
-    if (header.depth() == 32 && (image.isNull() || QtPsdGui::isBlankImage(image))) {
-        const QImage flattened = QtPsdGui::layersToImage(parser);
-        if (!flattened.isNull())
-            image = flattened;
-    }
+    // 32-bit files may carry a blank merged preview. Then the file has no
+    // Photoshop reference: qtpsd's own flattening of the layers is no ground
+    // truth, so no reference PNG is written, only a marker (<name>.noref)
+    // that tells the similarity measurement to leave the file out.
+    const bool noReference = header.depth() == 32 && (image.isNull() || QtPsdGui::isBlankImage(image));
 
     if (image.isNull()) {
         const QSize canvasSize(header.width(), header.height());
@@ -326,6 +325,17 @@ void tst_ImageDataToImage::generateImages()
     }
 
     const QString outputPath = outputDir + "/images/imagedata/" + sourceId + "/" + dirPart + baseName + ".png";
+    const QString noReferencePath = outputDir + "/images/imagedata/" + sourceId + "/" + dirPart + baseName + ".noref";
+    QFile::remove(outputPath);
+    QFile::remove(noReferencePath);
+    if (noReference) {
+        QFile marker(noReferencePath);
+        QVERIFY2(marker.open(QIODevice::WriteOnly | QIODevice::Text),
+                 qPrintable(QString("Failed to write marker: %1").arg(noReferencePath)));
+        marker.write("no Photoshop reference: 32-bit file with a blank merged composite\n");
+        marker.close();
+        QSKIP("No Photoshop reference: 32-bit file with a blank merged composite");
+    }
     QVERIFY2(image.save(outputPath), qPrintable(QString("Failed to save Image Data image: %1").arg(outputPath)));
 }
 

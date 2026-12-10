@@ -72,6 +72,7 @@ public:
     bool showChecker = false;
     QImage documentAlphaMask;
     QColor canvasColor;
+    bool compositeFallbackEnabled = true;
 };
 
 QPsdScene::Private::Private(QPsdScene *parent)
@@ -145,6 +146,20 @@ void QPsdScene::setCanvasColor(const QColor &color)
     invalidate(sceneRect(), QGraphicsScene::BackgroundLayer);
 }
 
+bool QPsdScene::compositeFallbackEnabled() const
+{
+    return d->compositeFallbackEnabled;
+}
+
+void QPsdScene::setCompositeFallbackEnabled(bool enabled)
+{
+    if (d->compositeFallbackEnabled == enabled)
+        return;
+    d->compositeFallbackEnabled = enabled;
+    if (d->model)
+        reset();
+}
+
 bool QPsdScene::needsImageBackbuffer() const
 {
     if (!d->documentAlphaMask.isNull())
@@ -193,7 +208,7 @@ void QPsdScene::reset()
         return;
     }
 
-    if (d->model->colorMode() == QPsdFileHeader::CMYK) {
+    if (d->compositeFallbackEnabled && d->model->colorMode() == QPsdFileHeader::CMYK) {
         // Use the merged image from the Image Data section
         // For CMYK documents, this ensures correct color compositing in CMYK space
         QImage mergedImage = d->model->mergedImage();
@@ -298,6 +313,13 @@ void QPsdScene::reset()
     };
 
     traverseTree(QModelIndex(), nullptr, QPainter::CompositionMode_SourceOver);
+
+    // Without the composite fallbacks, the layers alone are shown: neither the
+    // merged image's alpha nor the merged image itself
+    if (!d->compositeFallbackEnabled) {
+        setSceneRect(QRect{ QPoint{}, d->model->size() });
+        return;
+    }
 
     // Store document-level alpha mask for post-processing in drawForeground()
     d->documentAlphaMask = d->model->documentAlphaMask();

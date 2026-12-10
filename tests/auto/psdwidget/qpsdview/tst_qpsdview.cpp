@@ -6,6 +6,7 @@
 #include <QtGui/QPainter>
 #include <QtWidgets/QApplication>
 #include <QtPsdCore/QPsdParser>
+#include <QtPsdWidget/QPsdScene>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 #include <QtCore/QDirIterator>
@@ -57,6 +58,7 @@ private:
     QString m_outputBaseDir;
     int m_limit = 0;
     qint64 m_maxRenderPixels = 0; // 0 = render every document
+    bool m_noComposite = false;   // QTPSD_VIEW_NO_COMPOSITE: layers only
     QList<SourceInfo> m_sources;
 };
 
@@ -111,6 +113,13 @@ void tst_QPsdView::initTestCase()
     // Saving images means a similarity measurement: every document must be
     // rendered and scored, so the guard is off unless set explicitly.
     m_maxRenderPixels = maxRenderPixelsFromEnvironment(m_saveImages ? 0 : DefaultMaxRenderPixels);
+
+    // QTPSD_VIEW_NO_COMPOSITE=1 turns off QPsdScene's composite fallbacks, so
+    // the rendering shows what the layers alone produce and never the
+    // Photoshop-merged composite it is compared against
+    m_noComposite = qEnvironmentVariableIntValue("QTPSD_VIEW_NO_COMPOSITE") != 0;
+    if (m_noComposite)
+        qDebug() << "QPsdScene composite fallbacks are off (QTPSD_VIEW_NO_COMPOSITE)";
 }
 
 void tst_QPsdView::addPsdFiles()
@@ -164,6 +173,14 @@ QImage tst_QPsdView::renderPsdView(const QPsdParser &parser)
     view.setAttribute(Qt::WA_TranslucentBackground);
     view.resize(canvasSize.grownBy({1, 1, 1, 1}));
     view.viewport()->resize(canvasSize);
+    if (m_noComposite) {
+        auto *scene = qobject_cast<QPsdScene *>(view.scene());
+        if (!scene) {
+            qWarning("QTPSD_VIEW_NO_COMPOSITE: QPsdView has no QPsdScene");
+            return QImage();
+        }
+        scene->setCompositeFallbackEnabled(false);
+    }
     view.setModel(&model);
 
     QImage rendered(canvasSize, QImage::Format_ARGB32);

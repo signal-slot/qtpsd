@@ -12,7 +12,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/measure_qpsdview_similarity.sh [--build-dir <dir>] [--out <dir>] [--filter <glob|listfile>]
+  scripts/measure_qpsdview_similarity.sh [--build-dir <dir>] [--out <dir>] [--filter <glob|listfile>] [--no-composite]
   scripts/measure_qpsdview_similarity.sh --compare <old.tsv> <new.tsv> [--threshold 0.05]
   scripts/measure_qpsdview_similarity.sh --compare-docs <tsv> [--threshold 0.05]
 
@@ -28,11 +28,31 @@ Measure options:
                       the run stops with an error. Without --filter everything is
                       run.
   --timeout <sec>     Per test-binary / per-file timeout (default: 3600 / 300)
+  --no-composite      Turn off QPsdScene's composite fallbacks (QTPSD_VIEW_NO_COMPOSITE=1
+                      for tst_qpsdview): QPsdView renders the layers only and never
+                      shows the Photoshop-merged composite it is compared against
+                      (CMYK documents, documents without layer records, the
+                      document alpha mask, grain layers). Default --out:
+                      <build-dir>/similarity/psd-zoo-no-composite
 
-Output: <out>/qpsdview_scores.tsv  (relative path <TAB> score in percent | FAIL | MISSING)
-  FAIL    = the file could not be rendered (test failure, crash, timeout, no output PNG)
-  MISSING = not measured (only in TSVs written by older versions of this script,
-            which skipped *.psb)
+Output: <out>/qpsdview_scores.tsv, one line per file:
+  relative path <TAB> score <TAB> strict <TAB> exact <TAB> label
+  score   = similarity in percent | FAIL | MISSING | - (no reference)
+            FAIL    = the file could not be rendered (test failure, crash,
+                      timeout, no output PNG)
+            MISSING = not measured (only in TSVs written by older versions of
+                      this script, which skipped *.psb)
+  strict  = the score without the 3x3 neighborhood search, in percent (- if not measured)
+  exact   = percentage of the scored (content) pixels whose colors over white
+            are identical (- if not measured)
+  label   = empty, or why the score says nothing about QPsdView:
+            "composite only"  the file has no layer records
+            "n/a"             no content: every pixel of both images is 250 or more
+                              over white (the score is a meaningless 100)
+            "no reference"    no Photoshop composite (a 32-bit file with a blank
+                              merged composite); not compared at all
+  Labelled files and FAILs stay out of the mean printed at the end.
+  TSVs of older versions of this script have the first two columns only.
 A crash of a test binary does not abort the measurement: the remaining files are
 re-run one at a time, so each crash is attributed to its file (log: <out>/logs/).
 
@@ -55,6 +75,7 @@ cmp_old=""
 cmp_new=""
 bin_timeout=3600
 file_timeout=300
+no_composite=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -63,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --filter) filter="$2"; shift 2 ;;
     --threshold) threshold="$2"; shift 2 ;;
     --timeout) bin_timeout="$2"; file_timeout="$2"; shift 2 ;;
+    --no-composite) no_composite=1; shift ;;
     --compare) mode="compare"; cmp_old="$2"; cmp_new="$3"; shift 3 ;;
     --compare-docs) mode="compare-docs"; cmp_new="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -72,29 +94,51 @@ done
 
 # ---- comparison ------------------------------------------------------------
 # $1 old tsv, $2 new tsv, $3 threshold. Prints deltas; exit 1 on regression.
+# Each line shows the score, then the strict score and the exact-match
+# percentage (columns 3 and 4, "-" when a TSV has none). Only a score drop
+# counts as a regression, and only for a file without a label: a file that
+# gains a label (composite only, n/a, no reference) is listed as LABEL, and a
+# labelled file's drop is shown but not counted, since its score says nothing
+# about QPsdView.
 compare_tsv() {
   awk -F'\t' -v thr="$3" '
     function num(s) { return (s ~ /^-?[0-9]+(\.[0-9]+)?$/) }
-    NR == FNR { old[$1] = $2; next }
+    function col(s) { return (s == "") ? "-" : s }
+    function extra(k,   s) {
+      s = sprintf("  strict %s -> %s  exact %s -> %s", col(ostrict[k]), col($3), col(oexact[k]), col($4))
+      if (olabel[k] != "" || $5 != "") s = s sprintf("  [%s -> %s]", col(olabel[k]), col($5))
+      return s
+    }
+    function changed(a, b) { return (num(a) && num(b)) ? (a - b > thr || b - a > thr) : (col(a) != col(b)) }
+    NR == FNR { old[$1] = $2; ostrict[$1] = $3; oexact[$1] = $4; olabel[$1] = $5; next }
     {
       seen[$1] = 1
-      if (!($1 in old)) { printf "NEW      %-60s %s\n", $1, $2; next }
+      if (!($1 in old)) { printf "NEW      %-60s %s  strict %s  exact %s%s\n", $1, $2, col($3), col($4), ($5 != "" ? "  [" $5 "]" : ""); next }
       o = old[$1]; n = $2
+      if (olabel[$1] == "" && $5 == "" && num(o) && num(n)) { cn++; co += o; cw += n }
+      if (olabel[$1] != $5) {
+        printf "LABEL    %-60s %s -> %s%s\n", $1, o, n, extra($1)
+        if ($5 == "" && num(o) && !num(n)) bad++
+        next
+      }
       if (num(o) && num(n)) {
         d = n - o
         if (d > thr || d < -thr) {
           tag = (d < -thr) ? "DROP" : "GAIN"
-          printf "%-8s %-60s %7.2f -> %7.2f (%+.2f)\n", tag, $1, o, n, d
-          if (d < -thr) bad++
+          printf "%-8s %-60s %7.2f -> %7.2f (%+.2f)%s%s\n", tag, $1, o, n, d, extra($1), ($5 != "" ? "  (labelled, not counted)" : "")
+          if (d < -thr && $5 == "") bad++
+        } else if ((ostrict[$1] != "" && changed(ostrict[$1], $3)) || (oexact[$1] != "" && changed(oexact[$1], $4))) {
+          printf "STRICT   %-60s %7.2f -> %7.2f%s\n", $1, o, n, extra($1)
         }
       } else if (o != n) {
         # a measurable file turning into FAIL/MISSING is a regression
-        if (num(o)) { printf "DROP     %-60s %7.2f -> %s\n", $1, o, n; bad++ }
-        else printf "CHANGE   %-60s %s -> %s\n", $1, o, n
+        if (num(o) && $5 == "") { printf "DROP     %-60s %7.2f -> %s%s\n", $1, o, n, extra($1); bad++ }
+        else printf "CHANGE   %-60s %s -> %s%s\n", $1, o, n, extra($1)
       }
     }
     END {
-      for (k in old) if (!(k in seen)) { printf "GONE     %-60s (was %s)\n", k, old[k]; if (num(old[k])) bad++ }
+      for (k in old) if (!(k in seen)) { printf "GONE     %-60s (was %s)\n", k, old[k]; if (num(old[k]) && olabel[k] == "") bad++ }
+      if (cn) printf "Mean of %d unlabelled files measured in both: %.2f -> %.2f\n", cn, co / cn, cw / cn
       if (bad) { printf "%d file(s) regressed by more than %s\n", bad, thr; exit 1 }
       print "No regression (threshold " thr ")"
     }' "$1" "$2"
@@ -133,7 +177,9 @@ fi
 
 # ---- measurement -----------------------------------------------------------
 build_dir="$(cd -- "${build_dir}" && pwd)"
-out_dir="${out_dir:-${build_dir}/similarity/psd-zoo}"
+out_suffix=""
+[[ "${no_composite}" == 1 ]] && out_suffix="-no-composite"
+out_dir="${out_dir:-${build_dir}/similarity/psd-zoo${out_suffix}}"
 mkdir -p "${out_dir}/logs"
 out_dir="$(cd -- "${out_dir}" && pwd)"
 source_root="${repo_root}/tests/auto/3rdparty/psd-zoo"
@@ -144,7 +190,7 @@ source_id="psd-zoo"
 # output directory's TSV (the result of a previous full run), so a filtered run
 # into a fresh directory still yields a TSV covering every file. If neither
 # exists, the lines kept from the previous run have no source: stop.
-default_out_dir="${build_dir}/similarity/${source_id}"
+default_out_dir="${build_dir}/similarity/${source_id}${out_suffix}"
 if [[ -n "${filter}" && ! -f "${out_dir}/qpsdview_scores.tsv" ]]; then
   seed_tsv="${default_out_dir}/qpsdview_scores.tsv"
   if [[ "${out_dir}" != "${default_out_dir}" && -f "${seed_tsv}" ]]; then
@@ -205,7 +251,7 @@ else
   # Also drop the reference (imagedata) PNGs so they are decoded afresh, and any diffs.
   while IFS= read -r f; do
     for d in "${images}"/*/; do
-      rm -f "${d}${source_id}/${f%.*}.png" "${d}${source_id}/${f%.*}_diff.png"
+      rm -f "${d}${source_id}/${f%.*}.png" "${d}${source_id}/${f%.*}_diff.png" "${d}${source_id}/${f%.*}.noref"
     done
   done < "${selected}"
 fi
@@ -213,6 +259,13 @@ fi
 run_env() {  # run_env <timeout> <cmd...>; returns the command status
   local t="$1"; shift
   env -u QT_IM_MODULE "${qt_plugin_env[@]}" QT_QPA_PLATFORM=offscreen timeout -k 10 "${t}" "$@"
+}
+
+# True when a stage wrote its output for a file: the PNG, or the marker of the
+# Image Data stage for a file without a Photoshop reference.
+has_output() {  # has_output <subdir> <relative path>
+  local base="${images}/$1/${source_id}/${2%.*}"
+  [[ -f "${base}.png" || -f "${base}.noref" ]]
 }
 
 # Run a test binary for the whole corpus (or the selected rows), then re-run any
@@ -230,13 +283,13 @@ run_stage() {
   fi
   local redo=0 f
   while IFS= read -r f; do
-    [[ -f "${images}/${sub}/${source_id}/${f%.*}.png" ]] && continue
+    has_output "${sub}" "${f}" && continue
     redo=$((redo + 1))
     local flog="${out_dir}/logs/${label}.$(echo "${f%.*}" | tr '/' '_').log"
     local rc=0
     run_env "${file_timeout}" env "$@" "${bin}" "generateImages:${source_id}/${f}" > "${flog}" 2>&1 || rc=$?
     echo "   ${label} ${f}: exit ${rc}" >> "${log}"
-    if [[ ! -f "${images}/${sub}/${source_id}/${f%.*}.png" ]]; then
+    if ! has_output "${sub}" "${f}"; then
       echo "   ${label}: no output for ${f} (exit ${rc}): $(grep -E 'ASSERT|FAIL!|Segmentation|Aborted|Received signal|Failed' "${flog}" | head -1)"
     fi
   done < "${selected}"
@@ -248,42 +301,53 @@ run_stage imagedata "${image_data_test}" imagedata \
   "QTPSD_IMAGE_OUTPUT_PATH=${images%/images}" "QTPSD_IMAGE_SOURCES=${source_id}"
 
 # Step 2: QPsdView. tst_qpsdview's single test function is generateImages as well.
-run_stage psdview "${psdview_test}" psdview \
-  "QTPSD_VIEW_OUTPUT_PATH=${out_dir}" "QTPSD_VIEW_SOURCES=${source_id}"
+view_env=("QTPSD_VIEW_OUTPUT_PATH=${out_dir}" "QTPSD_VIEW_SOURCES=${source_id}")
+[[ "${no_composite}" == 1 ]] && view_env+=("QTPSD_VIEW_NO_COMPOSITE=1")
+run_stage psdview "${psdview_test}" psdview "${view_env[@]}"
 
 # Step 3: similarity report, with no exporter enabled ("none" matches none of the names).
+# The detail TSV adds the strict score, the exact-match percentage and the label.
 echo "== similarity report =="
+details="${out_dir}/qpsdview_details.tsv"
+rm -f "${details}"
 run_env "${bin_timeout}" env \
   QTPSD_SIMILARITY_OUTPUT_PATH="${out_dir}" \
+  QTPSD_SIMILARITY_DETAIL_TSV="${details}" \
   QTPSD_SIMILARITY_SOURCE="${source_id}" \
   QTPSD_SIMILARITY_RUN_EXPORT=0 \
   QTPSD_SIMILARITY_EXPORTERS="none" \
   "${similarity_test}" generateReport > "${out_dir}/logs/report.log" 2>&1 \
   || { echo "generateReport failed, see ${out_dir}/logs/report.log" >&2; exit 1; }
 
+[[ -f "${details}" ]] || : > "${details}"
 report="${out_dir}/similarity_report_${source_id}.md"
 report_tsv="${out_dir}/report_scores.tsv"
 docs_to_tsv "${report}" > "${report_tsv}"
 
 # Merge: every psd-zoo file gets a line. Files not in the report or with an
-# empty rendering are FAIL.
+# empty rendering are FAIL; a file without a Photoshop reference gets "-".
 merged="${out_dir}/qpsdview_scores.tsv.new"
-awk -F'\t' -v OFS='\t' -v selfile="${selected}" '
-  BEGIN { while ((getline l < selfile) > 0) sel[l] = 1 }
+awk -F'\t' -v OFS='\t' '
   FILENAME == ARGV[1] { score[$1] = $2; next }
+  FILENAME == ARGV[2] { strict[$1] = $2; exact[$1] = $3; label[$1] = $4; next }
   { f = $0
     if (!(f in score)) s = "FAIL"
     else s = score[f]
     if (s == "MISSING" || s == "-" || s == "") s = "FAIL"
-    print f, s }' "${report_tsv}" "${all_list}" > "${merged}"
+    st = (f in strict) ? strict[f] : "-"
+    ex = (f in exact) ? exact[f] : "-"
+    lb = label[f]
+    if (lb == "no reference") { s = "-"; st = "-"; ex = "-" }
+    else if (s == "FAIL") { st = "-"; ex = "-" }
+    print f, s, st, ex, lb }' "${report_tsv}" "${details}" "${all_list}" > "${merged}"
 
 tsv="${out_dir}/qpsdview_scores.tsv"
 if [[ -n "${filter}" && -f "${tsv}" ]]; then
   # keep the previous lines of files that were not re-measured
   awk -F'\t' -v OFS='\t' -v selfile="${selected}" '
     BEGIN { while ((getline l < selfile) > 0) sel[l] = 1 }
-    NR == FNR { old[$1] = $2; next }
-    { if ($1 in sel || !($1 in old)) print; else print $1, old[$1] }' "${tsv}" "${merged}" > "${tsv}.tmp"
+    NR == FNR { old[$1] = $0; next }
+    { if ($1 in sel || !($1 in old)) print; else print old[$1] }' "${tsv}" "${merged}" > "${tsv}.tmp"
   mv "${tsv}.tmp" "${tsv}"
   rm -f "${merged}"
 else
@@ -292,4 +356,15 @@ fi
 
 echo "== QPsdView scores (${tsv}) =="
 cat "${tsv}"
-echo "Files: $(wc -l < "${tsv}"), FAIL: $(grep -c $'\tFAIL$' "${tsv}" || true), MISSING: $(grep -c $'\tMISSING$' "${tsv}" || true)"
+echo "Files: $(wc -l < "${tsv}"), FAIL: $(cut -f2 "${tsv}" | grep -cx FAIL || true), MISSING: $(cut -f2 "${tsv}" | grep -cx MISSING || true)"
+awk -F'\t' '
+  function num(s) { return (s ~ /^-?[0-9]+(\.[0-9]+)?$/) }
+  $5 != "" { lab[$5]++; next }
+  num($2) { n++; s += $2; if (num($3)) { ns++; st += $3 } ; if (num($4)) { ne++; ex += $4 } }
+  END {
+    for (l in lab) printf "Labelled \"%s\": %d (not in the mean)\n", l, lab[l]
+    if (n) printf "Mean of %d scored files: score %.2f", n, s / n
+    if (ns) printf ", strict %.2f", st / ns
+    if (ne) printf ", exact %.2f", ex / ne
+    if (n) printf "\n"
+  }' "${tsv}"
