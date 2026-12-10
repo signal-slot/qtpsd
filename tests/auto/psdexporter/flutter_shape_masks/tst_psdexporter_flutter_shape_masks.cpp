@@ -56,8 +56,11 @@ private:
 
     QString m_zoo;
     QTemporaryDir m_out;
-    QPsdGuiLayerTreeItemModel m_guiModels[3];
-    QPsdExporterTreeItemModel m_models[3];
+    // one pair per export (layerMask, vectorMaskDensity and the two
+    // capture rows); the exported items must outlive the call
+    static constexpr int maxExports = 4;
+    QPsdGuiLayerTreeItemModel m_guiModels[maxExports];
+    QPsdExporterTreeItemModel m_models[maxExports];
     int m_used = 0;
 };
 
@@ -190,7 +193,7 @@ static double matchPercent(const QImage &actual, const QImage &merged, const QRe
 bool tst_FlutterShapeMasks::exportPsd(const QString &file, Export *out)
 {
     const QString path = m_zoo + "/" + file + ".psd";
-    if (!QFileInfo::exists(path) || m_used >= 3)
+    if (!QFileInfo::exists(path) || m_used >= maxExports)
         return false;
     auto &guiModel = m_guiModels[m_used];
     auto &model = m_models[m_used];

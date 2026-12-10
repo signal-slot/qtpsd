@@ -334,6 +334,9 @@ void tst_FlutterGuardGroups::opacity()
         // a blending layer carries its opacity in PsdNativeBlend itself
         for (qsizetype open : enclosing(e.dart, u"PsdNativeBlend"_s, pos))
             emitted *= argValue(e.dart, open, u"opacity"_s).value_or(1.0);
+        // a clipped layer carries it in PsdClipped
+        for (qsizetype open : enclosing(e.dart, u"PsdClipped"_s, pos))
+            emitted *= argValue(e.dart, open, u"opacity"_s).value_or(1.0);
         QVERIFY2(qAbs(emitted - folderChain * node.opacity) < 0.01,
                  qPrintable(u"%1: layer %2 opacity %3, expected %4"_s
                                 .arg(name, node.name).arg(emitted).arg(folderChain * node.opacity)));

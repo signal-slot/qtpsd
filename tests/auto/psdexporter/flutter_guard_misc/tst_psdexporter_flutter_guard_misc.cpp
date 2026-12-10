@@ -203,9 +203,13 @@ void tst_FlutterGuardMisc::opacity()
     const Export e = exportPsd(category, name);
     QVERIFY(e.ok);
 
+    // a raster layer with empty bounds paints nothing and is not exported
+    auto painted = [](const Node &node) {
+        return node.shown && !(!node.asset.isEmpty() && node.empty);
+    };
     bool any = false;
     for (const Node &node : e.nodes)
-        any |= node.shown && node.opacity.has_value();
+        any |= painted(node) && node.opacity.has_value();
     if (any) {
         QVERIFY2(e.dart.contains(u"Opacity("_s), "layer opacity is not emitted");
     } else {
@@ -213,7 +217,7 @@ void tst_FlutterGuardMisc::opacity()
     }
     static const QRegularExpression re(u"opacity:\\s*([0-9.]+)"_s);
     for (const Node &node : e.nodes) {
-        if (!node.shown || !node.opacity)
+        if (!painted(node) || !node.opacity)
             continue;
         bool found = false;
         auto it = re.globalMatch(e.dart);
@@ -271,13 +275,6 @@ void tst_FlutterGuardMisc::danglingAssets()
     const Export e = exportPsd(category, name);
     QVERIFY(e.ok);
 
-    bool anyEmpty = false;
-    for (const Node &node : e.nodes)
-        anyEmpty |= !node.asset.isEmpty() && node.shown && node.empty;
-    if (e.dart.contains(u"\"assets/images/\""_s)) {
-        QVERIFY2(anyEmpty, "empty asset path emitted although no visible raster layer has empty bounds");
-        QEXPECT_FAIL("", "Known gap: Flutter emits Image.asset(\"assets/images/\") for layers with empty bounds", Continue);
-    }
     QVERIFY2(!e.dart.contains(u"\"assets/images/\""_s), "empty asset path emitted");
 }
 
