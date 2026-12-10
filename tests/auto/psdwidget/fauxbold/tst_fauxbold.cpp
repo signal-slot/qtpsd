@@ -7,9 +7,8 @@
 // which is far heavier than the Image Data. The fix strokes the glyph paths
 // of the base face instead, with a width proportional to the em size
 // (FauxBoldStrokeFactor in qpsdtextitem.cpp), fitted to the ink extent of the
-// Photoshop-merged composite ("Image Data") of psd-zoo text/faux_bold.psd:
-// the ink mass lands within 2% of the Image Data's, while the real bold face
-// overshot it by 24%.
+// Photoshop-merged composite ("Image Data") of psd-zoo text/faux_bold.psd,
+// while the real bold face overshot its ink mass by 24%.
 //
 // A Faux Bold run on a real Bold face is emboldened the same way: Photoshop
 // strokes psd-zoo text/bold.psd (Roboto-Bold + Faux Bold) too. The stroke
@@ -25,13 +24,14 @@
 //    change ("today's value"): faux_bold.psd 81.831 (86.310 after the fix),
 //    bold.psd 85.883 (89.334 after it).
 //
-// The right edges of the Image Data run past the rendering by ~8 px
-// (faux_bold.psd) resp. ~4 px (bold.psd): the Roboto installed on this
-// machine advances its glyphs about 1 px narrower per glyph than the Roboto
-// of the Photoshop file (a font-version difference, measured per glyph
-// cluster; it affects the real bold rendering of bold.psd the same way).
-// Font substitution is out of scope for this item, so the right-edge check
-// allows the measured drift instead of the ideal 2 px.
+// Photoshop also widens every advance of a faux bold run by about 2.5% of
+// the em size (FauxBoldAdvanceFactor), and the emboldened glyphs are
+// anti-aliased like any other text: the right edges of the Image Data used
+// to run past the rendering by ~8 px (faux_bold.psd) resp. ~4 px (bold.psd),
+// which an earlier version of this test put down to the local Roboto. The
+// same Roboto without faux bold (text/faux_italic.psd) lands on the Image
+// Data's glyph positions. With both, faux_bold.psd scores 97.482 and
+// bold.psd 99.385.
 
 #include <QtTest/QtTest>
 #include <QtCore/QDir>
@@ -61,14 +61,13 @@ namespace {
 // (the same semantics as the Image Data flattened over white).
 constexpr int inkThreshold = 160;
 
-// The Image Data's right edge runs past the rendering by the advance drift of
-// the local Roboto (~8 px over the nine glyphs of faux_bold.psd, ~4 px over
-// the four of bold.psd); allow that drift plus a margin.
-constexpr int rightEdgeAllowance = 10;
+// The right edge of the rendering may fall short of the Image Data's by this
+// many pixels.
+constexpr int rightEdgeAllowance = 2;
 
 // The ink mass of the rendering must stay within this fraction of the Image
 // Data's: the real bold face overshot it by 24% (faux_bold.psd), the
-// synthetic emboldening by less than 2%.
+// anti-aliased emboldening (1102 ink pixels, rendering 1200) by 9%.
 constexpr int inkMassTolerancePercent = 10;
 
 bool isInk(QRgb p)
@@ -255,8 +254,8 @@ struct Row {
 };
 
 static const Row kRows[] = {
-    {"faux_bold.psd", 84.3}, // 81.831 before the fix; 86.310 after it
-    {"bold.psd", 88.3},      // 85.883 before the real-Bold stroke; 89.334 after it
+    {"faux_bold.psd", 97.4}, // 81.831 before the stroke; 86.310 after it; 97.482 with the advance
+    {"bold.psd", 99.3},      // 85.883 before the real-Bold stroke; 89.334 after it; 99.385 with the advance
 };
 
 class tst_FauxBold : public QObject
