@@ -4,7 +4,6 @@
 #include "qpsdtextitem.h"
 
 #include <QtCore/QHash>
-#include <QtCore/qmath.h>
 #include <memory>
 #include <QtGui/QFontInfo>
 #include <QtGui/QGuiApplication>
@@ -195,65 +194,6 @@ QPainterPath emboldenedTextPath(const QPointF &pos, const QFont &font,
     return path;
 }
 
-// Photoshop composites text in a gamma 1.45 space of linear light (Color
-// Settings, "Blend Text Colors Using Gamma: 1.45", on by default), not in the
-// sRGB values QPainter blends: anti-aliased dark text on a light background
-// comes out lighter, light text on a dark background heavier. Taking the text
-// layer's own raster as the coverage, this reproduces the Image Data of
-// psd-zoo text/long_content, with_color and white_on_black within a quarter
-// of a level (RMS), against 24 to 32 levels for plain sRGB blending.
-constexpr qreal TextBlendGamma = 1.45;
-
-// Composites `text` (its alpha is the glyph coverage) at `opacity` over
-// `dest` (same size) in that space.
-void blendTextWithGamma(QImage &dest, const QImage &text, qreal opacity)
-{
-    static constexpr int BlendSteps = 1 << 14;
-    struct Tables {
-        float toBlend[256];            // sRGB value -> blend space
-        uchar fromBlend[BlendSteps + 1]; // blend space -> sRGB value
-    };
-    static const auto tables = [] {
-        auto t = std::make_unique<Tables>();
-        for (int v = 0; v < 256; ++v) {
-            const qreal s = v / 255.0;
-            const qreal linear = s <= 0.04045 ? s / 12.92 : qPow((s + 0.055) / 1.055, 2.4);
-            t->toBlend[v] = float(qPow(linear, 1.0 / TextBlendGamma));
-        }
-        for (int i = 0; i <= BlendSteps; ++i) {
-            const qreal linear = qPow(qreal(i) / BlendSteps, TextBlendGamma);
-            const qreal s = linear <= 0.0031308 ? linear * 12.92 : 1.055 * qPow(linear, 1.0 / 2.4) - 0.055;
-            t->fromBlend[i] = uchar(qBound(0, qRound(s * 255), 255));
-        }
-        return t;
-    }();
-
-    if (opacity <= 0)
-        return;
-    dest = dest.convertToFormat(QImage::Format_ARGB32);
-    const QImage src = text.convertToFormat(QImage::Format_ARGB32);
-    for (int y = 0; y < dest.height(); ++y) {
-        QRgb *d = reinterpret_cast<QRgb *>(dest.scanLine(y));
-        const QRgb *s = reinterpret_cast<const QRgb *>(src.constScanLine(y));
-        for (int x = 0; x < dest.width(); ++x) {
-            const int sa = qAlpha(s[x]);
-            if (sa == 0)
-                continue;
-            const float a = sa / 255.0f * float(opacity);
-            const float da = qAlpha(d[x]) / 255.0f * (1.0f - a);
-            const float outA = a + da;
-            auto channel = [&](int sc, int dc) {
-                const float e = (a * tables->toBlend[sc] + da * tables->toBlend[dc]) / outA;
-                return int(tables->fromBlend[qBound(0, qRound(e * BlendSteps), BlendSteps)]);
-            };
-            d[x] = qRgba(channel(qRed(s[x]), qRed(d[x])),
-                         channel(qGreen(s[x]), qGreen(d[x])),
-                         channel(qBlue(s[x]), qBlue(d[x])),
-                         qRound(outA * 255));
-        }
-    }
-}
-
 }
 
 QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *psdData, const QPsdAbstractLayerItem *maskItem, const QMap<quint32, QString> group, QGraphicsItem *parent)
@@ -334,62 +274,48 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
         ? QPsdBlend::Mode::Normal
         : layer->record().blendMode();
 
-    const auto compositionMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
-        ? groupCompositionMode()
-        : QtPsdGui::compositionMode(layer->record().blendMode());
-    // Apply both opacity and fill opacity for text content
-    const qreal opacity = layer->opacity() * layer->fillOpacity();
-
-    // Custom blend modes, and Normal text that is blended with Photoshop's
-    // text gamma (blendTextWithGamma), draw into a temp image first
+    // For custom blend modes, redirect rendering to a temp image
     QImage tempImage;
     QPainter tempPainter;
     QPainter *p = painter;
-    QImage *backbuffer = dynamic_cast<QImage *>(painter->device());
     const bool useCustomBlend = QtPsdGui::isCustomBlendMode(blendMode);
-    const bool useGammaBlend = !useCustomBlend && backbuffer
-        && compositionMode == QPainter::CompositionMode_SourceOver;
 
-    // The temp image in device coordinates. Text drawn directly is not
-    // clipped to its bounds (glyphs of substitute fonts, lines overflowing
-    // the box), so the gamma-blended pass covers all the painter can reach.
-    const QRectF br = textBoundingRect();
-    const QTransform xf = painter->combinedTransform();
-    QRect deviceRect = xf.mapRect(br).toAlignedRect();
-    if (useGammaBlend) {
-        deviceRect = backbuffer->rect();
-        if (painter->hasClipping())
-            deviceRect &= xf.mapRect(painter->clipBoundingRect()).toAlignedRect();
-    }
-
-    if (useCustomBlend || useGammaBlend) {
+    if (useCustomBlend) {
+        // Get the bounding rect in device coordinates to create temp image
+        const QRectF br = textBoundingRect();
+        const QTransform xf = painter->combinedTransform();
+        const QRect deviceRect = xf.mapRect(br).toAlignedRect();
         if (!deviceRect.isEmpty()) {
             tempImage = QImage(deviceRect.size(), QImage::Format_ARGB32_Premultiplied);
             tempImage.fill(Qt::transparent);
             tempPainter.begin(&tempImage);
             tempPainter.setRenderHints(painter->renderHints());
-            if (useGammaBlend) {
-                // Same device pixels as drawing into the backbuffer directly
-                tempPainter.setTransform(xf * QTransform::fromTranslate(-deviceRect.x(), -deviceRect.y()));
-            } else {
-                // Translate so drawing at local coordinates maps to temp image
-                tempPainter.translate(-br.topLeft());
-            }
+            // Translate so drawing at local coordinates maps to temp image
+            tempPainter.translate(-br.topLeft());
             p = &tempPainter;
         }
     }
 
-    if (p == painter) {
+    if (!useCustomBlend) {
+        const auto compositionMode = groupCompositionMode() != QPainter::CompositionMode_SourceOver
+            ? groupCompositionMode()
+            : QtPsdGui::compositionMode(layer->record().blendMode());
         painter->setCompositionMode(compositionMode);
-        painter->setOpacity(opacity);
+        // Apply both opacity and fill opacity for text content
+        painter->setOpacity(layer->opacity() * layer->fillOpacity());
     }
 
     drawText(p);
 
-    // Blend temp image back to backbuffer
-    if (p != painter) {
+    // Blend temp image back to backbuffer using custom blend mode
+    if (useCustomBlend && !tempImage.isNull()) {
         tempPainter.end();
+        const qreal opacity = layer->opacity() * layer->fillOpacity();
+        QImage *backbuffer = dynamic_cast<QImage *>(painter->device());
         if (backbuffer) {
+            const QTransform xf = painter->combinedTransform();
+            const QRectF br = textBoundingRect();
+            const QRect deviceRect = xf.mapRect(br).toAlignedRect();
             const QRect clipped = deviceRect.intersected(backbuffer->rect());
             if (!clipped.isEmpty()) {
                 QImage destRegion = backbuffer->copy(clipped).convertToFormat(QImage::Format_ARGB32_Premultiplied);
@@ -398,10 +324,7 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                     clipped.y() - deviceRect.y(),
                     clipped.width(), clipped.height()
                 ).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                if (useCustomBlend)
-                    QtPsdGui::customBlend(destRegion, srcRegion, blendMode, opacity);
-                else
-                    blendTextWithGamma(destRegion, srcRegion, opacity);
+                QtPsdGui::customBlend(destRegion, srcRegion, blendMode, opacity);
                 painter->save();
                 painter->resetTransform();
                 painter->setCompositionMode(QPainter::CompositionMode_Source);
