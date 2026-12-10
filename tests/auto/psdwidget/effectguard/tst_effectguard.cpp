@@ -76,6 +76,8 @@ private slots:
     void initTestCase();
     void similarity_data();
     void similarity();
+    void dropShadowSoftness_data();
+    void dropShadowSoftness();
 
 private:
     QDir m_zoo;
@@ -279,6 +281,73 @@ void tst_EffectGuard::similarity()
     qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3);
     QVERIFY2(score >= floor, qPrintable(u"%1: similarity %2 < floor %3"_s
                                             .arg(file).arg(score, 0, 'f', 2).arg(floor)));
+}
+
+// Guard: the soft edge of a drop shadow is Photoshop's, a box as wide as the
+// effect's size applied twice, not a Gaussian. Image layers with hard edges
+// and a drop shadow straight below them (global light at 90 degrees), so
+// nothing but the softening decides the pixels around the layer.
+// Measure: the mean difference in levels (0-255, the three channels
+// averaged) between the rendering and the Photoshop-merged Image Data of
+// the same file, over the pixels where either has content, and the largest
+// difference of a channel. Measured with a Gaussian of a third of the size
+// / with the box applied twice:
+//   effect/drop_shadow            size 5   0.81, 20 / 0.00, 0
+//   effect/multiple_effects       size 5   0.62, 20 / 0.00, 0
+//   effect/multiple_styled_layers size 5   1.02, 20 / 0.00, 0
+//   effect/scaled                 size 5   0.81, 20 / 0.00, 0
+// The limits leave room for one level of rounding.
+void tst_EffectGuard::dropShadowSoftness_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::newRow("drop_shadow") << u"effect/drop_shadow.psd"_s;
+    QTest::newRow("multiple_effects") << u"effect/multiple_effects.psd"_s;
+    QTest::newRow("multiple_styled_layers") << u"effect/multiple_styled_layers.psd"_s;
+    QTest::newRow("scaled") << u"effect/scaled.psd"_s;
+}
+
+void tst_EffectGuard::dropShadowSoftness()
+{
+    QFETCH(QString, file);
+    const QString path = m_zoo.filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(u"%1: file not found"_s.arg(file)));
+
+    QPsdParser parser;
+    parser.load(path);
+    const QImage composite = compositeImage(parser);
+    QVERIFY2(!composite.isNull(), "no Image Data composite");
+    const QImage rendered = renderPsdView(parser);
+    QVERIFY2(!rendered.isNull(), "QPsdView rendering is empty");
+    QCOMPARE(rendered.size(), composite.size());
+
+    auto overWhite = [](QRgb p) {
+        const int a = qAlpha(p);
+        return qRgb((qRed(p) * a + 255 * (255 - a)) / 255, (qGreen(p) * a + 255 * (255 - a)) / 255,
+                    (qBlue(p) * a + 255 * (255 - a)) / 255);
+    };
+    auto blank = [](QRgb p) { return qRed(p) >= 250 && qGreen(p) >= 250 && qBlue(p) >= 250; };
+    qint64 content = 0;
+    qint64 sum = 0;
+    int largest = 0;
+    for (int y = 0; y < composite.height(); ++y) {
+        for (int x = 0; x < composite.width(); ++x) {
+            const QRgb a = overWhite(composite.pixel(x, y));
+            const QRgb b = overWhite(rendered.pixel(x, y));
+            if (blank(a) && blank(b))
+                continue;
+            ++content;
+            const int d[3] = { qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b)) };
+            sum += d[0] + d[1] + d[2];
+            largest = qMax(largest, qMax(d[0], qMax(d[1], d[2])));
+        }
+    }
+    QVERIFY2(content > 0, qPrintable(u"%1: no content"_s.arg(file)));
+    const double mean = double(sum) / (3.0 * double(content));
+    const QString info = u"%1: mean difference %2 levels, largest %3, over %4 pixels"_s
+        .arg(file).arg(mean, 0, 'f', 3).arg(largest).arg(content);
+    qInfo().noquote() << info;
+    QVERIFY2(mean <= 0.1, qPrintable(info));
+    QVERIFY2(largest <= 1, qPrintable(info));
 }
 
 QTEST_MAIN(tst_EffectGuard)
