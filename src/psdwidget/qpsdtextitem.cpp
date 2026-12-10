@@ -324,6 +324,12 @@ bool hasOutlineGlyphs(const QRawFont &font)
 {
     if (!font.isValid())
         return false;
+    // Qt's placeholder engine (the boxes it draws for a font request it
+    // cannot serve, e.g. one above 0xffff px) makes a valid QRawFont without
+    // a family, whose familyName() crashes: every real face has a 'head'
+    // table, the placeholder has no tables
+    if (font.fontTable("head").isEmpty())
+        return false;
     thread_local QHash<QString, bool> cache;
     const QString key = font.familyName() + u'/' + font.styleName();
     if (const auto it = cache.constFind(key); it != cache.constEnd())
@@ -390,29 +396,78 @@ struct GlyphSnap {
 
 // Qt's FreeType engine keeps glyph advances in 1/64 px, cut off, so a line
 // set at its own size comes out up to 1/64 px per glyph short of the font's
-// advances. Text is laid out with the font DesignLayoutScale times larger
-// instead and scaled back, which leaves 1/4096 px per glyph.
-constexpr qreal DesignLayoutScale = 64;
+// advances. Text is laid out with the font up to MaxDesignLayoutScale times
+// larger instead and scaled back, which leaves 1/4096 px per glyph.
+constexpr qreal MaxDesignLayoutScale = 64;
 
-// `font` for laying out at DesignLayoutScale times its size
-QFont designFont(const QFont &font)
+// The pixel size `font` is laid out at
+qreal fontPixelSize(const QFont &font)
 {
+    if (font.pixelSize() > 0)
+        return font.pixelSize();
+    return font.pointSizeF() * QFontMetricsF(font).fontDpi() / 72.0;
+}
+
+// The scale to lay text of `pixelSize` out at (designFont()): the largest
+// power of two up to MaxDesignLayoutScale that Qt can lay out.
+// - Qt serves a font request above 0xffff px with a placeholder engine that
+//   draws boxes (QFontDatabase), so the scaled size stays at or below that:
+//   64 up to 1023 px, 32 up to 2047 px (Photoshop's largest text, 1296 pt,
+//   keeps 1/2048 px per glyph), and so on down to 1, the text's own size.
+// - Qt's layout positions are 26.6 fixed point: `extent`, an upper bound of
+//   the length in pixels of what is laid out in one line at the text's own
+//   size, stays at or below 2^24 px once scaled.
+qreal designLayoutScale(qreal pixelSize, qreal extent = 0)
+{
+    constexpr qreal MaxFontPixelSize = 0xffff;
+    constexpr qreal MaxLayoutExtent = 1 << 24;
+    qreal k = MaxDesignLayoutScale;
+    while (k > 1 && (pixelSize * k > MaxFontPixelSize || extent * k > MaxLayoutExtent))
+        k /= 2;
+    return k;
+}
+
+// An upper bound of the length of `characters` characters of `font` in one
+// line: no glyph is taken to be wider than two ems
+qreal lineExtentBound(const QFont &font, qsizetype characters)
+{
+    qreal spacing = qAbs(font.wordSpacing());
+    if (font.letterSpacingType() == QFont::AbsoluteSpacing)
+        spacing += qAbs(font.letterSpacing());
+    return (2 * fontPixelSize(font) + spacing) * characters;
+}
+
+// The scale for `text` set in `font` in one line
+qreal designLayoutScale(const QFont &font, const QString &text)
+{
+    return designLayoutScale(fontPixelSize(font), lineExtentBound(font, text.size()));
+}
+
+// `font` for laying out at `k` times its size
+QFont designFont(const QFont &font, qreal k)
+{
+    if (k == 1)
+        return font;
     QFont f = font;
-    f.setPointSizeF(font.pointSizeF() * DesignLayoutScale);
+    if (font.pixelSize() > 0)
+        f.setPixelSize(qRound(font.pixelSize() * k));
+    else
+        f.setPointSizeF(font.pointSizeF() * k);
     if (font.letterSpacingType() == QFont::AbsoluteSpacing && !qFuzzyIsNull(font.letterSpacing()))
-        f.setLetterSpacing(QFont::AbsoluteSpacing, font.letterSpacing() * DesignLayoutScale);
+        f.setLetterSpacing(QFont::AbsoluteSpacing, font.letterSpacing() * k);
     if (!qFuzzyIsNull(font.wordSpacing()))
-        f.setWordSpacing(font.wordSpacing() * DesignLayoutScale);
+        f.setWordSpacing(font.wordSpacing() * k);
     return f;
 }
 
-// The advance of `text` set in `font`, from a layout at DesignLayoutScale
+// The advance of `text` set in `font`, from a layout at designLayoutScale()
 qreal designAdvance(const QFont &font, const QString &text)
 {
     // Bitmap strikes do not scale with the layout: keep their own advances
     if (colorBitmapEmScale(font) != 1)
         return QFontMetricsF(font).horizontalAdvance(text);
-    return QFontMetricsF(designFont(font)).horizontalAdvance(text) / DesignLayoutScale;
+    const qreal k = designLayoutScale(font, text);
+    return QFontMetricsF(designFont(font, k)).horizontalAdvance(text) / k;
 }
 
 // Appends the outlines of the glyphs of `runs`, moved by `offset`, to
@@ -450,8 +505,8 @@ bool appendGlyphOutlines(QPainterPath *path, const QList<QGlyphRun> &runs, const
 bool textOutlines(QPainterPath *path, const QPointF &pos, const QFont &font, const QString &text,
                   const GlyphSnap &snap)
 {
-    const qreal k = DesignLayoutScale;
-    QTextLayout layout(text, designFont(font));
+    const qreal k = designLayoutScale(font, text);
+    QTextLayout layout(text, designFont(font, k));
     QTextOption option;
     option.setWrapMode(QTextOption::NoWrap);
     layout.setTextOption(option);
@@ -469,7 +524,7 @@ bool textOutlines(QPainterPath *path, const QPointF &pos, const QFont &font, con
 
 // Fills line `line` of `layout` from its glyph outlines, where
 // QTextLine::draw() would draw it (at `line`'s position) scaled by `scale`
-// (1 / DesignLayoutScale for a layout set that much larger), in the
+// (1 / k for a layout set k times larger, designLayoutScale()), in the
 // foreground colours of the layout's formats. False, with nothing drawn,
 // when the line cannot be drawn that way: glyphs without outlines, or
 // underline and strike-out, which QTextLine::draw() draws from the font.
@@ -1462,17 +1517,23 @@ void QPsdTextItem::drawText(QPainter *p) const
                 continue;
             }
 
-            // Laid out DesignLayoutScale times larger for the fonts' own
-            // advances (see there) when the line is drawn from outlines;
+            // Laid out larger for the fonts' own advances
+            // (designLayoutScale(): one scale for the paragraph, the one of
+            // its largest font) when the line is drawn from outlines;
             // decorated text and bitmap glyphs are drawn by QTextLine at
             // their own size.
             bool designLayout = true;
+            qreal largestPixelSize = 0;
+            // A word wider than the box stays in one line
+            qreal extent = drawWidth;
             for (const auto &chunk : line.chunks) {
                 if (chunk.font.underline() || chunk.font.strikeOut() || colorBitmapEmScale(chunk.font) != 1)
                     designLayout = false;
+                largestPixelSize = qMax(largestPixelSize, fontPixelSize(chunk.font));
+                extent = qMax(extent, lineExtentBound(chunk.font, chunk.text.size()));
             }
-            const qreal k = designLayout ? DesignLayoutScale : 1;
-            auto layoutFont = [k](const QFont &f) { return k == 1 ? f : designFont(f); };
+            const qreal k = designLayout ? designLayoutScale(largestPixelSize, extent) : 1;
+            auto layoutFont = [k](const QFont &f) { return designFont(f, k); };
 
             QString lineText;
             QList<QTextLayout::FormatRange> formats;
