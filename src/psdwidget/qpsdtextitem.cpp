@@ -258,6 +258,19 @@ constexpr qreal FauxBoldStrokeFactor = 1.0 / 36.0;
 // faux bold (text/faux_italic.psd) lands on the Image Data's positions.
 constexpr qreal FauxBoldAdvanceFactor = 0.025;
 
+// Photoshop's "Strong" anti-aliasing dilates the glyph outlines as well,
+// without touching the advances; Sharp, Crisp and Smooth draw the plain
+// outlines. In the Image Data of psd-zoo text/anti_alias_strong.psd (36 px),
+// with the coverage taken back out of the text gamma space, the straight
+// stems are 3.50 px wide where the plain outlines give 3.25 (47 samples,
+// +0.245 px on average; text/anti_alias_smooth, crisp and sharp: within
+// 0.06 px), the edges move out on both sides alike and the glyph positions
+// do not drift. A centred stroke of a quarter pixel reproduces that width.
+// psd-zoo has Strong text at that one size only; the dilation is taken as
+// a fixed amount of document pixels, like the anti-aliasing it belongs to,
+// not as a fraction of the em like faux bold.
+constexpr qreal StrongAntiAliasStroke = 0.25;
+
 // The glyph outlines of `text` with its baseline at `pos`, dilated by a
 // centred stroke of `strokeWidth` pixels the way Photoshop dilates faux
 // bold outlines (strokeWidth 0: the plain outlines).
@@ -507,6 +520,7 @@ void QPsdTextItem::drawText(QPainter *p) const
     const qreal dpiScale = QGuiApplication::primaryScreen()->logicalDotsPerInchY() / 72.0;
     // Anti-aliasing method "None" draws the glyphs (and bullets) aliased
     const bool antialiased = layer->isAntialiased();
+    const auto antiAliasMethod = layer->antiAliasMethod();
     const QFont::StyleStrategy styleStrategy = antialiased
             ? QFont::PreferTypoLineMetrics
             : QFont::StyleStrategy(QFont::PreferTypoLineMetrics | QFont::NoAntialias);
@@ -543,6 +557,11 @@ void QPsdTextItem::drawText(QPainter *p) const
         // Faux bold: dilate the glyph outlines by this many pixels (0: draw
         // the text normally). See emboldenedTextPath().
         qreal fauxBoldStroke = 0;
+        // The dilation of the "Strong" anti-aliasing method, added to the
+        // faux bold one (StrongAntiAliasStroke, 0 for the other methods)
+        qreal strongStroke = 0;
+        // The total dilation the glyphs are drawn with
+        qreal emboldenStroke() const { return fauxBoldStroke + strongStroke; }
     };
     // A line ends at every '\n'. A paragraph ends at every '\n' that is not
     // a soft line break (Shift+Enter); paragraph spacing and the first-line
@@ -606,6 +625,17 @@ void QPsdTextItem::drawText(QPainter *p) const
             } else {
                 font.setWeight(QFont::Bold);
             }
+        }
+        // "Strong" anti-aliasing: dilated outlines (StrongAntiAliasStroke),
+        // drawn as paths like faux bold. Paragraph text and runs with
+        // underline or strike-out are not drawn from paths (see above) and
+        // keep the plain outlines; colour bitmap glyphs (emoji) have no
+        // outlines to dilate.
+        qreal strongStroke = 0;
+        if (antiAliasMethod == QPsdTextLayerItem::AntiAliasMethod::Strong
+            && isPointText && !run.underline && !run.strikethrough
+            && colorBitmapEmScale(font) == 1) {
+            strongStroke = StrongAntiAliasStroke;
         }
         if (run.underline)
             font.setUnderline(true);
@@ -694,6 +724,7 @@ void QPsdTextItem::drawText(QPainter *p) const
             // (Photoshop shears regular glyphs; Qt italic loads different glyphs)
             chunk.fauxItalic = run.fauxItalic;
             chunk.fauxBoldStroke = fauxBoldStroke;
+            chunk.strongStroke = strongStroke;
             chunk.color = run.color;
             chunk.text = part;
             chunk.alignment = run.alignment;
@@ -910,9 +941,9 @@ void QPsdTextItem::drawText(QPainter *p) const
                         p->shear(fauxItalicShear, 0);
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
-                    if (chunk.fauxBoldStroke > 0)
+                    if (chunk.emboldenStroke() > 0)
                         fillEmboldened(QPointF(0, 0), chunk.font, glyph,
-                                       chunk.fauxBoldStroke, chunk.color);
+                                       chunk.emboldenStroke(), chunk.color);
                     else
                         p->drawText(QPointF(0, 0), glyph);
                     p->restore();
@@ -966,9 +997,9 @@ void QPsdTextItem::drawText(QPainter *p) const
                     p->shear(fauxItalicShear, 0);
                 if (chunk.horizontalScale != 1.0)
                     p->scale(chunk.horizontalScale, 1.0);
-                if (chunk.fauxBoldStroke > 0)
+                if (chunk.emboldenStroke() > 0)
                     fillEmboldened(QPointF(0, 0), chunk.font, chunk.text,
-                                   chunk.fauxBoldStroke, chunk.color);
+                                   chunk.emboldenStroke(), chunk.color);
                 else
                     p->drawText(QPointF(0, 0), chunk.text);
                 p->restore();
@@ -1028,9 +1059,9 @@ void QPsdTextItem::drawText(QPainter *p) const
                             f.setPointSizeF(f.pointSizeF() * SyntheticSmallCapRatio);
                         p->setFont(f);
                         // The dilation follows the character's own em size
-                        const qreal charStroke = chunk.fauxBoldStroke > 0
+                        const qreal charStroke = chunk.strongStroke + (chunk.fauxBoldStroke > 0
                                 ? QFontInfo(f).pixelSize() * FauxBoldStrokeFactor
-                                : 0;
+                                : 0);
                         if (needsTransform) {
                             p->save();
                             p->translate(cx, adjustedY);
@@ -1060,16 +1091,16 @@ void QPsdTextItem::drawText(QPainter *p) const
                         p->shear(fauxItalicShear, 0);
                     if (chunk.horizontalScale != 1.0 || chunk.verticalScale != 1.0)
                         p->scale(chunk.horizontalScale, chunk.verticalScale);
-                    if (chunk.fauxBoldStroke > 0)
+                    if (chunk.emboldenStroke() > 0)
                         fillEmboldened(QPointF(0, 0), chunk.font, chunk.text,
-                                       chunk.fauxBoldStroke, chunk.color);
+                                       chunk.emboldenStroke(), chunk.color);
                     else
                         p->drawText(QPointF(0, 0), chunk.text);
                     p->restore();
                     x += chunk.width;
-                } else if (chunk.fauxBoldStroke > 0) {
+                } else if (chunk.emboldenStroke() > 0) {
                     fillEmboldened(QPointF(x, adjustedY), chunk.font, chunk.text,
-                                   chunk.fauxBoldStroke, chunk.color);
+                                   chunk.emboldenStroke(), chunk.color);
                     x += chunk.width;
                 } else {
                     p->drawText(QPointF(x, adjustedY), chunk.text);

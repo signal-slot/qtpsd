@@ -36,6 +36,7 @@ public:
     QList<qsizetype> softLineBreaks;
     bool warped = false;
     bool antialiased = true;
+    QPsdTextLayerItem::AntiAliasMethod antiAliasMethod = QPsdTextLayerItem::AntiAliasMethod::Other;
     Qt::Orientation orientation = Qt::Horizontal;
     // Type on a path
     QTransform transform; // text space -> document
@@ -206,8 +207,20 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
     }
     const auto textData = tysh.textData();
     const auto antialias = textData.data().value("AntA");
-    if (antialias.canConvert<QPsdEnum>())
-        d->antialiased = antialias.value<QPsdEnum>().value() != "Anno";
+    if (antialias.canConvert<QPsdEnum>()) {
+        const auto method = antialias.value<QPsdEnum>().value();
+        d->antialiased = method != "Anno";
+        if (method == "Anno")
+            d->antiAliasMethod = AntiAliasMethod::None;
+        else if (method == "antiAliasSharp")
+            d->antiAliasMethod = AntiAliasMethod::Sharp;
+        else if (method == "AnCr")
+            d->antiAliasMethod = AntiAliasMethod::Crisp;
+        else if (method == "AnSt")
+            d->antiAliasMethod = AntiAliasMethod::Strong;
+        else if (method == "AnSm")
+            d->antiAliasMethod = AntiAliasMethod::Smooth;
+    }
     const auto ornt = textData.data().value("Ornt");
     if (ornt.canConvert<QPsdEnum>() && ornt.value<QPsdEnum>().value() == "Vrtc")
         d->orientation = Qt::Vertical;
@@ -634,6 +647,11 @@ bool QPsdTextLayerItem::isWarped() const {
 
 bool QPsdTextLayerItem::isAntialiased() const {
     return d->antialiased;
+}
+
+QPsdTextLayerItem::AntiAliasMethod QPsdTextLayerItem::antiAliasMethod() const
+{
+    return d->antiAliasMethod;
 }
 
 Qt::Orientation QPsdTextLayerItem::orientation() const
