@@ -21,12 +21,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_obj_create(root);
+        lv_obj_t * obj_1 = lv_image_create(root);
         lv_obj_set_pos(obj_1, 19, 19);
         lv_obj_set_size(obj_1, 162, 162);
-        lv_obj_set_style_bg_color(obj_1, lv_color_hex(0xff0000), 0);
-        lv_obj_set_style_bg_opa(obj_1, 255, 0);
-        lv_obj_set_style_border_width(obj_1, 0, 0);
+        lv_image_set_src(obj_1, "A:images/dual_mask.png");
     }
     return root;
 }

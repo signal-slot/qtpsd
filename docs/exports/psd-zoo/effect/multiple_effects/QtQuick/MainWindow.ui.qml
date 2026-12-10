@@ -24,39 +24,19 @@ Item {
         Image {
             fillMode: Image.PreserveAspectFit
             height: 100
-            layer.enabled: true
             source: "images/multi_effect.png"
             width: 200
             x: 2
             y: 2
-            layer.effect: MultiEffect {
-                colorization: 1
-                colorizationColor: "#ffff8000"
-                layer.enabled: true
-                opacity: 0.501961
-                layer.effect: MultiEffect {
-                    shadowBlur: 5
-                    shadowColor: "#bf000000"
-                    shadowEnabled: true
-                    shadowHorizontalOffset: -2.5
-                    shadowOpacity: 0.749996
-                    shadowVerticalOffset: 4.33013
-                }
-            }
         }
         layer.effect: MultiEffect {
-            colorization: 1
-            colorizationColor: "#ffff8000"
-            layer.enabled: true
-            opacity: 0.501961
-            layer.effect: MultiEffect {
-                shadowBlur: 5
-                shadowColor: "#bf000000"
-                shadowEnabled: true
-                shadowHorizontalOffset: -2.5
-                shadowOpacity: 0.749996
-                shadowVerticalOffset: 4.33013
-            }
+            blurMax: 64
+            shadowBlur: 0.15625
+            shadowColor: "#bf000000"
+            shadowEnabled: true
+            shadowHorizontalOffset: 3.06162e-16
+            shadowOpacity: 1
+            shadowVerticalOffset: 5
         }
     }
 }

@@ -14,7 +14,7 @@ Item {
     Image {
         fillMode: Image.PreserveAspectFit
         height: 100
-        source: "images/inner_shadow_layer.png"
+        source: "images/inner_shadow_layer_inner_shadow.png"
         width: 200
         x: 50
         y: 50

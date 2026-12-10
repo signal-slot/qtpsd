@@ -27,10 +27,11 @@ class MainWindow extends StatelessWidget {
             left: 19,
             top: 19,
             width: 162,
-            child: Container(
-              decoration: BoxDecoration(
-                color: Color.fromARGB(255, 255, 0, 0),
-              ),
+            child: Image.asset(
+              "assets/images/dual_mask.png", 
+              fit: BoxFit.contain,
+              height: 162,
+              width: 162,
             ),
           ),
         ],
