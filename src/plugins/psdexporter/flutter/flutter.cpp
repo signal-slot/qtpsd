@@ -2043,8 +2043,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                         break; }
                     case QPsdAbstractLayerItem::Image:
                     case QPsdAbstractLayerItem::Shape: {
-                        Element imageElem;
                         const QString name = saveLayerImage(i);
+                        if (name.isEmpty())
+                            break;      // empty raster: nothing to paint
+                        Element imageElem;
                         imageElem.type = "Image.asset"_L1;
                         imageElem.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
                         imageElem.properties.insert("fit", "BoxFit.contain");
@@ -2105,7 +2107,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &component);
+            if (!outputImage(index, &component))
+                return true;
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         default:
