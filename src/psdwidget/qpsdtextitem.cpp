@@ -499,19 +499,36 @@ bool hasOutlineGlyphs(const QRawFont &font)
 //     16      17        6         8         15
 //     14      49       11        14         45
 //     12      87       23        23         63
-// What that reproduces: whole pixels from 36 px up to 200 (36 px: Crisp,
-// None; the 36 px Sharp and the 50 to 200 px sizes by one pair each), half
-// pixels at 28 and 24 px, quarter pixels at 20, 18, 16 and 14 px; Smooth at
-// 36 px is not on a whole pixel grid. What it does not: 32 px and 30 px
-// (one pair of glyphs each; no file has more: 30 px text is faux, rotated or
-// decorated in every psd-zoo file, which this measure leaves out) are
-// UNVERIFIED, and with them the limits at 32 and 24 px, which lie in the gaps
-// between 30 and 36, and between 20 and 24 px, where no size exists. 12 px
-// fits a quarter pixel 63 times in 87 (chance: 48 %) and a whole pixel 23:
-// a quarter pixel is the nearest of the three, not a certain grid; 8 px
-// has no group. The psd-zoo files that would settle 30 and 32 px: a plain
-// Crisp upright layer of 30 px (and of 32 px) with a letter repeated on one
-// line; for the Sharp method, the same at 24, 28, 30 px.
+// Per size and anti-aliasing method, as `measure_text_glyphs.py grid` prints
+// them (it reads the method from the layer's TySh descriptor; groups, fit
+// 1 px / 0.5 px / 0.25 px):
+//    200 Crisp   1   1 /  1 /  1       28 Crisp   3   1 /  3 /  3
+//    100 Crisp   1   1 /  1 /  1       24 Crisp  20   9 / 20 / 20
+//     72 Crisp   1   1 /  1 /  1       24 Sharp  18   8 / 18 / 18
+//     50 Crisp   1   1 /  1 /  1       20 Sharp  17   2 /  2 / 17
+//     48 Crisp   3   3 /  3 /  3       18 Sharp  14   4 /  7 / 13
+//     36 Crisp   9   9 /  9 /  9       16 Crisp  17   6 /  8 / 15
+//     36 None    1   1 /  1 /  1       14 Crisp  49  11 / 14 / 45
+//     36 Smooth  1   0 /  1 /  1       12 Crisp  87  23 / 23 / 63
+//     32 Sharp   1   1 /  1 /  1
+//     30 Crisp   1   1 /  1 /  1
+// What that reproduces: whole pixels at 36 px for Crisp (9 groups) and None
+// (1 group), at 48 px for Crisp (3 groups), and at 50, 72, 100 and 200 px for
+// Crisp by one pair of glyphs each; half pixels at 28 px (Crisp, 3 groups)
+// and at 24 px (Crisp 20 groups, Sharp 18); quarter pixels at 20 px (Sharp,
+// 17), 18 px (Sharp, 13 of 14), 16 px (Crisp, 15 of 17) and 14 px (Crisp,
+// 45 of 49). Smooth at 36 px (one pair) is not on a whole pixel grid
+// (0 of 1). What it does not: 32 px (Sharp, one pair) and 30 px (Crisp, one
+// pair) fit every grid, so they say nothing and are UNVERIFIED, and with
+// them the limits at 32 and 24 px, which lie in the gaps between 30 and 36,
+// and between 20 and 24 px, where no size was measured. 12 px (Crisp) fits
+// a quarter pixel 63 times in 87 (chance: 48 %) and a whole or half pixel
+// 23: a quarter pixel is the nearest of the three, not a certain grid; 8 px
+// has no group. Not measured at all: Sharp at 36 px and above or at 16 px
+// and below, None at any size but 36 px, Crisp at 20 and 18 px. The psd-zoo
+// files that would settle it: a plain upright Crisp layer of 30 px and of
+// 32 px with a letter repeated on one line, and the same for Sharp and None
+// at 24, 28, 30 px and at 36 px.
 // Strong and Smooth (36 px, the only size psd-zoo has them at) fit the
 // unrounded positions (0.06 px) and no pixel grid; they are not moved.
 // With "Fractional Widths" off (QPsdTextLayerItem::fractionalWidths()) or
@@ -525,12 +542,12 @@ bool hasOutlineGlyphs(const QRawFont &font)
 //
 // What the size ranges below rest on (9a57946e4, the table above; all
 // Roboto, upright text, psd-zoo):
-//   reproduced    whole pixels at 36, 48, 50, 72, 100 and 200 px (the last
-//                 four by one pair of glyphs each);
-//                 half pixels at 24 and 28 px;
-//                 quarter pixels at 14, 16, 18 and 20 px;
-//   not reproduced (one pair of glyphs only: unverified)
-//                 whole pixels at 32 px; half pixels at 30 px;
+//   reproduced    whole pixels at 36 (Crisp, None), 48, 50, 72, 100 and
+//                 200 px (Crisp; the last four by one pair of glyphs each);
+//                 half pixels at 24 (Crisp, Sharp) and 28 px (Crisp);
+//                 quarter pixels at 14, 16 (Crisp), 18 and 20 px (Sharp);
+//   not decided (one pair of glyphs only, fits every grid: unverified)
+//                 32 px (Sharp) and 30 px (Crisp);
 //   extrapolated  - between 30 and 32 px and between 20 and 24 px no size
 //                   was measured: each limit is the upper end of its gap
 //                   (32 and 24), which is a choice, not a measurement
@@ -539,12 +556,10 @@ bool hasOutlineGlyphs(const QRawFont &font)
 //                 - below 14 px: 12 and 8 px text fits a quarter pixel and
 //                   no grid equally well, so the quarter pixel there (and
 //                   at any size below 8 px) is carried down from 14 px;
-//                 - per method: the sizes above were run over every method
-//                   together (Crisp for most, Sharp in the lists and
-//                   psb/text_and_effects, None at 36 px only); the other
-//                   sizes of Sharp and None follow Crisp's, and whether
-//                   the steps are the same for each method is not separated
-//                   out here: unverified;
+//                 - per method: the table above shows which method each size
+//                   was measured with; Sharp and None share Crisp's steps
+//                   at the sizes where only Crisp was measured (and the
+//                   reverse), which no file shows: unverified;
 //                 - other faces than Roboto, and text that is not upright,
 //                   were not measured.
 qreal glyphPositionGrid(QPsdTextLayerItem::AntiAliasMethod method, qreal em, bool wholePixels)
