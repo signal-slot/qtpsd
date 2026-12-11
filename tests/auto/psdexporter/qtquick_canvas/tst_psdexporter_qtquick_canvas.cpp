@@ -21,6 +21,8 @@
 #include <QtQuick/QQuickView>
 #include <QtTest/QtTest>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -138,6 +140,9 @@ void tst_PsdExporterQtQuickCanvas::canvas()
     config.targetSize = size;
     auto exporter = QPsdExporterPlugin::plugin("QtQuick");
     QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    // The text boxes and the similarity floor were measured with the faces
+    // of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(tmp.path(), guiModel, TextFace::measuredFaces(true)));
 
     QQuickView view;
     view.setSource(QUrl::fromLocalFile(tmp.filePath("MainWindow.ui.qml")));

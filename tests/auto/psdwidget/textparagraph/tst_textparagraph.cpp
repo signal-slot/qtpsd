@@ -26,6 +26,8 @@
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
@@ -125,7 +127,8 @@ private slots:
 
 private:
     QImage reference(const QString &relative) const;
-    QImage renderTextLayer(const QString &relative, QPainterPath *textPath = nullptr) const;
+    QImage renderTextLayer(const QString &relative, QString *faceProblem,
+                           QPainterPath *textPath = nullptr) const;
     void pinFonts(const QString &path, const QPsdWidgetTreeItemModel &model,
                   const QModelIndex &parent = {}) const;
 
@@ -167,6 +170,8 @@ void tst_TextParagraph::pinFonts(const QString &path, const QPsdWidgetTreeItemMo
         const auto *item = model.layerItem(index);
         if (item && item->type() == QPsdAbstractLayerItem::Text) {
             QHash<QString, QString> mappings = fontMapper->contextMappings(path);
+            // List bullets are drawn with their own font
+            mappings.insert(TextFace::bulletFontName(), m_fontFamily);
             for (const auto &run : static_cast<const QPsdTextLayerItem *>(item)->runs()) {
                 if (!run.originalFontName.isEmpty())
                     mappings.insert(run.originalFontName, m_fontFamily);
@@ -186,7 +191,10 @@ QImage tst_TextParagraph::reference(const QString &relative) const
 
 // Renders only the first text layer, as QPsdView paints it (QPsdScene would
 // clip documents with a transparent background to the merged image).
-QImage tst_TextParagraph::renderTextLayer(const QString &relative, QPainterPath *textPath) const
+// faceProblem: why a run of the document does not resolve to the test font
+// after all (empty when every run does); the check must then QSKIP with it
+QImage tst_TextParagraph::renderTextLayer(const QString &relative, QString *faceProblem,
+                                          QPainterPath *textPath) const
 {
     const QString path = QDir(m_agPsdDir).filePath(relative);
     // Fonts are resolved while the model is built: find the fonts the
@@ -201,18 +209,16 @@ QImage tst_TextParagraph::renderTextLayer(const QString &relative, QPainterPath 
     }
     QPsdWidgetTreeItemModel model;
     model.load(path);
-    for (int row = 0; row < model.rowCount(); ++row) {
-        const auto *item = model.layerItem(model.index(row, 0));
-        if (!item || item->type() != QPsdAbstractLayerItem::Text)
-            continue;
-        for (const auto &run : static_cast<const QPsdTextLayerItem *>(item)->runs()) {
-            if (QFontInfo(run.font).family() != m_fontFamily) {
-                qWarning("font of %s not pinned to the test font: %s", qPrintable(relative),
-                         qPrintable(QFontInfo(run.font).family()));
-                return {};
-            }
-        }
-    }
+    // The bundled file: LINE Seed JP (App, OTF) Regular. Any font engine:
+    // these checks compare layout only (ink extents within 3 px, never glyph
+    // shapes), and they passed with this face on the Windows and macOS CI
+    // hosts' engines too, where they have run since before the face checks
+    const TextFace::FaceTable pinned{
+        { u"*"_s, { m_fontFamily, u"Regular"_s, u"1.003"_s, /*anyEngine*/ true } },
+    };
+    *faceProblem = TextFace::modelMismatch(model, pinned);
+    if (!faceProblem->isEmpty())
+        return {};
 
     const QSize canvasSize = model.size();
     QPsdView view;
@@ -252,7 +258,9 @@ void tst_TextParagraph::justifyLastRight()
     const QString file = u"read/text-paragraph-align/src.psd"_s;
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
-    const QImage img = renderTextLayer(file);
+    QString faceProblem;
+    const QImage img = renderTextLayer(file, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY(!img.isNull());
     QCOMPARE(img.size(), ref.size());
 
@@ -301,7 +309,9 @@ void tst_TextParagraph::textOnPath()
     const QImage ref = reference(file);
     QVERIFY(!ref.isNull());
     QPainterPath path;
-    const QImage img = renderTextLayer(file, &path);
+    QString faceProblem;
+    const QImage img = renderTextLayer(file, &faceProblem, &path);
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY(!img.isNull());
     QCOMPARE(img.size(), ref.size());
 

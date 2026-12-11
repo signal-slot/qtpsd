@@ -15,6 +15,8 @@
 #include <cmath>
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::StringLiterals;
 
 // Copied from tst_psdexporter_similarity.cpp so both tests score alike.
@@ -335,6 +337,11 @@ void tst_PsdExporterRender::check(const char *plugin, const QString &mainFile,
         QVERIFY2(exporter, plugin);
         QVERIFY(exporter->exportTo(&model, outDir, config));
     }
+    // Slint draws text with the families the exporter wrote, resolved by the
+    // host's fontconfig like Qt: its floors need the faces they were measured
+    // with. LVGL draws text with the Montserrat built into lvgl_capture.
+    if (qstrcmp(plugin, "Slint") == 0)
+        QPSD_REQUIRE_FACES(TextFace::documentMismatch(psdPath, TextFace::measuredFaces(true)));
 
     const QString main = outDir + u"/"_s + mainFile;
     QVERIFY2(QFileInfo::exists(main), qPrintable(main));

@@ -20,6 +20,8 @@
 #include <cmath>
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::StringLiterals;
 
 // Same metric as tst_psdexporter_similarity and tst_psdexporter_render, so
@@ -289,6 +291,9 @@ void tst_QtQuickText::render()
     QVERIFY(out.isValid());
     const QString dir = exportPsd(name, out);
     QVERIFY(!dir.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, m_zoo + "/" + name + ".psd",
+                                             TextFace::measuredFaces(true)));
     const QImage truth = imageData(name);
     QVERIFY(!truth.isNull());
 
@@ -340,6 +345,9 @@ void tst_QtQuickText::capture()
     QVERIFY(out.isValid());
     const QString dir = exportPsd(name, out);
     QVERIFY(!dir.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, m_zoo + "/" + name + ".psd",
+                                             TextFace::measuredFaces(true)));
 
     const QString png = out.filePath(name + ".png");
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

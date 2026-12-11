@@ -93,6 +93,19 @@ jobs:
         run: |
           ctest --output-on-failure --timeout 1800 -E tst_psdexporter_similarity
 
+      # ctest shows nothing of a passing test: run the text guards again with
+      # their output and keep the lines that say what this job measured
+      # (SCORE), which face a guard skipped for (SKIP) and the totals.
+      - name: Text guard scores (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: build
+        env:
+          QT_QPA_PLATFORM: 'offscreen'
+        run: |
+          ctest --timeout 900 -V -R '^(tst_textlayout|tst_fauxbold|tst_emojifont|tst_verticaltext|tst_psdwidget_texttracking|tst_textguard|tst_textparagraph)$' > text-guards.log 2>&1 || status=$?
+          grep -E 'SCORE|SKIP |FAIL!|Totals:' text-guards.log || true
+          exit ${status:-0}
+
   # Unity builds merge sources into one translation unit, so duplicate names
   # in anonymous namespaces across files only show up there. Qt's qt-cmake
   # turns this on by default for some developers; keep it covered.

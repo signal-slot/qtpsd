@@ -22,6 +22,8 @@
 #include <cmath>
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 // Regression guard for the psd-zoo shape, layer, color_mode and document
@@ -276,6 +278,8 @@ void tst_QtQuickShapeLayerGuard::similarity()
     QDir().mkpath(dir);
     exporter->exportTo(&model, dir, config);
     const QString qmlPath = dir + "/MainWindow.ui.qml";
+    // Rows whose QML draws text need the faces the floors were measured with
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, guiModel, TextFace::measuredFaces(true)));
 
     // The software scene graph backend (the only one on a headless machine)
     // cannot run MultiEffect; it drops the layer it is attached to. Render
