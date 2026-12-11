@@ -27,11 +27,17 @@ using namespace Qt::Literals::StringLiterals;
 // scripts/measure_qpsdview_similarity.sh. Only Photoshop output is used as
 // ground truth.
 //
-// Each floor is the score measured on Linux (offscreen) minus 2.0 points,
-// rounded down. Files that score below 50% today get half of their score as a
-// low floor, so a regression still shows without pinning a known defect.
-// Raise a floor when rendering of that file improves. Scores depend on the
-// fonts installed, so the strict floors are Linux-specific: unless
+// Each floor is on the strict score (the metric without the 3x3 neighborhood
+// search, the "strict" column of the measurement script) and is the strict
+// score measured on Linux (offscreen; Qt 6.10.2, FreeType 2.14.2, Roboto 2.138,
+// Noto Color Emoji 2.051, the faces of TextFace::measuredFaces) minus a margin
+// of 2.0 points, rounded down; the comment of a row is that measured score.
+// The margin stands for what one environment cannot show: CI's own scores were
+// not available when these floors were set, so each floor comes from this one
+// environment. Files below 95 strict are known defects (see the report of the
+// commit that set these floors); their floor pins today's score, it does not
+// hide it. Raise a floor when rendering of that file improves. Scores depend
+// on the fonts installed, so the strict floors are Linux-specific: unless
 // QTPSD_STRICT_TEXT_FLOORS is set, every floor is capped at kPortableFloor so
 // that machines with other fonts (CI) only catch gross regressions.
 //
@@ -50,73 +56,73 @@ struct Row {
 };
 
 static const Row kRows[] = {
-    {"text/align_center.psd", RowCheck::ScoreFloor, 90}, // 92.76
-    {"text/align_justify.psd", RowCheck::ScoreFloor, 91}, // 93.88
-    {"text/align_left.psd", RowCheck::ScoreFloor, 92}, // 94.45
-    {"text/align_right.psd", RowCheck::ScoreFloor, 90}, // 92.42
-    {"text/all_caps.psd", RowCheck::ScoreFloor, 77}, // 79.55
-    {"text/anti_alias_crisp.psd", RowCheck::ScoreFloor, 93}, // 95.68
-    {"text/anti_alias_none.psd", RowCheck::ScoreFloor, 98}, // 100.00
-    {"text/anti_alias_sharp.psd", RowCheck::ScoreFloor, 92}, // 94.13
-    {"text/anti_alias_smooth.psd", RowCheck::ScoreFloor, 93}, // 95.81
-    {"text/anti_alias_strong.psd", RowCheck::ScoreFloor, 96}, // 98.56
-    {"text/baseline_shift.psd", RowCheck::ScoreFloor, 95}, // 97.88
-    {"text/bold.psd", RowCheck::ScoreFloor, 83}, // 85.88
-    {"text/drop_shadow.psd", RowCheck::ScoreFloor, 97}, // 99.95
-    {"text/emoji.psd", RowCheck::ScoreFloor, 17}, // 35.09, below 50%: low floor
-    {"text/faux_bold.psd", RowCheck::ScoreFloor, 79}, // 81.83
-    {"text/faux_italic.psd", RowCheck::ScoreFloor, 94}, // 96.88
-    {"text/horizontal_scale.psd", RowCheck::ScoreFloor, 93}, // 95.75
-    {"text/hyphenation.psd", RowCheck::ScoreFloor, 93}, // 95.43
-    {"text/indent_lr.psd", RowCheck::ScoreFloor, 90}, // 92.57
-    {"text/italic.psd", RowCheck::ScoreFloor, 95}, // 97.93
-    {"text/justify_all.psd", RowCheck::ScoreFloor, 92}, // 94.17
-    {"text/large_font.psd", RowCheck::ScoreFloor, 94}, // 96.62
-    {"text/leading.psd", RowCheck::ScoreFloor, 90}, // 92.08
-    {"text/list_alpha_lower.psd", RowCheck::ScoreFloor, 92}, // 94.32
-    {"text/list_alpha_upper.psd", RowCheck::ScoreFloor, 91}, // 93.62
-    {"text/list_bullet.psd", RowCheck::ScoreFloor, 95}, // 97.23
-    {"text/list_bullet_bold_font.psd", RowCheck::ScoreFloor, 93}, // 95.78
-    {"text/list_bullet_centered.psd", RowCheck::ScoreFloor, 95}, // 97.42
-    {"text/list_bullet_colored.psd", RowCheck::ScoreFloor, 97}, // 99.50
-    {"text/list_bullet_paragraph_box.psd", RowCheck::ScoreFloor, 92}, // 94.94
-    {"text/list_bullet_three_tiers.psd", RowCheck::ScoreFloor, 95}, // 97.97
-    {"text/list_bullet_with_effect.psd", RowCheck::ScoreFloor, 97}, // 99.35
-    {"text/list_mixed_with_plain.psd", RowCheck::ScoreFloor, 95}, // 97.12
-    {"text/list_nested.psd", RowCheck::ScoreFloor, 95}, // 97.89
-    {"text/list_numbered.psd", RowCheck::ScoreFloor, 92}, // 94.27
-    {"text/list_numbered_long.psd", RowCheck::ScoreFloor, 96}, // 98.72
-    {"text/list_numbered_mixed_fonts.psd", RowCheck::ScoreFloor, 94}, // 96.50
-    {"text/list_numbered_nested_alpha.psd", RowCheck::ScoreFloor, 93}, // 95.88
-    {"text/list_numbered_paragraph_box.psd", RowCheck::ScoreFloor, 93}, // 95.21
-    {"text/list_numbered_zero_prefix.psd", RowCheck::ScoreFloor, 93}, // 95.31
-    {"text/list_roman_lower.psd", RowCheck::ScoreFloor, 92}, // 94.32
-    {"text/list_roman_upper.psd", RowCheck::ScoreFloor, 91}, // 93.60
-    {"text/list_two_layers.psd", RowCheck::ScoreFloor, 94}, // 96.51
-    {"text/long_content.psd", RowCheck::ScoreFloor, 90}, // 92.29
-    {"text/mixed_fonts.psd", RowCheck::ScoreFloor, 92}, // 94.24
-    {"text/mixed_styles.psd", RowCheck::ScoreFloor, 95}, // 97.08
-    {"text/multiline.psd", RowCheck::ScoreFloor, 91}, // 93.33
-    {"text/multiple_text_layers.psd", RowCheck::ScoreFloor, 93}, // 95.33
+    {"text/align_center.psd", RowCheck::ScoreFloor, 95}, // 97.84
+    {"text/align_justify.psd", RowCheck::ScoreFloor, 68}, // 70.51
+    {"text/align_left.psd", RowCheck::ScoreFloor, 95}, // 97.38
+    {"text/align_right.psd", RowCheck::ScoreFloor, 95}, // 97.40
+    {"text/all_caps.psd", RowCheck::ScoreFloor, 96}, // 98.95
+    {"text/anti_alias_crisp.psd", RowCheck::ScoreFloor, 96}, // 98.72
+    {"text/anti_alias_none.psd", RowCheck::ScoreFloor, 97}, // 99.74
+    {"text/anti_alias_sharp.psd", RowCheck::ScoreFloor, 96}, // 98.68
+    {"text/anti_alias_smooth.psd", RowCheck::ScoreFloor, 93}, // 95.11
+    {"text/anti_alias_strong.psd", RowCheck::ScoreFloor, 96}, // 98.62
+    {"text/baseline_shift.psd", RowCheck::ScoreFloor, 95}, // 97.77
+    {"text/bold.psd", RowCheck::ScoreFloor, 70}, // 72.26
+    {"text/drop_shadow.psd", RowCheck::ScoreFloor, 97}, // 99.98
+    {"text/emoji.psd", RowCheck::ScoreFloor, 83}, // 85.31
+    {"text/faux_bold.psd", RowCheck::ScoreFloor, 52}, // 54.27
+    {"text/faux_italic.psd", RowCheck::ScoreFloor, 96}, // 98.71
+    {"text/horizontal_scale.psd", RowCheck::ScoreFloor, 97}, // 99.12
+    {"text/hyphenation.psd", RowCheck::ScoreFloor, 95}, // 97.29
+    {"text/indent_lr.psd", RowCheck::ScoreFloor, 94}, // 96.01
+    {"text/italic.psd", RowCheck::ScoreFloor, 97}, // 99.30
+    {"text/justify_all.psd", RowCheck::ScoreFloor, 67}, // 69.88
+    {"text/large_font.psd", RowCheck::ScoreFloor, 97}, // 99.44
+    {"text/leading.psd", RowCheck::ScoreFloor, 95}, // 97.41
+    {"text/list_alpha_lower.psd", RowCheck::ScoreFloor, 94}, // 96.98
+    {"text/list_alpha_upper.psd", RowCheck::ScoreFloor, 95}, // 97.56
+    {"text/list_bullet.psd", RowCheck::ScoreFloor, 94}, // 96.25
+    {"text/list_bullet_bold_font.psd", RowCheck::ScoreFloor, 94}, // 96.46
+    {"text/list_bullet_centered.psd", RowCheck::ScoreFloor, 93}, // 95.99
+    {"text/list_bullet_colored.psd", RowCheck::ScoreFloor, 97}, // 99.20
+    {"text/list_bullet_paragraph_box.psd", RowCheck::ScoreFloor, 92}, // 94.63
+    {"text/list_bullet_three_tiers.psd", RowCheck::ScoreFloor, 93}, // 95.48
+    {"text/list_bullet_with_effect.psd", RowCheck::ScoreFloor, 96}, // 98.78
+    {"text/list_mixed_with_plain.psd", RowCheck::ScoreFloor, 94}, // 96.90
+    {"text/list_nested.psd", RowCheck::ScoreFloor, 93}, // 95.41
+    {"text/list_numbered.psd", RowCheck::ScoreFloor, 95}, // 97.28
+    {"text/list_numbered_long.psd", RowCheck::ScoreFloor, 93}, // 95.56
+    {"text/list_numbered_mixed_fonts.psd", RowCheck::ScoreFloor, 95}, // 97.47
+    {"text/list_numbered_nested_alpha.psd", RowCheck::ScoreFloor, 94}, // 96.73
+    {"text/list_numbered_paragraph_box.psd", RowCheck::ScoreFloor, 92}, // 94.79
+    {"text/list_numbered_zero_prefix.psd", RowCheck::ScoreFloor, 95}, // 97.09
+    {"text/list_roman_lower.psd", RowCheck::ScoreFloor, 95}, // 97.59
+    {"text/list_roman_upper.psd", RowCheck::ScoreFloor, 93}, // 95.53
+    {"text/list_two_layers.psd", RowCheck::ScoreFloor, 95}, // 97.21
+    {"text/long_content.psd", RowCheck::ScoreFloor, 94}, // 96.42
+    {"text/mixed_fonts.psd", RowCheck::ScoreFloor, 94}, // 96.86
+    {"text/mixed_styles.psd", RowCheck::ScoreFloor, 95}, // 97.05
+    {"text/multiline.psd", RowCheck::ScoreFloor, 94}, // 97.00
+    {"text/multiple_text_layers.psd", RowCheck::ScoreFloor, 95}, // 97.17
     {"text/nobreak.psd", RowCheck::ScoreFloor, 98}, // 100.00
-    {"text/on_shape.psd", RowCheck::ScoreFloor, 1}, // 99.95 with a working shape fill; 2 where the fill is not decoded
-    {"text/paragraph_box.psd", RowCheck::ScoreFloor, 94}, // 96.50
-    {"text/paragraph_indent.psd", RowCheck::ScoreFloor, 91}, // 93.96
-    {"text/paragraph_spacing.psd", RowCheck::ScoreFloor, 94}, // 96.02
-    {"text/positioned.psd", RowCheck::ScoreFloor, 93}, // 95.68
+    {"text/on_shape.psd", RowCheck::ScoreFloor, 97}, // 99.98
+    {"text/paragraph_box.psd", RowCheck::ScoreFloor, 94}, // 96.28
+    {"text/paragraph_indent.psd", RowCheck::ScoreFloor, 95}, // 97.53
+    {"text/paragraph_spacing.psd", RowCheck::ScoreFloor, 95}, // 97.18
+    {"text/positioned.psd", RowCheck::ScoreFloor, 95}, // 97.20
     {"text/rasterized.psd", RowCheck::ScoreFloor, 98}, // 100.00
-    {"text/rotated.psd", RowCheck::ScoreFloor, 69}, // 71.19
-    {"text/single_text_layer.psd", RowCheck::ScoreFloor, 92}, // 94.58
-    {"text/small_caps.psd", RowCheck::ScoreFloor, 79}, // 81.75
-    {"text/small_font.psd", RowCheck::ScoreFloor, 93}, // 95.94
-    {"text/strikethrough.psd", RowCheck::ScoreFloor, 94}, // 96.43
-    {"text/tracking.psd", RowCheck::ScoreFloor, 71}, // 73.63
-    {"text/underline.psd", RowCheck::ScoreFloor, 93}, // 95.03
-    {"text/vertical.psd", RowCheck::ScoreFloor, 87}, // 89.55
-    {"text/vertical_scale.psd", RowCheck::ScoreFloor, 73}, // 75.48
-    {"text/white_on_black.psd", RowCheck::ScoreFloor, 97}, // 99.88
+    {"text/rotated.psd", RowCheck::ScoreFloor, 89}, // 91.17
+    {"text/single_text_layer.psd", RowCheck::ScoreFloor, 96}, // 98.42
+    {"text/small_caps.psd", RowCheck::ScoreFloor, 96}, // 98.74
+    {"text/small_font.psd", RowCheck::ScoreFloor, 96}, // 98.86
+    {"text/strikethrough.psd", RowCheck::ScoreFloor, 78}, // 80.46
+    {"text/tracking.psd", RowCheck::ScoreFloor, 96}, // 98.20
+    {"text/underline.psd", RowCheck::ScoreFloor, 69}, // 71.93
+    {"text/vertical.psd", RowCheck::ScoreFloor, 47}, // 49.63
+    {"text/vertical_scale.psd", RowCheck::ScoreFloor, 95}, // 97.66
+    {"text/white_on_black.psd", RowCheck::ScoreFloor, 97}, // 99.97
     {"text/with_color.psd", RowCheck::ScoreFloor, 98}, // 100.00
-    {"text/with_effect.psd", RowCheck::ScoreFloor, 97}, // 99.91
+    {"text/with_effect.psd", RowCheck::ScoreFloor, 98}, // 100.00
 };
 
 static constexpr int kPortableFloor = 30;
@@ -174,11 +180,18 @@ static QImage compositeImage(const QPsdParser &parser)
     return image;
 }
 
-// Same metric as tst_psdexporter_similarity (compareImages).
-static double compareImages(const QImage &img1, const QImage &img2)
+// Same metric as tst_psdexporter_similarity (compareImages). strict is the
+// score without the 3x3 neighborhood search (the "strict" column of
+// scripts/measure_qpsdview_similarity.sh); tolerant is the one with it.
+struct Scores {
+    double strict = 0.0;
+    double tolerant = 0.0;
+};
+
+static Scores compareImages(const QImage &img1, const QImage &img2)
 {
     if (img1.size() != img2.size() || img1.isNull() || img2.isNull())
-        return 0.0;
+        return {};
 
     const QImage a = img1.convertToFormat(QImage::Format_ARGB32);
     const QImage b = img2.convertToFormat(QImage::Format_ARGB32);
@@ -242,6 +255,7 @@ static double compareImages(const QImage &img1, const QImage &img2)
     }
 
     double totalDiff = 0.0;
+    double totalStrictDiff = 0.0;
     qint64 pixelsWithContent = 0;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -253,6 +267,7 @@ static double compareImages(const QImage &img1, const QImage &img2)
                 continue;
             ++pixelsWithContent;
             double d = pixelDist(p1, p2);
+            totalStrictDiff += ramp(d);
             if (d > rampStart) {
                 for (int dy = -1; dy <= 1 && d > rampStart; ++dy) {
                     const int ny = y + dy;
@@ -271,8 +286,9 @@ static double compareImages(const QImage &img1, const QImage &img2)
         }
     }
     if (pixelsWithContent == 0)
-        return 100.0;
-    return 100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent));
+        return {100.0, 100.0};
+    return {100.0 * (1.0 - totalStrictDiff / static_cast<double>(pixelsWithContent)),
+            100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent))};
 }
 
 static QString sizeToString(const QSize &size)
@@ -336,9 +352,11 @@ void tst_Textguard::similarity()
              qPrintable(u"%1: rendering is %2, not the document size %3"_s
                         .arg(file).arg(sizeToString(rendered.size())).arg(sizeToString(docSize))));
 
-    const double score = compareImages(composite, rendered);
-    qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3);
-    QVERIFY2(score >= floor, qPrintable(u"%1: similarity %2 < floor %3"_s
+    const Scores scores = compareImages(composite, rendered);
+    qInfo().noquote() << "SCORE" << file << QString::number(scores.strict, 'f', 3)
+                      << "tolerant" << QString::number(scores.tolerant, 'f', 3);
+    const double score = scores.strict;
+    QVERIFY2(score >= floor, qPrintable(u"%1: strict similarity %2 < floor %3"_s
                                             .arg(file).arg(score, 0, 'f', 2).arg(floor)));
 }
 
