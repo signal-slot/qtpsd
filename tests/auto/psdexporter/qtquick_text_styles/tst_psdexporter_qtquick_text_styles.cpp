@@ -21,6 +21,8 @@
 #include <cmath>
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::StringLiterals;
 
 // Same metric as tst_psdexporter_similarity (percent), so the scores read
@@ -313,6 +315,9 @@ void tst_QtQuickTextStyles::horizontalScale()
     QVERIFY(out.isValid());
     const auto exported = exportPsd(u"horizontal_scale"_s, out);
     QVERIFY(!exported.qml.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(exported.dir, m_zoo + "/horizontal_scale.psd"_L1,
+                                             TextFace::measuredFaces(true)));
     const auto text = element(exported.qml, u"Text"_s);
     QCOMPARE(text.value(u"font.pixelSize"_s), QString::number(qRound(run.font.pointSizeF())));
     QCOMPARE(text.value(u"transform: Scale/xScale"_s), u"1.5"_s);
@@ -338,6 +343,9 @@ void tst_QtQuickTextStyles::verticalScale()
     QVERIFY(out.isValid());
     const auto exported = exportPsd(u"vertical_scale"_s, out);
     QVERIFY(!exported.qml.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(exported.dir, m_zoo + "/vertical_scale.psd"_L1,
+                                             TextFace::measuredFaces(true)));
     const auto text = element(exported.qml, u"Text"_s);
     QCOMPARE(text.value(u"font.pixelSize"_s), QString::number(qRound(run.font.pointSizeF() * 2)));
     QCOMPARE(text.value(u"transform: Scale/xScale"_s), u"0.5"_s);
@@ -362,6 +370,9 @@ void tst_QtQuickTextStyles::baselineShift()
     QVERIFY(out.isValid());
     const auto exported = exportPsd(u"baseline_shift"_s, out);
     QVERIFY(!exported.qml.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(exported.dir, m_zoo + "/baseline_shift.psd"_L1,
+                                             TextFace::measuredFaces(true)));
     const auto text = element(exported.qml, u"Text"_s);
     QFont font = run.font;
     font.setPixelSize(qRound(run.font.pointSizeF()));
@@ -389,6 +400,9 @@ void tst_QtQuickTextStyles::fauxBold()
     QVERIFY(out.isValid());
     const auto exported = exportPsd(u"faux_bold"_s, out);
     QVERIFY(!exported.qml.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(exported.dir, m_zoo + "/faux_bold.psd"_L1,
+                                             TextFace::measuredFaces(true)));
     const auto text = element(exported.qml, u"Text"_s);
     QVERIFY(!text.contains(u"font.bold"_s));
     QVERIFY(!text.contains(u"font.weight"_s));
@@ -416,6 +430,9 @@ void tst_QtQuickTextStyles::emoji()
     QVERIFY(out.isValid());
     const auto exported = exportPsd(u"emoji"_s, out);
     QVERIFY(!exported.qml.isEmpty());
+    // The floors were measured with the faces of TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(exported.dir, m_zoo + "/emoji.psd"_L1,
+                                             TextFace::measuredFaces(true)));
     QVERIFY(!exported.qml.contains(u"Text {"_s));
     // The first Image is the background; the text layer follows it
     static const QRegularExpression imageSource(u"Image \\{[^}]*source: \"(images/[^\"]+)\"[^}]*\\}"_s);
