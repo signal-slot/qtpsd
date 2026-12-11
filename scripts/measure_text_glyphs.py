@@ -68,10 +68,36 @@ def styles(layer):
     return out
 
 
+AA_NAMES = {'Anno': 'None', 'AnCr': 'Crisp', 'AnSt': 'Strong', 'AnSm': 'Smooth', 'AnSh': 'Sharp',
+            'AnStrong': 'Strong', 'None': 'None', 'Sharp': 'Sharp',
+            'Crisp': 'Crisp', 'Strong': 'Strong', 'Smooth': 'Smooth'}
+
+
 def antialias(layer):
+    """The anti-aliasing method of a text layer, from the TySh descriptor's
+    `enum` item: type 'enum', then a length-prefixed type ID (length 0: four
+    bytes; here 'Annt'), then a length-prefixed enum value (length 0: four
+    bytes: 'Anno' None, 'AnSh' Sharp, 'AnCr' Crisp, 'AnSt' Strong, 'AnSm'
+    Smooth).  Returns the readable name, or None without such an item."""
     e = layer['extra']
-    i = e.find(b'Annt')
-    return e[i + 4:i + 8] if i >= 0 else None
+    for m in re.finditer(b'enum', e):
+        i = m.end()
+        try:
+            n, = struct.unpack_from('>I', e, i)
+            i += 4
+            tid = e[i:i + (n or 4)]
+            i += n or 4
+            if tid != b'Annt':
+                continue
+            n, = struct.unpack_from('>I', e, i)
+            i += 4
+            val = e[i:i + (n or 4)].decode('latin-1')
+        except Exception:
+            continue
+        if val.startswith('antiAlias'):  # the string-ID forms: antiAliasSharp, antiAliasNone, ...
+            val = val[9:]
+        return AA_NAMES.get(val, val)
+    return None
 
 
 def components(layer):
@@ -387,17 +413,23 @@ def measure_grid(zoo, only=None):
     rows.sort(key=lambda r: (-r[0], r[2]))
     total = {}
     for size, aa, rel, name, ng, nm, fits, counts in rows:
-        print(f'{size:6g} px {aa!s:9} {rel:44} {ng:3d} groups {nm:4d} glyphs  fit 1 px {fits[1.0]:.2f}'
+        print(f'{size:6g} px {aa!s:7} {rel:44} {ng:3d} groups {nm:4d} glyphs  fit 1 px {fits[1.0]:.2f}'
               f'  0.5 px {fits[0.5]:.2f}  0.25 px {fits[0.25]:.2f}')
-        t = total.setdefault(size, [0, 0, 0, 0])
-        t[0] += ng
-        for k, step in enumerate((1.0, 0.5, 0.25)):
-            t[1 + k] += counts[step]
+        for key in (size, (size, aa)):
+            t = total.setdefault(key, [0, 0, 0, 0])
+            t[0] += ng
+            for k, step in enumerate((1.0, 0.5, 0.25)):
+                t[1 + k] += counts[step]
     print('# Per size, over every file (a group is one glyph that occurs on one line more than once):')
-    for size in sorted(total, reverse=True):
+    for size in sorted((k for k in total if not isinstance(k, tuple)), reverse=True):
         n, a, b, c = total[size]
         print(f'{size:6g} px: {n:3d} groups; within 0.06 px of a lattice of 1 px: {a:3d}, of 0.5 px: {b:3d},'
               f' of 0.25 px: {c:3d}  (chance for a pair: 12 %, 24 %, 48 %)')
+    print('# Per size and anti-aliasing method:')
+    for key in sorted((k for k in total if isinstance(k, tuple)), key=lambda k: (-k[0], str(k[1]))):
+        n, a, b, c = total[key]
+        print(f'{key[0]:6g} px {key[1]!s:7}: {n:3d} groups; within 0.06 px of a lattice of 1 px: {a:3d}, of 0.5 px: {b:3d},'
+              f' of 0.25 px: {c:3d}')
 
 
 # ---------------------------------------------------------------- emoji
