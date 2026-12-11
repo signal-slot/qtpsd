@@ -1261,6 +1261,12 @@ void tst_TextLayout::rotatedText()
 //   long_content      12 px Crisp, paragraph text    0.503 / 0.127
 //   italic            36 px faux italic (10 degrees) 0.167 / 0.028
 // The limits sit between the two.
+// Audit (b98c2d04): the second number of each row reproduces with this test
+// as it stands (0.033, 0.034, 0.127, 0.028; the qDebug line below). The
+// first one is the rendering of QPainter::drawText() before 9a57946e4, which
+// the code no longer has, and was not re-run: unverified. The grid and the
+// shear behind these rows are audited in QPsdTextItem (glyphPositionGrid(),
+// FauxItalicShear; scripts/measure_text_glyphs.py grid and shear).
 void tst_TextLayout::glyphPlacement_data()
 {
     QTest::addColumn<QString>("file");
@@ -1723,6 +1729,13 @@ void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias
 //   vertical, underlined        1.000 / 1.113   1.474 / 1.329
 //   emoji in the run (36 px)    0.761 / 1.066   0.957 / 1.261
 //   paragraph, emoji in the run 1.000 / 1.216   1.000 / 1.383
+// Audit (b98c2d04): every number of the "with" column above reproduces with
+// this test as it stands (the qDebug line of each row). The "before" column
+// is the code of 2cdd2a737 and was not re-run: unverified. Both columns are
+// QPsdView against QPsdView, so none of them says that Photoshop's dilation
+// is 1.095 or 1.376 of the ink: StrongAntiAliasStroke and
+// FauxBoldStrokeFactor are audited against Photoshop's pixels in
+// qpsdtextitem.cpp (scripts/measure_text_glyphs.py stroke and fauxbold).
 // Before, paragraph text was not dilated at all, decorated runs took the
 // real bold face for faux bold (heavier, and it thickens the bar too) and no
 // Strong, and a run with a colour emoji lost the emoji when dilated. The
@@ -2041,6 +2054,9 @@ void tst_TextLayout::paragraphFauxItalicPerRun()
 // elsewhere and the file scores 98.54 (strict 91.17); with the outlines on
 // the grid (9a57946e4) it was 9.5 % and 97.42 (85.51). Both measured with
 // this test and scripts/measure_qpsdview_similarity.sh on each revision.
+// Audit (b98c2d04): the 6.5 % (0.065 in the qDebug line) and 98.54 (strict
+// 91.17) reproduce at this revision, which draws it with QPainter; the 9.5 %
+// and 97.42 (85.51) belong to 9a57946e4 and were not re-run: unverified.
 //
 // - The ink that is not where Photoshop's is stays at QPainter's 0.065;
 //   the limit sits below the 0.095 of the outline fill on the grid.

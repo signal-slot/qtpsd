@@ -176,11 +176,28 @@ bool featureSubstitutesGlyphs(const QFont &font, QFont::Tag tag, const QString &
 // (ascender + descender, 128 px for Noto Color Emoji's 109 ppem strike)
 // instead of its ppem, so the glyphs, their advances and their ascent come
 // out about 0.85 times too small. Photoshop sets colour emoji at the run's
-// font size as the em, like any other font (psd-zoo text/emoji: the 36 px
-// emoji advance 2550/2048 em plus a space in the Image Data, and are
-// 39-41 px wide). Returns the factor to multiply the font size by so that
-// Qt's glyph advances match the font's own hmtx advances at that em, i.e.
-// 1 for fonts Qt already scales correctly.
+// font size as the em, like any other font. Returns the factor to multiply
+// the font size by so that Qt's glyph advances match the font's own hmtx
+// advances at that em, i.e. 1 for fonts Qt already scales correctly.
+//
+// What this rests on (psd-zoo text/emoji, 36 px; reproduced at b98c2d04 with
+// scripts/measure_text_glyphs.py emoji, which reads the layer's own pixels
+// and the font's hmtx; Noto Color Emoji, unitsPerEm 2048):
+//   - the font's hmtx advance of the emoji and of its space is 2550/2048 em
+//     (1.2451 em, 44.82 px at 36 px; read from the font file);
+//   - the four emoji in the layer's pixels are 39, 41, 40 and 40 px wide and
+//     their ink centres 53.13, 52.91 and 53.51 px apart (mean 53.18); the
+//     space is Roboto's (8.93 px), so the advance in Photoshop's pixels is
+//     53.18 - 8.93 = 44.25 px = 1.229 em. That is 1.3 % under the hmtx
+//     advance (1.2451 em), more than the measure's own noise (the ink of
+//     each emoji sits a little differently in its advance) can say apart
+//     from it; Qt's unscaled advance (109/128 of it, 1.0603 em) is 14 % under
+//     and is clearly not it. So the scale is right to about 1.5 %; the
+//     precise advance Photoshop used is not known from this one file.
+// One face (Noto Color Emoji, the CBDT strike) and one size (36 px) only: a
+// second size, or Apple Color Emoji / Segoe UI Emoji, would be needed to
+// say whether Photoshop's em is the font size for every colour font. That
+// is unverified. (c1b2f2b2)
 qreal colorBitmapEmScale(const QFont &font)
 {
     thread_local QHash<QString, qreal> cache;
@@ -263,41 +280,76 @@ constexpr qreal SyntheticSmallCapRatio = 0.7;
 
 
 // Photoshop's faux bold synthetically emboldens the base face by dilating
-// its glyph outlines; it does not switch to a real bold face. The dilation
-// fitted to the Photoshop Image Data of psd-zoo text/faux_bold.psd is about
-// 1/36 of the em size, blended with the text gamma (blendTextWithGamma): the
-// ink of faux_bold.psd (30 px) lands within 1% of the Image Data's and that
-// of bold.psd (36 px) within 3.5%, while the real bold face overshoots it by
-// 24%.
+// its glyph outlines; it does not switch to a real bold face. The stroke
+// width is a fit of the ink of the drawn text to the Photoshop Image Data of
+// psd-zoo text/faux_bold.psd, blended with the text gamma
+// (blendTextWithGamma), not a measured dilation:
+//   - Reproduced from Photoshop's own pixels (scripts/measure_text_glyphs.py
+//     fauxbold, at b98c2d04; the layer pixels of text/faux_bold.psd, 30 px
+//     Roboto Regular, against the same glyphs without faux bold in
+//     text/faux_italic.psd): the stem of the l grows by 1.019 px (1/29.4 em)
+//     and its height by 0.491 px, i.e. Photoshop thickens twice as much
+//     sideways as up, and the four glyphs F a u x carry 1.370 times the ink.
+//     An isotropic stroke of 1/36 em (0.833 px at 30 px) is the one width
+//     that keeps the ink, not what either direction grows by.
+//   - The earlier claim that the ink lands within 1 % (faux_bold.psd) and
+//     3.5 % (bold.psd, 36 px) of the Image Data's, and that the real bold
+//     face is 24 % over, is not reproduced. tst_fauxbold (run at b98c2d04)
+//     counts the pixels darker than 160 in the rendering and in the Image
+//     Data: 1192 against 1102 for faux_bold.psd (+8.2 %), 1139 against 1127
+//     for bold.psd (+1.1 %). The 24 % belongs to a rendering that no longer
+//     exists (the real bold face is not drawn for faux bold any more), so it
+//     cannot be run again; the other two were a different ink measure that
+//     was not named.
+//   - bold.psd (36 px) is Roboto Bold with faux bold: the corpus has no
+//     36 px Roboto Bold without it, so the stem growth cannot be measured
+//     there at all. That size is unverified; text/bold.psd with a plain
+//     Roboto Bold at 36 px in the same document would verify it.
+// So: the factor's value is UNVERIFIED as a dilation (the sideways growth is
+// 1/29 em, the vertical 1/61 em); it is kept because the ink fit holds.
 constexpr qreal FauxBoldStrokeFactor = 1.0 / 36.0;
-// It also widens every advance by about 2.5% of the em size: the glyphs of
-// text/faux_bold.psd (30 px) and text/bold.psd (36 px) drift right by
-// 0.75-0.9 px per glyph in the Image Data, while the same Roboto without
-// faux bold (text/faux_italic.psd) lands on the Image Data's positions.
+// It also widens every advance by about 2.5% of the em size. Reproduced at
+// b98c2d04 (scripts/measure_text_glyphs.py fauxbold): the centres of the
+// glyphs F, a, u, x of text/faux_bold.psd (30 px) against the same glyphs of
+// text/faux_italic.psd (the same Roboto Regular, unsheared with the measured
+// shear) drift right by 0.559, 1.371, 1.976 and 3.025 px, a slope of 0.80 px
+// per glyph (residual 0.09 px) = 0.0267 em, against 0.025 em (0.75 px) here:
+// the same within the precision of four glyphs (0.09 px per glyph is 0.003
+// em). The earlier "0.75-0.9 px per glyph" at 36 px (bold.psd) cannot be
+// reproduced for want of a plain Roboto Bold at 36 px: unverified there.
 constexpr qreal FauxBoldAdvanceFactor = 0.025;
 
 // Photoshop's "Strong" anti-aliasing dilates the glyph outlines as well,
 // without touching the advances; Sharp, Crisp and Smooth draw the plain
-// outlines. In the Image Data of psd-zoo text/anti_alias_strong.psd (36 px),
-// with the coverage taken back out of the text gamma space, the straight
-// stems are 3.50 px wide where the plain outlines give 3.25 (47 samples,
-// +0.245 px on average; text/anti_alias_smooth, crisp and sharp: within
-// 0.06 px), the edges move out on both sides alike and the glyph positions
-// do not drift. A centred stroke of a quarter pixel reproduces that width.
-// psd-zoo has Strong text at that one size only; the dilation is taken as
-// a fixed amount of document pixels, like the anti-aliasing it belongs to,
-// not as a fraction of the em like faux bold.
-// The value was measured at one font size only (36 px,
-// text/anti_alias_strong.psd); whether Photoshop scales it with the size is
-// not yet known.
+// outlines. Reproduced at b98c2d04 with scripts/measure_text_glyphs.py
+// stroke, from the layers' own pixels (no Image Data, no gamma): half way up
+// the x-height of the 36 px Roboto Regular of text/anti_alias_strong.psd the
+// left stem of the r and of the n covers 3.502 px of a row, and the left
+// stem of the m and of the h of text/anti_alias_smooth.psd 3.251 px: the
+// dilation is +0.251 px in both pairs (the earlier +0.245 on 47 samples
+// could not be re-run: its script was not committed). A centred stroke of a
+// quarter pixel reproduces that width.
+// psd-zoo has Strong text at that one size only (the file above; no other
+// file has the Strong method); the dilation is taken as a fixed amount of
+// document pixels, like the anti-aliasing it belongs to, not as a fraction
+// of the em like faux bold. Whether Photoshop scales it with the size is
+// UNVERIFIED: a psd-zoo file with Strong text at another size (12 px and
+// 72 px would do) would show it. The "edges move out on both sides alike"
+// and "positions do not drift" were not re-measured.
 constexpr qreal StrongAntiAliasStroke = 0.25;
 
-// Photoshop faux italic: shear regular glyphs by 10 degrees. In the
-// Image Data of psd-zoo text/italic (36 px) and text/faux_italic (30 px)
-// the glyphs sit left of ones sheared by tan(12 degrees) by 0.0369 and
-// 0.0364 px per pixel of height of their centre over the baseline
-// (through the origin; residual 0.004 and 0.016 px), i.e. the shear is
-// 0.2126 - 0.037 = 0.176 = tan(10 degrees).
+// Photoshop faux italic: shear regular glyphs by 10 degrees. Reproduced at
+// b98c2d04 with scripts/measure_text_glyphs.py shear, from the layers' own
+// pixels: the capital I of Roboto Regular is a plain bar, and the centre of
+// its ink moves right by 0.17646 px per pixel of height over the baseline in
+// text/italic (36 px, 24 rows, residual 0.031 px) and by 0.17565 in
+// text/faux_italic (30 px, 20 rows, residual 0.022 px): tan(10.01 degrees)
+// and tan(9.96 degrees); tan(10 degrees) is 0.17633, tan(12 degrees) 0.2126.
+// The slope of a bar over 20-24 rows is good to about 0.001, so 10 degrees
+// holds to a few hundredths of a degree and 12 does not. (The derivation
+// this replaces, +0.037 against a render sheared by tan(12 degrees), was of
+// the rendering at 9a57946e and gives the same 0.176.) Only Roboto Regular
+// at 30 and 36 px has faux italic in psd-zoo.
 constexpr qreal FauxItalicShear = -0.17633; // tan(10°)
 
 // What Photoshop does to the glyphs of a run besides placing them: the
@@ -417,44 +469,82 @@ bool hasOutlineGlyphs(const QRawFont &font)
 // the glyph's origin to the nearest point of a grid whose step depends on
 // the font size. The advances stay fractional (the next glyph is placed
 // from the unrounded position), so the offsets do not add up along the line.
-// Measured on the Image Data of psd-zoo, as the distance between the
-// coverage-weighted centres of each glyph there and of the same glyph drawn
-// at its unrounded position (Roboto, text gamma taken out), the residual
-// left by the grid named, against 0.2 to 0.35 px without one:
-//   whole pixels  200, 100, 72, 50, 48, 36 px (Crisp), 36 and 32 px (Sharp),
-//                 36 px (None): 0.02 to 0.06 px
-//   half pixels   30, 28, 24 px (Crisp), 24 px (Sharp): 0.02 to 0.09 px
-//   quarter pixels 20 px (Sharp, Crisp), 16, 14 px (Crisp): 0.02 to 0.07 px;
-//                 12 and 8 px text fits a quarter pixel and no grid alike
-// The steps change somewhere between 30 and 32 px and between 20 and 24 px;
-// no file has a size in between, so the limits below are the upper ends of
-// those two gaps, and None is known at 36 px only.
+// The steps below were first taken (9a57946e) from the distance between the
+// coverage-weighted centres of each glyph in the Image Data and of the same
+// glyph drawn at its unrounded position by QPsdView, whose script was not
+// committed and cannot be re-run. They are reproduced, with a different
+// measure that needs no rendering of ours, at b98c2d04 by
+// scripts/measure_text_glyphs.py grid: a glyph that occurs more than once on
+// one line of a layer has the same shape each time, so the coverage-weighted
+// centre of its ink, modulo one pixel, is the same on a whole pixel grid,
+// takes two values 0.5 px apart on a half pixel one, four on a quarter pixel
+// one, and any on none. Per size, over every upright, undecorated, single-size
+// Roboto layer of psd-zoo (a group: one glyph repeated on a line; "fits": all
+// its phases within 0.06 px of one lattice; a pair fits a lattice of 1, 0.5
+// and 0.25 px by chance in 12, 24 and 48 % of the cases):
+//   size    groups  fit 1 px  fit 0.5 px  fit 0.25 px
+//    200       1        1         1          1      (one pair of glyphs
+//    100       1        1         1          1       each: all four sizes
+//     72       1        1         1          1       fit 1 px by chance in
+//     50       1        1         1          1       0.12^4 of the cases)
+//     48       3        3         3          3
+//     36      11       10        11         11      (the one that fails 1 px
+//                                                    is Smooth: no grid)
+//     32       1        1         1          1      (one pair: says nothing)
+//     30       1        1         1          1      (one pair: says nothing)
+//     28       3        1         3          3
+//     24      38       17        38         38
+//     20      17        2         2         17
+//     18      14        4         7         13
+//     16      17        6         8         15
+//     14      49       11        14         45
+//     12      87       23        23         63
+// What that reproduces: whole pixels from 36 px up to 200 (36 px: Crisp,
+// None; the 36 px Sharp and the 50 to 200 px sizes by one pair each), half
+// pixels at 28 and 24 px, quarter pixels at 20, 18, 16 and 14 px; Smooth at
+// 36 px is not on a whole pixel grid. What it does not: 32 px and 30 px
+// (one pair of glyphs each; no file has more: 30 px text is faux, rotated or
+// decorated in every psd-zoo file, which this measure leaves out) are
+// UNVERIFIED, and with them the limits at 32 and 24 px, which lie in the gaps
+// between 30 and 36, and between 20 and 24 px, where no size exists. 12 px
+// fits a quarter pixel 63 times in 87 (chance: 48 %) and a whole pixel 23:
+// a quarter pixel is the nearest of the three, not a certain grid; 8 px
+// has no group. The psd-zoo files that would settle 30 and 32 px: a plain
+// Crisp upright layer of 30 px (and of 32 px) with a letter repeated on one
+// line; for the Sharp method, the same at 24, 28, 30 px.
 // Strong and Smooth (36 px, the only size psd-zoo has them at) fit the
 // unrounded positions (0.06 px) and no pixel grid; they are not moved.
 // With "Fractional Widths" off (QPsdTextLayerItem::fractionalWidths()) or
 // "System Layout" on (systemLayout()) Photoshop spaces the glyphs in whole
 // pixels: `wholePixels` puts every glyph on a whole pixel, whatever the
-// method and size. psd-zoo has no such file (all 68 text files have
-// UseFractionalGlyphWidths true and textGridding None), so this follows
+// method and size. psd-zoo has no such file (all 97 files with a text
+// layer, 66 of them in text/, have UseFractionalGlyphWidths true and
+// textGridding None, checked at b98c2d04), so this follows
 // Photoshop's description of the options and is not measured.
 // Returns the grid step in document pixels, 0 for none.
 //
-// What the size ranges below rest on (9a57946e4, the list above; all Roboto,
-// upright text, psd-zoo):
-//   measured      whole pixels at 32, 36, 48, 50, 72, 100 and 200 px;
-//                 half pixels at 24, 28 and 30 px;
-//                 quarter pixels at 14, 16 and 20 px.
+// What the size ranges below rest on (9a57946e4, the table above; all
+// Roboto, upright text, psd-zoo):
+//   reproduced    whole pixels at 36, 48, 50, 72, 100 and 200 px (the last
+//                 four by one pair of glyphs each);
+//                 half pixels at 24 and 28 px;
+//                 quarter pixels at 14, 16, 18 and 20 px;
+//   not reproduced (one pair of glyphs only: unverified)
+//                 whole pixels at 32 px; half pixels at 30 px;
 //   extrapolated  - between 30 and 32 px and between 20 and 24 px no size
 //                   was measured: each limit is the upper end of its gap
-//                   (32 and 24), which is a choice, not a measurement;
+//                   (32 and 24), which is a choice, not a measurement
+//                   (and 30 and 32 px are themselves unverified, above);
 //                 - above 200 px: taken to stay on whole pixels;
 //                 - below 14 px: 12 and 8 px text fits a quarter pixel and
 //                   no grid equally well, so the quarter pixel there (and
 //                   at any size below 8 px) is carried down from 14 px;
-//                 - per method: Crisp is measured at all the sizes above
-//                   but 32 px, Sharp at 20, 24, 32 and 36 px only, None at
-//                   36 px only; the other sizes of Sharp and None follow
-//                   Crisp's;
+//                 - per method: the sizes above were run over every method
+//                   together (Crisp for most, Sharp in the lists and
+//                   psb/text_and_effects, None at 36 px only); the other
+//                   sizes of Sharp and None follow Crisp's, and whether
+//                   the steps are the same for each method is not separated
+//                   out here: unverified;
 //                 - other faces than Roboto, and text that is not upright,
 //                   were not measured.
 qreal glyphPositionGrid(QPsdTextLayerItem::AntiAliasMethod method, qreal em, bool wholePixels)
@@ -691,6 +781,13 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
 // rule from the font's data explains both, and psd-zoo has nothing else
 // to tell them apart (one size of one face each, Crisp only, no faux
 // bold), so neither their place nor a dilation is made up here.
+// (The two bars above were re-run at b98c2d04 with the script named and give
+// the same figures.)
+// A candidate for whoever continues, not implemented: the strike-out's centre
+// measured exactly 0.5 em above the baseline (15.000 px at 30 px). Test
+// "0.5 em" next to "twice the stored yStrikeoutPosition" as soon as a second
+// size or face exists in psd-zoo: with one size of one face the two cannot be
+// told apart (512/2048 em is 0.25 em, twice it 0.5 em).
 void appendDecorations(GlyphInk *ink, const QFont &font, const QPointF &pos, qreal width)
 {
     if ((!font.underline() && !font.strikeOut()) || width <= 0)
@@ -839,8 +936,15 @@ bool drawLineInk(QPainter *p, const QTextLayout &layout, const QTextLine &line, 
 // sRGB values QPainter blends: anti-aliased dark text on a light background
 // comes out lighter, light text on a dark background heavier. Taking the text
 // layer's own raster as the coverage, this reproduces the Image Data of
-// psd-zoo text/long_content, with_color and white_on_black within a quarter
-// of a level (RMS), against 24 to 32 levels for plain sRGB blending.
+// psd-zoo text/long_content, with_color, anti_alias_smooth and white_on_black
+// within 0.23 to 0.30 levels (RMS), against 30 to 32 levels for plain sRGB
+// blending. Reproduced at b98c2d04 with scripts/measure_text_glyphs.py gamma
+// (the layer's alpha against the Image Data over a flat background): the
+// exponent that fits best is 1.448, 1.447, 1.446 and 1.446 (the files in
+// that order; 403 to 19421 partly covered pixels each), RMS 0.001 in linear
+// light, against 0.10 to 0.12 for an exponent of 1 or 2.2. A fit of the
+// exponent alone is good to about 0.003, so 1.45 is right; the setting being
+// "1.45" in Photoshop's Color Settings is not read from any file.
 constexpr qreal TextBlendGamma = 1.45;
 
 // Composites `text` (its alpha is the glyph coverage) at `opacity` over
@@ -1253,7 +1357,12 @@ void QPsdTextItem::drawText(QPainter *p) const
     // right, growing along the line, and 0.25 px lower), in a way that is
     // not yet understood: they keep the drawing and the advances they were
     // fitted with (FauxBoldStrokeFactor, FauxBoldAdvanceFactor) and are not
-    // moved onto the glyph grid.
+    // moved onto the glyph grid. (The 0.3 to 1.1 px and 0.25 px are of a
+    // QPsdView rendering against the Image Data, not re-run at b98c2d04:
+    // unverified. From Photoshop's pixels alone, the F, a, u, x of
+    // text/faux_bold.psd sit 0.56, 1.37, 1.98 and 3.03 px right of the same
+    // glyphs of text/faux_italic.psd, of which 0.75 px per glyph is the
+    // faux bold advance, see FauxBoldAdvanceFactor.)
     auto chunkAdvance = [](const Chunk &chunk, const QFont &font, const QString &text) {
         return chunk.style.fauxBold ? QFontMetricsF(font).horizontalAdvance(text)
                                     : designAdvance(font, text);
