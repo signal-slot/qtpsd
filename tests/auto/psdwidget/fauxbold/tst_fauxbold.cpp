@@ -37,6 +37,17 @@
 // which lightens the anti-aliased edges of dark text on a light background;
 // the stroke was refitted from 1/50 to 1/36 em under it, and faux_bold.psd
 // scores 97.973, bold.psd 99.456.
+//
+// Audit (b98c2d04): the ink masses and scores of the test run as it stands
+// are 1192 against 1102 and 97.973 for faux_bold.psd, 1139 against 1127 and
+// 99.456 for bold.psd (the INK and SCORE lines it prints). The older figures
+// above (24 % over for the real bold face, ink mass 1075 against 1127,
+// 1102 against 1200, 81.831 ... 97.482, the refit from 1/50 em) are of
+// renderings the code no longer has and were not re-run: unverified. What
+// the 1/36 em and the 2.5 % are, against Photoshop's own pixels, is in the
+// comments of FauxBoldStrokeFactor and FauxBoldAdvanceFactor
+// (scripts/measure_text_glyphs.py fauxbold): the stroke is a fit of the ink,
+// not a measured dilation.
 
 #include <QtTest/QtTest>
 #include <QtCore/QDir>
