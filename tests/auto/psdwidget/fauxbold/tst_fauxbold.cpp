@@ -59,6 +59,8 @@
 
 #include <tuple>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
@@ -214,11 +216,14 @@ double compareImages(const QImage &img1, const QImage &img2)
 
 // The QPsdView rendering of the whole document, like tst_effectguard's. The
 // text runs need the file path for the TySh engine data.
-QImage renderPsdView(const QString &path, const QPsdParser &parser)
+// faceProblem: why the faces of the rendering are not the ones the floors
+// were measured with (empty when they are)
+QImage renderPsdView(const QString &path, const QPsdParser &parser, QString *faceProblem)
 {
     QPsdTextLayerItem::setCurrentPsdPath(path);
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
+    *faceProblem = TextFace::modelMismatch(model, TextFace::measuredFaces(true));
     const QSize canvasSize = model.size();
     if (canvasSize.isEmpty())
         return QImage();
@@ -282,20 +287,11 @@ void tst_FauxBold::initTestCase()
     m_zooDir = QFINDTESTDATA("../../3rdparty/psd-zoo/text/");
     if (m_zooDir.isEmpty())
         QSKIP("the psd-zoo submodule is not checked out");
-    // The expected ink numbers are those of the real Roboto Regular (faux_bold.psd)
-    // and Roboto Bold (bold.psd). A fallback family, or a Bold the host
-    // would synthesise from the Regular, measures something else.
-    if (!QFontDatabase::families().contains(u"Roboto"_s))
-        QSKIP("Roboto is not installed (Debian/Ubuntu: fonts-roboto); the expected ink numbers are Roboto-specific");
-    const QFontInfo regular(QFont(u"Roboto"_s));
-    if (regular.family() != "Roboto"_L1)
-        QSKIP(qPrintable(u"Roboto Regular is not the resolved face (got \"%1\")"_s.arg(regular.family())));
-    const QStringList styles = QFontDatabase::styles(u"Roboto"_s);
-    for (const QString &style : {u"Regular"_s, u"Bold"_s}) {
-        if (!styles.contains(style))
-            QSKIP(qPrintable(u"Roboto %1 is not installed (found styles: %2)"_s
-                                 .arg(style, styles.join(u", "))));
-    }
+    // The expected ink numbers and floors are those of the real Roboto
+    // Regular (faux_bold.psd) and Roboto Bold (bold.psd), version 2.138; each
+    // row checks the faces its document resolves to (see guard()). A
+    // fallback family, or a Bold the host would synthesise from the Regular,
+    // measures something else.
 
     auto *fontMapper = QPsdFontMapper::instance();
     const auto mappings = fontMapper->globalMappings();
@@ -331,7 +327,9 @@ void tst_FauxBold::guard()
                         .arg(file).arg(composite.width()).arg(composite.height())
                         .arg(docSize.width()).arg(docSize.height())));
 
-    const QImage rendered = renderPsdView(path, parser);
+    QString faceProblem;
+    const QImage rendered = renderPsdView(path, parser, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY2(!rendered.isNull(), qPrintable(u"%1: QPsdView rendering is empty"_s.arg(file)));
     QVERIFY2(rendered.size() == docSize,
              qPrintable(u"%1: rendering is %2x%3, not the document size %4x%5"_s

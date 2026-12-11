@@ -11,10 +11,13 @@
 #include <QtPsdCore/QPsdLayerAndMaskInformation>
 #include <QtPsdCore/QPsdParser>
 #include <QtPsdGui/qpsdguiglobal.h>
+#include <QtPsdGui/QPsdFontMapper>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 
 #include <tuple>
+
+#include "../../shared/textface.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -31,6 +34,11 @@ using namespace Qt::Literals::StringLiterals;
 // fonts installed, so the strict floors are Linux-specific: unless
 // QTPSD_STRICT_TEXT_FLOORS is set, every floor is capped at kPortableFloor so
 // that machines with other fonts (CI) only catch gross regressions.
+//
+// Every row needs the faces its floor was measured with
+// (TextFace::measuredFaces: Roboto 2.138, Noto Color Emoji 2.051, ...) and
+// is skipped, naming the needed and the resolved face, on a host that
+// resolves another face for any run of the document.
 enum class RowCheck {
     ScoreFloor,
 };
@@ -125,10 +133,13 @@ private:
     QDir m_zoo;
 };
 
-static QImage renderPsdView(const QPsdParser &parser)
+// faceProblem: why the faces of the rendering are not the ones the floors
+// were measured with (empty when they are)
+static QImage renderPsdView(const QPsdParser &parser, QString *faceProblem)
 {
     QPsdWidgetTreeItemModel model;
     model.fromParser(parser);
+    *faceProblem = TextFace::modelMismatch(model, TextFace::measuredFaces(true));
     const QSize canvasSize = model.size();
     if (canvasSize.isEmpty())
         return QImage();
@@ -280,6 +291,12 @@ void tst_Textguard::initTestCase()
     QVERIFY2(root.cdUp(), qPrintable(u"cannot reach the psd-zoo root from %1"_s
                                      .arg(QFileInfo(probe).absolutePath())));
     m_zoo = root;
+
+    // Font mappings saved by a user in QSettings would change the faces
+    auto *fontMapper = QPsdFontMapper::instance();
+    const auto mappings = fontMapper->globalMappings();
+    for (auto it = mappings.cbegin(); it != mappings.cend(); ++it)
+        fontMapper->removeGlobalMapping(it.key());
 }
 
 void tst_Textguard::similarity_data()
@@ -311,7 +328,9 @@ void tst_Textguard::similarity()
              qPrintable(u"%1: composite is %2, not the document size %3"_s
                         .arg(file).arg(sizeToString(composite.size())).arg(sizeToString(docSize))));
 
-    const QImage rendered = renderPsdView(parser);
+    QString faceProblem;
+    const QImage rendered = renderPsdView(parser, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
     QVERIFY2(!rendered.isNull(), "QPsdView rendering is empty");
     QVERIFY2(rendered.size() == docSize,
              qPrintable(u"%1: rendering is %2, not the document size %3"_s
