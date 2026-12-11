@@ -23,7 +23,10 @@
 //
 // Either way every check states the face it needs and QSKIPs, naming the
 // needed and the resolved face, when the host resolves another one
-// (tests/auto/shared/textface.h).
+// (tests/auto/shared/textface.h). The face includes the font engine: the
+// limits were validated with FreeType on Linux only, so the checks skip on
+// Windows and macOS, the pinned ones included (the bundled font is the same
+// file there, but another engine draws other pixels from it).
 
 #include <QtTest/QtTest>
 #include <array>
@@ -1422,9 +1425,10 @@ void tst_TextLayout::textOverEffects()
     if (!zoo.faceProblem.isEmpty())
         QSKIP(qPrintable(zoo.faceProblem));
 
+    // The document's own fonts, not the pinned test font
     QPsdParser parser;
     QPsdWidgetTreeItemModel model;
-    loadModelFromPath(QDir(m_zooDir).filePath(file), &parser, &model);
+    ownFontsModel(QDir(m_zooDir).filePath(file), &parser, &model);
     auto overWhite = [](const QImage &image) {
         QImage out(image.size(), QImage::Format_Grayscale8);
         out.fill(Qt::white);

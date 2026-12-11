@@ -13,6 +13,15 @@
 //   both the needed and the resolved face. It never measures a face the host
 //   silently substituted.
 //
+//   For a pixel guard the face includes the rasterizer: the same font file
+//   draws other pixels (hinting, gamma, colour bitmap scaling, advances)
+//   through another font engine. The thresholds were validated with FreeType
+//   on Linux (fontconfig), so a face check also needs that engine
+//   (validatedEngine()) and QSKIPs on any other one (Windows, macOS), naming
+//   the needed face and engine and what the host resolved. A guard whose
+//   thresholds have been validated on every CI host's engine says so per face
+//   (Face::anyEngine).
+//
 // The resolved face is read from the font file Qt really opened (its 'name'
 // and 'head' tables, through QRawFont), not from the family Qt was asked for:
 // a fallback (Noto Sans for a missing Roboto, or an application font when
@@ -41,10 +50,12 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QModelIndex>
 #include <QtCore/QString>
+#include <QtCore/QSysInfo>
 #include <QtCore/QStringList>
 #include <QtCore/QtEndian>
 #include <QtGui/QFont>
 #include <QtGui/QFontInfo>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QGlyphRun>
 #include <QtGui/QRawFont>
 #include <QtGui/QTextLayout>
@@ -57,18 +68,67 @@ namespace TextFace {
 
 using namespace Qt::Literals::StringLiterals;
 
+// The font engine the thresholds of the text guards were validated with
+inline QString validatedEngine()
+{
+    return u"FreeType (fontconfig, Linux)"_s;
+}
+
+// Whether this host draws text with validatedEngine(). On Linux every Qt
+// platform plugin (xcb, wayland, offscreen) resolves fonts through fontconfig
+// and rasterizes them with FreeType; Windows (DirectWrite, GDI, or FreeType
+// over the Windows font database) and macOS (Core Text) do not.
+//
+// QPSD_TEXT_GUARD_ENGINE=other makes this host count as another engine, to
+// see on Linux which guards skip on Windows and macOS.
+inline bool hostHasValidatedEngine()
+{
+    if (qEnvironmentVariable("QPSD_TEXT_GUARD_ENGINE") == "other"_L1)
+        return false;
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    return true;
+#else
+    return false;
+#endif
+}
+
+// The engine this host draws text with, for the skip messages
+inline QString hostEngine()
+{
+    const QString platform = QGuiApplication::platformName();
+    QString engine;
+    if (qEnvironmentVariable("QPSD_TEXT_GUARD_ENGINE") == "other"_L1) {
+        engine = u"another engine (QPSD_TEXT_GUARD_ENGINE=other)"_s;
+    } else {
+#if defined(Q_OS_WIN)
+        engine = u"the Windows font engine (DirectWrite, GDI or FreeType over the Windows font database)"_s;
+#elif defined(Q_OS_DARWIN)
+        engine = u"the Apple font engine (Core Text)"_s;
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        engine = validatedEngine();
+#else
+        engine = u"the font engine of %1"_s.arg(QSysInfo::productType());
+#endif
+    }
+    return u"%1, QPA platform \"%2\""_s.arg(engine, platform);
+}
+
 // What a guard needs
 struct Face {
     QString family;  // family of the font file, e.g. "Roboto"
     QString style;   // style of the font file, e.g. "Regular", "Bold"
     QString version; // head.fontRevision with three decimals, e.g. "2.138";
                      // empty: any version (ink and layout guards only)
+    bool anyEngine = false; // the thresholds hold with every CI host's font
+                            // engine; false: validatedEngine() only
 
     QString describe() const
     {
         QString s = u"\""_s + family + u' ' + style + u'"';
         if (!version.isEmpty())
             s += u" version "_s + version;
+        if (!anyEngine)
+            s += u" drawn by "_s + validatedEngine();
         return s;
     }
 };
@@ -112,12 +172,16 @@ struct Resolved {
     QString style;
     QString version;   // head.fontRevision
     QString requested; // the families the QFont asked for
+    QString problem;   // why not valid: what could not be read
 
     QString describe() const
     {
+        QString s;
         if (!valid)
-            return u"no font file (asked for \"%1\")"_s.arg(requested);
-        return u"\"%1 %2\" version %3 (asked for \"%4\")"_s.arg(family, style, version, requested);
+            s = u"%1 (asked for \"%2\")"_s.arg(problem, requested);
+        else
+            s = u"\"%1 %2\" version %3 (asked for \"%4\")"_s.arg(family, style, version, requested);
+        return s + u" drawn by "_s + hostEngine();
     }
 };
 
@@ -192,13 +256,19 @@ inline Resolved resolve(const QRawFont &raw, const QFont &font)
 {
     Resolved r;
     r.requested = font.families().isEmpty() ? font.family() : font.families().join(u", ");
-    if (!raw.isValid())
+    if (!raw.isValid()) {
+        r.problem = u"no face (Qt opened no font for it)"_s;
         return r;
+    }
     // No name table: no font file at all (with no font installed Qt draws
-    // boxes with a face of its own, whose QRawFont::familyName() crashes)
+    // boxes with a face of its own, whose QRawFont::familyName() crashes), or
+    // a font engine that does not hand out the tables of its fonts. Either
+    // way which face this is cannot be told: the guard skips.
     const QByteArray name = raw.fontTable("name");
-    if (name.isEmpty())
+    if (name.isEmpty()) {
+        r.problem = u"a face whose 'name' table the font engine does not provide, so which face it is cannot be checked"_s;
         return r;
+    }
     // Typographic family/subfamily (16/17) when present, else 1/2
     r.family = detail::nameRecord(name, 16);
     if (r.family.isEmpty())
@@ -208,6 +278,10 @@ inline Resolved resolve(const QRawFont &raw, const QFont &font)
         r.style = detail::nameRecord(name, 2);
     r.version = detail::headRevision(raw);
     r.valid = !r.family.isEmpty();
+    if (!r.valid)
+        r.problem = u"a face whose 'name' table names no family, so which face it is cannot be checked"_s;
+    else if (r.version.isEmpty())
+        r.version = u"unknown (no 'head' table)"_s;
     return r;
 }
 
@@ -224,6 +298,8 @@ inline QString mismatch(const QFont &font, const Face &need, const QString &text
 {
     const QString subject = what.isEmpty() ? QString() : what + u": "_s;
     const Resolved got = resolve(font);
+    if (!need.anyEngine && !hostHasValidatedEngine())
+        return subject + u"needs the face %1, the host resolved %2"_s.arg(need.describe(), got.describe());
     if (!got.valid || got.family != need.family || got.style != need.style
         || (!need.version.isEmpty() && got.version != need.version)) {
         return subject + u"needs the face %1, the host resolved %2"_s.arg(need.describe(), got.describe());
@@ -247,6 +323,10 @@ inline QString fallbackMismatch(const QFont &font, const QString &text, const Fa
                                 const QString &what = {})
 {
     const QString subject = what.isEmpty() ? QString() : what + u": "_s;
+    if (!need.anyEngine && !hostHasValidatedEngine()) {
+        return subject + u"needs the face %1, the host draws with %2"_s
+                             .arg(need.describe(), resolve(font).describe());
+    }
     QTextLayout layout(text, font);
     layout.beginLayout();
     while (layout.createLine().isValid()) { }
