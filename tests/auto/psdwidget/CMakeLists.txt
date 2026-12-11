@@ -90,3 +90,6 @@ add_subdirectory(texttracking)
 
 # Vertical text (top-to-bottom runs) against the Photoshop Image Data
 add_subdirectory(verticaltext)
+
+# Baseline shift of point text against the Photoshop Image Data
+add_subdirectory(textbaseline)
