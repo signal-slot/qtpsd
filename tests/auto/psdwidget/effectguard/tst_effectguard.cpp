@@ -78,6 +78,8 @@ private slots:
     void similarity();
     void dropShadowSoftness_data();
     void dropShadowSoftness();
+    void innerShadowSoftness_data();
+    void innerShadowSoftness();
 
 private:
     QDir m_zoo;
@@ -345,6 +347,78 @@ void tst_EffectGuard::dropShadowSoftness()
     const double mean = double(sum) / (3.0 * double(content));
     const QString info = u"%1: mean difference %2 levels, largest %3, over %4 pixels"_s
         .arg(file).arg(mean, 0, 'f', 3).arg(largest).arg(content);
+    qInfo().noquote() << info;
+    QVERIFY2(mean <= 0.1, qPrintable(info));
+    QVERIFY2(largest <= 1, qPrintable(info));
+}
+
+// Guard: an inner shadow is softened like a drop shadow, by a box as wide as
+// the effect's size applied twice, not by a Gaussian. Rectangular image
+// layers, opaque, whose only effect inside the layer is the inner shadow
+// (effect/combined_3 also has a drop shadow and an outer glow, both outside
+// the layer). Measure: the mean difference in levels (the three channels
+// averaged) between the rendering and the Photoshop-merged Image Data over
+// the layer's rectangle less its outermost pixel, and the largest
+// difference of a channel. Measured with a Gaussian of a third of the size
+// (as before) / the same with the shifted layer also covering the margin
+// of the field / with that and the box applied twice:
+//   effect/inner_shadow  size 5, 75 %   0.726, 27 / 0.472, 15 / 0.006, 1
+//   effect/combined_3    size 5, 50 %   0.295, 18 / 0.198, 10 / 0.005, 1
+// The limits leave room for one level of rounding.
+void tst_EffectGuard::innerShadowSoftness_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("layer");
+    QTest::newRow("inner_shadow") << u"effect/inner_shadow.psd"_s << u"Inner Shadow Layer"_s;
+    QTest::newRow("combined_3") << u"effect/combined_3.psd"_s << u"Multi Effects"_s;
+}
+
+void tst_EffectGuard::innerShadowSoftness()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, layer);
+    const QString path = m_zoo.filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(u"%1: file not found"_s.arg(file)));
+
+    QPsdParser parser;
+    parser.load(path);
+    QRect area;
+    for (const auto &record : parser.layerAndMaskInformation().layerInfo().records()) {
+        if (QString::fromUtf8(record.name()) == layer)
+            area = record.rect();
+    }
+    QVERIFY2(area.width() > 2 && area.height() > 2,
+             qPrintable(u"%1: layer '%2' not found"_s.arg(file, layer)));
+    area.adjust(1, 1, -1, -1);
+
+    const QImage composite = compositeImage(parser);
+    QVERIFY2(!composite.isNull(), "no Image Data composite");
+    const QImage rendered = renderPsdView(parser);
+    QVERIFY2(!rendered.isNull(), "QPsdView rendering is empty");
+    QCOMPARE(rendered.size(), composite.size());
+    area &= composite.rect();
+    QVERIFY(!area.isEmpty());
+
+    auto overWhite = [](QRgb p) {
+        const int a = qAlpha(p);
+        return qRgb((qRed(p) * a + 255 * (255 - a)) / 255, (qGreen(p) * a + 255 * (255 - a)) / 255,
+                    (qBlue(p) * a + 255 * (255 - a)) / 255);
+    };
+    qint64 sum = 0;
+    int largest = 0;
+    for (int y = area.top(); y <= area.bottom(); ++y) {
+        for (int x = area.left(); x <= area.right(); ++x) {
+            const QRgb a = overWhite(composite.pixel(x, y));
+            const QRgb b = overWhite(rendered.pixel(x, y));
+            const int d[3] = { qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b)) };
+            sum += d[0] + d[1] + d[2];
+            largest = qMax(largest, qMax(d[0], qMax(d[1], d[2])));
+        }
+    }
+    const qint64 pixels = qint64(area.width()) * area.height();
+    const double mean = double(sum) / (3.0 * double(pixels));
+    const QString info = u"%1: mean difference %2 levels, largest %3, over %4 pixels"_s
+        .arg(file).arg(mean, 0, 'f', 3).arg(largest).arg(pixels);
     qInfo().noquote() << info;
     QVERIFY2(mean <= 0.1, qPrintable(info));
     QVERIFY2(largest <= 1, qPrintable(info));

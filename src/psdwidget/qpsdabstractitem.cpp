@@ -434,10 +434,25 @@ void boxBlur(Field &f, qreal width, int passes)
 // of these (sigma 1.67, 1.67, 1 and 1.33). With the tent QPsdView draws
 // effect/drop_shadow, multiple_effects, multiple_styled_layers and scaled
 // pixel for pixel as the Image Data has them.
-// Only the drop shadow was measured, and without a spread: outer glows and
-// inner shadows keep their Gaussian, and a shadow with a spread is softened
-// like this over what the spread leaves of its size, as before.
-void softenDropShadow(Field &mask, qreal size)
+// The inner shadow is softened the same way. Fitted to the Image Data of
+// psd-zoo inside the layer (the pixels whose 3x3 neighbourhood the layer
+// covers fully), with the offset of the best fit:
+//   effect/inner_shadow, size 5, 75 %            twice 5.0 px: 0.08
+//                                                Gaussian, sigma 1.67: 1.60
+//                                                Gaussian, sigma 2.09: 0.33
+//   effect/combined_3, size 5, 50 %              twice 5.0 px: 0.07
+//                                                Gaussian, sigma 1.67: 0.93
+//                                                Gaussian, sigma 2.11: 0.22
+// (best widths 4.98 and 5.03 px; a box applied once or three times fits
+// worse: 0.91 / 0.25 and 0.53 / 0.18).
+// Not measured: a drop shadow with a spread and an inner shadow with a
+// choke (psd-zoo has no visible one; they are softened like this over what
+// the spread or choke leaves of the size), and the outer glow, which keeps
+// its Gaussian: in psd-zoo it shows only in effect/combined_3, through the
+// drop shadow below it, where a Gaussian of sigma 6.5 (0.21) fits as well
+// as the box twice (0.23); in effect/outer_glow it is a Screen glow over
+// white and leaves no trace.
+void softenShadow(Field &mask, qreal size)
 {
     boxBlur(mask, size, 2);
 }
@@ -1067,8 +1082,8 @@ void QPsdAbstractItem::Private::paintEffectsBehind(QPainter *painter, const QIma
             if (kind == LayerEffect::DropShadow) {
                 // Photoshop softens a drop shadow with a box as wide as the
                 // size, twice: a tent that ends `size` pixels from the edge
-                // (softenDropShadow())
-                softenDropShadow(mask, e.size - spreadPx);
+                // (softenShadow())
+                softenShadow(mask, e.size - spreadPx);
             } else {
                 gaussianBlur(mask, (e.size - spreadPx) * SizeToSigma);
             }
@@ -1124,12 +1139,19 @@ void QPsdAbstractItem::applyEffectsInside(QImage &content) const
             Field outside(w + 2 * margin, h + 2 * margin, 1.0f);
             if (outside.isEmpty())
                 continue;
-            for (int y = 0; y < h; ++y)
-                for (int x = 0; x < w; ++x)
-                    outside.at(x + margin, y + margin) = 1.0f - coverage.sample(x - shift.x(), y - shift.y(), 0.0f);
+            // The whole field, margin included: the shifted layer also
+            // covers the margin on the side it moves to, and an "outside"
+            // left there would show along that edge as far as the
+            // softening reaches (effect/inner_shadow: the 5 px above its
+            // bottom edge, which the Image Data leaves unshadowed)
+            for (int y = 0; y < outside.h; ++y)
+                for (int x = 0; x < outside.w; ++x)
+                    outside.at(x, y) = 1.0f - coverage.sample(x - margin - shift.x(), y - margin - shift.y(), 0.0f);
             const qreal chokePx = e.size * e.spread;
             dilate(outside, chokePx);
-            gaussianBlur(outside, (e.size - chokePx) * SizeToSigma);
+            // Softened like a drop shadow: a box as wide as the size, twice
+            // (softenShadow())
+            softenShadow(outside, e.size - chokePx);
             Field fx(w, h);
             if (fx.isEmpty())
                 continue;
