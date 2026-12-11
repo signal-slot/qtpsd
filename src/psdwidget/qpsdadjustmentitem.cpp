@@ -41,7 +41,9 @@ public:
     // The pixels the grain layer at index changes, or a null image when
     // drawing them from the composite would not be exact. `why` gets the
     // reason in that case.
-    QImage region(const QModelIndex &index, QString *why) const;
+    // `inverted` is set when an odd number of Invert adjustments above the
+    // grain flips the region again: the grain must then be drawn inverted.
+    QImage region(const QModelIndex &index, QString *why, bool *inverted) const;
 
 private:
     const QPsdAbstractLayerItem *item(const QModelIndex &index) const
@@ -318,8 +320,34 @@ private:
     }
 
     // Does anything drawn above the grain change a pixel of `region`?
-    QString changedAbove(const QModelIndex &index, const QImage &region) const
+    // An Invert adjustment above the grain that Photoshop applies to the
+    // whole canvas as is: visible, fully opaque, normal blend, unmasked,
+    // unclipped, without effects, in groups the grain sits in too
+    bool wholeCanvasInvert(const QModelIndex &grain, const QModelIndex &above) const
     {
+        const auto *it = item(above);
+        if (!it || it->type() != QPsdAbstractLayerItem::Adjustment
+            || static_cast<const QPsdAdjustmentLayerItem *>(it)->adjustmentKey() != "nvrt")
+            return false;
+        if (!isPlainBlend(it->record().blendMode()) || it->opacity() < 1.0 || it->fillOpacity() < 1.0
+            || hasEffects(it) || hasMasks(it) || clipBase(above).isValid())
+            return false;
+        // Its parent must contain the grain, else it only touches its own group
+        for (QModelIndex p = above.parent(); p.isValid(); p = p.parent()) {
+            bool contains = false;
+            for (QModelIndex g = grain.parent(); g.isValid(); g = g.parent())
+                contains = contains || g == p;
+            const auto *pi = item(p);
+            if (!contains || !pi || pi->opacity() < 1.0 || !isPlainBlend(pi->record().blendMode())
+                || hasEffects(pi) || hasMasks(pi))
+                return false;
+        }
+        return true;
+    }
+
+    QString changedAbove(const QModelIndex &index, const QImage &region, bool *inverted) const
+    {
+        *inverted = false;
         const QModelIndexList order = paintOrder();
         const qsizetype pos = order.indexOf(index);
         if (pos < 0)
@@ -331,6 +359,13 @@ private:
             const auto *it = item(above);
             if (!it)
                 continue;
+            if (wholeCanvasInvert(index, above)) {
+                // Applied after the grain: the composite holds the inverted
+                // grain, so the grain is drawn inverted and this layer
+                // restores it
+                *inverted = !*inverted;
+                continue;
+            }
             if (it->type() == QPsdAbstractLayerItem::Folder) {
                 // The group's own effects reach an unknown distance; its
                 // opacity and blend mode are checked with its children
@@ -360,8 +395,9 @@ private:
     QRect canvas;
 };
 
-QImage GrainRegion::region(const QModelIndex &index, QString *why) const
+QImage GrainRegion::region(const QModelIndex &index, QString *why, bool *inverted) const
 {
+    *inverted = false;
     const auto *it = item(index);
     const QImage merged = model->mergedImage();
     if (!it || merged.isNull() || merged.size() != canvas.size()) {
@@ -398,7 +434,7 @@ QImage GrainRegion::region(const QModelIndex &index, QString *why) const
         *why = QStringLiteral("the grain changes no pixel");
         return QImage();
     }
-    *why = changedAbove(index, cov);
+    *why = changedAbove(index, cov, inverted);
     if (!why->isEmpty())
         return QImage();
     return cov;
@@ -434,7 +470,8 @@ void QPsdAdjustmentItem::Private::buildGrain(const QModelIndex &index)
         grainSkipReason = QStringLiteral("no layer model");
         return;
     }
-    const QImage cov = GrainRegion(model).region(index, &grainSkipReason);
+    bool inverted = false;
+    const QImage cov = GrainRegion(model).region(index, &grainSkipReason, &inverted);
     if (cov.isNull())
         return;
     QImage image = model->mergedImage().convertToFormat(QImage::Format_ARGB32);
@@ -444,6 +481,8 @@ void QPsdAdjustmentItem::Private::buildGrain(const QModelIndex &index)
         for (int x = 0; x < image.width(); ++x) {
             if (!c[x])
                 line[x] = 0;
+            else if (inverted)
+                line[x] = qRgba(255 - qRed(line[x]), 255 - qGreen(line[x]), 255 - qBlue(line[x]), qAlpha(line[x]));
         }
     }
     grainImage = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);

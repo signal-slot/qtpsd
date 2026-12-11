@@ -15,8 +15,8 @@
 // The adjustment/grain*.psd files are 200x200: a background, a grey
 // gradient fill, a red disc ("Ellipse 1") and the grain layer on top
 // (clipped to the disc in grain_clipped). In clarity_grain_stacked an Invert
-// adjustment above the grain changes the whole canvas again, so the grain is
-// still left out there.
+// adjustment above the grain inverts the whole canvas again, so the grain is
+// drawn inverted there.
 
 #include <QtTest/QtTest>
 #include <QtCore/QFileInfo>
@@ -135,7 +135,7 @@ private slots:
     void composite_data();
     void composite();
     void clippedToDisc();
-    void layerAboveLeavesGrainOut();
+    void invertAboveGrain();
     void hiddenLayerLeavesGrainOut();
 
 private:
@@ -233,17 +233,19 @@ void tst_GrainRender::clippedToDisc()
         QCOMPARE(rendered.pixel(p), without.pixel(p));
 }
 
-// clarity_grain_stacked: the Invert above the grain changes the grain's
-// region again, so the grain stays out as before
-void tst_GrainRender::layerAboveLeavesGrainOut()
+// clarity_grain_stacked: an Invert above the grain flips the grain's region
+// again. The merged composite holds the inverted grain, so the grain has to be
+// drawn inverted for the Invert on top to give Photoshop's pixels back.
+void tst_GrainRender::invertAboveGrain()
 {
     Loaded l;
     QVERIFY(load(u"adjustment/clarity_grain_stacked.psd"_s, &l));
-    QTest::ignoreMessage(QtWarningMsg,
-                         QRegularExpression(u"grain layer 'Grain 1' is not drawn: layer 'Invert 1' above"_s));
     const QImage rendered = render(*l.model);
     const QImage without = render(*l.model, l.grainId);
-    QCOMPARE(rendered, without);
+    const double exact = exactFraction(rendered, l.merged);
+    const double exactWithout = exactFraction(without, l.merged);
+    qInfo("clarity_grain_stacked exact match: %.4f%% (grain hidden: %.4f%%)", exact * 100, exactWithout * 100);
+    QVERIFY2(exact >= 0.999, qPrintable(u"exact match %1%"_s.arg(exact * 100)));
 }
 
 // Hiding a layer below the grain in the view must not bring it back through
