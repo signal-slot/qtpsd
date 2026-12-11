@@ -76,6 +76,8 @@ QPsdVectorStrokeData::QPsdVectorStrokeData(QIODevice *source, quint32 length)
 
         FOREACH(STOREVALUE);
 #undef STOREVALUE
+        if (key == "strokeStyleBlendMode")
+            d->strokeStyleBlendMode = QPsdBlend::from(value.value<QPsdEnum>().value());
         if (key == "strokeStyleContent") {
             const auto contentDescriptor = value.value<QPsdDescriptor>();
             if (contentDescriptor.data().size() == 1) {

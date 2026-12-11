@@ -66,6 +66,27 @@ Mode from(const QByteArray &key) {
          { "Clr ", Color },
          { "Lmns", Luminosity },
          { "passThrough", PassThrough },
+         // String IDs of the same enum: newer Photoshop versions write these
+         // (e.g. "multiply") instead of the four-character codes above, named
+         // as in Adobe's scripting BlendMode constants. The rest of the
+         // string IDs (linearBurn, darkerColor, ...) are listed above.
+         { "normal", Normal },
+         { "dissolve", Dissolve },
+         { "darken", Darken },
+         { "multiply", Multiply },
+         { "colorBurn", ColorBurn },
+         { "lighten", Lighten },
+         { "screen", Screen },
+         { "colorDodge", ColorDodge },
+         { "overlay", Overlay },
+         { "softLight", SoftLight },
+         { "hardLight", HardLight },
+         { "difference", Difference },
+         { "exclusion", Exclusion },
+         { "hue", Hue },
+         { "saturation", Saturation },
+         { "color", Color },
+         { "luminosity", Luminosity },
          };
     return converter.value(key, Invalid);
 }
