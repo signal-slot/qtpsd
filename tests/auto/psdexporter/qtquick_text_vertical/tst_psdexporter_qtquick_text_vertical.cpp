@@ -23,6 +23,8 @@
 #include <cmath>
 #include <functional>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::Literals::StringLiterals;
 
 // Vertical text exported to Qt Quick. Expected values are facts decoded by
@@ -199,6 +201,10 @@ void tst_QtQuickTextVertical::verticalRender()
     QVERIFY(out.isValid());
     const QString dir = exportPsd(u"vertical"_s, out);
     QVERIFY(!dir.isEmpty());
+    // The ink tolerances were measured with the faces of
+    // TextFace::measuredFaces
+    QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, m_zoo + "/vertical.psd"_L1,
+                                             TextFace::measuredFaces(false)));
     const QImage truth = imageData(u"vertical"_s);
     QVERIFY(!truth.isNull());
     QString skipReason;
