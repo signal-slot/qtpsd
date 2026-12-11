@@ -77,6 +77,7 @@ add_subdirectory(textguard)
 add_subdirectory(fillshapeguard)
 add_subdirectory(groupmaskguard)
 add_subdirectory(adjustblendguard)
+add_subdirectory(shapelayerguard)
 
 # Faux bold (synthetic emboldening) against the Photoshop Image Data
 add_subdirectory(fauxbold)
