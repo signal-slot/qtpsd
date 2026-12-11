@@ -101,6 +101,55 @@ inline void applyBlendIf(QImage &src, const QImage &dest,
     }
 }
 
+// `image` (premultiplied) faded by `opacity`, each component rounded to the
+// nearest level, for drawing at an opacity of 1.
+// QPainter applies a constant opacity with a light bias: a layer opacity of
+// 128/255 (Photoshop's "50 %") draws (200,100,50) over white as
+// (228,178,153) where 255 - (255 - c) * 128 / 255 rounds to (227,177,152).
+// Photoshop fades a layer and its effects to the rounded value: in
+// psd-zoo/effect/drop_shadow_knockout (opacity 128/255, a drop shadow) the
+// Image Data has the rounded value at every pixel of the layer and of its
+// shadow, the QPainter opacity is one level lighter at all the layer's
+// pixels and at 3680 of the 7584 pixels of the shadow around it, and
+// truncating instead of rounding leaves those 3680 pixels one level lighter.
+// The same holds for layers without effects: layer/opacity_gradient
+// (opacities 26, 64, 128 and 191/255), layer/opacity, layer/opacity_99,
+// layer/background_locked, fill/opacity, fill/vs_opacity and
+// mask/clipping_mask_chain match the Image Data at every pixel with the
+// rounded fade, and at 0 to 50 % of them with QPainter's.
+// Scaling the premultiplied source is the same as mixing the blended result
+// with the backdrop for every separable blend mode, so the image can be drawn
+// with any QPainter composition mode afterwards.
+inline QImage psdFaded(const QImage &image, qreal opacity)
+{
+    QImage faded = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (faded.isNull() || opacity >= 1.0)
+        return faded;
+    const qreal o = qBound(0.0, opacity, 1.0);
+    for (int y = 0; y < faded.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(faded.scanLine(y));
+        for (int x = 0; x < faded.width(); ++x) {
+            const QRgb p = line[x];
+            line[x] = qRgba(qRound(qRed(p) * o), qRound(qGreen(p) * o),
+                            qRound(qBlue(p) * o), qRound(qAlpha(p) * o));
+        }
+    }
+    return faded;
+}
+
+// Draw `image` at `at` with the painter's composition mode, faded by the
+// painter's opacity times `opacity` without QPainter's rounding (psdFaded())
+inline void psdDrawFaded(QPainter *painter, const QPointF &at, const QImage &image, qreal opacity)
+{
+    const qreal o = painter->opacity() * opacity;
+    if (o <= 0.0)
+        return;
+    painter->save();
+    painter->setOpacity(1.0);
+    painter->drawImage(at, o >= 1.0 ? image : psdFaded(image, o));
+    painter->restore();
+}
+
 // Whether a layer must go through drawCustomBlended(): a blend mode QPainter
 // lacks, or Blend If ranges that need the backdrop pixels
 inline bool psdNeedsCustomBlend(QPsdBlend::Mode mode, const QPsdLayerBlendingRangesData &ranges)

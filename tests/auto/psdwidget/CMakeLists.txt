@@ -62,6 +62,8 @@ add_subdirectory(shapegradient)
 add_subdirectory(placedrender)
 add_subdirectory(newzoofloor)
 add_subdirectory(effectguard)
+# Layer opacity faded to Photoshop's rounded levels
+add_subdirectory(opacityfade)
 add_subdirectory(strokes)
 add_subdirectory(shapeemptyrect)
 add_subdirectory(textparagraph)
