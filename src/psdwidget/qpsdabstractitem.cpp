@@ -1005,8 +1005,7 @@ protected:
             drawCustomBlended(painter, unit, QRectF(topLeft, unit.size()), m_mode, m_opacity);
         } else {
             painter->setCompositionMode(QtPsdGui::compositionMode(m_mode));
-            painter->setOpacity(painter->opacity() * m_opacity);
-            painter->drawImage(topLeft, unit);
+            psdDrawFaded(painter, topLeft, unit, m_opacity);
         }
         painter->restore();
     }
@@ -1231,7 +1230,9 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
 
     // Draw `image` at `at` with the layer's blend mode, Blend If ranges and
     // `opacity` (on top of the painter's)
-    auto drawLayerBlended = [&](const QImage &image, const QPoint &at, qreal opacity) {
+    // `exactFade` fades to Photoshop's rounded levels instead of QPainter's
+    // (psdFaded())
+    auto drawLayerBlended = [&](const QImage &image, const QPoint &at, qreal opacity, bool exactFade) {
         if (!inGroupMode && psdNeedsCustomBlend(blendMode, blendingRanges)) {
             drawCustomBlended(painter, image, QRectF(at, image.size()), blendMode,
                               painter->opacity() * opacity, &blendingRanges);
@@ -1240,8 +1241,12 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
         painter->save();
         painter->setCompositionMode(inGroupMode ? groupCompositionMode()
                                                 : QtPsdGui::compositionMode(blendMode));
-        painter->setOpacity(painter->opacity() * opacity);
-        painter->drawImage(at, image);
+        if (exactFade) {
+            psdDrawFaded(painter, at, image, opacity);
+        } else {
+            painter->setOpacity(painter->opacity() * opacity);
+            painter->drawImage(at, image);
+        }
         painter->restore();
     };
 
@@ -1249,7 +1254,7 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
         // Effects keep their own blend modes against the backdrop
         paintEffectsBehind(painter, content, topLeft);
         applyEffectsInside(content);
-        drawLayerBlended(content, topLeft, layer->fillOpacity());
+        drawLayerBlended(content, topLeft, layer->fillOpacity(), false);
         return;
     }
 
@@ -1258,7 +1263,7 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
     const int extent = layerEffectsExtent();
     QImage unit(content.size() + QSize(2 * extent, 2 * extent), QImage::Format_ARGB32_Premultiplied);
     if (unit.isNull()) {
-        drawLayerBlended(content, topLeft, layer->opacity() * layer->fillOpacity());
+        drawLayerBlended(content, topLeft, layer->opacity() * layer->fillOpacity(), false);
         return;
     }
     unit.fill(Qt::transparent);
@@ -1269,7 +1274,7 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
         up.setOpacity(layer->fillOpacity());
         up.drawImage(extent, extent, content);
     }
-    drawLayerBlended(unit, topLeft - QPoint(extent, extent), layer->opacity());
+    drawLayerBlended(unit, topLeft - QPoint(extent, extent), layer->opacity(), true);
 }
 
 QT_END_NAMESPACE

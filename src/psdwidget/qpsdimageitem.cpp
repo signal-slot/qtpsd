@@ -68,8 +68,8 @@ void QPsdImageItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         painter->setCompositionMode(groupCompositionMode() != QPainter::CompositionMode_SourceOver
                                         ? groupCompositionMode()
                                         : QtPsdGui::compositionMode(blendMode));
-        painter->setOpacity(painter->opacity() * layer->opacity());
-        painter->drawImage(bufferRect.topLeft(), buffer);
+        // Faded to Photoshop's rounded levels, not QPainter's (psdFaded())
+        psdDrawFaded(painter, bufferRect.topLeft(), buffer, layer->opacity());
         painter->restore();
     }
 }
@@ -286,9 +286,17 @@ void QPsdImageItem::paintLayer(QPainter *painter, qreal layerOpacity, bool isola
         // Apply both opacity and fill opacity to the layer content
         // In Photoshop: opacity affects everything, fill opacity affects only layer pixels (not effects)
         // Effects (drop shadow etc.) were already drawn above with just opacity
-        painter->setOpacity(layerOpacity * layer->fillOpacity());
-        // Finally, draw the layer itself
-        painter->drawImage(r, image);
+        const qreal contentOpacity = layerOpacity * layer->fillOpacity();
+        // Finally, draw the layer itself, faded to Photoshop's rounded
+        // levels, not QPainter's (psdFaded())
+        if (image.size() == r.size() && contentOpacity < 1.0) {
+            painter->setOpacity(1.0);
+            psdDrawFaded(painter, r.topLeft(), image, contentOpacity);
+            painter->setOpacity(contentOpacity);
+        } else {
+            painter->setOpacity(contentOpacity);
+            painter->drawImage(r, image);
+        }
     }
 
     if (layer->hasGradientOverlay() || layer->gradient()) {
