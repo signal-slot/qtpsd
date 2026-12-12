@@ -118,7 +118,7 @@ static const Row kRows[] = {
     {"text/strikethrough.psd", RowCheck::ScoreFloor, 78}, // 80.46
     {"text/tracking.psd", RowCheck::ScoreFloor, 96}, // 98.20
     {"text/underline.psd", RowCheck::ScoreFloor, 69}, // 71.93
-    {"text/vertical.psd", RowCheck::ScoreFloor, 47}, // 49.63
+    {"text/vertical.psd", RowCheck::ScoreFloor, 90}, // 92.67
     {"text/vertical_scale.psd", RowCheck::ScoreFloor, 95}, // 97.66
     {"text/white_on_black.psd", RowCheck::ScoreFloor, 97}, // 99.97
     {"text/with_color.psd", RowCheck::ScoreFloor, 98}, // 100.00

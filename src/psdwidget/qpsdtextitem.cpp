@@ -647,6 +647,44 @@ qreal lineExtentBound(const QFont &font, qsizetype characters)
     return (2 * fontPixelSize(font) + spacing) * characters;
 }
 
+// Vertical text: how far left of a column's centre line Photoshop puts the
+// baseline of Latin glyphs set at `em` pixels in `font` (rotated 90 degrees
+// clockwise, their tops facing right): half the font's cap height
+// (OS/2 sCapHeight), so that the capitals are centred on the column.
+//
+// Measured on psd-zoo text/vertical (Roboto Regular 2.138, 24 px; the only
+// psd-zoo file with vertical text), from Photoshop's own data:
+//  - the layer's TySh boundingBox (Photoshop's ink box, relative to the
+//    anchor, in 1/64 px) is -8.7656 .. 9.4688 across the column. The lowest
+//    ink of the run is 20 font units under the baseline (e, t, c, a) and the
+//    highest 1536 over it (l), so its left edge puts the baseline at
+//    -8.7656 + 0.2344 = -8.5312 and its right edge at 9.4688 - 18.0000 =
+//    -8.5312: sCapHeight 1456 / 2 of 2048 units at 24 px is 8.53125;
+//  - the Image Data shows the baseline at 91.5 (anchor x 100): the flat
+//    baseline ends of r, i and l and the cap-height end of V have the same
+//    edge value, and l, 18.000 px long, has equal partial pixels at both
+//    ends (columns 91 and 109).
+// None of the other metrics fit: the earlier em box with the baseline 0.12 em
+// above its bottom put it at -9.12 (0.59 px left), hhea ascent and descent
+// centred at -8.20 and OS/2 typo or win ones at -9.32. Roboto has no vhea,
+// vmtx, VORG or BASE table. Other faces and sizes are not measured.
+// Without an OS/2 cap height (version < 2 or 0), Qt's cap height of the font
+// (FreeType measures the H glyph) is used.
+qreal verticalBaselineOffset(const QFont &font, qreal em)
+{
+    const QRawFont raw = QRawFont::fromFont(font);
+    if (raw.isValid() && raw.unitsPerEm() > 0) {
+        const QByteArray os2 = raw.fontTable("OS/2");
+        if (os2.size() >= 90 && qFromBigEndian<quint16>(os2.constData()) >= 2) {
+            const qint16 capHeight = qFromBigEndian<qint16>(os2.constData() + 88);
+            if (capHeight > 0)
+                return capHeight * em / raw.unitsPerEm() / 2;
+        }
+    }
+    const qreal fontPixels = fontPixelSize(font);
+    return fontPixels > 0 ? QFontMetricsF(font).capHeight() * em / fontPixels / 2 : 0;
+}
+
 // The scale for `text` set in `font` in one line
 qreal designLayoutScale(const QFont &font, const QString &text)
 {
@@ -684,10 +722,14 @@ qreal designAdvance(const QFont &font, const QString &text)
 // GlyphStyle says, its underline and strike-out, and the glyphs that have
 // no outlines (colour emoji a run fell back to), which QPainter draws.
 struct GlyphInk {
-    // An underline or a strike-out: its centre line and its thickness
+    // An underline or a strike-out: its centre line and its thickness, and
+    // the same for a painter that does not antialias (QPainter rounds the
+    // thickness of an underline to whole pixels then, see appendDecorations())
     struct Bar {
         QLineF line;
         qreal thickness = 0;
+        QLineF aliasedLine;
+        qreal aliasedThickness = 0;
     };
     // Characters whose glyphs have no outlines: QPainter::drawText() draws
     // `text` in `font` with its baseline starting at `pos`
@@ -787,7 +829,12 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
 // whole pixels the text starts and ends in, the underline's top at the
 // font's underline position rounded up but kept inside the descent, the
 // strike-out a third of the ascent over the baseline. They are not dilated
-// with the glyphs.
+// with the glyphs. On a painter that does not antialias, QPainter draws the
+// underline (not the strike-out) as thick as the line thickness rounded to
+// whole pixels, at least one, and moves it down by half of that instead
+// (Qt 6.10); without it an underline 1.17 px thick whose top falls on a half
+// pixel covers two whole pixels where QPainter's covers one (vertical text,
+// whose baseline lies on a half pixel: verticalBaselineOffset()).
 //
 // That is Qt's placement, not Photoshop's. In the text layers' own pixels
 // of psd-zoo (scripts/measure_text_decorations.py --summary; Roboto 2.138,
@@ -832,10 +879,17 @@ void appendDecorations(GlyphInk *ink, const QFont &font, const QPointF &pos, qre
         if (offset <= metrics.descent())
             adjusted = qMin(adjusted, metrics.descent() - 0.5);
         bar.line = line.translated(0, adjusted);
+        bar.aliasedThickness = qMax(qreal(qRound(bar.thickness)), qreal(1));
+        qreal aliasedAdjusted = std::ceil(offset) + bar.aliasedThickness / 2;
+        if (offset <= metrics.descent())
+            aliasedAdjusted = qMin(aliasedAdjusted, metrics.descent() - bar.aliasedThickness / 2);
+        bar.aliasedLine = line.translated(0, aliasedAdjusted);
         ink->bars.append(bar);
     }
     if (font.strikeOut()) {
         bar.line = line.translated(0, -metrics.ascent() / 3);
+        bar.aliasedLine = bar.line;
+        bar.aliasedThickness = bar.thickness;
         ink->bars.append(bar);
     }
 }
@@ -854,8 +908,9 @@ void fillGlyphInk(QPainter *p, const GlyphInk &ink, const QBrush &brush, bool an
         p->save();
         p->setBrush(Qt::NoBrush);
         for (const GlyphInk::Bar &bar : ink.bars) {
-            p->setPen(QPen(brush, bar.thickness, Qt::SolidLine, Qt::FlatCap));
-            p->drawLine(bar.line);
+            p->setPen(QPen(brush, wasAntialiased ? bar.thickness : bar.aliasedThickness,
+                           Qt::SolidLine, Qt::FlatCap));
+            p->drawLine(wasAntialiased ? bar.line : bar.aliasedLine);
         }
         p->restore();
     }
@@ -1784,13 +1839,14 @@ void QPsdTextItem::drawText(QPainter *p) const
     } else if (isPointText && layer->orientation() == Qt::Vertical) {
         // Vertical point text (psd-zoo text/vertical): Photoshop sets each
         // line as a column running down from the anchor, Latin glyphs
-        // rotated 90 degrees clockwise (their tops face right). The em box
-        // of a glyph is centred on the column's centre line, the baseline
-        // sitting VerticalEmBoxDescent of the em above the box's bottom
-        // (the left edge once rotated), as in the Image Data and the TySh
-        // bounds of that file. Further lines are further columns to the
-        // left, one leading apart.
-        constexpr qreal VerticalEmBoxDescent = 0.12;
+        // rotated 90 degrees clockwise (their tops face right). Across the
+        // column the glyphs' cap height is centred on the column's centre
+        // line, the anchor's x (verticalBaselineOffset()). Further lines are
+        // further columns to the left, one leading apart.
+        // The glyphs stay with QPainter::drawText() (keepsPainterText):
+        // filled from their outlines at their fractional positions they
+        // land as well across the column but worse along it (r and t of
+        // that file run into each other, 77.0 strict instead of 92.7).
         qreal columnX = layer->textOrigin().x() - layer->rect().left();
         const qreal anchorY = layer->textOrigin().y() - layer->rect().top();
         for (int i = 0; i < lines.size(); ++i) {
@@ -1815,8 +1871,14 @@ void QPsdTextItem::drawText(QPainter *p) const
 
             for (const auto &chunk : line.chunks) {
                 const qreal em = chunk.em;
-                const qreal baselineX = columnX - em / 2 + em * VerticalEmBoxDescent
-                        + chunk.baselineShift;
+                // QPainter::drawText() puts a glyph rotated by 90 degrees on
+                // a quarter pixel across the column, cutting the position
+                // down (see drawGlyphs): round to the nearest quarter here so
+                // that it lands on the nearest one, as Photoshop's pixels do
+                // (91.5 for the 91.469 of psd-zoo text/vertical; cut down,
+                // 91.25, the file scores 74.8 strict instead of 92.7)
+                const qreal baselineX = qRound((columnX - verticalBaselineOffset(chunk.font, em)
+                                                + chunk.baselineShift) * 4) / 4.0;
                 p->save();
                 p->setFont(chunk.font);
                 p->setPen(chunk.color);
