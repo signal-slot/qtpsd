@@ -48,6 +48,16 @@
 // comments of FauxBoldStrokeFactor and FauxBoldAdvanceFactor
 // (scripts/measure_text_glyphs.py fauxbold): the stroke is a fit of the ink,
 // not a measured dilation.
+//
+// The ink was right but in the wrong place: the glyphs sat 0.3 to 1.2 px
+// left of the Image Data's, growing along the line, and 0.25 px high, which
+// the 3x3 search of the score forgives and the strict score (54.27 for
+// faux_bold.psd, 72.26 for bold.psd at 8eecbdd0) does not. Photoshop puts
+// faux bold glyphs on the glyph grid like any other, widens the advances by
+// 0.0267 em and grows the glyph right and down only (see
+// FauxBoldVerticalGrowth in qpsdtextitem.cpp); with that the strict scores
+// are 91.08 and 98.20, and each row checks them (strictFloor). The rendering
+// is of the layers alone (composite fallbacks off).
 
 #include <QtTest/QtTest>
 #include <QtCore/QDir>
@@ -65,6 +75,7 @@
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/QPsdFontMapper>
 #include <QtPsdGui/QPsdTextLayerItem>
+#include <QtPsdWidget/QPsdScene>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 
@@ -124,8 +135,10 @@ qint64 inkCount(const QImage &image)
 }
 
 // Same metric as tst_psdexporter_similarity (compareImages), as copied into
-// tst_effectguard.
-double compareImages(const QImage &img1, const QImage &img2)
+// tst_effectguard. `strict`, when given, receives the score without the 3x3
+// neighbourhood search (the "strict" column of
+// scripts/measure_qpsdview_similarity.sh).
+double compareImages(const QImage &img1, const QImage &img2, double *strict = nullptr)
 {
     if (img1.size() != img2.size() || img1.isNull() || img2.isNull())
         return 0.0;
@@ -192,6 +205,7 @@ double compareImages(const QImage &img1, const QImage &img2)
     }
 
     double totalDiff = 0.0;
+    double totalStrictDiff = 0.0;
     qint64 pixelsWithContent = 0;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -203,6 +217,7 @@ double compareImages(const QImage &img1, const QImage &img2)
                 continue;
             ++pixelsWithContent;
             double d = pixelDist(p1, p2);
+            totalStrictDiff += ramp(d);
             if (d > rampStart) {
                 for (int dy = -1; dy <= 1 && d > rampStart; ++dy) {
                     const int ny = y + dy;
@@ -219,6 +234,10 @@ double compareImages(const QImage &img1, const QImage &img2)
             }
             totalDiff += ramp(d);
         }
+    }
+    if (strict) {
+        *strict = pixelsWithContent == 0
+                ? 100.0 : 100.0 * (1.0 - totalStrictDiff / static_cast<double>(pixelsWithContent));
     }
     if (pixelsWithContent == 0)
         return 100.0;
@@ -243,6 +262,11 @@ QImage renderPsdView(const QString &path, const QPsdParser &parser, QString *fac
     view.setAttribute(Qt::WA_TranslucentBackground);
     view.resize(canvasSize.grownBy({1, 1, 1, 1}));
     view.viewport()->resize(canvasSize);
+    // Layers only: never the composite the rendering is compared with
+    auto *scene = qobject_cast<QPsdScene *>(view.scene());
+    if (!scene)
+        return QImage();
+    scene->setCompositeFallbackEnabled(false);
     view.setModel(&model);
 
     QImage rendered(canvasSize, QImage::Format_ARGB32);
@@ -274,11 +298,22 @@ QImage compositeImage(const QPsdParser &parser)
 struct Row {
     const char *file;
     double simFloor; // percent; the value measured before the change
+    // percent; the strict score (no 3x3 search) measured with the placement
+    // of faux bold glyphs (grid, left-and-top anchored dilation, 0.0267 em
+    // advance; see FauxBoldVerticalGrowth in qpsdtextitem.cpp) less 2
+    // points, rounded down. Before it the glyphs sat 0.3 to 1.2 px left of
+    // the Image Data's and 0.25 px high, which the 3x3 search of simFloor
+    // forgives and this does not.
+    int strictFloor;
 };
 
 static const Row kRows[] = {
-    {"faux_bold.psd", 97.9}, // 81.831 before the stroke; 86.310 after it; 97.482 with the advance; 97.973 with the text gamma
-    {"bold.psd", 99.4},      // 85.883 before the real-Bold stroke; 89.334 after it; 99.385 with the advance; 99.456 with the text gamma
+    // 81.831 before the stroke; 86.310 after it; 97.482 with the advance; 97.973 with the text
+    // gamma; 98.30 (strict 91.08, 54.27 before) with the placement
+    {"faux_bold.psd", 97.9, 89},
+    // 85.883 before the real-Bold stroke; 89.334 after it; 99.385 with the advance; 99.456 with
+    // the text gamma; 99.50 (strict 98.20, 72.26 before) with the placement
+    {"bold.psd", 99.4, 96},
 };
 
 class tst_FauxBold : public QObject
@@ -314,14 +349,16 @@ void tst_FauxBold::guard_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("simFloor");
+    QTest::addColumn<int>("strictFloor");
     for (const auto &row : kRows)
-        QTest::newRow(row.file) << QString::fromLatin1(row.file) << row.simFloor;
+        QTest::newRow(row.file) << QString::fromLatin1(row.file) << row.simFloor << row.strictFloor;
 }
 
 void tst_FauxBold::guard()
 {
     QFETCH(QString, file);
     QFETCH(double, simFloor);
+    QFETCH(int, strictFloor);
 
     const QString path = m_zooDir.filePath(file);
     QVERIFY2(QFile::exists(path), qPrintable(u"%1: file not found"_s.arg(file)));
@@ -374,8 +411,13 @@ void tst_FauxBold::guard()
              qPrintable(u"%1: ink mass %2, Image Data %3 (tolerance %4)"_s
                         .arg(file).arg(renMass).arg(refMass).arg(massTolerance)));
 
-    const double score = compareImages(composite, rendered);
-    qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3);
+    double strict = 0;
+    const double score = compareImages(composite, rendered, &strict);
+    qInfo().noquote() << "SCORE" << file << QString::number(score, 'f', 3)
+                      << "strict" << QString::number(strict, 'f', 2);
+    QVERIFY2(strict >= strictFloor, qPrintable(u"%1: strict similarity %2 < floor %3"_s
+                                                .arg(file).arg(strict, 0, 'f', 2)
+                                                .arg(strictFloor)));
     QVERIFY2(score >= simFloor, qPrintable(u"%1: similarity %2 < floor %3"_s
                                             .arg(file).arg(score, 0, 'f', 2)
                                             .arg(simFloor, 0, 'f', 1)));

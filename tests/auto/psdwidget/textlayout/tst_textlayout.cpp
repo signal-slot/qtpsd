@@ -1801,7 +1801,11 @@ void tst_TextLayout::styledText(const QString &file, const QByteArray &antiAlias
 // real bold face for faux bold (heavier, and it thickens the bar too) and no
 // Strong, and a run with a colour emoji lost the emoji when dilated. The
 // fixed amount of Strong (StrongAntiAliasStroke, measured at 36 px) weighs
-// more on small text. The limits sit between the two columns where they
+// more on small text. Since faux bold grows the glyphs half as much
+// vertically as sideways (FauxBoldVerticalGrowth, measured at 8eecbdd0) its
+// column reads, row by row: 1.303, 1.328, 1.350, 1.251, 1.267, 1.258, 1.194,
+// 1.313, 1.269, 1.210, 1.320, all inside the limits, which were not changed.
+// The limits sit between the two columns where they
 // differ; the three rows that did not change (point text, rotated,
 // vertical) hold what was there. Rotated point text is excluded from the
 // outline fill on purpose (rotatedTextExcluded): its row is what it had,

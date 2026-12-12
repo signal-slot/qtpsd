@@ -67,10 +67,10 @@ static const Row kRows[] = {
     {"text/anti_alias_smooth.psd", RowCheck::ScoreFloor, 93}, // 95.11
     {"text/anti_alias_strong.psd", RowCheck::ScoreFloor, 96}, // 98.62
     {"text/baseline_shift.psd", RowCheck::ScoreFloor, 95}, // 97.77
-    {"text/bold.psd", RowCheck::ScoreFloor, 70}, // 72.26
+    {"text/bold.psd", RowCheck::ScoreFloor, 96}, // 98.20
     {"text/drop_shadow.psd", RowCheck::ScoreFloor, 97}, // 99.98
     {"text/emoji.psd", RowCheck::ScoreFloor, 83}, // 85.31
-    {"text/faux_bold.psd", RowCheck::ScoreFloor, 52}, // 54.27
+    {"text/faux_bold.psd", RowCheck::ScoreFloor, 89}, // 91.08
     {"text/faux_italic.psd", RowCheck::ScoreFloor, 96}, // 98.71
     {"text/horizontal_scale.psd", RowCheck::ScoreFloor, 97}, // 99.12
     {"text/hyphenation.psd", RowCheck::ScoreFloor, 95}, // 97.29

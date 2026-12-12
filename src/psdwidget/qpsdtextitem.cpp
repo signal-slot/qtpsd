@@ -316,23 +316,56 @@ constexpr qreal SyntheticSmallCapRatio = 0.7;
 //     exists (the real bold face is not drawn for faux bold any more), so it
 //     cannot be run again; the other two were a different ink measure that
 //     was not named.
-//   - bold.psd (36 px) is Roboto Bold with faux bold: the corpus has no
-//     36 px Roboto Bold without it, so the stem growth cannot be measured
-//     there at all. That size is unverified; text/bold.psd with a plain
-//     Roboto Bold at 36 px in the same document would verify it.
+//   - bold.psd (36 px) is Roboto Bold with faux bold. (The claim that the
+//     corpus has no 36 px Roboto Bold without it was wrong: text/drop_shadow
+//     .psd is 36 px Roboto Bold, Crisp, "Shadow", and shares the o and the d
+//     with "Bold"; see below.)
 // So: the factor's value is UNVERIFIED as a dilation (the sideways growth is
 // 1/29 em, the vertical 1/61 em); it is kept because the ink fit holds.
+// Measured again at 8eecbdd0 (sub-pixel ink edges of the rows 3..12 above the
+// baseline, the layers' own pixels, each glyph against its whole-pixel or
+// half-pixel origin, see FauxBoldAdvanceFactor): at 36 px the o and the d of
+// bold.psd are 1.26 and 1.10 px wider than those of drop_shadow.psd and carry
+// 1.21 and 1.20 times their ink; at 30 px the l of faux_bold.psd is 1.00 px
+// wider than the plain Roboto Regular l (2.735 px -> 3.74 px). Against the
+// em that is 1/29 to 1/36 em at 36 px and 1/30 em at 30 px, not one factor;
+// 1/36 em is kept. At 30 px it leaves QPsdView's glyphs 0.1 to 0.4 px
+// narrower and their ink 2 to 9 % lighter than Photoshop's.
 constexpr qreal FauxBoldStrokeFactor = 1.0 / 36.0;
-// It also widens every advance by about 2.5% of the em size. Reproduced at
-// b98c2d04 (scripts/measure_text_glyphs.py fauxbold): the centres of the
-// glyphs F, a, u, x of text/faux_bold.psd (30 px) against the same glyphs of
-// text/faux_italic.psd (the same Roboto Regular, unsheared with the measured
-// shear) drift right by 0.559, 1.371, 1.976 and 3.025 px, a slope of 0.80 px
-// per glyph (residual 0.09 px) = 0.0267 em, against 0.025 em (0.75 px) here:
-// the same within the precision of four glyphs (0.09 px per glyph is 0.003
-// em). The earlier "0.75-0.9 px per glyph" at 36 px (bold.psd) cannot be
-// reproduced for want of a plain Roboto Bold at 36 px: unverified there.
-constexpr qreal FauxBoldAdvanceFactor = 0.025;
+// Photoshop's faux bold grows the glyph to the right and downwards only: the
+// emboldened glyph keeps the left edge and the top of the plain one, and
+// grows half as much vertically as sideways. Measured at 8eecbdd0 from
+// Photoshop's pixels alone: against the plain 36 px Roboto Bold of
+// text/drop_shadow.psd (each glyph relative to its origin on the whole-pixel
+// grid of 36 px Crisp text), the faux bold o and d of text/bold.psd have
+// their left edges 0.12 and 0.10 px further left, their right edges 1.14 and
+// 1.00 px further right, their tops 0.01 and 0.00 px lower and their bottoms
+// 0.44 and 0.48 px lower. At 30 px (text/faux_bold.psd, Roboto Regular, no
+// plain twin in psd-zoo) the same shows against the outlines of Roboto 2.138
+// drawn by QPsdView: the flat tops of F, B, l, d lie 0.00 to 0.06 px below
+// the plain glyph's top, the flat bottoms of F, x, B, l 0.39 to 0.47 px below
+// the baseline (half the stroke, 0.42 px) and the left edges of F and B
+// within 0.1 px of the plain glyph's. So the outlines are dilated with an
+// ellipse half as tall as it is wide (FauxBoldVerticalGrowth) and moved right
+// by half the stroke and down by half the vertical growth. Other faces and
+// sizes are UNVERIFIED: psd-zoo has faux bold in these two files only.
+constexpr qreal FauxBoldVerticalGrowth = 0.5;
+// It also widens every advance by 0.0267 em, and the glyphs are then put on
+// the glyph grid like any other (glyphPositionGrid()). Measured at 8eecbdd0:
+// the origins of B, o, l, d of text/bold.psd (36 px, Crisp: whole pixels),
+// the coverage-weighted centre of each glyph less its centre in QPsdView's
+// drawing, are 50.07, 74.03, 94.99, 105.95: whole pixels to 0.07 px, where
+// the font's advances plus 0.9 px per glyph would give 50, 73.87, 94.73,
+// 105.58 unsnapped. Of text/faux_bold.psd (30 px, Crisp: half pixels) every
+// glyph lands on the half pixel Photoshop puts it on for an extra advance
+// between 0.799 and 0.812 px (0.02663 to 0.02707 em) only (the B after the
+// space needs 0.799, the l 0.812), at 36 px for one between 0.875 and 1.085
+// px; 0.025 em (0.75 px) puts the B, o, l and d of faux_bold.psd half a pixel
+// left, 1/36 em the l half a pixel right. 0.0267 em is also what
+// scripts/measure_text_glyphs.py fauxbold measures (b98c2d04: 0.80 px per
+// glyph against the same glyphs without faux bold in text/faux_italic.psd,
+// no grid involved).
+constexpr qreal FauxBoldAdvanceFactor = 0.0267;
 
 // Photoshop's "Strong" anti-aliasing dilates the glyph outlines as well,
 // without touching the advances; Sharp, Crisp and Smooth draw the plain
@@ -402,18 +435,18 @@ struct GlyphStyle {
     {
         return fauxBold || method == QPsdTextLayerItem::AntiAliasMethod::Strong;
     }
-    // The width in pixels of the centred stroke that dilates the outlines
-    // of glyphs set at `em` pixels: faux bold in proportion to the em
-    // (FauxBoldStrokeFactor), Strong a fixed amount on top of it
-    // (StrongAntiAliasStroke).
-    qreal dilation(qreal em) const
+    // The width in pixels of the stroke faux bold dilates the outlines of
+    // glyphs set at `em` pixels with, sideways (FauxBoldStrokeFactor; it
+    // grows them half as much vertically, see dilatedGlyphs())
+    qreal fauxBoldStroke(qreal em) const
     {
-        qreal stroke = 0;
-        if (fauxBold)
-            stroke += em * FauxBoldStrokeFactor;
-        if (method == QPsdTextLayerItem::AntiAliasMethod::Strong)
-            stroke += StrongAntiAliasStroke;
-        return stroke;
+        return fauxBold ? em * FauxBoldStrokeFactor : 0;
+    }
+    // The width in pixels of the centred stroke the Strong method dilates
+    // the outlines with (StrongAntiAliasStroke), on top of faux bold
+    qreal strongStroke() const
+    {
+        return method == QPsdTextLayerItem::AntiAliasMethod::Strong ? StrongAntiAliasStroke : 0;
     }
     // What faux bold adds to every advance of glyphs set at `em` pixels
     // (FauxBoldAdvanceFactor); Strong leaves the advances alone
@@ -434,8 +467,8 @@ struct GlyphStyle {
 };
 
 // `outlines` dilated by a centred stroke of `strokeWidth` pixels, the way
-// Photoshop dilates faux bold and Strong outlines (strokeWidth 0: the plain
-// outlines)
+// Photoshop dilates Strong outlines (strokeWidth 0: the plain outlines); see
+// dilatedGlyphs() for faux bold
 QPainterPath dilatedOutlines(const QPainterPath &outlines, qreal strokeWidth)
 {
     if (strokeWidth <= 0 || outlines.isEmpty())
@@ -444,6 +477,24 @@ QPainterPath dilatedOutlines(const QPainterPath &outlines, qreal strokeWidth)
     stroker.setWidth(strokeWidth);
     stroker.setJoinStyle(Qt::RoundJoin);
     return stroker.createStroke(outlines).united(outlines);
+}
+
+// The outlines of glyphs set at `em` pixels as `style` dilates them. Faux
+// bold: dilated by an ellipse FauxBoldVerticalGrowth times as tall as it is
+// wide (fauxBoldStroke()), then moved right and down by half of what it grew
+// by, so that the glyph keeps the left edge and the top of its plain
+// outlines (see FauxBoldVerticalGrowth). Strong: a centred stroke on top of
+// that. (Faux bold under Strong is not in psd-zoo: UNVERIFIED.)
+QPainterPath dilatedGlyphs(const QPainterPath &outlines, const GlyphStyle &style, qreal em)
+{
+    QPainterPath path = outlines;
+    if (const qreal w = style.fauxBoldStroke(em); w > 0 && !path.isEmpty()) {
+        const QTransform tall = QTransform::fromScale(1, 1 / FauxBoldVerticalGrowth);
+        const QTransform back = QTransform::fromScale(1, FauxBoldVerticalGrowth);
+        path = back.map(dilatedOutlines(tall.map(path), w))
+                       .translated(w / 2, w * FauxBoldVerticalGrowth / 2);
+    }
+    return dilatedOutlines(path, style.strongStroke());
 }
 
 // Glyph placement. Photoshop advances along the line by the fonts'
@@ -577,6 +628,13 @@ bool hasOutlineGlyphs(const QRawFont &font)
 //                   reverse), which no file shows: unverified;
 //                 - other faces than Roboto, and text that is not upright,
 //                   were not measured.
+// Faux bold glyphs take the grid too (8eecbdd0): the four glyph origins of
+// text/bold.psd (36 px Crisp) lie on whole pixels to 0.07 px, which the
+// unsnapped positions would not (see FauxBoldAdvanceFactor). The eight of
+// text/faux_bold.psd (30 px Crisp) fit half pixels only together with the
+// faux bold advance fitted to them, which agrees with the one measured
+// without a grid (0.0267 em): support for the half pixel at 30 px, not a
+// measurement of it.
 qreal glyphPositionGrid(QPsdTextLayerItem::AntiAliasMethod method, qreal em, bool wholePixels)
 {
     if (wholePixels)
@@ -718,6 +776,38 @@ qreal designAdvance(const QFont &font, const QString &text)
     return QFontMetricsF(designFont(font, k)).horizontalAdvance(text) / k;
 }
 
+// `font`, the font of a run styled `style`, for laying out at `k` times its
+// size, with the faux bold advance (GlyphStyle::extraAdvance()) exact. The
+// run's font carries it in its letter spacing (where the runs are set up),
+// but QFont keeps letter spacing in 1/64 px, cut towards zero: the 0.801 px
+// of 30 px faux bold becomes 0.797 px there, which puts the B, o and d of
+// text/faux_bold.psd on the wrong half pixel (see FauxBoldAdvanceFactor).
+QFont designFont(const QFont &font, qreal k, const GlyphStyle &style)
+{
+    QFont f = designFont(font, k);
+    const qreal extra = style.extraAdvance(fontPixelSize(font));
+    if (extra <= 0 || font.letterSpacingType() != QFont::AbsoluteSpacing)
+        return f;
+    // The tracking the extra advance was added to is itself whole 1/64 px:
+    // the one that, plus the extra advance cut like QFont cuts it, gives
+    // the run's letter spacing
+    const qreal held = font.letterSpacing();
+    qreal tracking = held - std::floor(extra * 64) / 64;
+    if (std::trunc((tracking + extra) * 64) != std::round(held * 64))
+        tracking = held - std::ceil(extra * 64) / 64;
+    f.setLetterSpacing(QFont::AbsoluteSpacing, (tracking + extra) * k);
+    return f;
+}
+
+// designAdvance() with the faux bold advance of `style` exact
+qreal designAdvance(const QFont &font, const QString &text, const GlyphStyle &style)
+{
+    if (colorBitmapEmScale(font) != 1)
+        return QFontMetricsF(font).horizontalAdvance(text);
+    const qreal k = designLayoutScale(font, text);
+    return QFontMetricsF(designFont(font, k, style)).horizontalAdvance(text) / k;
+}
+
 // The ink of a piece of text: the outlines of its glyphs, dilated as its
 // GlyphStyle says, its underline and strike-out, and the glyphs that have
 // no outlines (colour emoji a run fell back to), which QPainter draws.
@@ -815,7 +905,7 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
                 path.addPath((scale == 1 ? glyph : toSize.map(glyph)).translated(position));
         }
         if (!path.isEmpty())
-            ink->outlines.append(dilatedOutlines(path, style.dilation(em)));
+            ink->outlines.append(dilatedGlyphs(path, style, em));
     }
     return true;
 }
@@ -931,12 +1021,8 @@ bool textInk(GlyphInk *ink, const QPointF &pos, const QFont &font, const QString
 {
     if (colorBitmapEmScale(font) != 1)
         return false;
-    // Faux bold text is laid out at its own size, with the advances its
-    // dilation and its wider advances were fitted with (see chunkAdvance in
-    // QPsdTextItem::drawText()); so is what `ownSize` asks for
-    ownSize = ownSize || style.fauxBold;
     const qreal k = ownSize ? 1 : designLayoutScale(font, text);
-    const QFont layoutFont = designFont(font, k);
+    const QFont layoutFont = designFont(font, k, style);
     QTextLayout layout(text, layoutFont);
     QTextOption option;
     option.setWrapMode(QTextOption::NoWrap);
@@ -990,7 +1076,6 @@ bool drawLineInk(QPainter *p, const QTextLayout &layout, const QTextLine &line, 
         Part part;
         part.style = GlyphStyle::forRun(snap.method, range.format.boolProperty(FauxBoldProperty),
                                         range.format.boolProperty(FauxItalicProperty), true);
-        // Faux bold glyphs are not moved onto the grid (see chunkAdvance)
         const int from = qMax(range.start, lineStart);
         const int to = qMin(range.start + range.length, lineEnd);
         if (from >= to)
@@ -998,7 +1083,7 @@ bool drawLineInk(QPainter *p, const QTextLayout &layout, const QTextLine &line, 
         // The format's font is the one of the enlarged layout
         const QFont font = designFont(range.format.font(), scale);
         if (!appendGlyphInk(&part.ink, line.glyphRuns(from, to - from, GlyphInkRuns), to, font,
-                            QPointF(), part.style.fauxBold ? GlyphSnap() : snap, part.style, scale))
+                            QPointF(), snap, part.style, scale))
             return false;
         const qreal x1 = line.cursorToX(from) * scale;
         const qreal x2 = line.cursorToX(to) * scale;
@@ -1437,25 +1522,20 @@ void QPsdTextItem::drawText(QPainter *p) const
         qreal listBulletAdvance = 0;           // width of the bullet's marker column
     };
 
-    // Faux bold glyphs are not where this places them in the Image Data
-    // (psd-zoo text/faux_bold and text/bold: about 0.3 to 1.1 px further
-    // right, growing along the line, and 0.25 px lower), in a way that is
-    // not yet understood: they keep the drawing and the advances they were
-    // fitted with (FauxBoldStrokeFactor, FauxBoldAdvanceFactor) and are not
-    // moved onto the glyph grid. (The 0.3 to 1.1 px and 0.25 px are of a
-    // QPsdView rendering against the Image Data, not re-run at b98c2d04:
-    // unverified. From Photoshop's pixels alone, the F, a, u, x of
-    // text/faux_bold.psd sit 0.56, 1.37, 1.98 and 3.03 px right of the same
-    // glyphs of text/faux_italic.psd, of which 0.75 px per glyph is the
-    // faux bold advance, see FauxBoldAdvanceFactor.)
+    // Faux bold glyphs are placed like any other: laid out with the extra
+    // advance (FauxBoldAdvanceFactor, exact: designAdvance() with the
+    // style), moved onto the glyph grid, then dilated towards the right and
+    // the bottom (dilatedGlyphs()). They used to be laid out at their own
+    // size, off the grid, with a centred stroke and 0.025 em more advance,
+    // which left them 0.3 to 1.2 px left of the Image Data's, growing along
+    // the line, and 0.25 px high (measured at 8eecbdd0: the coverage-weighted
+    // centres of the glyphs of text/faux_bold.psd and text/bold.psd).
     auto chunkAdvance = [](const Chunk &chunk, const QFont &font, const QString &text) {
-        return chunk.style.fauxBold ? QFontMetricsF(font).horizontalAdvance(text)
-                                    : designAdvance(font, text);
+        return designAdvance(font, text, chunk.style);
     };
     auto drawChunk = [&](const QPointF &pos, const QFont &font, const QString &text,
                          const Chunk &chunk, const GlyphSnap &snap) {
-        drawGlyphs(pos, font, text, chunk.style, chunk.color,
-                   chunk.style.fauxBold ? GlyphSnap() : snap);
+        drawGlyphs(pos, font, text, chunk.style, chunk.color, snap);
     };
 
     const auto softLineBreaks = layer->softLineBreaks();
@@ -1951,7 +2031,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                             f.setPointSizeF(f.pointSizeF() * SyntheticSmallCapRatio);
                         p->setFont(f);
                         // The dilation follows the character's own em size
-                        // (GlyphStyle::dilation() of the glyphs' size)
+                        // (dilatedGlyphs() at the glyphs' size)
                         if (needsTransform) {
                             p->save();
                             p->translate(cx, adjustedY);
@@ -2036,7 +2116,9 @@ void QPsdTextItem::drawText(QPainter *p) const
                 extent = qMax(extent, lineExtentBound(chunk.font, chunk.text.size()));
             }
             const qreal k = designLayout ? designLayoutScale(largestPixelSize, extent) : 1;
-            auto layoutFont = [k](const QFont &f) { return designFont(f, k); };
+            auto layoutFont = [k](const QFont &f, const GlyphStyle &style = {}) {
+                return designFont(f, k, style);
+            };
 
             QString lineText;
             QList<QTextLayout::FormatRange> formats;
@@ -2049,7 +2131,7 @@ void QPsdTextItem::drawText(QPainter *p) const
                 // Qt's synthesized small caps: capitals at 70 % of the size
                 if (chunk.syntheticSmallCaps)
                     chunkFont.setCapitalization(QFont::SmallCaps);
-                fmt.setFont(layoutFont(chunkFont));
+                fmt.setFont(layoutFont(chunkFont, chunk.style));
                 fmt.setForeground(chunk.color);
                 // The run's faux styles, for drawLineInk()
                 fmt.setProperty(FauxBoldProperty, chunk.style.fauxBold);
