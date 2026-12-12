@@ -57,7 +57,7 @@ struct Row {
 
 static const Row kRows[] = {
     {"text/align_center.psd", RowCheck::ScoreFloor, 95}, // 97.84
-    {"text/align_justify.psd", RowCheck::ScoreFloor, 68}, // 70.51
+    {"text/align_justify.psd", RowCheck::ScoreFloor, 94}, // 96.84
     {"text/align_left.psd", RowCheck::ScoreFloor, 95}, // 97.38
     {"text/align_right.psd", RowCheck::ScoreFloor, 95}, // 97.40
     {"text/all_caps.psd", RowCheck::ScoreFloor, 96}, // 98.95
@@ -76,7 +76,7 @@ static const Row kRows[] = {
     {"text/hyphenation.psd", RowCheck::ScoreFloor, 95}, // 97.29
     {"text/indent_lr.psd", RowCheck::ScoreFloor, 94}, // 96.01
     {"text/italic.psd", RowCheck::ScoreFloor, 97}, // 99.30
-    {"text/justify_all.psd", RowCheck::ScoreFloor, 67}, // 69.88
+    {"text/justify_all.psd", RowCheck::ScoreFloor, 95}, // 97.15
     {"text/large_font.psd", RowCheck::ScoreFloor, 97}, // 99.44
     {"text/leading.psd", RowCheck::ScoreFloor, 95}, // 97.41
     {"text/list_alpha_lower.psd", RowCheck::ScoreFloor, 94}, // 96.98
