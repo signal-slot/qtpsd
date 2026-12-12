@@ -1,22 +1,39 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-3.0-only
 
-// Guard for vertical text in QPsdTextItem (psd-zoo text/vertical.psd).
-// Photoshop's merged composite ("Image Data") of that file shows "Vertical"
-// running top to bottom from the text anchor, the Latin glyphs rotated 90
-// degrees clockwise, with their em box centred on the anchor's x. QPsdView
-// used to draw the run horizontally at the top (ink 80x18 at x 100,
-// similarity 89.552).
+// Guard for vertical text in QPsdTextItem (psd-zoo text/vertical.psd, the
+// only psd-zoo file with vertical text: point text "Vertical", Roboto Regular
+// 24 px, Crisp). Photoshop's merged composite ("Image Data") of that file
+// shows "Vertical" running top to bottom from the text anchor, the Latin
+// glyphs rotated 90 degrees clockwise, with their cap height centred on the
+// anchor's x. QPsdView used to draw the run horizontally at the top (ink 80x18
+// at x 100, similarity 89.552).
 //
-// The file is rendered offscreen with QPsdView and compared with the Image
-// Data stored in the same file:
+// The file is rendered offscreen with QPsdView, with
+// QPsdScene::setCompositeFallbackEnabled(false), and compared with the Image
+// Data stored in the same file. vertical():
 //  - the layer decodes as vertical text (QPsdTextLayerItem::orientation());
 //  - the ink bounding box is taller than wide and each of its edges lies
 //    within inkEdgeTolerance pixels of the Image Data's (91,51 18x79; the
-//    rendering is 90,50 19x79 after the fix);
+//    rendering is 91,51 18x78);
 //  - the whole-image similarity (the metric of tst_psdexporter_similarity, as
 //    copied into tst_effectguard) is at least simFloor: 89.552 before the
-//    change, 97.495 after it.
+//    column was drawn, 99.462 with the baseline 0.12 em above the em box's
+//    bottom, 99.505 with the cap height centred.
+// acrossColumn(), on the strict score (the same metric without the 3x3
+// neighbourhood search, the "strict" column of
+// scripts/measure_qpsdview_similarity.sh):
+//  - the column is cut into glyphs at the rows without ink; each glyph's
+//    darkness-weighted centre across the column (x) lies within
+//    glyphCentreTolerance px of the Image Data's. With the baseline 0.12 em
+//    above the em box's bottom every glyph was 0.72 to 0.92 px left of it;
+//    with the cap height centred the worst is 0.13 px;
+//  - the strict score is at least strictFloor: 49.63 before, 92.67 after.
+// Along the column the glyphs are printed, not checked: the last one, l,
+// lies 1 px above the Image Data's (see the commit that added acrossColumn).
+//
+// The numbers were measured with the faces of TextFace::measuredFaces (Roboto
+// 2.138, FreeType); on another face or font engine the guard skips.
 
 #include <QtTest/QtTest>
 #include <QtCore/QDir>
@@ -33,9 +50,11 @@
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/QPsdFontMapper>
 #include <QtPsdGui/QPsdTextLayerItem>
+#include <QtPsdWidget/QPsdScene>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 
+#include <cstdio>
 #include <tuple>
 
 #include "../../shared/textface.h"
@@ -51,8 +70,17 @@ constexpr int inkThreshold = 160;
 // Allowed distance of each ink edge from the Image Data's
 constexpr int inkEdgeTolerance = 2;
 
-// Similarity floor in percent: 89.552 before the change, 97.495 after it
+// Similarity floor in percent (tolerant metric): 99.505 measured
 constexpr double simFloor = 97.0;
+
+// Strict similarity floor in percent: 92.67 measured, minus a margin of 2.0
+// points, rounded down (as the floors of tst_textguard); 49.63 before the cap
+// height was centred on the column
+constexpr double strictFloor = 90.0;
+
+// Allowed distance of a glyph's centre across the column from the Image
+// Data's, in px (0.13 measured; 0.72 or more before)
+constexpr qreal glyphCentreTolerance = 0.3;
 
 bool isInk(QRgb p)
 {
@@ -74,9 +102,69 @@ QRect inkBounds(const QImage &image)
     return r;
 }
 
+// Darkness of a pixel flattened over white: 0 (paper) .. 255 (black)
+int darkness(QRgb p)
+{
+    const int a = qAlpha(p);
+    const int v = qMin(qMin(qRed(p), qGreen(p)), qBlue(p)) * a / 255 + 255 - a;
+    return 255 - v;
+}
+
+// One glyph of a column: a band of rows with ink, separated from the next
+// one by rows without any
+struct GlyphInk {
+    int top = 0;      // first and last row with ink
+    int bottom = 0;
+    qreal cx = 0;     // darkness-weighted centre (pixel centres at +0.5)
+    qreal cy = 0;
+};
+
+// The glyphs of the column of ink in the columns x0..x1, top to bottom. A
+// row belongs to a glyph when one of its pixels is darker than gapDarkness.
+QList<GlyphInk> columnGlyphs(const QImage &image, int x0, int x1, int gapDarkness = 24)
+{
+    QList<GlyphInk> glyphs;
+    bool inGlyph = false;
+    qint64 sx = 0, sy = 0, sw = 0;
+    GlyphInk g;
+    auto close = [&](int lastRow) {
+        g.bottom = lastRow;
+        g.cx = sw ? qreal(sx) / sw + 0.5 : 0;
+        g.cy = sw ? qreal(sy) / sw + 0.5 : 0;
+        glyphs.append(g);
+        inGlyph = false;
+    };
+    for (int y = 0; y < image.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        int maxD = 0;
+        for (int x = qMax(0, x0); x <= qMin(x1, image.width() - 1); ++x)
+            maxD = qMax(maxD, darkness(line[x]));
+        if (maxD <= gapDarkness) {
+            if (inGlyph)
+                close(y - 1);
+            continue;
+        }
+        if (!inGlyph) {
+            inGlyph = true;
+            g = GlyphInk();
+            g.top = y;
+            sx = sy = sw = 0;
+        }
+        for (int x = qMax(0, x0); x <= qMin(x1, image.width() - 1); ++x) {
+            const int d = darkness(line[x]);
+            sx += qint64(d) * x;
+            sy += qint64(d) * y;
+            sw += d;
+        }
+    }
+    if (inGlyph)
+        close(image.height() - 1);
+    return glyphs;
+}
+
 // Same metric as tst_psdexporter_similarity (compareImages), as copied into
 // tst_effectguard.
-double compareImages(const QImage &img1, const QImage &img2)
+double compareImages(const QImage &img1, const QImage &img2, double *strict = nullptr)
 {
     if (img1.size() != img2.size() || img1.isNull() || img2.isNull())
         return 0.0;
@@ -143,6 +231,7 @@ double compareImages(const QImage &img1, const QImage &img2)
     }
 
     double totalDiff = 0.0;
+    double totalStrictDiff = 0.0;
     qint64 pixelsWithContent = 0;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -154,6 +243,7 @@ double compareImages(const QImage &img1, const QImage &img2)
                 continue;
             ++pixelsWithContent;
             double d = pixelDist(p1, p2);
+            totalStrictDiff += ramp(d);
             if (d > rampStart) {
                 for (int dy = -1; dy <= 1 && d > rampStart; ++dy) {
                     const int ny = y + dy;
@@ -171,6 +261,9 @@ double compareImages(const QImage &img1, const QImage &img2)
             totalDiff += ramp(d);
         }
     }
+    if (strict)
+        *strict = pixelsWithContent == 0
+                ? 100.0 : 100.0 * (1.0 - totalStrictDiff / static_cast<double>(pixelsWithContent));
     if (pixelsWithContent == 0)
         return 100.0;
     return 100.0 * (1.0 - totalDiff / static_cast<double>(pixelsWithContent));
@@ -194,6 +287,11 @@ QImage renderPsdView(const QString &path, const QPsdParser &parser, QString *fac
     view.setAttribute(Qt::WA_TranslucentBackground);
     view.resize(canvasSize.grownBy({1, 1, 1, 1}));
     view.viewport()->resize(canvasSize);
+    // The layers alone: nothing is drawn from the composite itself
+    auto *scene = qobject_cast<QPsdScene *>(view.scene());
+    if (!scene)
+        return QImage();
+    scene->setCompositeFallbackEnabled(false);
     view.setModel(&model);
 
     QImage rendered(canvasSize, QImage::Format_ARGB32);
@@ -228,6 +326,7 @@ class tst_VerticalText : public QObject
 private slots:
     void initTestCase();
     void vertical();
+    void acrossColumn();
 
 private:
     QDir m_zooDir;
@@ -300,6 +399,66 @@ void tst_VerticalText::vertical()
     qInfo().noquote() << "SCORE" << QString::number(score, 'f', 3);
     QVERIFY2(score >= simFloor, qPrintable(u"similarity %1 < floor %2"_s
                                             .arg(score, 0, 'f', 3).arg(simFloor, 0, 'f', 1)));
+}
+
+
+void tst_VerticalText::acrossColumn()
+{
+    const QString path = m_zooDir.filePath(u"vertical.psd"_s);
+    QVERIFY2(QFile::exists(path), "vertical.psd: file not found");
+
+    QPsdParser parser;
+    parser.load(path);
+    const QImage composite = compositeImage(parser);
+    QVERIFY(!composite.isNull());
+    QString faceProblem;
+    const QImage rendered = renderPsdView(path, parser, &faceProblem);
+    QPSD_REQUIRE_FACES(faceProblem);
+    QVERIFY(!rendered.isNull());
+    QCOMPARE(rendered.size(), composite.size());
+
+    const QRect refInk = inkBounds(composite);
+    QVERIFY2(!refInk.isEmpty(), "the Image Data has no ink");
+    // The column of the Image Data's ink, with room for a misplaced rendering
+    const int x0 = refInk.left() - 6;
+    const int x1 = refInk.right() + 6;
+    const auto ref = columnGlyphs(composite, x0, x1);
+    const auto ren = columnGlyphs(rendered, x0, x1);
+
+    // The glyphs side by side: centre along the column (cy), the advance
+    // from the previous glyph's centre, centre across the column (cx)
+    QString table;
+    for (qsizetype i = 0; i < qMax(ref.size(), ren.size()); ++i) {
+        auto cell = [i](const QList<GlyphInk> &glyphs) {
+            if (i >= glyphs.size())
+                return u"-"_s;
+            const auto &g = glyphs.at(i);
+            const QString advance = i > 0
+                    ? QString::number(g.cy - glyphs.at(i - 1).cy, 'f', 2) : u"-"_s;
+            return u"rows %1..%2 cy %3 advance %4 cx %5"_s.arg(g.top).arg(g.bottom)
+                    .arg(g.cy, 0, 'f', 2).arg(advance).arg(g.cx, 0, 'f', 2);
+        };
+        table += u"\n  glyph %1: Image Data %2 | rendered %3"_s.arg(i).arg(cell(ref), cell(ren));
+    }
+    double strict = 0;
+    const double tolerant = compareImages(composite, rendered, &strict);
+    const QString info = u"tolerant %1 strict %2%3"_s.arg(tolerant, 0, 'f', 3)
+            .arg(strict, 0, 'f', 3).arg(table);
+    // Not qInfo(): QTest drops messages once a test has logged too many
+    std::fprintf(stdout, "GLYPHS %s\n", qPrintable(info));
+    std::fflush(stdout);
+
+    QVERIFY2(ref.size() == 8, qPrintable(u"the Image Data's column is not 8 glyphs: "_s + info));
+    QVERIFY2(ren.size() == ref.size(), qPrintable(info));
+    for (qsizetype i = 0; i < ref.size(); ++i) {
+        const qreal dx = ren.at(i).cx - ref.at(i).cx;
+        QVERIFY2(qAbs(dx) <= glyphCentreTolerance,
+                 qPrintable(u"glyph %1 is %2 px off the Image Data's centre across the column; "_s
+                            .arg(i).arg(dx, 0, 'f', 2) + info));
+    }
+    QVERIFY2(strict >= strictFloor,
+             qPrintable(u"strict similarity %1 < floor %2; "_s.arg(strict, 0, 'f', 3)
+                        .arg(strictFloor, 0, 'f', 1) + info));
 }
 
 QTEST_MAIN(tst_VerticalText)
