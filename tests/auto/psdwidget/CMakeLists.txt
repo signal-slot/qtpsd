@@ -93,3 +93,6 @@ add_subdirectory(verticaltext)
 
 # Baseline shift of point text against the Photoshop Image Data
 add_subdirectory(textbaseline)
+
+# Justified paragraph text against the Photoshop Image Data
+add_subdirectory(textjustifyguard)

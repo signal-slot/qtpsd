@@ -36,6 +36,13 @@ constexpr int TextOverflowMargin = 16;
 // trailing blanks) that way to `lineWidth`. The result is positioned like the
 // line it replaces; the caller draws it. nullptr when there is nothing to
 // stretch.
+//
+// The stretched line keeps the glyphs of the natural one: Photoshop spreads
+// glyphs, not characters, and keeps the ligatures of the run (the "fi" of
+// "justified" in psd-zoo text/justify_all and text/align_justify stays one
+// glyph on the stretched first line). Qt turns standard ligatures off as soon
+// as letter spacing is set, so they are requested explicitly, and the width
+// is spread over the gaps between the natural line's glyphs.
 std::unique_ptr<QTextLayout> justifiedLine(const QTextLayout &layout,
                                            const QList<QTextLayout::FormatRange> &formats,
                                            int index, qreal lineWidth, qreal maxWordSpacing)
@@ -58,20 +65,23 @@ std::unique_ptr<QTextLayout> justifiedLine(const QTextLayout &layout,
         return QTextCharFormat();
     };
 
-    // Natural advance of the spaces and number of gaps between characters
+    // Natural advance of the spaces
     qreal spaceWidth = 0;
-    int characters = 0;
     for (int i = 0; i < sub.size(); ++i) {
-        if (sub.at(i).isLowSurrogate())
-            continue;
-        ++characters;
         if (sub.at(i).isSpace())
             spaceWidth += QFontMetricsF(formatAt(start + i).font()).horizontalAdvance(sub.at(i));
     }
-    const int gaps = characters - 1;
+
+    // Ligatures as in the natural line (HarfBuzz's defaults), unless the
+    // font states them itself
+    QFont baseFont = layout.font();
+    for (const auto tag : { QFont::Tag("liga"), QFont::Tag("clig") }) {
+        if (!baseFont.isFeatureSet(tag))
+            baseFont.setFeature(tag, 1);
+    }
 
     auto build = [&](const QPsdTextLayerItem::JustifiedSpacing &spacing) {
-        auto out = std::make_unique<QTextLayout>(sub, layout.font());
+        auto out = std::make_unique<QTextLayout>(sub, baseFont);
         QTextOption option;
         option.setWrapMode(QTextOption::NoWrap);
         out->setTextOption(option);
@@ -106,6 +116,11 @@ std::unique_ptr<QTextLayout> justifiedLine(const QTextLayout &layout,
     };
 
     auto natural = build({});
+    // Gaps between the glyphs of the natural line (a ligature is one glyph)
+    qsizetype glyphs = 0;
+    for (const auto &run : natural->lineAt(0).glyphRuns())
+        glyphs += run.glyphIndexes().size();
+    const int gaps = int(glyphs) - 1;
     const qreal extra = lineWidth - natural->lineAt(0).naturalTextWidth();
     const auto spacing = QPsdTextLayerItem::justifiedSpacing(extra, spaceWidth, gaps, maxWordSpacing);
     if (spacing.wordSpacing <= 0 && spacing.letterSpacing <= 0)

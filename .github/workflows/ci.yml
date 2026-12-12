@@ -102,7 +102,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: 'offscreen'
         run: |
-          ctest --timeout 900 -V -R '^(tst_textlayout|tst_fauxbold|tst_emojifont|tst_verticaltext|tst_psdwidget_texttracking|tst_textguard|tst_textparagraph|tst_textbaseline)$' > text-guards.log 2>&1 || status=$?
+          ctest --timeout 900 -V -R '^(tst_textlayout|tst_fauxbold|tst_emojifont|tst_verticaltext|tst_psdwidget_texttracking|tst_textguard|tst_textparagraph|tst_textbaseline|tst_textjustifyguard)$' > text-guards.log 2>&1 || status=$?
           grep -E 'SCORE|SKIP |FAIL!|Totals:' text-guards.log || true
           exit ${status:-0}
 
