@@ -23,6 +23,8 @@ private slots:
     void justifiedSpacing();
     void zooRuns_data();
     void zooRuns();
+    void ligatureFlags_data();
+    void ligatureFlags();
 };
 
 void tst_TextJustify::paragraphAlignment_data()
@@ -138,6 +140,42 @@ void tst_TextJustify::zooRuns()
         }
     }
     QCOMPARE(textLayers, 1);
+}
+
+void tst_TextJustify::ligatureFlags_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::newRow("align_justify") << u"align_justify"_s;
+    QTest::newRow("justify_all") << u"justify_all"_s;
+}
+
+// The parsed Ligatures / DiscretionaryLigatures engine-data flags of every
+// style run (parsed values only, no rendering): psd-zoo has Ligatures true
+// and DiscretionaryLigatures false everywhere.
+void tst_TextJustify::ligatureFlags()
+{
+    const QString dir = QFINDTESTDATA("../../3rdparty/psd-zoo/text");
+    if (dir.isEmpty() || !QFileInfo(dir).isDir())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, name);
+    const QString path = QDir(dir).filePath(name + u".psd"_s);
+    if (!QFileInfo::exists(path))
+        QSKIP("file not present in psd-zoo");
+
+    QPsdParser parser;
+    parser.load(path);
+    int runCount = 0;
+    for (const auto &record : parser.layerAndMaskInformation().layerInfo().records()) {
+        if (!record.additionalLayerInformation().contains("TySh"))
+            continue;
+        QPsdTextLayerItem layer(record);
+        for (const auto &run : layer.runs()) {
+            ++runCount;
+            QVERIFY(run.ligatures);
+            QVERIFY(!run.discretionaryLigatures);
+        }
+    }
+    QVERIFY(runCount > 0);
 }
 
 QTEST_MAIN(tst_TextJustify)

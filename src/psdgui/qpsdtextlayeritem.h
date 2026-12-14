@@ -50,6 +50,14 @@ public:
         bool fauxItalic = false;
         bool underline = false;
         bool strikethrough = false;
+        // The style run's Ligatures (liga/clig) and DiscretionaryLigatures
+        // (dlig) engine-data flags; Photoshop's default is Ligatures on.
+        // They reach `font` as OpenType features (liga/clig off, dlig on)
+        // only when they differ from the default. Only the true case is
+        // measured against Photoshop (every psd-zoo file has Ligatures
+        // true); the false case is unmeasured against Photoshop.
+        bool ligatures = true;
+        bool discretionaryLigatures = false;
         int fontCaps = 0;          // 0=none, 1=smallCaps, 2=allCaps
         qreal baselineShift = 0;   // scaled points; positive = up
         qreal horizontalScale = 1.0; // 1.0 = 100%

@@ -73,10 +73,14 @@ std::unique_ptr<QTextLayout> justifiedLine(const QTextLayout &layout,
     }
 
     // Ligatures as in the natural line (HarfBuzz's defaults), unless the
-    // font states them itself
+    // font or the run (Ligatures false in the engine data, unmeasured
+    // against Photoshop) states them itself
     QFont baseFont = layout.font();
     for (const auto tag : { QFont::Tag("liga"), QFont::Tag("clig") }) {
-        if (!baseFont.isFeatureSet(tag))
+        bool runStates = false;
+        for (const auto &f : formats)
+            runStates = runStates || f.format.font().isFeatureSet(tag);
+        if (!baseFont.isFeatureSet(tag) && !runStates)
             baseFont.setFeature(tag, 1);
     }
 
