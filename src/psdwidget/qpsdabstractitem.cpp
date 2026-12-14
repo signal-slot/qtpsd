@@ -4,6 +4,7 @@
 #include "qpsdabstractitem.h"
 #include "qpsdwidgettreeitemmodel.h"
 #include "qpsdcustomblend_p.h"
+#include "qpsdstrokeeffect_p.h"
 
 #include <QtCore/QtMath>
 #include <QtGui/QPainter>
@@ -13,8 +14,11 @@
 #include <QtPsdCore/QPsdEnum>
 #include <QtPsdCore/QPsdOglwEffect>
 #include <QtPsdCore/QPsdShadowEffect>
+#include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/QPsdUnitFloat>
+#include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/QPsdShapeLayerItem>
+#include <QtPsdWidget/QPsdScene>
 #include <QtPsdGui/private/qpsdeffectraster_p.h>
 
 #include <cmath>
@@ -1219,7 +1223,164 @@ void QPsdAbstractItem::applyEffectsInside(QImage &content) const
 }
 
 
-void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content, const QPoint &topLeft) const
+bool QPsdAbstractItem::hasContentEffects() const
+{
+    const auto *layer = d->layer;
+    if (!layer)
+        return false;
+    if (!layer->satin().isEmpty() || !layer->innerGlow().isEmpty() || layer->patternFill()
+        || layer->hasGradientOverlay() || layer->gradient() || !layer->borders().isEmpty())
+        return true;
+    const auto effects = layer->effects();
+    return std::any_of(effects.cbegin(), effects.cend(), [](const QVariant &effect) {
+        return effect.canConvert<QPsdSofiEffect>() && !effect.canConvert<QPsdOglwEffect>();
+    });
+}
+
+int QPsdAbstractItem::strokeEffectsExtent() const
+{
+    int extent = 0;
+    if (d->layer) {
+        for (const auto *border : d->layer->borders())
+            extent = qMax(extent, QPsdStrokeEffect::margin(*border));
+    }
+    return extent;
+}
+
+void QPsdAbstractItem::applySatinAndInnerGlow(QImage &content) const
+{
+    const auto *layer = d->layer;
+    if (!layer || content.isNull())
+        return;
+    const QCborMap satinParams = layer->satin();
+    const QCborMap glowParams = layer->innerGlow();
+    if (!satinParams.isEmpty() || !glowParams.isEmpty())
+        content = QtPsdGui::applyInnerEffects(content, satinParams, glowParams);
+}
+
+void QPsdAbstractItem::applyColorAndPatternOverlays(QImage &content, const QPoint &originInDocument) const
+{
+    const auto *layer = d->layer;
+    if (!layer || content.isNull())
+        return;
+
+    // Colour overlay (SoFi)
+    const auto effects = layer->effects();
+    for (const auto &effect : effects) {
+        if (!effect.canConvert<QPsdSofiEffect>() || effect.canConvert<QPsdOglwEffect>())
+            continue;
+        const auto sofi = effect.value<QPsdSofiEffect>();
+        QColor color(sofi.nativeColor());
+        color.setAlphaF(sofi.opacity());
+        // Blend the overlay color onto the content, masked by its
+        // coverage. Normal mode goes through the same path: the
+        // opacity must mix with the underlying pixels, which a
+        // SourceIn fill does not do.
+        QImage work = content.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QImage fx(work.size(), QImage::Format_ARGB32);
+        for (int y = 0; y < work.height(); ++y) {
+            const QRgb *src = reinterpret_cast<const QRgb *>(work.constScanLine(y));
+            QRgb *out = reinterpret_cast<QRgb *>(fx.scanLine(y));
+            for (int x = 0; x < work.width(); ++x)
+                out[x] = qRgba(color.red(), color.green(), color.blue(),
+                               qAlpha(src[x]) * color.alpha() / 255);
+        }
+        QtPsdGui::customBlend(work, fx.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+                              sofi.blendMode(), 1.0);
+        content = work.convertToFormat(QImage::Format_ARGB32);
+    }
+
+    // Pattern overlay (from the lfx2 patternFill effect)
+    const auto *patternFillData = layer->patternFill();
+    if (!patternFillData)
+        return;
+    auto *psdScene = qobject_cast<QPsdScene *>(scene());
+    if (!psdScene)
+        return;
+    QImage patternImage = psdScene->patternImage(patternFillData->patternID());
+    if (patternImage.isNull())
+        return;
+    qreal sc = patternFillData->scale() / 100.0;
+    if (sc != 1.0 && sc > 0) {
+        patternImage = patternImage.scaled(
+            qRound(patternImage.width() * sc),
+            qRound(patternImage.height() * sc),
+            Qt::IgnoreAspectRatio,
+            Qt::SmoothTransformation);
+    }
+
+    // Build the tiled pattern: align to document origin
+    QBrush brush(patternImage);
+    // Offset so pattern tiles from document origin, not the content's origin
+    const QTransform transform = patternFillData->brushTransform(-QPointF(originInDocument));
+    brush.setTransform(transform);
+
+    // Render pattern with the original layer's alpha mask
+    // Use explicit pixel manipulation to avoid premultiplication artifacts
+    QImage patternSrc(content.size(), QImage::Format_ARGB32);
+    patternSrc.fill(Qt::transparent);
+    {
+        QPainter pp(&patternSrc);
+        pp.setCompositionMode(QPainter::CompositionMode_Source);
+        pp.fillRect(patternSrc.rect(), brush);
+        pp.end();
+    }
+
+    content = content.convertToFormat(QImage::Format_ARGB32);
+    const qreal patternOpacity = patternFillData->opacity();
+    for (int y = 0; y < content.height(); ++y) {
+        const QRgb *origLine = reinterpret_cast<const QRgb *>(content.constScanLine(y));
+        const QRgb *patLine = reinterpret_cast<const QRgb *>(patternSrc.constScanLine(y));
+        QRgb *resultLine = reinterpret_cast<QRgb *>(content.scanLine(y));
+        for (int x = 0; x < content.width(); ++x) {
+            const int a = qAlpha(origLine[x]);
+            if (a > 0) {
+                const int pr = qRed(patLine[x]);
+                const int pg = qGreen(patLine[x]);
+                const int pb = qBlue(patLine[x]);
+                if (patternOpacity >= 1.0) {
+                    resultLine[x] = qRgba(pr, pg, pb, a);
+                } else {
+                    // Blend pattern over original at given opacity
+                    const int or_ = qRed(origLine[x]);
+                    const int og = qGreen(origLine[x]);
+                    const int ob = qBlue(origLine[x]);
+                    resultLine[x] = qRgba(
+                        qRound(pr * patternOpacity + or_ * (1.0 - patternOpacity)),
+                        qRound(pg * patternOpacity + og * (1.0 - patternOpacity)),
+                        qRound(pb * patternOpacity + ob * (1.0 - patternOpacity)),
+                        a);
+                }
+            }
+        }
+    }
+}
+
+// The effects of a layer drawn by paintContentWithEffects(), in the order
+// QPsdImageItem::paintLayer() draws them: satin and inner glow, the
+// effects behind (drop shadow, outer glow), colour and pattern overlay,
+// inner shadow and bevel, gradient overlay, the strokes behind the content,
+// the content, the strokes above it.
+// Of these only the drop shadow (and the effects behind it) is measured on
+// text against Photoshop: psd-zoo has no text layer with any other effect
+// enabled (the lfx2 of its four text layers with a drop shadow keeps every
+// other effect, but disabled). The others are drawn on text as on other
+// layers, unmeasured on text:
+//   - satin, inner glow, colour overlay, pattern overlay: QtPsdGui's blends,
+//     shared with QPsdImageItem, measured on image layers (effect/satin,
+//     inner_glow, color_overlay, pattern_overlay_angle);
+//   - inner shadow, outer glow, bevel: applyEffectsInside() and
+//     paintEffectsBehind();
+//   - gradient overlay: QPsdAbstractLayerItem::applyGradient() over the
+//     layer's rect, blended into the content as QPsdShapeItem blends its
+//     gradient overlay into its fill;
+//   - strokes: QPsdStrokeEffect, as QPsdImageItem and QPsdShapeItem.
+// These blends composite with Porter-Duff over inside the content, so at a
+// partly covered pixel (every anti-aliased glyph edge) they raise the
+// coverage as on any other layer: no Photoshop-authored text shows whether
+// Photoshop does.
+void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content, const QPoint &topLeft,
+                                               const ContentDrawer &drawContent) const
 {
     if (content.isNull())
         return;
@@ -1250,17 +1411,49 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
         painter->restore();
     };
 
-    if (layer->opacity() >= 1.0) {
+    // Everything but the content goes onto `p`, the content at `at` is put
+    // down by `put`
+    auto paintWithEffects = [&](QPainter *p, const QPoint &at, const std::function<void(const QImage &)> &put) {
+        applySatinAndInnerGlow(content);
         // Effects keep their own blend modes against the backdrop
-        paintEffectsBehind(painter, content, topLeft);
+        paintEffectsBehind(p, content, at);
+        const QPoint layerOrigin = layer->rect().topLeft();
+        applyColorAndPatternOverlays(content, layerOrigin + topLeft);
         applyEffectsInside(content);
-        drawLayerBlended(content, topLeft, layer->fillOpacity(), false);
+        if (layer->hasGradientOverlay() || layer->gradient()) {
+            // The gradient spans the layer's rect, which lies at the item's
+            // origin; the content may reach past it
+            const QRect area = QRect(-topLeft, layer->rect().size()).intersected(content.rect());
+            if (!area.isEmpty()) {
+                content = content.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                const QImage overlaid = layer->applyGradient(content.copy(area));
+                QPainter cp(&content);
+                cp.setCompositionMode(QPainter::CompositionMode_Source);
+                cp.drawImage(area.topLeft(), overlaid);
+            }
+        }
+        const QPsdStrokeEffect::Strokes strokes(content, QRect(at, content.size()), layer->borders(),
+                                                layer->fillOpacity(),
+                                                qobject_cast<QPsdScene *>(scene()),
+                                                layerOrigin + topLeft - at);
+        strokes.paintBehind(p, 1.0);
+        put(content);
+        strokes.paintAbove(p, 1.0);
+    };
+
+    if (layer->opacity() >= 1.0) {
+        paintWithEffects(painter, topLeft, [&](const QImage &finished) {
+            if (drawContent)
+                drawContent(finished, topLeft);
+            else
+                drawLayerBlended(finished, topLeft, layer->fillOpacity(), false);
+        });
         return;
     }
 
     // Composite the layer with its effects at full opacity, then fade the
     // unit with the layer opacity, as Photoshop does
-    const int extent = layerEffectsExtent();
+    const int extent = layerEffectsExtent() + strokeEffectsExtent();
     QImage unit(content.size() + QSize(2 * extent, 2 * extent), QImage::Format_ARGB32_Premultiplied);
     if (unit.isNull()) {
         drawLayerBlended(content, topLeft, layer->opacity() * layer->fillOpacity(), false);
@@ -1269,10 +1462,12 @@ void QPsdAbstractItem::paintContentWithEffects(QPainter *painter, QImage content
     unit.fill(Qt::transparent);
     {
         QPainter up(&unit);
-        paintEffectsBehind(&up, content, QPoint(extent, extent));
-        applyEffectsInside(content);
-        up.setOpacity(layer->fillOpacity());
-        up.drawImage(extent, extent, content);
+        paintWithEffects(&up, QPoint(extent, extent), [&](const QImage &finished) {
+            up.save();
+            up.setOpacity(layer->fillOpacity());
+            up.drawImage(extent, extent, finished);
+            up.restore();
+        });
     }
     drawLayerBlended(unit, topLeft - QPoint(extent, extent), layer->opacity(), true);
 }
