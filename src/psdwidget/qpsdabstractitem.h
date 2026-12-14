@@ -11,6 +11,8 @@
 #include <QtWidgets/QGraphicsItem>
 #include <QtCore/QPersistentModelIndex>
 
+#include <functional>
+
 QT_BEGIN_NAMESPACE
 
 class QGraphicsEffect;
@@ -58,13 +60,31 @@ protected:
     // Blend the effects that sit on the layer content (inner shadows, bevel
     // and emboss) into `content`, restricted to its coverage.
     void applyEffectsInside(QImage &content) const;
+    // The effects QtPsdGui reads into the layer item (QPsdAbstractLayerItem)
+    // rather than into the list above: satin, inner glow, colour overlay,
+    // pattern overlay, gradient overlay and strokes.
+    bool hasContentEffects() const;
+    // How far, in pixels, the stroke effects reach outside the layer content
+    int strokeEffectsExtent() const;
+    // Blend the satin and the inner glow into `content`, restricted to its
+    // coverage
+    void applySatinAndInnerGlow(QImage &content) const;
+    // Blend the colour overlay and the pattern overlay into `content`, whose
+    // top left pixel lies at `originInDocument` (the pattern tiles from the
+    // document origin)
+    void applyColorAndPatternOverlays(QImage &content, const QPoint &originInDocument) const;
     // Draw a layer rendered into `content` (at full opacity and normal
     // blending, drawn at `topLeft` in item coordinates) together with its
     // layer effects: the effects behind, the content shaded by the inside
-    // effects and faded by the fill opacity, all with the layer's blend
-    // mode, Blend If ranges and opacity. Below full opacity the layer and
-    // its effects fade as one unit.
-    void paintContentWithEffects(QPainter *painter, QImage content, const QPoint &topLeft) const;
+    // effects and the overlays and faded by the fill opacity, the strokes,
+    // all with the layer's blend mode, Blend If ranges and opacity. Below
+    // full opacity the layer and its effects fade as one unit.
+    // `drawContent`, when set, puts the finished content down at full layer
+    // opacity instead of a QPainter draw with the layer's blend mode (the
+    // text gamma of QPsdTextItem); it gets the content and its top left.
+    using ContentDrawer = std::function<void(const QImage &content, const QPoint &topLeft)>;
+    void paintContentWithEffects(QPainter *painter, QImage content, const QPoint &topLeft,
+                                 const ContentDrawer &drawContent = {}) const;
     // Mask applied to the rendered subtree of a group before the group's
     // layer effects, blend mode or opacity. `content` is in device pixels
     // with its top left at `deviceOffset`; `worldTransform` maps the item's

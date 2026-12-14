@@ -145,112 +145,13 @@ void QPsdImageItem::paintLayer(QPainter *painter, qreal layerOpacity, bool isola
 
     // Inner effects (satin, inner glow) blended into the layer content,
     // masked by the content's own coverage
-    {
-        const QCborMap satinParams = layer->satin();
-        const QCborMap glowParams = layer->innerGlow();
-        if ((!satinParams.isEmpty() || !glowParams.isEmpty()) && !image.isNull())
-            image = QtPsdGui::applyInnerEffects(image, satinParams, glowParams);
-    }
-
-    const auto effects = layer->effects();
+    applySatinAndInnerGlow(image);
 
     // Drop shadows and outer glows go behind the layer
     paintEffectsBehind(painter, image, r.topLeft());
 
-    // Second pass: Apply other effects to the image
-    for (const auto &effect : effects) {
-        if (effect.canConvert<QPsdSofiEffect>() && !effect.canConvert<QPsdOglwEffect>()) {
-            const auto sofi = effect.value<QPsdSofiEffect>();
-            QColor color(sofi.nativeColor());
-            color.setAlphaF(sofi.opacity());
-            switch (sofi.blendMode()) {
-            default: {
-                // Blend the overlay color onto the content, masked by its
-                // coverage. Normal mode goes through the same path: the
-                // opacity must mix with the underlying pixels, which a
-                // SourceIn fill does not do.
-                QImage work = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                QImage fx(work.size(), QImage::Format_ARGB32);
-                for (int y = 0; y < work.height(); ++y) {
-                    const QRgb *src = reinterpret_cast<const QRgb *>(work.constScanLine(y));
-                    QRgb *out = reinterpret_cast<QRgb *>(fx.scanLine(y));
-                    for (int x = 0; x < work.width(); ++x)
-                        out[x] = qRgba(color.red(), color.green(), color.blue(),
-                                       qAlpha(src[x]) * color.alpha() / 255);
-                }
-                QtPsdGui::customBlend(work, fx.convertToFormat(QImage::Format_ARGB32_Premultiplied),
-                                      sofi.blendMode(), 1.0);
-                image = work.convertToFormat(QImage::Format_ARGB32);
-                break; }
-            }
-        }
-    }
-
-    // Pattern fill overlay (from lfx2 patternFill effect)
-    const auto *patternFillData = layer->patternFill();
-    if (patternFillData) {
-        auto *psdScene = qobject_cast<QPsdScene *>(scene());
-        if (psdScene) {
-            QImage patternImage = psdScene->patternImage(patternFillData->patternID());
-            if (!patternImage.isNull()) {
-                qreal sc = patternFillData->scale() / 100.0;
-                if (sc != 1.0 && sc > 0) {
-                    patternImage = patternImage.scaled(
-                        qRound(patternImage.width() * sc),
-                        qRound(patternImage.height() * sc),
-                        Qt::IgnoreAspectRatio,
-                        Qt::SmoothTransformation);
-                }
-
-                // Build the tiled pattern: align to document origin
-                QBrush brush(patternImage);
-                // Offset so pattern tiles from document origin, not layer origin
-                const QPoint layerPos = layer->rect().topLeft();
-                const QTransform transform = patternFillData->brushTransform(-QPointF(layerPos));
-                brush.setTransform(transform);
-
-                // Render pattern with the original layer's alpha mask
-                // Use explicit pixel manipulation to avoid premultiplication artifacts
-                QImage patternSrc(image.size(), QImage::Format_ARGB32);
-                patternSrc.fill(Qt::transparent);
-                {
-                    QPainter pp(&patternSrc);
-                    pp.setCompositionMode(QPainter::CompositionMode_Source);
-                    pp.fillRect(patternSrc.rect(), brush);
-                    pp.end();
-                }
-
-                image = image.convertToFormat(QImage::Format_ARGB32);
-                const qreal patternOpacity = patternFillData->opacity();
-                for (int y = 0; y < image.height(); ++y) {
-                    const QRgb *origLine = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-                    const QRgb *patLine = reinterpret_cast<const QRgb *>(patternSrc.constScanLine(y));
-                    QRgb *resultLine = reinterpret_cast<QRgb *>(image.scanLine(y));
-                    for (int x = 0; x < image.width(); ++x) {
-                        const int a = qAlpha(origLine[x]);
-                        if (a > 0) {
-                            const int pr = qRed(patLine[x]);
-                            const int pg = qGreen(patLine[x]);
-                            const int pb = qBlue(patLine[x]);
-                            if (patternOpacity >= 1.0) {
-                                resultLine[x] = qRgba(pr, pg, pb, a);
-                            } else {
-                                // Blend pattern over original at given opacity
-                                const int or_ = qRed(origLine[x]);
-                                const int og = qGreen(origLine[x]);
-                                const int ob = qBlue(origLine[x]);
-                                resultLine[x] = qRgba(
-                                    qRound(pr * patternOpacity + or_ * (1.0 - patternOpacity)),
-                                    qRound(pg * patternOpacity + og * (1.0 - patternOpacity)),
-                                    qRound(pb * patternOpacity + ob * (1.0 - patternOpacity)),
-                                    a);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Colour overlay and pattern overlay (tiled from the document origin)
+    applyColorAndPatternOverlays(image, layer->rect().topLeft());
 
     // Inner shadows and bevel and emboss shade the layer content
     applyEffectsInside(image);

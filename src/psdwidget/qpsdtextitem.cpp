@@ -1205,10 +1205,11 @@ QPsdTextItem::QPsdTextItem(const QModelIndex &index, const QPsdTextLayerItem *ps
 QRectF QPsdTextItem::boundingRect() const
 {
     const QRectF rect = textBoundingRect();
-    if (!hasLayerEffects())
+    if (!hasLayerEffects() && !hasContentEffects())
         return rect;
-    // Room for overflowing glyphs and the shadows and glows around them
-    const int extent = TextOverflowMargin + layerEffectsExtent();
+    // Room for overflowing glyphs and the shadows, glows and strokes around
+    // them
+    const int extent = TextOverflowMargin + layerEffectsExtent() + strokeEffectsExtent();
     return rect.adjusted(-extent, -extent, extent, extent);
 }
 
@@ -1237,9 +1238,13 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 
     const auto *layer = this->layer<QPsdTextLayerItem>();
 
-    // Layer effects (drop shadow, outer glow, inner shadow, bevel) derive
-    // from the rendered text, so the text goes through an offscreen pass
-    if (hasLayerEffects()) {
+    // Layer effects derive from the rendered text, so the text goes through
+    // an offscreen pass: drop shadow, outer glow, inner shadow, bevel, and
+    // the ones QtPsdGui reads into the layer item (satin, inner glow, colour,
+    // gradient and pattern overlay, strokes). All of them are drawn by
+    // paintContentWithEffects(), as on other layers; only the drop shadow is
+    // measured on text (see there).
+    if (hasLayerEffects() || hasContentEffects()) {
         const QRect rect = textBoundingRect().toAlignedRect().adjusted(
             -TextOverflowMargin, -TextOverflowMargin, TextOverflowMargin, TextOverflowMargin);
         QImage content(rect.size(), QImage::Format_ARGB32_Premultiplied);
@@ -1292,10 +1297,12 @@ void QPsdTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
                 && QtPsdGui::compositionMode(blendMode) == QPainter::CompositionMode_SourceOver;
         const bool drawnHere = !(layer->isWarped() && !layer->image().isNull());
         if (backbuffer && wholePixels && normal && drawnHere && layer->opacity() >= 1.0) {
-            paintEffectsBehind(painter, content, rect.topLeft());
-            applyEffectsInside(content);
-            blendOntoBackbuffer(painter, backbuffer, content, devicePos.toPoint(),
-                                QPsdBlend::Mode::Normal, layer->fillOpacity(), true);
+            const QPoint deviceOffset = devicePos.toPoint() - rect.topLeft();
+            paintContentWithEffects(painter, content, rect.topLeft(),
+                                    [&](const QImage &finished, const QPoint &at) {
+                blendOntoBackbuffer(painter, backbuffer, finished, at + deviceOffset,
+                                    QPsdBlend::Mode::Normal, layer->fillOpacity(), true);
+            });
             return;
         }
         paintContentWithEffects(painter, content, rect.topLeft());
