@@ -734,7 +734,7 @@ bool isPassThroughFolder(const QPsdAbstractLayerItem *item)
     if (!item || item->type() != QPsdAbstractLayerItem::Folder)
         return false;
     const auto ali = item->record().additionalLayerInformation();
-    for (const QByteArray key : { "lsdk"_ba, "lsct"_ba }) {
+    for (const auto &key : { "lsdk"_ba, "lsct"_ba }) {
         if (ali.contains(key))
             return ali.value(key).value<QPsdSectionDividerSetting>().key() == QPsdBlend::PassThrough;
     }
