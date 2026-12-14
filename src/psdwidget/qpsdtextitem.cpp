@@ -91,6 +91,20 @@ std::unique_ptr<QTextLayout> justifiedLine(const QTextLayout &layout,
         QList<QTextLayout::FormatRange> ranges;
         for (int i = 0; i < sub.size(); ++i) {
             QTextCharFormat format = formatAt(start + i);
+            // Per run: a run that does not state liga/clig itself keeps its
+            // ligatures when stretched (Qt drops them under letter spacing);
+            // a run that states them (Ligatures false in the engine data,
+            // unmeasured against Photoshop) is left alone.
+            QFont runFont = format.font();
+            bool forced = false;
+            for (const auto tag : { QFont::Tag("liga"), QFont::Tag("clig") }) {
+                if (!runFont.isFeatureSet(tag)) {
+                    runFont.setFeature(tag, 1);
+                    forced = true;
+                }
+            }
+            if (forced)
+                format.setFont(runFont);
             if (spacing.letterSpacing > 0) {
                 format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
                 format.setFontLetterSpacing(spacing.letterSpacing);

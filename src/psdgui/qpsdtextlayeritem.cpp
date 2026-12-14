@@ -459,6 +459,17 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
         run.fauxItalic = styleSheetData.value("FauxItalic"_L1).toBool();
         run.underline = styleSheetData.value("Underline"_L1).toBool();
         run.strikethrough = styleSheetData.value("Strikethrough"_L1).toBool();
+        run.ligatures = styleSheetData.value("Ligatures"_L1).toBool(true);
+        run.discretionaryLigatures = styleSheetData.value("DiscretionaryLigatures"_L1).toBool(false);
+        // Features are set only away from Qt's defaults so that the common
+        // case (Ligatures true) renders as before. The false case is
+        // unmeasured against Photoshop.
+        if (!run.ligatures) {
+            run.font.setFeature(QFont::Tag("liga"), 0);
+            run.font.setFeature(QFont::Tag("clig"), 0);
+        }
+        if (run.discretionaryLigatures)
+            run.font.setFeature(QFont::Tag("dlig"), 1);
         run.fontCaps = styleSheetData.value("FontCaps"_L1).toInteger();
         run.baselineShift = styleSheetData.value("BaselineShift"_L1).toDouble() * vScale;
         run.horizontalScale = styleSheetData.value("HorizontalScale"_L1).toDouble(1.0);
