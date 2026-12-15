@@ -47,6 +47,7 @@
 #include <QtPsdGui/QPsdFontMapper>
 #include <QtPsdGui/QPsdTextLayerItem>
 #include <QtPsdWidget/QPsdAbstractItem>
+#include <QtPsdWidget/QPsdScene>
 #include <QtPsdWidget/QPsdView>
 #include <QtPsdWidget/QPsdWidgetTreeItemModel>
 
@@ -469,6 +470,8 @@ private slots:
     void emojiKeepsColour();
     void listMarkerStrong_data();
     void listMarkerStrong();
+    void sharpSmallTextInk_data();
+    void sharpSmallTextInk();
     void paragraphFauxItalicPerRun();
     void rotatedTextExcluded();
 
@@ -2048,6 +2051,127 @@ void tst_TextLayout::listMarkerStrong()
     QVERIFY2(plainInk > 5, qPrintable(info));
     const double ratio = strongInk / plainInk;
     QVERIFY2(ratio >= minStrong && ratio <= maxStrong, qPrintable(info));
+}
+
+// Guard: Photoshop's "Sharp" anti-aliasing dilates text below 24 px
+// (SharpSmallTextStroke in qpsdtextitem.cpp). Against Photoshop's pixels
+// only: the text layer's own alpha (its coverage as Photoshop wrote it)
+// against the alpha of QPsdView's drawing of that layer alone, and the ink
+// of the Image Data against that of QPsdView's whole rendering, both with
+// the composite fallbacks off. Every Sharp layer of psd-zoo at 18 and 20 px
+// is a row, with controls at 24 and 36 px, which the rule leaves alone.
+// Measured with Roboto 2.138 and Liberation Serif 2.100 (the bullets) by
+// this test, Photoshop's ink over QPsdView's, layer alpha / Image Data,
+// before the rule (4b0c18a0) -> with it:
+//   list_bullet_paragraph_box (18 px)    1.075 / 1.078 -> 1.021 / 1.016
+//   list_numbered_paragraph_box (18 px)  1.077 / 1.079 -> 1.021 / 1.015
+//   list_bullet_three_tiers (20 px)      1.055 / 1.055 -> 1.007 / 1.003
+//   list_mixed_with_plain (20 px)        1.053 / 1.050 -> 1.002 / 0.993
+//   list_nested (20 px)                  1.055 / 1.056 -> 1.007 / 1.005
+//   list_numbered_long (20 px)           1.072 / 1.074 -> 1.020 / 1.016
+//   list_numbered_nested_alpha (20 px)   1.054 / 1.052 -> 1.001 / 0.994
+//   list_bullet (24 px)                  0.993 / 0.995 -> the same
+//   list_numbered (24 px)                0.994 / 0.994 -> the same
+//   anti_alias_sharp (36 px)             0.990 / 0.990 -> the same
+// Both ratios must lie within 3 % of 1.
+void tst_TextLayout::sharpSmallTextInk_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<qreal>("size");
+
+    QTest::newRow("18 px bullets in a box") << u"list_bullet_paragraph_box.psd"_s << 18.0;
+    QTest::newRow("18 px numbers in a box") << u"list_numbered_paragraph_box.psd"_s << 18.0;
+    QTest::newRow("20 px three tiers") << u"list_bullet_three_tiers.psd"_s << 20.0;
+    QTest::newRow("20 px mixed with plain") << u"list_mixed_with_plain.psd"_s << 20.0;
+    QTest::newRow("20 px nested") << u"list_nested.psd"_s << 20.0;
+    QTest::newRow("20 px numbered, long") << u"list_numbered_long.psd"_s << 20.0;
+    QTest::newRow("20 px numbered, nested alpha") << u"list_numbered_nested_alpha.psd"_s << 20.0;
+    QTest::newRow("24 px bullets") << u"list_bullet.psd"_s << 24.0;
+    QTest::newRow("24 px numbered") << u"list_numbered.psd"_s << 24.0;
+    QTest::newRow("36 px point text") << u"anti_alias_sharp.psd"_s << 36.0;
+}
+
+void tst_TextLayout::sharpSmallTextInk()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(qreal, size);
+
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    ownFontsModel(path, &parser, &model);
+    QPSD_REQUIRE_FACES(TextFace::modelMismatch(model, TextFace::measuredFaces(true)));
+
+    const auto *text = firstTextLayer(model);
+    QVERIFY2(text, qPrintable(file));
+    QCOMPARE(text->antiAliasMethod(), QPsdTextLayerItem::AntiAliasMethod::Sharp);
+
+    // Photoshop's coverage: the layer's own alpha
+    const QImage layerImage = text->image().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!layerImage.isNull());
+    double photoshopCoverage = 0;
+    for (int y = 0; y < layerImage.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(layerImage.constScanLine(y));
+        for (int x = 0; x < layerImage.width(); ++x)
+            photoshopCoverage += qAlpha(line[x]) / 255.0;
+    }
+    const QImage composite = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
+                                                        parser.colorModeData(), parser.iccProfile());
+    QVERIFY(!composite.isNull());
+
+    const QSize canvasSize = model.size();
+    QPsdView view;
+    view.setAttribute(Qt::WA_TranslucentBackground);
+    view.resize(canvasSize.grownBy({1, 1, 1, 1}));
+    view.viewport()->resize(canvasSize);
+    auto *scene = qobject_cast<QPsdScene *>(view.scene());
+    QVERIFY(scene);
+    // Layers only: never the composite the rendering is compared with
+    scene->setCompositeFallbackEnabled(false);
+    view.setModel(&model);
+    auto renderScene = [&] {
+        QImage image(canvasSize, QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        view.render(&painter);
+        return image;
+    };
+    const QImage whole = renderScene();
+    QCOMPARE(whole.size(), composite.size());
+
+    // The text layer alone: every other layer hidden
+    QPsdAbstractItem *textItem = nullptr;
+    QList<QPsdAbstractItem *> leaves;
+    for (auto *graphicsItem : scene->items()) {
+        auto *item = static_cast<QPsdAbstractItem *>(graphicsItem);
+        if (item->abstractLayer() == text)
+            textItem = item;
+        else if (item->childItems().isEmpty())
+            leaves.append(item);
+    }
+    QVERIFY(textItem);
+    for (auto *item : leaves)
+        item->setVisible(false);
+    const QImage alone = renderScene();
+    double ourCoverage = 0;
+    for (int y = 0; y < alone.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(alone.constScanLine(y));
+        for (int x = 0; x < alone.width(); ++x)
+            ourCoverage += qAlpha(line[x]) / 255.0;
+    }
+    QVERIFY(ourCoverage > 100);
+
+    const double layerRatio = photoshopCoverage / ourCoverage;
+    const double imageDataRatio = inkSum(composite) / inkSum(whole);
+    const QString info = u"%1 (%2 px Sharp): Photoshop's ink over QPsdView's, layer alpha %3 (%4 / %5), Image Data %6"_s
+        .arg(file).arg(size).arg(layerRatio, 0, 'f', 3).arg(photoshopCoverage, 0, 'f', 1)
+        .arg(ourCoverage, 0, 'f', 1).arg(imageDataRatio, 0, 'f', 3);
+    qDebug().noquote() << info;
+    QVERIFY2(qAbs(layerRatio - 1) <= 0.03, qPrintable(info));
+    QVERIFY2(qAbs(imageDataRatio - 1) <= 0.03, qPrintable(info));
 }
 
 // Guard: faux italic shears the runs that carry it and no others, in

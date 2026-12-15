@@ -382,10 +382,11 @@ constexpr qreal FauxBoldVerticalGrowth = 0.5;
 constexpr qreal FauxBoldAdvanceFactor = 0.0267;
 
 // Photoshop's "Strong" anti-aliasing dilates the glyph outlines as well,
-// without touching the advances; Sharp, Crisp and Smooth draw the plain
-// outlines. Reproduced at b98c2d04 with scripts/measure_text_glyphs.py
-// stroke, from the layers' own pixels (no Image Data, no gamma): half way up
-// the x-height of the 36 px Roboto Regular of text/anti_alias_strong.psd the
+// without touching the advances; Crisp and Smooth draw the plain outlines,
+// and so does Sharp from 24 px up (SharpSmallTextStroke for below).
+// Reproduced at b98c2d04 with scripts/measure_text_glyphs.py stroke, from
+// the layers' own pixels (no Image Data, no gamma): half way up the
+// x-height of the 36 px Roboto Regular of text/anti_alias_strong.psd the
 // left stem of the r and of the n covers 3.502 px of a row, and the left
 // stem of the m and of the h of text/anti_alias_smooth.psd 3.251 px: the
 // dilation is +0.251 px in both pairs (the earlier +0.245 on 47 samples
@@ -399,6 +400,62 @@ constexpr qreal FauxBoldAdvanceFactor = 0.0267;
 // 72 px would do) would show it. The "edges move out on both sides alike"
 // and "positions do not drift" were not re-measured.
 constexpr qreal StrongAntiAliasStroke = 0.25;
+
+// Photoshop's "Sharp" anti-aliasing dilates small text too, by less: a
+// centred stroke of 0.08 px below 24 px, nothing from 24 px up. Measured
+// on the Sharp layers of psd-zoo (all Roboto, upright): the seven at 18 and
+// 20 px, fourteen of the fifteen at 24 px (all lists; not
+// list_bullet_with_effect, whose stroke effect is drawn with the layer)
+// and text/anti_alias_sharp at 36 px (the 32 and 40 px ones carry effects
+// or sit on an artboard and were left out), each layer's own alpha against
+// QPsdView's drawing of that layer alone (composite fallbacks off), on the
+// base of this rule (4b0c18a0):
+//   - the ink: Photoshop's layer carries 7.5 to 7.7 % more at 18 px
+//     (list_bullet_paragraph_box, list_numbered_paragraph_box), 5.3 to 7.2 %
+//     at 20 px (list_bullet_three_tiers, list_mixed_with_plain, list_nested,
+//     list_numbered_long, list_numbered_nested_alpha), -1.3 to +1.4 % at
+//     24 px and -1.0 % at 36 px. 436 pixels at 18 px and 625 at 20 px have
+//     ink in Photoshop's layer (every one of them the lowest level, 17) and
+//     none in ours; 17 at 24 px, none at 36 px.
+//   - the stems: the runs of ink along a row (vertical stems) or a column
+//     (horizontal bars) that are solid somewhere and at most 3.5 px wide,
+//     paired one to one, are 0.139 / 0.167 px wider in Photoshop's at
+//     18 px (rows / columns, 1333 / 359 runs), 0.118 / 0.150 at 20 px
+//     (2112 / 868), -0.029 / -0.014 at 24 px (3693 / 2219) and -0.058 /
+//     -0.047 at 36 px (99 / 73). Both edges move out, by about the same
+//     (median low edge -0.078 and -0.063, high edge +0.067 and +0.055 px
+//     at 18 and 20 px), in both directions, for runs of every width (1.5 to
+//     3.25 px): a dilation, not a rounding of the stems to whole pixels.
+//   - not hinting, not the grid: Photoshop's edges are no nearer to a pixel
+//     boundary than ours or than chance (14 to 20 % of them within 0.1 px
+//     of one, uniform 20 %), and the glyph grid (glyphPositionGrid(), a
+//     quarter pixel at 18 and 20 px) moves glyphs, it does not widen them.
+//     Photoshop's Sharp coverage takes 16 levels (multiples of 17) at
+//     every size, 24 and 36 px included, so the levels alone do not make the
+//     gap either.
+// Swept on the seven layers, Photoshop's ink over ours and the strict score
+// of the layer's alpha (the metric of measure_qpsdview_similarity.sh, black
+// on white) for a centred stroke of 0 / 0.08 / 0.10 / 0.12 px:
+//   18 px  1.075-1.077 / 1.021 / 1.008 / 0.995-0.996   strict 94.0-94.3 /
+//          97.0-97.1 / 97.1 / 97.4
+//   20 px  1.053-1.072 / 1.001-1.020 / 0.989-1.008 / 0.978-0.997   strict
+//          94.3-95.9 / 96.4-98.3 / 96.4-98.4 / 96.2-98.4
+// 18 px would take 0.12, 20 px 0.08. On the whole document against the
+// Image Data (measure_qpsdview_similarity.sh --no-composite, strict /
+// tolerant score), 0.08 raises the strict score of all seven files (by 0.80
+// to 2.35) and the tolerant one of all seven (by 0.07 to 1.54); 0.10 raises
+// the strict score by 0.36 to 2.34 but costs list_bullet_three_tiers,
+// list_mixed_with_plain and list_numbered_nested_alpha 0.11 to 0.26 of the
+// tolerant one, which their edges, now darker than Photoshop's, lose. So
+// 0.08: it leaves the 18 px ink 2.1 % and the 20 px ink 0.1 to 2.0 % under
+// Photoshop's, the stems 0.057 / 0.071 px (rows / columns, 18 px) and 0.032
+// / 0.055 px (20 px) narrower than Photoshop's, the edges within 0.05 px
+// (median). Whether the stroke grows further below 18 px or ends somewhere
+// between 20 and 24 px is UNVERIFIED: psd-zoo has no Sharp text at 21 to
+// 23 px or below 18 px (the limit at 24 px is the glyph grid's, a choice),
+// and none in another face than Roboto.
+constexpr qreal SharpSmallTextStroke = 0.08;
+constexpr qreal SharpSmallTextBelow = 24;
 
 // Photoshop faux italic: shear regular glyphs by 10 degrees. Reproduced at
 // b98c2d04 with scripts/measure_text_glyphs.py shear, from the layers' own
@@ -456,11 +513,22 @@ struct GlyphStyle {
     {
         return fauxBold ? em * FauxBoldStrokeFactor : 0;
     }
-    // The width in pixels of the centred stroke the Strong method dilates
-    // the outlines with (StrongAntiAliasStroke), on top of faux bold
-    qreal strongStroke() const
+    // The width in pixels of the centred stroke the anti-aliasing method
+    // dilates the outlines of glyphs set at `em` pixels with, on top of faux
+    // bold: StrongAntiAliasStroke for Strong, SharpSmallTextStroke for Sharp
+    // below SharpSmallTextBelow. dilates() does not count the Sharp one: the
+    // text it leaves to QPainter (rotated and vertical point text) is not
+    // dilated for it, as nothing about those was measured.
+    qreal antiAliasStroke(qreal em) const
     {
-        return method == QPsdTextLayerItem::AntiAliasMethod::Strong ? StrongAntiAliasStroke : 0;
+        switch (method) {
+        case QPsdTextLayerItem::AntiAliasMethod::Strong:
+            return StrongAntiAliasStroke;
+        case QPsdTextLayerItem::AntiAliasMethod::Sharp:
+            return em < SharpSmallTextBelow ? SharpSmallTextStroke : 0;
+        default:
+            return 0;
+        }
     }
     // What faux bold adds to every advance of glyphs set at `em` pixels
     // (FauxBoldAdvanceFactor); Strong leaves the advances alone
@@ -498,7 +566,8 @@ QPainterPath dilatedOutlines(const QPainterPath &outlines, qreal strokeWidth)
 // wide (fauxBoldStroke()), then moved right and down by half of what it grew
 // by, so that the glyph keeps the left edge and the top of its plain
 // outlines (see FauxBoldVerticalGrowth). Strong: a centred stroke on top of
-// that. (Faux bold under Strong is not in psd-zoo: UNVERIFIED.)
+// that, and small Sharp text likewise (SharpSmallTextStroke). (Faux bold
+// under Strong or Sharp is not in psd-zoo: UNVERIFIED.)
 QPainterPath dilatedGlyphs(const QPainterPath &outlines, const GlyphStyle &style, qreal em)
 {
     QPainterPath path = outlines;
@@ -508,7 +577,7 @@ QPainterPath dilatedGlyphs(const QPainterPath &outlines, const GlyphStyle &style
         path = back.map(dilatedOutlines(tall.map(path), w))
                        .translated(w / 2, w * FauxBoldVerticalGrowth / 2);
     }
-    return dilatedOutlines(path, style.strongStroke());
+    return dilatedOutlines(path, style.antiAliasStroke(em));
 }
 
 // Glyph placement. Photoshop advances along the line by the fonts'
