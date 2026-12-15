@@ -472,6 +472,8 @@ private slots:
     void listMarkerStrong();
     void sharpSmallTextInk_data();
     void sharpSmallTextInk();
+    void crispStemEdges_data();
+    void crispStemEdges();
     void paragraphFauxItalicPerRun();
     void rotatedTextExcluded();
 
@@ -1698,6 +1700,114 @@ void applyPath(StylePath path, QList<QPsdTextLayerItem::Run> &runs)
     }
 }
 
+// A vertical stem edge in one row of an alpha image: the row goes from no
+// ink to full ink across one pixel; `pos` is where the edge lies, in pixels
+struct StemEdge {
+    bool left = true;
+    int x = 0;
+    int alpha = 0;
+    qreal pos = 0;
+};
+
+QList<StemEdge> stemEdges(const QList<int> &row)
+{
+    constexpr int full = 238;
+    QList<StemEdge> out;
+    for (int x = 1; x + 1 < row.size(); ++x) {
+        const int a = row.at(x);
+        if (a > 0 && a < 255) {
+            if (row.at(x - 1) == 0 && row.at(x + 1) >= full)
+                out.append({ true, x, a, x + 1 - a / 255.0 });
+            else if (row.at(x + 1) == 0 && row.at(x - 1) >= full)
+                out.append({ false, x, a, x + a / 255.0 });
+        } else if (a == 255) {
+            if (row.at(x - 1) == 0)
+                out.append({ true, x, a, qreal(x) });
+            if (row.at(x + 1) == 0)
+                out.append({ false, x, a, qreal(x + 1) });
+        }
+    }
+    return out;
+}
+
+QList<int> alphaRow(const QImage &image, int y)
+{
+    QList<int> row(image.width());
+    const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+    for (int x = 0; x < image.width(); ++x)
+        row[x] = qAlpha(line[x]);
+    return row;
+}
+
+// The vertical stems of `ours` (an edge that keeps its side, its column and
+// its level within 3 for 4 rows or more) and, for each, how far
+// Photoshop's edge in `photoshop` (the same rows, the nearest edge of the
+// same side within a pixel) lies from ours, averaged over the rows (the end
+// rows left out from 5 rows on). Returns the mean of that distance over the
+// stems; `stems` gets their number.
+qreal meanStemEdgeDistance(const QImage &photoshop, const QImage &ours, int *stems)
+{
+    struct Segment {
+        StemEdge first;
+        QList<int> rows;
+        QList<int> alphas;
+        QList<qreal> positions;
+    };
+    QList<Segment> segments;
+    QHash<QPair<bool, int>, int> open;
+    for (int y = 0; y < ours.height(); ++y) {
+        QHash<QPair<bool, int>, int> current;
+        for (const StemEdge &e : stemEdges(alphaRow(ours, y))) {
+            const QPair<bool, int> key(e.left, e.x);
+            int index = open.value(key, -1);
+            if (index >= 0 && qAbs(segments.at(index).alphas.last() - e.alpha) <= 3
+                && segments.at(index).rows.last() == y - 1) {
+                segments[index].rows.append(y);
+                segments[index].alphas.append(e.alpha);
+                segments[index].positions.append(e.pos);
+            } else {
+                segments.append({ e, { y }, { e.alpha }, { e.pos } });
+                index = segments.size() - 1;
+            }
+            current.insert(key, index);
+        }
+        open = current;
+    }
+    qreal sum = 0;
+    *stems = 0;
+    for (const Segment &segment : std::as_const(segments)) {
+        if (segment.rows.size() < 4)
+            continue;
+        QList<int> rows = segment.rows;
+        if (rows.size() >= 5)
+            rows = rows.mid(1, rows.size() - 2);
+        qreal ourEdge = 0;
+        for (const qreal pos : segment.positions)
+            ourEdge += pos;
+        ourEdge /= segment.positions.size();
+        qreal theirs = 0;
+        int found = 0;
+        for (const int y : std::as_const(rows)) {
+            const StemEdge *best = nullptr;
+            const QList<StemEdge> edges = stemEdges(alphaRow(photoshop, y));
+            for (const StemEdge &e : edges) {
+                if (e.left == segment.first.left && qAbs(e.pos - ourEdge) < 1
+                    && (!best || qAbs(e.pos - ourEdge) < qAbs(best->pos - ourEdge)))
+                    best = &e;
+            }
+            if (best) {
+                theirs += best->pos;
+                ++found;
+            }
+        }
+        if (found < qMax(2, int(rows.size()) / 2))
+            continue;
+        sum += qAbs(theirs / found - ourEdge);
+        ++*stems;
+    }
+    return *stems > 0 ? sum / *stems : 0;
+}
+
 } // namespace
 
 // Renders the psd-zoo text file `file` with its first text layer changed:
@@ -2172,6 +2282,121 @@ void tst_TextLayout::sharpSmallTextInk()
     qDebug().noquote() << info;
     QVERIFY2(qAbs(layerRatio - 1) <= 0.03, qPrintable(info));
     QVERIFY2(qAbs(imageDataRatio - 1) <= 0.03, qPrintable(info));
+}
+
+// Guard: Photoshop's "Crisp" anti-aliasing puts the vertical edges of the
+// glyphs on quarter pixels (CrispOutlineXGrid in qpsdtextitem.cpp). Against
+// Photoshop's pixels only: the text layer's own alpha against the alpha of
+// QPsdView's drawing of that layer alone, composite fallbacks off. A stem
+// is an edge of QPsdView's drawing that stays in one column for 4 rows or
+// more (meanStemEdgeDistance()); the measure is how far Photoshop's edge
+// lies from it, averaged over the stems of the layer. Rows: sizes 12 to
+// 100 px, Roboto Regular and Bold, and horizontally scaled text. Measured
+// with Roboto 2.138 by this test, mean distance in px, before the rule
+// (a203152e) -> with it:
+//   long_content (12 px)                 0.067 -> 0.005
+//   justify_all (14 px)                  0.057 -> 0.008
+//   paragraph_box (16 px)                0.049 -> 0.018
+//   complex_layout Title (20 px Bold)    0.071 -> 0.014
+//   mixed_fonts Bold (24 px Bold)        0.051 -> 0.013
+//   single_text_layer (24 px)            0.063 -> 0.015
+//   mixed_text_shape_raster (28 px Bold) 0.045 -> 0.018
+//   small_caps (36 px)                   0.073 -> 0.027
+//   horizontal_scale (36 px)             0.074 -> 0.024
+//   portrait (48 px)                     0.075 -> 0.019
+//   large canvas (72 px)                 0.065 -> 0.028
+//   high_resolution (100 px)             0.075 -> 0.028
+// The distance must stay below 0.035 px.
+void tst_TextLayout::crispStemEdges_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("layer");
+
+    QTest::newRow("12 px") << u"long_content.psd"_s << QString();
+    QTest::newRow("14 px") << u"justify_all.psd"_s << QString();
+    QTest::newRow("16 px") << u"paragraph_box.psd"_s << QString();
+    QTest::newRow("20 px Bold") << u"../misc/complex_layout.psd"_s << u"Title"_s;
+    QTest::newRow("24 px Bold") << u"mixed_fonts.psd"_s << u"Bold"_s;
+    QTest::newRow("24 px") << u"single_text_layer.psd"_s << QString();
+    QTest::newRow("28 px Bold") << u"../misc/mixed_text_shape_raster.psd"_s << QString();
+    QTest::newRow("36 px small caps") << u"small_caps.psd"_s << QString();
+    QTest::newRow("36 px horizontal scale") << u"horizontal_scale.psd"_s << QString();
+    QTest::newRow("48 px") << u"../canvas/portrait.psd"_s << QString();
+    QTest::newRow("72 px") << u"../canvas/large.psd"_s << QString();
+    QTest::newRow("100 px") << u"../document/high_resolution.psd"_s << QString();
+}
+
+void tst_TextLayout::crispStemEdges()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(QString, layer);
+
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    ownFontsModel(path, &parser, &model);
+    QPSD_REQUIRE_FACES(TextFace::modelMismatch(model, TextFace::measuredFaces(true)));
+
+    const std::function<const QPsdTextLayerItem *(const QModelIndex &)> find =
+        [&](const QModelIndex &parent) -> const QPsdTextLayerItem * {
+        for (int row = 0; row < model.rowCount(parent); ++row) {
+            const QModelIndex index = model.index(row, 0, parent);
+            const auto *item = model.layerItem(index);
+            if (item && item->type() == QPsdAbstractLayerItem::Text
+                && (layer.isEmpty() || item->name() == layer))
+                return static_cast<const QPsdTextLayerItem *>(item);
+            if (const auto *child = find(index))
+                return child;
+        }
+        return nullptr;
+    };
+    const auto *text = find({});
+    QVERIFY2(text, qPrintable(file));
+    QCOMPARE(text->antiAliasMethod(), QPsdTextLayerItem::AntiAliasMethod::Crisp);
+
+    // Photoshop's coverage: the layer's own alpha
+    const QImage photoshop = text->image().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!photoshop.isNull());
+
+    const QSize canvasSize = model.size();
+    QPsdView view;
+    view.setAttribute(Qt::WA_TranslucentBackground);
+    view.resize(canvasSize.grownBy({1, 1, 1, 1}));
+    view.viewport()->resize(canvasSize);
+    auto *scene = qobject_cast<QPsdScene *>(view.scene());
+    QVERIFY(scene);
+    // Layers only: never the composite
+    scene->setCompositeFallbackEnabled(false);
+    view.setModel(&model);
+    // The text layer alone: every other layer hidden
+    bool found = false;
+    for (auto *graphicsItem : scene->items()) {
+        auto *item = static_cast<QPsdAbstractItem *>(graphicsItem);
+        if (item->abstractLayer() == text)
+            found = true;
+        else if (item->childItems().isEmpty())
+            item->setVisible(false);
+    }
+    QVERIFY(found);
+    QImage alone(canvasSize, QImage::Format_ARGB32);
+    alone.fill(Qt::transparent);
+    {
+        QPainter painter(&alone);
+        view.render(&painter);
+    }
+    const QImage ours = alone.copy(text->rect());
+    QCOMPARE(ours.size(), photoshop.size());
+
+    int stems = 0;
+    const qreal distance = meanStemEdgeDistance(photoshop, ours, &stems);
+    const QString info = u"%1 %2: Photoshop's vertical stem edges lie %3 px from QPsdView's on average (%4 stems)"_s
+        .arg(file, layer).arg(distance, 0, 'f', 3).arg(stems);
+    qDebug().noquote() << info;
+    QVERIFY2(stems >= 5, qPrintable(info));
+    QVERIFY2(distance < 0.035, qPrintable(info));
 }
 
 // Guard: faux italic shears the runs that carry it and no others, in

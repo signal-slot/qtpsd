@@ -745,6 +745,115 @@ struct GlyphSnap {
     bool wholePixels = false;
 };
 
+// Photoshop's "Crisp" anti-aliasing puts the vertical edges of the glyphs on
+// quarter pixels: the points of every vertical straight segment of an
+// outline move to the nearest multiple of CrispOutlineXGrid document pixels
+// across the line (snapOutlineX()), after the glyph is on its grid
+// (glyphPositionGrid()). The coverage across such an edge is then a whole
+// number of quarters, which Photoshop's 16 levels write as 68, 119 and 187
+// (or 255).
+// Measured from each layer's own alpha against QPsdView's drawing of that
+// layer alone (composite fallbacks off), on every upright Crisp layer of
+// psd-zoo but the warped ones, text/emoji and the styled ones (faces
+// checked: Roboto Regular and Bold 2.138). A stem edge is a transition from
+// no ink to full ink across one pixel of a row that keeps its column and
+// level in QPsdView's drawing for 4 rows or more (6209 rows, 12 to 100 px).
+// 80 % of Photoshop's edge pixels on those rows are 68, 119, 187 or 255, at
+// every size; horizontal bars, read down the columns, take all 16 levels
+// (only x is quantised). The three pixels around each edge, predicted from
+// QPsdView's exact edge x (levels rounded to Photoshop's multiples of 17),
+// equal Photoshop's exactly:
+//   face size    rows   edge x as it is  on the nearest quarter pixel
+//   Bold    20     94       3.2 %          100.0 %
+//   Bold    24    179      62.0 %          100.0 %
+//   Bold    28    163      42.3 %          100.0 %
+//   Regular 12    510      37.6 %           91.6 %
+//   Regular 14    617      57.5 %           98.7 %
+//   Regular 16    245      45.3 %           96.3 %
+//   Regular 24   2001      23.3 %           95.7 %
+//   Regular 30    249      63.5 %           93.2 %
+//   Regular 36    741      39.0 %          100.0 %
+//   Regular 48    447      32.7 %          100.0 %
+//   Regular 50    415      13.7 %           95.7 %
+//   Regular 72    447      43.6 %           94.9 %
+//   Regular 100   101      25.7 %          100.0 %
+//   all          6209      35.1 %           96.7 %
+// Leave one out (each face and size in turn held out, the step fitted on
+// the others from 1/2, 1/3, 1/4, 1/5, 1/6, 1/8 px or none, with a phase of
+// -1/8 to +1/8 px in steps of 1/64): the fit is 1/4 px at phase 0 every
+// time, which predicts the held-out rows as in the table. It is a rounding
+// of each edge to the nearest quarter, not a snapping to some phases: the
+// edges take all four quarters (238, 219, 108 and 218 of 783 stems on
+// 0, 1/4, 1/2 and 3/4). The styled Crisp layers agree (as it is / on a
+// quarter): baseline_shift 33 / 100 %, horizontal_scale 46 / 92 %,
+// vertical_scale 58 / 100 %, underline 50 / 100 %.
+// Faux bold is left alone. Photoshop's faux bold stems are on quarters too
+// (text/bold, 36 px: 0 / 100 %; text/faux_bold, 30 px: 27 / 68 %), but at
+// 30 px every right stem edge of QPsdView's faux bold lies 0.14 to 0.19 px
+// left of Photoshop's once the plain outline is snapped (the dilation,
+// FauxBoldStrokeFactor, is 0.83 px there; Photoshop's edges lie a whole
+// pixel right of the snapped plain edge, six of six), so snapping takes
+// text/faux_bold from 91.08 to 90.19 strict (bold.psd 98.20 -> 98.33).
+// That is the dilation's to settle, with a faux bold size other than 36 px
+// besides 30. Faux italic (sheared afterwards: no vertical stems) is left
+// alone too.
+// Only the vertical segments move: moving every outline point, curves
+// included, reproduces the stems as well but takes text/anti_alias_crisp,
+// small_caps and on_shape further from Photoshop's alpha (mean difference
+// over the pixels of the layer's bounds that either inks, 5.5 -> 6.3,
+// 6.3 -> 6.7 and 4.3 -> 5.3, against 5.6, 5.3 and 4.4 for the vertical
+// segments only); how Photoshop treats curves and slanted edges was not
+// measured apart. QPainter writes a half quarter as 127 or 128 where
+// Photoshop writes 119: the levels are not quantised here. 200 px (text in resolution_600dpi: 3 stems, levels in 16ths) and
+// other faces were not measured (UNVERIFIED: the rule is carried up to
+// them), the Sharp, None, Strong and Smooth methods not at all (left alone).
+// Below 12 px (CrispOutlineXGridFrom) it is not applied: the only smaller
+// Crisp text of psd-zoo, text/small_font (8 px), has stems under a pixel
+// wide, none of which is a stem above, and where both edges of one fall in
+// one pixel Photoshop writes 187 (3/4) and the rounded edges 128 (1/2):
+// the file would go from 98.86 to 98.73 strict (99.84 to 99.52).
+//
+// Against the Image Data (measure_qpsdview_similarity.sh --no-composite,
+// strict score, base a203152e) 33 files rise, by up to 2.70 (text/
+// indent_lr; the mean of 395 files 98.16 -> 98.24, the tolerant one
+// 99.69 -> 99.73), and 8 fall: align_center -0.26, anti_alias_crisp
+// -0.24, leading -0.21, resolution_150dpi -0.11, all_caps -0.10, dpi_300
+// -0.05, resolution_600dpi -0.02, large_font -0.01 (the dpi files rise by
+// 0.59 and 0.64 tolerant). Where they lose, a stem of QPsdView's lay
+// about 0.14 px from Photoshop's quarter before (beyond the half-way point
+// of 1/8 px: the glyph's place or outline is off, not the rule), and
+// rounds to the other quarter: 2 stems of align_center (14 better), 3 of
+// leading (12 better), 2 each of the dpi files (9 and 7 better), 5 of
+// multiline (23 better; strict +0.40, tolerant -0.06). In
+// anti_alias_crisp and all_caps it is the same 36 px C: its left straight
+// segment lies 1/8 px right of a whole pixel (coverage 224), a tie that
+// rounds right where Photoshop's edge is on the whole pixel (255).
+constexpr qreal CrispOutlineXGrid = 0.25;
+constexpr qreal CrispOutlineXGridFrom = 12;
+
+// Moves the points of every vertical straight segment of `path` (glyph
+// outlines in the coordinates of `snap`) to the nearest multiple of
+// CrispOutlineXGrid document pixels across the line
+void snapOutlineX(QPainterPath *path, const GlyphSnap &snap)
+{
+    const int count = path->elementCount();
+    QList<bool> onStem(count, false);
+    for (int i = 1; i < count; ++i) {
+        const QPainterPath::Element e = path->elementAt(i);
+        const QPainterPath::Element previous = path->elementAt(i - 1);
+        if (e.isLineTo() && qAbs(e.x - previous.x) < 1e-6 && qAbs(e.y - previous.y) > 1e-6)
+            onStem[i] = onStem[i - 1] = true;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (!onStem.at(i))
+            continue;
+        const QPainterPath::Element e = path->elementAt(i);
+        const qreal x = snap.originX + e.x * snap.hScale;
+        const qreal snapped = std::floor(x / CrispOutlineXGrid + 0.5) * CrispOutlineXGrid;
+        path->setElementPositionAt(i, (snapped - snap.originX) / snap.hScale, e.y);
+    }
+}
+
 // Qt's FreeType engine keeps glyph advances in 1/64 px, cut off, so a line
 // set at its own size comes out up to 1/64 px per glyph short of the font's
 // advances. Text is laid out with the font up to MaxDesignLayoutScale times
@@ -987,8 +1096,13 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
             if (!glyph.isEmpty())
                 path.addPath((scale == 1 ? glyph : toSize.map(glyph)).translated(position));
         }
-        if (!path.isEmpty())
-            ink->outlines.append(dilatedGlyphs(path, style, em));
+        if (path.isEmpty())
+            continue;
+        if (snap.method == QPsdTextLayerItem::AntiAliasMethod::Crisp && em >= CrispOutlineXGridFrom
+            && !style.fauxBold && !style.fauxItalic && snap.hScale > 0) {
+            snapOutlineX(&path, snap);
+        }
+        ink->outlines.append(dilatedGlyphs(path, style, em));
     }
     return true;
 }
