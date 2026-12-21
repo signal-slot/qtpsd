@@ -809,7 +809,8 @@ struct GlyphSnap {
 // (CrispCoverageLevelsUpTo). 200 px (text in resolution_600dpi: 3 stems,
 // levels in 16ths) and
 // other faces were not measured (UNVERIFIED: the rule is carried up to
-// them), the Sharp, None, Strong and Smooth methods not at all (left alone).
+// them). Sharp takes the same rule (SharpOutlineXGridFrom); None, Strong and
+// Smooth are left alone.
 // Below 12 px (CrispOutlineXGridFrom) it is not applied: the only smaller
 // Crisp text of psd-zoo, text/small_font (8 px), has stems under a pixel
 // wide, none of which is a stem above, and where both edges of one fall in
@@ -833,6 +834,72 @@ struct GlyphSnap {
 // rounds right where Photoshop's edge is on the whole pixel (255).
 constexpr qreal CrispOutlineXGrid = 0.25;
 constexpr qreal CrispOutlineXGridFrom = 12;
+
+// Photoshop's "Sharp" anti-aliasing puts the vertical edges of the glyph
+// outlines on quarter pixels too, before it dilates them below 24 px
+// (SharpSmallTextStroke): snapOutlineX() moves them as for Crisp.
+// Measured from each layer's own alpha (Photoshop's pixels, read by
+// QtPsdGui) against QPsdView's drawing of that layer alone, composite
+// fallbacks off, on every upright Sharp text layer of psd-zoo (25 in *.psd
+// and *.psb; faces: Roboto Regular and Bold 2.138) but the two with layer
+// effects (text/list_bullet_with_effect, psb/text_and_effects: the effects
+// are drawn with the layer), text/list_numbered_mixed_fonts (three faces in
+// one layer: checked apart, below) and document/
+// artboard_with_text_and_adjustment (40 px: QPsdView's drawing has no stem
+// in the layer's bounds), the stem rows as for Crisp (an edge of QPsdView's
+// drawing that keeps its side, column and level within 3 for 4 rows or
+// more, end rows left out; Photoshop's edge the nearest of the same side
+// within a pixel): 21 layers, 825 stems, 6080 rows. Photoshop's edge pixel
+// is 68, 119, 187 or 255 at 24 and 36 px (a quarter, a half, three
+// quarters, a whole pixel in its 16 levels), and 17, 85, 136 or 204 at 18
+// and 20 px: the same quarters moved out by its dilation (0.06 px a side
+// read from the levels; QPsdView's stroke gives 0.04). The distance of
+// Photoshop's edge from QPsdView's, mean and share under 1/30 px, as drawn
+// on the base (9e8c6390) and with the outline's vertical segments on the
+// nearest quarter (the dilation after it):
+//   face size  layers stems  rows   as drawn        on a quarter
+//   Regular 18      2   183   988   0.065  34.6 %   0.023  71.8 %
+//   Regular 20      5   272  1917   0.076  18.0 %   0.018  86.7 %
+//   Regular 24     12   329  2805   0.069  25.4 %   0.025  96.5 %
+//   Regular 36      1    11   135   0.042  30.4 %   0.025 100.0 %
+//   Bold    24      1    30   235   0.053  45.1 %   0.020  97.9 %
+//   all            21   825  6080   0.069  25.4 %   0.022  89.5 %
+//   list_numbered_mixed_fonts (24 px, Regular, Bold and Italic):
+//                   1    24   217   0.058  36.4 %   0.014 100.0 %
+// (at 18 and 20 px what remains is mostly the dilation, 0.04 against
+// Photoshop's 0.06 a side, which this rule does not touch.)
+// Leave one out (each of the four sizes and two faces held out in turn,
+// the step fitted on the others from 1/2, 1/3, 1/4, 1/5, 1/6, 1/8 px or
+// none, the phase from -1/8 to +1/8 px in steps of 1/64, the mean distance
+// minimized): the fit is 1/4 px at phase 0 every time, and it predicts each
+// held-out group closer than as drawn, as in the table.
+// Measured from 18 to 36 px. Below 18 px and above 36 px, faces other than
+// Roboto Regular and Bold, faux bold and faux italic (none of them in
+// psd-zoo with Sharp) are UNVERIFIED: the rule is carried from 12 px
+// (SharpOutlineXGridFrom, Crisp's limit, for the same stems under a pixel
+// wide) up, and left off faux bold and faux italic as for Crisp. The
+// Sharp coverage is not written in the 16 levels (see crispCoverageLevel()).
+//
+// Against the Image Data (measure_qpsdview_similarity.sh --no-composite,
+// strict score, base 9e8c6390) 22 files rise by more than 0.05, by 0.13 to
+// 3.03 (text/list_roman_upper 95.53 -> 98.56; the mean of 395 files 98.19
+// -> 98.24, the tolerant one 99.72 -> 99.75), and text/list_bullet_colored
+// falls by 0.07 (99.20 -> 99.13): its stems come closer to the layer's
+// alpha (0.065 -> 0.015 px), but one edge of "Green" that the stem rows do
+// not count (8 rows of one column) rounds to the quarter away from
+// Photoshop's (composite #6bb66b, drawn #8ac38a before, #a3cea3 with the
+// rule), past the score's threshold on the green text.
+//
+// Strong and Smooth are left alone. psd-zoo has each at one size and in one
+// face only (text/anti_alias_strong and anti_alias_smooth, 36 px Roboto
+// Regular), so holding out the size or the face leaves nothing to fit on.
+// What the one layer shows: Strong, 9 stems, 101 rows, Photoshop's edge
+// pixel 64, 128 or 255, as drawn 0.071 (27.7 % under 1/30 px), with the
+// dilated edge on the nearest quarter 0.001 (100 %); Smooth, 12 stems, 140
+// rows, 64, 128, 191 or 255, as drawn 0.108 (37.1 %), on the nearest quarter
+// 0.108 (57.1 %), the best fit 1/3 px, 0.072 (33.6 %). (UNVERIFIED: Strong
+// and Smooth text at another size would settle it.)
+constexpr qreal SharpOutlineXGridFrom = 12;
 
 // Moves the points of every vertical straight segment of `path` (glyph
 // outlines in the coordinates of `snap`) to the nearest multiple of
@@ -1256,7 +1323,8 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
         }
         if (path.isEmpty())
             continue;
-        if (snap.method == QPsdTextLayerItem::AntiAliasMethod::Crisp && em >= CrispOutlineXGridFrom
+        if (((snap.method == QPsdTextLayerItem::AntiAliasMethod::Crisp && em >= CrispOutlineXGridFrom)
+             || (snap.method == QPsdTextLayerItem::AntiAliasMethod::Sharp && em >= SharpOutlineXGridFrom))
             && !style.fauxBold && !style.fauxItalic && snap.hScale > 0) {
             snapOutlineX(&path, snap);
         }

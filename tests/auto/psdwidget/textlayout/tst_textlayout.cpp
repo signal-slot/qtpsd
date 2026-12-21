@@ -474,6 +474,8 @@ private slots:
     void sharpSmallTextInk();
     void crispStemEdges_data();
     void crispStemEdges();
+    void sharpStemEdges_data();
+    void sharpStemEdges();
     void crispAlphaLevels_data();
     void crispAlphaLevels();
     void paragraphFauxItalicPerRun();
@@ -493,6 +495,7 @@ private:
     bool registerTestFont() const;
     void pinFonts(const QPsdWidgetTreeItemModel &model, const QModelIndex &parent = {}) const;
     void unpinFonts() const;
+    void checkStemEdges(QPsdTextLayerItem::AntiAliasMethod method, qreal limit) const;
     const QPsdTextLayerItem *firstTextLayer(const QPsdWidgetTreeItemModel &model,
                                             const QModelIndex &parent = {}) const;
     void zooText(const QString &file, ZooInk *out,
@@ -1411,14 +1414,22 @@ void tst_TextLayout::glyphPlacement()
 //                             -2.45 / 0.131
 // The ink limit, 0.6 %, sits between "now" and every one of these for at
 // least one file; the limits of the misplaced ink sit between "before" and
-// "now".
+// "now". list_bullet_with_effect (24 px Sharp) has 0.8 % since its stems are
+// on quarter pixels (SharpOutlineXGridFrom in qpsdtextitem.cpp): -0.73 /
+// 0.037. The rule takes 1.1 % of the ink off 24 px Sharp text, which
+// brings it closer to Photoshop's own: list_bullet, the same text without
+// the effect, has 1151.9 against Photoshop's layer alpha 1143.7 before and
+// 1139.3 with the rule (the Image Data's ink over QPsdView's 0.995 ->
+// 1.006). The +0.21 above was text 0.7 % too heavy making up for the rest.
+// 0.8 % still sits below every one of the four for this file (0.87 the
+// nearest).
 void tst_TextLayout::textOverEffects_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("maxInkError");
     QTest::addColumn<double>("maxMisplaced");
 
-    QTest::newRow("list_bullet_with_effect") << u"list_bullet_with_effect.psd"_s << 0.006 << 0.10;
+    QTest::newRow("list_bullet_with_effect") << u"list_bullet_with_effect.psd"_s << 0.008 << 0.10;
     QTest::newRow("psb/text_and_effects") << u"../psb/text_and_effects.psb"_s << 0.006 << 0.055;
     QTest::newRow("with_effect") << u"with_effect.psd"_s << 0.006 << 0.03;
     QTest::newRow("drop_shadow") << u"drop_shadow.psd"_s << 0.006 << 0.03;
@@ -2330,6 +2341,55 @@ void tst_TextLayout::crispStemEdges_data()
 
 void tst_TextLayout::crispStemEdges()
 {
+    checkStemEdges(QPsdTextLayerItem::AntiAliasMethod::Crisp, 0.035);
+}
+
+// Guard: Photoshop's "Sharp" anti-aliasing puts the vertical edges of the
+// glyph outlines on quarter pixels as well, before its dilation of small
+// text (SharpOutlineXGridFrom in qpsdtextitem.cpp). Measured as
+// crispStemEdges, on Sharp layers of 18 to 36 px, Roboto Regular and Bold,
+// one with three faces. Measured with Roboto 2.138 by this test, mean
+// distance in px, before the rule (9e8c6390) -> with it, and the limit:
+//   list_bullet_paragraph_box (18 px)          0.068 -> 0.018   0.045
+//   list_numbered_paragraph_box (18 px)        0.064 -> 0.021   0.045
+//   list_nested (20 px)                        0.084 -> 0.034   0.045
+//   list_numbered_long (20 px)                 0.074 -> 0.015   0.045
+//   list_bullet (24 px)                        0.066 -> 0.016   0.035
+//   list_numbered (24 px)                      0.071 -> 0.027   0.035
+//   list_bullet_bold_font (24 px Bold)         0.053 -> 0.019   0.035
+//   list_numbered_mixed_fonts (24 px, 3 faces) 0.059 -> 0.022   0.035
+//   anti_alias_sharp (36 px)                   0.034 -> 0.023   0.030
+// Below 24 px the limit is wider: what remains there is mostly the
+// dilation (SharpSmallTextStroke gives 0.04 px a side where Photoshop's
+// levels say 0.06), which the rule does not touch.
+void tst_TextLayout::sharpStemEdges_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("layer");
+    QTest::addColumn<qreal>("limit");
+
+    QTest::newRow("18 px bullets") << u"list_bullet_paragraph_box.psd"_s << QString() << 0.045;
+    QTest::newRow("18 px numbers") << u"list_numbered_paragraph_box.psd"_s << QString() << 0.045;
+    QTest::newRow("20 px nested") << u"list_nested.psd"_s << QString() << 0.045;
+    QTest::newRow("20 px numbers") << u"list_numbered_long.psd"_s << QString() << 0.045;
+    QTest::newRow("24 px bullets") << u"list_bullet.psd"_s << QString() << 0.035;
+    QTest::newRow("24 px numbers") << u"list_numbered.psd"_s << QString() << 0.035;
+    QTest::newRow("24 px Bold") << u"list_bullet_bold_font.psd"_s << QString() << 0.035;
+    QTest::newRow("24 px three faces") << u"list_numbered_mixed_fonts.psd"_s << QString() << 0.035;
+    QTest::newRow("36 px") << u"anti_alias_sharp.psd"_s << QString() << 0.030;
+}
+
+void tst_TextLayout::sharpStemEdges()
+{
+    QFETCH(qreal, limit);
+    checkStemEdges(QPsdTextLayerItem::AntiAliasMethod::Sharp, limit);
+}
+
+// The body of crispStemEdges and sharpStemEdges: the layer `layer` (the
+// first text layer if empty) of `file`, drawn with `method`, has at least 5
+// stems, whose edges lie less than `limit` px from Photoshop's on average
+void tst_TextLayout::checkStemEdges(QPsdTextLayerItem::AntiAliasMethod method, qreal limit) const
+{
     if (m_zooDir.isEmpty())
         QSKIP("psd-zoo submodule not checked out");
     QFETCH(QString, file);
@@ -2357,7 +2417,7 @@ void tst_TextLayout::crispStemEdges()
     };
     const auto *text = find({});
     QVERIFY2(text, qPrintable(file));
-    QCOMPARE(text->antiAliasMethod(), QPsdTextLayerItem::AntiAliasMethod::Crisp);
+    QCOMPARE(text->antiAliasMethod(), method);
 
     // Photoshop's coverage: the layer's own alpha
     const QImage photoshop = text->image().convertToFormat(QImage::Format_ARGB32);
@@ -2398,7 +2458,7 @@ void tst_TextLayout::crispStemEdges()
         .arg(file, layer).arg(distance, 0, 'f', 3).arg(stems);
     qDebug().noquote() << info;
     QVERIFY2(stems >= 5, qPrintable(info));
-    QVERIFY2(distance < 0.035, qPrintable(info));
+    QVERIFY2(distance < limit, qPrintable(info));
 }
 
 // Guard: Photoshop's "Crisp" anti-aliasing writes the coverage of the glyph
