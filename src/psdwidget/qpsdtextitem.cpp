@@ -8,6 +8,7 @@
 #include <QtCore/QtEndian>
 #include <QtCore/qmath.h>
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <QtGui/QFontInfo>
 #include <QtGui/QGlyphRun>
@@ -803,8 +804,10 @@ struct GlyphSnap {
 // over the pixels of the layer's bounds that either inks, 5.5 -> 6.3,
 // 6.3 -> 6.7 and 4.3 -> 5.3, against 5.6, 5.3 and 4.4 for the vertical
 // segments only); how Photoshop treats curves and slanted edges was not
-// measured apart. QPainter writes a half quarter as 127 or 128 where
-// Photoshop writes 119: the levels are not quantised here. 200 px (text in resolution_600dpi: 3 stems, levels in 16ths) and
+// measured apart. QPainter writes a half-covered pixel as 127 or 128 where
+// Photoshop writes 119: the 16 levels are written by fillCrispOutline()
+// (CrispCoverageLevelsUpTo). 200 px (text in resolution_600dpi: 3 stems,
+// levels in 16ths) and
 // other faces were not measured (UNVERIFIED: the rule is carried up to
 // them), the Sharp, None, Strong and Smooth methods not at all (left alone).
 // Below 12 px (CrispOutlineXGridFrom) it is not applied: the only smaller
@@ -852,6 +855,158 @@ void snapOutlineX(QPainterPath *path, const GlyphSnap &snap)
         const qreal snapped = std::floor(x / CrispOutlineXGrid + 0.5) * CrispOutlineXGrid;
         path->setElementPositionAt(i, (snapped - snap.originX) / snap.hScale, e.y);
     }
+}
+
+// Photoshop's "Crisp" anti-aliasing writes the coverage of the glyph
+// outlines in 16 levels, the multiples of 17 (0, 17, ..., 238, 255). The
+// coverage QPainter rasterizes (0 to 255) becomes the level
+// 17 * floor((a + 7) / 17) (crispCoverageLevel()): from 17 k - 7 to
+// 17 k + 9 the level is 17 k, so a half-covered pixel, 127 or 128 from
+// QPainter, is 119 as Photoshop writes it, a quarter 64 is 68 and three
+// quarters 191 or 192 are 187 (the stem edges of CrispOutlineXGrid).
+// Measured from each layer's own alpha (Photoshop's pixels, read by
+// QtPsdGui) against QPsdView's drawing of that layer alone, composite
+// fallbacks off, on every upright Crisp text layer of psd-zoo but the
+// warped ones, those with layer effects, faux bold or italic, underline or
+// strike-out, text/emoji and the 200 px one (53 layers of 40 files;
+// faces: Roboto Regular and Bold 2.138). Every one of these layers has
+// only the 16 levels in its alpha. Mean |Photoshop - QPsdView| over the
+// pixels QPsdView covers partly (exact share), as QPsdView drew them
+// before (a203152e + 72f907eb) and with the levels:
+//   size   pixels  as drawn       with the levels
+//     8       248  10.18 (2.0 %)   8.57 (55.2 %)
+//    12     26549   9.83 (2.3 %)   7.89 (59.1 %)
+//    14     13429  10.14 (1.1 %)   8.28 (58.2 %)
+//    16      3520  10.12 (1.6 %)   8.24 (57.8 %)
+//    20       420  10.79 (1.2 %)   9.39 (54.0 %)
+//    24      9399  10.24 (2.8 %)   8.52 (59.3 %)
+//    28       959   9.39 (2.2 %)   7.32 (63.9 %)
+//    36      6116   9.28 (1.9 %)   6.92 (64.8 %)
+//    48      2166  10.57 (1.8 %)   8.63 (56.3 %)
+//    50      1928  13.82 (2.0 %)  12.60 (53.2 %)
+//    72      2891  11.49 (2.1 %)  10.07 (51.6 %)
+//   100      1161  12.82 (1.6 %)  11.66 (45.0 %)
+//   Bold     2150   9.99 (2.0 %)   7.85 (60.8 %)
+//   Regular 66636  10.18 (2.0 %)   8.31 (58.5 %)
+// (plain rounding to the nearest multiple of 17, 128 -> 136, does worse
+// at every size: 9.08 at 12 px, 8.50 at 36 px, 12.31 at 100 px). Each of
+// the 53 layers comes closer. Over every pixel either drawing inks, the
+// mean difference goes from 15.53 to 15.11 (plain rounding: 15.83), and
+// only document/high_resolution (100 px) moves away (109.75 -> 110.71):
+// QPsdView draws "300" of its "300 DPI" only. The mapping was fitted as
+// floor(a * 15 / 255 + 0.5 - eps), eps from -0.5 to 0.5 in steps of 0.01,
+// leaving each size and each face out in turn: every time the fit was
+// eps 0.03 to 0.08, which is the mapping above, and the table is its
+// prediction of the held-out sizes and faces. A free monotonic step
+// function (16 thresholds) fits the pixels closer still (7.18 against
+// 8.30 over all), but it widens the level 119 to 100..140, the trace of
+// the stem edges Photoshop and QPsdView put on different quarters
+// (CrispOutlineXGrid), not of the levels: it is not taken.
+// The same holds on the pixels whose 8 neighbours both drawings agree on to
+// one level (32919 pixels: 8.18 -> 5.32, 2.2 -> 71.8 %, each size and
+// face better).
+// Not applied:
+// - Sharp text. psd-zoo's 23 upright Sharp layers (Roboto, 18 to 36 px)
+//   have 16 levels too, but the fit does not survive leaving one out: eps
+//   comes out from -0.20 to +0.03 by the group left out (to +0.27 on the
+//   pixels whose neighbours agree), and the fitted mapping predicts the
+//   held-out 20 px, 24 px and Regular groups worse than plain rounding
+//   (12.82 / 12.50 at 20 px, 13.23 / 12.94 at 24 px, 12.89 / 12.49 for
+//   Regular). Crisp's mapping takes 16 of the 22 Sharp layers further
+//   from Photoshop (all inked pixels: 17.23 -> 17.91). Strong, Smooth and
+//   None were not measured.
+// - Above CrispCoverageLevelsUpTo (100 px): Photoshop's 200 px Crisp
+//   layer (document/resolution_600dpi) has 17 levels, multiples of 16
+//   (0, 16, ..., 240, 255), and with these 16 its mean difference would go
+//   from 33.07 to 34.30. Where between 100 and 200 px it changes is not
+//   measured (UNVERIFIED: the 16 levels end at 100 px).
+// - Faux bold: text/bold (36 px) comes closer (15.69 -> 14.62) but
+//   text/faux_bold (30 px), whose stems QPsdView does not place where
+//   Photoshop does (CrispOutlineXGrid), goes from 26.37 to 27.34.
+// - Underlines and strike-outs (GlyphInk::Bar) and colour glyphs: their
+//   pixels in Photoshop's layers are not on the 16 levels (96, 128, 192 on
+//   text/underline; text/emoji).
+// Faux italic outlines take the levels: text/faux_italic (30 px)
+// 10.19 -> 9.29 and text/italic (36 px) 8.79 -> 7.78. Below 8 px (none in
+// psd-zoo) and faces other than Roboto Regular and Bold were not measured
+// (UNVERIFIED: the levels are carried to them). Only where QPainter draws
+// into device pixels one to one (no rotation, a device pixel ratio of 1;
+// see fillCrispOutline()).
+//
+// Against the Image Data (measure_qpsdview_similarity.sh --no-composite,
+// base 72f907eb) the levels lower the score: 38 files fall by more than
+// 0.05 strict (text/paragraph_spacing -1.00, leading -0.95,
+// paragraph_indent -0.92, ... canvas/portrait -0.06), none rises, the mean
+// of 395 files goes from 98.24 to 98.19 strict (99.73 -> 99.72), while the
+// pixels equal to the Image Data's go from 71.97 to 75.09 %. The levels
+// turn QPsdView's differences of under one level, which the score lets
+// pass, into whole levels of 17, and those of 18 to 33 into 17 or 34;
+// after the text gamma (blendTextWithGamma()) one level is 11 to 21 of the
+// composite and two are 22 to 42, around and above the score's 0.08 (20).
+// On text/paragraph_spacing 201 pixels come out worse and 73 better. What
+// costs is where QPsdView's edges are not where Photoshop's are (the
+// stems of CrispOutlineXGrid, the glyph positions); with them right the
+// levels are Photoshop's.
+constexpr qreal CrispCoverageLevelsUpTo = 100;
+
+// The level Photoshop's Crisp anti-aliasing writes for a coverage of `a`
+// (0 to 255), see above
+constexpr uchar crispCoverageLevel(int a)
+{
+    return uchar(a <= 0 ? 0 : a >= 255 ? 255 : 17 * ((a + 7) / 17));
+}
+
+// Fills `path` with `brush` through `p`, anti-aliased, its coverage written
+// in Photoshop's 16 Crisp levels (crispCoverageLevel()). The coverage is
+// rasterized in device pixels, as QPainter would, quantized, and the brush
+// drawn through it. Where the device pixels are not the image's own
+// (rotation, a device pixel ratio other than 1) the path is filled as it is.
+void fillCrispOutline(QPainter *p, const QPainterPath &path, const QBrush &brush)
+{
+    QPaintDevice *device = p->device();
+    const QTransform xf = p->combinedTransform();
+    if (!device || device->devicePixelRatio() != 1 || xf.type() > QTransform::TxShear) {
+        p->fillPath(path, brush);
+        return;
+    }
+    const QRect bounds = xf.map(path).boundingRect().toAlignedRect().adjusted(-1, -1, 1, 1)
+            & QRect(0, 0, device->width(), device->height());
+    if (bounds.isEmpty())
+        return;
+    const QTransform toBounds = xf * QTransform::fromTranslate(-bounds.x(), -bounds.y());
+    QImage coverage(bounds.size(), QImage::Format_Alpha8);
+    coverage.fill(0);
+    {
+        QPainter cp(&coverage);
+        cp.setRenderHint(QPainter::Antialiasing);
+        cp.setTransform(toBounds);
+        cp.fillPath(path, Qt::black);
+    }
+    static const auto levels = [] {
+        std::array<uchar, 256> t {};
+        for (int a = 0; a < 256; ++a)
+            t[a] = crispCoverageLevel(a);
+        return t;
+    }();
+    for (int y = 0; y < coverage.height(); ++y) {
+        uchar *line = coverage.scanLine(y);
+        for (int x = 0; x < coverage.width(); ++x)
+            line[x] = levels[line[x]];
+    }
+    QImage ink(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+    ink.fill(Qt::transparent);
+    {
+        QPainter ip(&ink);
+        ip.setTransform(toBounds);
+        ip.fillRect(toBounds.inverted().mapRect(QRectF(ink.rect())), brush);
+        ip.resetTransform();
+        ip.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        ip.drawImage(0, 0, coverage);
+    }
+    p->save();
+    p->resetTransform();
+    p->drawImage(bounds.topLeft(), ink);
+    p->restore();
 }
 
 // Qt's FreeType engine keeps glyph advances in 1/64 px, cut off, so a line
@@ -1022,6 +1177,9 @@ struct GlyphInk {
     };
     // Filled one after the other: one path per glyph run
     QList<QPainterPath> outlines;
+    // For each of `outlines`: written in Photoshop's 16 Crisp levels
+    // (fillCrispOutline())
+    QList<bool> crispLevels;
     QList<Bar> bars;
     QList<Bitmap> bitmaps;
 
@@ -1103,6 +1261,8 @@ bool appendGlyphInk(GlyphInk *ink, const QList<QGlyphRun> &runs, int textEnd, co
             snapOutlineX(&path, snap);
         }
         ink->outlines.append(dilatedGlyphs(path, style, em));
+        ink->crispLevels.append(snap.method == QPsdTextLayerItem::AntiAliasMethod::Crisp
+                                && em <= CrispCoverageLevelsUpTo && !style.fauxBold);
     }
     return true;
 }
@@ -1188,8 +1348,12 @@ void fillGlyphInk(QPainter *p, const GlyphInk &ink, const QBrush &brush, bool an
 {
     const bool wasAntialiased = p->testRenderHint(QPainter::Antialiasing);
     p->setRenderHint(QPainter::Antialiasing, antialiased);
-    for (const QPainterPath &path : ink.outlines)
-        p->fillPath(path, brush);
+    for (qsizetype i = 0; i < ink.outlines.size(); ++i) {
+        if (antialiased && ink.crispLevels.value(i))
+            fillCrispOutline(p, ink.outlines.at(i), brush);
+        else
+            p->fillPath(ink.outlines.at(i), brush);
+    }
     p->setRenderHint(QPainter::Antialiasing, wasAntialiased);
     if (!ink.bars.isEmpty()) {
         p->save();

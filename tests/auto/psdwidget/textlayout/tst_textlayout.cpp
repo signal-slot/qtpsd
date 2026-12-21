@@ -474,6 +474,8 @@ private slots:
     void sharpSmallTextInk();
     void crispStemEdges_data();
     void crispStemEdges();
+    void crispAlphaLevels_data();
+    void crispAlphaLevels();
     void paragraphFauxItalicPerRun();
     void rotatedTextExcluded();
 
@@ -2399,6 +2401,166 @@ void tst_TextLayout::crispStemEdges()
     QVERIFY2(distance < 0.035, qPrintable(info));
 }
 
+// Guard: Photoshop's "Crisp" anti-aliasing writes the coverage of the glyph
+// outlines in 16 levels, the multiples of 17 (crispCoverageLevel() and
+// CrispCoverageLevelsUpTo in qpsdtextitem.cpp). Against Photoshop's pixels
+// only: the text layer's own alpha against the alpha of QPsdView's drawing
+// of that layer alone, composite fallbacks off. Over the pixels of the
+// layer that QPsdView covers partly: the share equal to Photoshop's, and
+// the share on one of the 16 levels; and the mean difference over the
+// pixels either drawing inks. Rows: upright Crisp text of 8 to 100 px,
+// Roboto Regular and Bold, faux italic; and three layers the levels leave
+// alone: Crisp at 200 px (Photoshop writes 17 levels there), Crisp faux
+// bold and Sharp. Measured with Roboto 2.138 by this test, equal to
+// Photoshop's / mean difference, before the levels (72f907eb) -> with them:
+//   small_font (8 px)                    2.0 % / 10.18 -> 49.1 % /  9.84
+//   long_content (12 px)                 2.3 % /  9.23 -> 54.8 % /  8.10
+//   justify_all (14 px)                  0.8 % /  9.15 -> 55.3 % /  7.91
+//   paragraph_box (16 px)                1.6 % /  8.52 -> 53.5 % /  7.39
+//   complex_layout Title (20 px Bold)    1.2 % /  6.12 -> 50.5 % /  5.49
+//   mixed_fonts Bold (24 px Bold)        0.8 % /  5.49 -> 44.8 % /  4.79
+//   single_text_layer (24 px)            3.0 % /  5.72 -> 63.6 % /  4.52
+//   mixed_text_shape_raster (28 px Bold) 2.2 % /  4.27 -> 58.4 % /  3.47
+//   faux_italic (30 px)                  2.5 % /  6.32 -> 46.2 % /  6.14
+//   anti_alias_crisp (36 px)             2.2 % /  5.57 -> 57.1 % /  4.60
+//   portrait (48 px)                     2.0 % /  4.24 -> 55.3 % /  3.42
+//   large_font (72 px)                   1.7 % /  2.99 -> 45.9 % /  2.59
+//   high_resolution (100 px)             1.6 % /    -  -> 39.2 % /    -
+//   resolution_600dpi (200 px)           4.0 % / 193.98   the same
+//   faux_bold (30 px faux bold)          0.1 % / 13.31    the same
+//   anti_alias_sharp (36 px Sharp)       2.2 % /  5.80    the same
+// (high_resolution: QPsdView draws "300" of "300 DPI" only, so its mean
+// difference says nothing about the levels and is not checked.) With the
+// levels every partly covered pixel is on one of them and at least 30 %
+// equal Photoshop's; the layers left alone keep QPsdView's coverage (under
+// 20 % on the levels, as many as chance gives, and under 10 % equal).
+void tst_TextLayout::crispAlphaLevels_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("layer");
+    QTest::addColumn<bool>("levels");
+    QTest::addColumn<qreal>("maxMeanDifference"); // 0: not checked
+
+    QTest::newRow("8 px") << u"small_font.psd"_s << QString() << true << 10.0;
+    QTest::newRow("12 px") << u"long_content.psd"_s << QString() << true << 8.6;
+    QTest::newRow("14 px") << u"justify_all.psd"_s << QString() << true << 8.5;
+    QTest::newRow("16 px") << u"paragraph_box.psd"_s << QString() << true << 7.9;
+    QTest::newRow("20 px Bold") << u"../misc/complex_layout.psd"_s << u"Title"_s << true << 5.8;
+    QTest::newRow("24 px Bold") << u"mixed_fonts.psd"_s << u"Bold"_s << true << 5.1;
+    QTest::newRow("24 px") << u"single_text_layer.psd"_s << QString() << true << 5.1;
+    QTest::newRow("28 px Bold") << u"../misc/mixed_text_shape_raster.psd"_s << QString() << true << 3.8;
+    QTest::newRow("30 px faux italic") << u"faux_italic.psd"_s << QString() << true << 6.3;
+    QTest::newRow("36 px") << u"anti_alias_crisp.psd"_s << QString() << true << 5.0;
+    QTest::newRow("48 px") << u"../canvas/portrait.psd"_s << QString() << true << 3.8;
+    QTest::newRow("72 px") << u"large_font.psd"_s << QString() << true << 2.8;
+    QTest::newRow("100 px") << u"../document/high_resolution.psd"_s << QString() << true << 0.0;
+    QTest::newRow("200 px, left alone") << u"../document/resolution_600dpi.psd"_s << QString() << false << 0.0;
+    QTest::newRow("30 px faux bold, left alone") << u"faux_bold.psd"_s << QString() << false << 0.0;
+    QTest::newRow("36 px Sharp, left alone") << u"anti_alias_sharp.psd"_s << QString() << false << 0.0;
+}
+
+void tst_TextLayout::crispAlphaLevels()
+{
+    if (m_zooDir.isEmpty())
+        QSKIP("psd-zoo submodule not checked out");
+    QFETCH(QString, file);
+    QFETCH(QString, layer);
+    QFETCH(bool, levels);
+    QFETCH(qreal, maxMeanDifference);
+
+    const QString path = QDir(m_zooDir).filePath(file);
+    QVERIFY2(QFile::exists(path), qPrintable(path));
+    QPsdParser parser;
+    QPsdWidgetTreeItemModel model;
+    ownFontsModel(path, &parser, &model);
+    QPSD_REQUIRE_FACES(TextFace::modelMismatch(model, TextFace::measuredFaces(true)));
+
+    const std::function<const QPsdTextLayerItem *(const QModelIndex &)> find =
+        [&](const QModelIndex &parent) -> const QPsdTextLayerItem * {
+        for (int row = 0; row < model.rowCount(parent); ++row) {
+            const QModelIndex index = model.index(row, 0, parent);
+            const auto *item = model.layerItem(index);
+            if (item && item->type() == QPsdAbstractLayerItem::Text
+                && (layer.isEmpty() || item->name() == layer))
+                return static_cast<const QPsdTextLayerItem *>(item);
+            if (const auto *child = find(index))
+                return child;
+        }
+        return nullptr;
+    };
+    const auto *text = find({});
+    QVERIFY2(text, qPrintable(file));
+
+    // Photoshop's coverage: the layer's own alpha
+    const QImage photoshop = text->image().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!photoshop.isNull());
+
+    const QSize canvasSize = model.size();
+    QPsdView view;
+    view.setAttribute(Qt::WA_TranslucentBackground);
+    view.resize(canvasSize.grownBy({1, 1, 1, 1}));
+    view.viewport()->resize(canvasSize);
+    auto *scene = qobject_cast<QPsdScene *>(view.scene());
+    QVERIFY(scene);
+    // Layers only: never the composite
+    scene->setCompositeFallbackEnabled(false);
+    view.setModel(&model);
+    // The text layer alone: every other layer hidden
+    bool found = false;
+    for (auto *graphicsItem : scene->items()) {
+        auto *item = static_cast<QPsdAbstractItem *>(graphicsItem);
+        if (item->abstractLayer() == text)
+            found = true;
+        else if (item->childItems().isEmpty())
+            item->setVisible(false);
+    }
+    QVERIFY(found);
+    QImage alone(canvasSize, QImage::Format_ARGB32);
+    alone.fill(Qt::transparent);
+    {
+        QPainter painter(&alone);
+        view.render(&painter);
+    }
+    const QImage ours = alone.copy(text->rect());
+    QCOMPARE(ours.size(), photoshop.size());
+
+    qint64 partial = 0, equal = 0, onLevels = 0, inked = 0, difference = 0;
+    for (int y = 0; y < ours.height(); ++y) {
+        const auto *o = reinterpret_cast<const QRgb *>(ours.constScanLine(y));
+        const auto *p = reinterpret_cast<const QRgb *>(photoshop.constScanLine(y));
+        for (int x = 0; x < ours.width(); ++x) {
+            const int a = qAlpha(o[x]);
+            const int b = qAlpha(p[x]);
+            if (a || b) {
+                ++inked;
+                difference += qAbs(a - b);
+            }
+            if (a == 0 || a == 255)
+                continue;
+            ++partial;
+            equal += a == b;
+            onLevels += a % 17 == 0;
+        }
+    }
+    QVERIFY(partial > 100);
+    const qreal equalShare = qreal(equal) / partial;
+    const qreal levelShare = qreal(onLevels) / partial;
+    const qreal meanDifference = qreal(difference) / inked;
+    const QString info = u"%1 %2: of %3 partly covered pixels %4 % equal Photoshop's, %5 % on its 16 levels; mean difference %6 over %7 inked pixels"_s
+        .arg(file, layer).arg(partial).arg(equalShare * 100, 0, 'f', 1).arg(levelShare * 100, 0, 'f', 1)
+        .arg(meanDifference, 0, 'f', 2).arg(inked);
+    qDebug().noquote() << info;
+    if (levels) {
+        QVERIFY2(levelShare == 1, qPrintable(info));
+        QVERIFY2(equalShare >= 0.30, qPrintable(info));
+    } else {
+        QVERIFY2(levelShare < 0.20, qPrintable(info));
+        QVERIFY2(equalShare < 0.10, qPrintable(info));
+    }
+    if (maxMeanDifference > 0)
+        QVERIFY2(meanDifference <= maxMeanDifference, qPrintable(info));
+}
+
 // Guard: faux italic shears the runs that carry it and no others, in
 // paragraph text too. QPsdView used to shear every line of a paragraph by
 // what its first run said. The paragraph of text/paragraph_box is split in
@@ -2544,6 +2706,7 @@ void tst_TextLayout::rotatedTextExcluded()
     QVERIFY2(qAbs(strongRatio - 1.0) <= 0.005, qPrintable(info));
     QVERIFY2(qAbs(fauxBoldRatio - 1.0) <= 0.005, qPrintable(info));
 }
+
 
 QTEST_MAIN(tst_TextLayout)
 #include "tst_textlayout.moc"
