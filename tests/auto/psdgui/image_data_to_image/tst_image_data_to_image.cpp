@@ -292,7 +292,13 @@ void tst_ImageDataToImage::generateImages()
     // Photoshop reference: qtpsd's own flattening of the layers is no ground
     // truth, so no reference PNG is written, only a marker (<name>.noref)
     // that tells the similarity measurement to leave the file out.
-    const bool noReference = header.depth() == 32 && (image.isNull() || QtPsdGui::isBlankImage(image));
+    // A blank composite is only a placeholder when the document has layer
+    // records to carry the picture. Without them the merged image is the whole
+    // document, and an opaque white one (color_mode/depth_32bit.psd, raw float
+    // 1.0) is Photoshop's real composite.
+    const bool hasLayerRecords = !parser.layerAndMaskInformation().layerInfo().records().isEmpty();
+    const bool noReference = header.depth() == 32
+        && (image.isNull() || (hasLayerRecords && QtPsdGui::isBlankImage(image)));
 
     if (image.isNull()) {
         const QSize canvasSize(header.width(), header.height());
