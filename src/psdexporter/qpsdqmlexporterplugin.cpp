@@ -3147,8 +3147,40 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     // which is then drawn on top of it as a filled outline
     if (!outputShapeItem(shapeIndex, element, imports))
         return false;
+    outputVectorMaskFeather(shape, element, imports);
     outputVectorMaskDensity(shape, element);
     return outputBrushStroke(shape, element, imports);
+}
+
+// Photoshop softens the vector mask edge with a Gaussian of sigma = feather
+// (QPsdView blurs the mask coverage with that sigma). The shape is the fill
+// clipped to the mask, so blurring it blurs the mask edge; it goes into its
+// own Item so that a density rectangle added later stays sharp.
+void QPsdQmlExporterPlugin::outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const
+{
+    const double feather = shape->vectorMaskFeather();
+    if (feather <= 0 || shape->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
+        || effectMode() == Qt5Effects || element->children.isEmpty())
+        return;
+    imports->insert("QtQuick.Effects");
+    Element inner;
+    inner.type = "Item";
+    inner.properties.insert("anchors.fill", "parent");
+    inner.children = element->children;
+    element->children.clear();
+    Element effect;
+    effect.type = "MultiEffect";
+    effect.properties.insert("blurEnabled", true);
+    // blur is relative to blurMax (0..1). MultiEffect's blur radius falls
+    // short of a Gaussian sigma by about 3x: measured against the soft edge
+    // of mask/vector_mask_feather.psd's Image Data, 3 * feather gives the
+    // same 10-90 % edge width
+    const qreal blurExtent = 3.0 * feather * unitScale;
+    const int blurMax = std::max(64, int(std::ceil(blurExtent)));
+    effect.properties.insert("blurMax", blurMax);
+    effect.properties.insert("blur", std::clamp(blurExtent / blurMax, 0.0, 1.0));
+    inner.layers.append(effect);
+    element->children.append(inner);
 }
 
 // Below full density Photoshop shows the fill outside the vector mask too,
