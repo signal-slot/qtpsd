@@ -96,6 +96,8 @@ private:
     bool outputRect(const QRect &rect, Element *element) const;
     bool outputBase(const QModelIndex &index, Element *element, QRect rectBounds = {}) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ExportData *exports) const;
+    void outputGroup(const QModelIndex &folderIndex, const QPsdExporterTreeItemModel::ExportHint &hint,
+                     Element *element, ExportData *exports, QRect *groupRect = nullptr) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
@@ -249,6 +251,47 @@ bool QPsdExporterLvglPlugin::outputFolder(const QModelIndex &folderIndex, Elemen
     return true;
 }
 
+// A group's opacity and visibility belong to the group as a whole. LVGL's
+// style_opa only scales the opacity each child is drawn with, so overlapping
+// children of a partially transparent group blend twice; style_opa_layered
+// instead renders the group into a layer of its own and composites that once.
+// Every folder therefore goes through this container, whatever kind of group
+// it is (plain, id-bearing, Native or Component).
+void QPsdExporterLvglPlugin::outputGroup(const QModelIndex &folderIndex,
+                                         const QPsdExporterTreeItemModel::ExportHint &hint,
+                                         Element *element, ExportData *exports, QRect *groupRect) const
+{
+    const auto *item = model()->layerItem(folderIndex);
+    element->type = "lv_obj";
+    if (!outputBase(folderIndex, element))
+        return;
+
+    // Children keep their canvas coordinates and LVGL clips them to the
+    // container, so a group without a rect of its own has to span the canvas.
+    const QRect rect = item->rect().isEmpty() ? QRect(QPoint(0, 0), canvasSize()) : item->rect();
+    outputRect(rect, element);
+    if (groupRect)
+        *groupRect = rect;
+
+    // Strip the widget decoration LVGL's theme adds: this is a plain group
+    element->attributes.insert("style_bg_opa", "0");
+    element->attributes.insert("style_border_width", "0");
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("style_radius", "0");
+    element->attributes.insert("scrollbar_mode", "off");
+
+    // outputBase put the group opacity into style_opa, which does not apply
+    // to the group as a whole; move it to style_opa_layered
+    element->attributes.remove("style_opa");
+    if (const auto opac = displayOpacity(item))
+        element->attributes.insert("style_opa_layered", QString::number(qRound(*opac * 255)));
+
+    if (!hint.visible || !item->isVisible())
+        element->attributes.insert("hidden", "true");
+
+    outputFolder(folderIndex, element, exports);
+}
+
 bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *parent, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(index);
@@ -269,33 +312,16 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         Element element;
         element.id = id;
         outputBase(index, &element);
+        QRect groupRect;
         // Layers LVGL cannot express are baked from the merged composite;
         // the layer keeps its own object at its own z-position
         const bool baked = outputBaked(index, &element);
         if (!baked) switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
-            if (!id.isEmpty()) {
-                outputFolder(index, &element, exports);
-            } else if (displayOpacity(item).has_value() || !hint.visible || !item->isVisible()) {
-                // Opacity and visibility apply to the group as a whole, so
-                // the group needs a container of its own.
-                element.type = "lv_obj";
-                outputBase(index, &element);
-                if (item->rect().isEmpty()) {
-                    // Children are positioned in canvas coordinates and LVGL
-                    // clips them to the container, so span the canvas.
-                    outputRect(QRect(QPoint(0, 0), canvasSize()), &element);
-                }
-                element.attributes.insert("style_bg_opa", "0");
-                element.attributes.insert("style_border_width", "0");
-                element.attributes.insert("style_pad_all", "0");
-                element.attributes.insert("style_radius", "0");
-                element.attributes.insert("scrollbar_mode", "off");
-                if (const auto opac = displayOpacity(item)) {
-                    element.attributes.remove("style_opa");
-                    element.attributes.insert("style_opa_layered", QString::number(qRound(*opac * 255)));
-                }
-                outputFolder(index, &element, exports);
+            // A group needs a container of its own as soon as its opacity,
+            // its visibility or an id has to reach the generated code
+            if (!id.isEmpty() || displayOpacity(item).has_value() || !hint.visible || !item->isVisible()) {
+                outputGroup(index, hint, &element, exports, &groupRect);
             } else {
                 outputFolder(index, parent, exports);
                 return true;
@@ -329,7 +355,14 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
                 Element touchArea;
                 touchArea.type = "lv_button";
                 touchArea.id = element.id;
-                outputBase(index, &touchArea);
+                if (groupRect.isValid()) {
+                    // The button covers exactly what the group container
+                    // covers. The group's opacity stays on the container, so
+                    // it is not repeated here as a per-child style_opa.
+                    outputRect(groupRect, &touchArea);
+                } else {
+                    outputBase(index, &touchArea);
+                }
                 // Remove default button styling
                 touchArea.attributes.insert("style_bg_opa", "0");
                 touchArea.attributes.insert("style_border_width", "0");
@@ -367,7 +400,9 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         outputBase(index, &element);
         if (!outputBaked(index, &element)) switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
-            outputFolder(index, &element, exports);
+            // Native and Component folders are groups like any other: their
+            // opacity and visibility apply to the group as a whole
+            outputGroup(index, hint, &element, exports);
             break; }
         case QPsdAbstractLayerItem::Text: {
             outputText(index, &element);
