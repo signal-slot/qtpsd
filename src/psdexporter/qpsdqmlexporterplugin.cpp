@@ -27,6 +27,7 @@
 #include <QtPsdCore/QPsdEngineDataParser>
 #include <QtPsdCore/QPsdEnum>
 #include <QtPsdCore/QPsdOglwEffect>
+#include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdShadowEffect>
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/QPsdTypeToolObjectSetting>
@@ -726,6 +727,50 @@ bool QPsdQmlExporterPlugin::outputPath(const QPainterPath &path, Element *elemen
     return true;
 }
 
+namespace {
+// Photoshop stores a group's blend mode in its section divider; the layer
+// record of a pass-through group may still say Normal.
+bool isPassThroughFolder(const QPsdAbstractLayerItem *item)
+{
+    if (!item || item->type() != QPsdAbstractLayerItem::Folder)
+        return false;
+    const auto ali = item->record().additionalLayerInformation();
+    QByteArray dividerKey;
+    if (ali.contains("lsct"))
+        dividerKey = "lsct";
+    else if (ali.contains("lsdk"))
+        dividerKey = "lsdk";
+    if (!dividerKey.isEmpty())
+        return ali.value(dividerKey).value<QPsdSectionDividerSetting>().key() == QPsdBlend::PassThrough;
+    return item->record().blendMode() == QPsdBlend::PassThrough;
+}
+
+// A pass-through group composites its layers directly onto what lies below
+// the group. applyBlendModes() resolves a blend against the siblings that
+// precede the layer in the same element, so a blended layer inside the
+// group's own Item would blend against nothing. When the group's Item adds
+// nothing itself (it fills its parent and has no id, opacity, visibility,
+// mask or effect) and holds a blended layer, its children are emitted into
+// the parent instead, where the real background is accumulated.
+bool inlinesIntoParent(const QPsdAbstractLayerItem *item, const QPsdQmlExporterPlugin::Element &element)
+{
+    if (!isPassThroughFolder(item) || !item->layerMask().isNull())
+        return false;
+    if (static_cast<const QPsdFolderLayerItem *>(item)->autoLayout().isValid())
+        return false;
+    if (element.type != "Item"_L1 || !element.id.isEmpty() || !element.layers.isEmpty())
+        return false;
+    if (element.properties.size() != 1
+        || element.properties.value("anchors.fill"_L1).toString() != "parent"_L1)
+        return false;
+    for (const auto &child : element.children) {
+        if (child.properties.contains("property string blendMode"_L1))
+            return true;
+    }
+    return false;
+}
+} // namespace
+
 bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports, QPsdBlend::Mode groupBlendMode) const
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(folderIndex);
@@ -817,14 +862,19 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
         if (!traverseTree(childIndex, element, imports, exports, std::nullopt, nextGroupBlendMode))
             return false;
     }
-    if (effectMode() != NoGPU)
+    // The children of an inlined pass-through group are blended by the
+    // parent (traverseTree() does the inlining for embedded folders only)
+    const bool inlined = effectMode() != NoGPU
+        && model()->layerHint(folderIndex).type == QPsdExporterTreeItemModel::ExportHint::Embed
+        && inlinesIntoParent(item, *element);
+    if (effectMode() != NoGPU && !inlined)
         applyBlendModes(element, imports);
 
     // Fix cross-group blend: Figma frame fills (_imgbg) are at the frame level,
     // but blend-mode layers may be inside a sub-frame. The blend background in
     // the sub-frame won't include the image because they're at different levels.
     // Move preceding image siblings into the sub-group's _blend_bg element.
-    if (effectMode() != NoGPU) {
+    if (effectMode() != NoGPU && !inlined) {
         // Find the first Image element in an element tree (nullptr if none)
         std::function<Element *(Element &)> findImage = [&](Element &el) -> Element * {
             if (el.type == "Image"_L1) return &el;
@@ -4616,6 +4666,15 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             generated = outputFolder(index, &element, imports, exports, groupBlendMode);
+            // A pass-through group whose Item adds nothing: its layers go to
+            // the parent, which blends them against the real background.
+            // The same condition made outputFolder() leave them unblended.
+            if (generated && effectMode() != NoGPU
+                && model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Embed
+                && inlinesIntoParent(item, element)) {
+                parent->children.append(element.children);
+                return true;
+            }
             break; }
         case QPsdAbstractLayerItem::Text: {
             generated = outputText(index, &element, imports);
