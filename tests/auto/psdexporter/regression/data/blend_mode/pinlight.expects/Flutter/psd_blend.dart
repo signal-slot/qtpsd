@@ -6,7 +6,7 @@
 // 10 exclusion, 11 linear burn, 12 linear dodge, 13 vivid light,
 // 14 linear light, 15 pin light, 16 hard mix, 17 subtract, 18 divide,
 // 19 darker color, 20 lighter color, 21 hue, 22 saturation, 23 color,
-// 24 luminosity.
+// 24 luminosity, 25 dissolve.
 
 import 'dart:ui' as ui;
 

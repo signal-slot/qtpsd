@@ -177,6 +177,7 @@ int QPsdExporterFlutterPlugin::shaderBlendMode(QPsdBlend::Mode mode)
     case QPsdBlend::Mode::Divide: return 18;
     case QPsdBlend::Mode::DarkerColor: return 19;
     case QPsdBlend::Mode::LighterColor: return 20;
+    case QPsdBlend::Mode::Dissolve: return 25;
     default: return -1;
     }
 }

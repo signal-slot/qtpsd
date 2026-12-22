@@ -43,6 +43,7 @@ const int HUE = 21;
 const int SATURATION = 22;
 const int COLOR = 23;
 const int LUMINOSITY = 24;
+const int DISSOLVE = 25;
 
 // --- Separable blend modes ---
 
@@ -172,6 +173,11 @@ vec3 blendDivide(vec3 bg, vec3 fg) {
     );
 }
 
+// Deterministic per-pixel threshold in [0, 1) (interleaved gradient noise).
+float dissolveThreshold(vec2 pixel) {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
+}
+
 // --- Non-separable blend modes (HSL) ---
 
 float lum(vec3 c) {
@@ -218,6 +224,7 @@ void main() {
     // A switch, not an else-if chain: SkSL (the Skia backend) rejects the
     // chain with "exceeded max parse depth" once it has ~25 branches.
     vec3 B = Cs; // fallback: normal
+    bool dissolved = false;
     switch (mode) {
     case MULTIPLY: B = blendMultiply(Cb, Cs); break;
     case SCREEN: B = blendScreen(Cb, Cs); break;
@@ -244,7 +251,16 @@ void main() {
     case SATURATION: B = setLum(setSat(Cb, sat(Cs)), lum(Cb)); break;
     case COLOR: B = setLum(Cs, lum(Cb)); break;
     case LUMINOSITY: B = setLum(Cb, lum(Cs)); break;
+    case DISSOLVE: dissolved = true; break;
     default: break;
+    }
+
+    // Dissolve: each pixel shows the layer fully or not at all; the layer's
+    // alpha (opacity and fill included) is the probability of showing it.
+    if (dissolved) {
+        fragColor = dissolveThreshold(FlutterFragCoord().xy) < fg_premul.a
+            ? vec4(Cs, 1.0) : bg_premul;
+        return;
     }
 
     // W3C Compositing: source-over with blend mode (premultiplied output).
