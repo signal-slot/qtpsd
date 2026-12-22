@@ -4554,19 +4554,93 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (!item->layerMask().isNull()) {
             imports->insert("QtQuick.Effects");
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
-            const QImage mask = item->layerMask();
-            const QString maskName = imageStore.save(
-                imageFileName(item->name() + "_mask"_L1, "PNG"_L1), mask, "PNG");
+            // MultiEffect stretches its mask source over the masked item and
+            // masks with the source's alpha channel. The item covers the
+            // layer rect; an item with an empty rect fills its parent.
+            QRect frame = item->rect();
+            for (QModelIndex up = index.parent(); frame.isEmpty(); up = up.parent()) {
+                const auto *upItem = up.isValid() ? model()->layerItem(up) : nullptr;
+                if (!upItem) {
+                    frame = QRect(QPoint(0, 0), canvasSize());
+                    break;
+                }
+                frame = upItem->rect();
+            }
+            // Photoshop's mask has its own rect; outside it the default
+            // color applies. Density scales how much the mask hides. The
+            // source is an Item over the frame: the mask pixels as alpha at
+            // their rect and Rectangles in the default coverage around them,
+            // so no image larger than the decoded mask is ever allocated.
+            const int density = item->layerMaskDensity();
+            const auto coverage = [density](int value) {
+                return 255 - density * (255 - value) / 255;
+            };
+            const QImage layerMask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+            QImage maskAlpha;
+            if (!layerMask.isNull())
+                maskAlpha = QImage(layerMask.size(), QImage::Format_ARGB32);
+            for (int y = 0; y < maskAlpha.height(); ++y) {
+                const uchar *src = layerMask.constScanLine(y);
+                auto *dst = reinterpret_cast<QRgb *>(maskAlpha.scanLine(y));
+                for (int x = 0; x < maskAlpha.width(); ++x)
+                    dst[x] = qRgba(0, 0, 0, coverage(src[x]));
+            }
+            const QString maskName = maskAlpha.isNull() ? QString() : imageStore.save(
+                imageFileName(item->name() + "_mask"_L1, "PNG"_L1), maskAlpha, "PNG");
             if (!maskName.isEmpty()) {
+                // Frame-relative geometry in 64 bits: the rects come from the
+                // file and their differences may not fit in an int
+                const qint64 frameWidth = qint64(frame.right()) - frame.left() + 1;
+                const qint64 frameHeight = qint64(frame.bottom()) - frame.top() + 1;
+                const QRect maskRect = item->layerMaskRect();
+                const qint64 maskLeft = qint64(maskRect.left()) - frame.left();
+                const qint64 maskTop = qint64(maskRect.top()) - frame.top();
+                const qint64 maskRight = maskLeft + maskAlpha.width();
+                const qint64 maskBottom = maskTop + maskAlpha.height();
+
                 Element maskItem;
-                maskItem.type = "Image";
+                maskItem.type = "Item";
                 maskItem.id = maskId;
                 maskItem.properties.insert("visible", false);
                 maskItem.properties.insert("layer.enabled", true);
-                maskItem.properties.insert("source", u"\"images/%1\""_s.arg(maskName));
-                maskItem.properties.insert("fillMode", "Image.PreserveAspectFit");
-                maskItem.properties.insert("width", item->rect().width() * horizontalScale);
-                maskItem.properties.insert("height", item->rect().height() * verticalScale);
+                maskItem.properties.insert("width", frameWidth * horizontalScale);
+                maskItem.properties.insert("height", frameHeight * verticalScale);
+
+                const auto box = [&](Element *e, qint64 x, qint64 y, qint64 w, qint64 h) {
+                    e->properties.insert("x", x * horizontalScale);
+                    e->properties.insert("y", y * verticalScale);
+                    e->properties.insert("width", w * horizontalScale);
+                    e->properties.insert("height", h * verticalScale);
+                };
+                // The default coverage on the frame outside the mask rect
+                const int outside = coverage(item->layerMaskDefaultColor());
+                if (outside > 0) {
+                    const qint64 left = std::clamp<qint64>(maskLeft, 0, frameWidth);
+                    const qint64 right = std::clamp<qint64>(maskRight, 0, frameWidth);
+                    const qint64 top = std::clamp<qint64>(maskTop, 0, frameHeight);
+                    const qint64 bottom = std::clamp<qint64>(maskBottom, 0, frameHeight);
+                    const QString color = u"\"%1\""_s.arg(QColor(0, 0, 0, outside).name(QColor::HexArgb));
+                    const qint64 bands[4][4] = {
+                        { 0, 0, frameWidth, top },
+                        { 0, bottom, frameWidth, frameHeight - bottom },
+                        { 0, top, left, bottom - top },
+                        { right, top, frameWidth - right, bottom - top },
+                    };
+                    for (const auto &band : bands) {
+                        if (band[2] <= 0 || band[3] <= 0)
+                            continue;
+                        Element rect;
+                        rect.type = "Rectangle";
+                        box(&rect, band[0], band[1], band[2], band[3]);
+                        rect.properties.insert("color", color);
+                        maskItem.children.append(rect);
+                    }
+                }
+                Element pixels;
+                pixels.type = "Image";
+                box(&pixels, maskLeft, maskTop, maskAlpha.width(), maskAlpha.height());
+                pixels.properties.insert("source", u"\"images/%1\""_s.arg(maskName));
+                maskItem.children.append(pixels);
                 element.children.prepend(maskItem);
 
                 Element effect;
