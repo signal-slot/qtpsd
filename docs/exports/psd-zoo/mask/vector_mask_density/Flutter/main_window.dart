@@ -58,11 +58,17 @@ class MainWindow extends StatelessWidget {
                     ),
                   ),
                 ),
-                Positioned(
-                  height: 160,
-                  left: 1,
-                  top: 1,
-                  width: 160,
+                ClipPath.shape(
+                  shape: QtPsdPathBorder(
+                    path: Path()
+                    ..fillType = PathFillType.evenOdd
+                    ..moveTo(1, 1)
+                    ..lineTo(161, 1)
+                    ..lineTo(161, 161)
+                    ..lineTo(1, 161)
+                    ..lineTo(1, 1)
+                    ..close(),
+                  ),
                   child: Container(
                     decoration: BoxDecoration(
                       color: Color.fromARGB(255, 0, 128, 255),
