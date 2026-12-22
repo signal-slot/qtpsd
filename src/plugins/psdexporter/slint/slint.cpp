@@ -764,7 +764,12 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             && fillGradient->type() != QGradient::RadialGradient
             && fillGradient->type() != QGradient::ConicalGradient;
         const bool masked = !shape->layerMask().isNull();
-        if ((texture || unsupportedGradient || masked) && (texture || !shape->image().isNull())) {
+        // A stroke painted with anything but a colour (a gradient, a texture)
+        // has no Slint equivalent either: the layer raster holds fill and stroke
+        const bool brushStroke = shape->pen().style() != Qt::NoPen
+            && (shape->pen().brush().gradient()
+                || shape->pen().brush().style() == Qt::TexturePattern);
+        if ((texture || unsupportedGradient || masked || brushStroke) && (texture || !shape->image().isNull())) {
             imageStore = QPsdImageStore(dir, "images"_L1);
             QString name;
             if (texture) {
