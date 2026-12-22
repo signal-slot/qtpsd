@@ -616,6 +616,31 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                     break; }
                 }
 
+                // Below full density Photoshop shows the layer outside the
+                // vector mask at (255 - density) / 255: the mask source gets
+                // a full-size layer of that alpha underneath the mask shape.
+                if (item->vectorMaskDensity() < 255) {
+                    Element wrapper;
+                    wrapper.type = "Item";
+                    wrapper.id = maskId;
+                    wrapper.properties.insert(u"visible"_s, false);
+                    wrapper.properties.insert(u"layer.enabled"_s, true);
+                    wrapper.properties.insert("width", item->rect().width() * horizontalScale);
+                    wrapper.properties.insert("height", item->rect().height() * verticalScale);
+                    Element outside;
+                    outside.type = "Rectangle";
+                    outside.properties.insert("color", "\"white\"");
+                    outside.properties.insert("opacity", (255 - item->vectorMaskDensity()) / 255.0);
+                    outside.properties.insert("width", item->rect().width() * horizontalScale);
+                    outside.properties.insert("height", item->rect().height() * verticalScale);
+                    maskItem.id.clear();
+                    maskItem.properties.remove(u"visible"_s);
+                    maskItem.properties.remove(u"layer.enabled"_s);
+                    wrapper.children.append(outside);
+                    wrapper.children.append(maskItem);
+                    maskItem = wrapper;
+                }
+
                 element->children.prepend(maskItem);
 
                 Element effect;
@@ -3116,7 +3141,30 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     // which is then drawn on top of it as a filled outline
     if (!outputShapeItem(shapeIndex, element, imports))
         return false;
+    outputVectorMaskDensity(shape, element);
     return outputBrushStroke(shape, element, imports);
+}
+
+// Below full density Photoshop shows the fill outside the vector mask too,
+// at (255 - density) / 255 across the whole canvas. The shape itself is the
+// fill clipped to the mask at full strength, so a canvas-sized rectangle of
+// the same colour at the outside opacity is placed underneath it.
+void QPsdQmlExporterPlugin::outputVectorMaskDensity(const QPsdShapeLayerItem *shape, Element *element) const
+{
+    const quint8 density = shape->vectorMaskDensity();
+    if (density >= 255 || shape->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None)
+        return;
+    const QBrush brush = shape->brush();
+    if (effectiveGradient(shape) || brush.style() != Qt::SolidPattern)
+        return;  // only solid fills are handled
+    QColor color = brush.color();
+    color.setAlphaF(color.alphaF() * (255 - density) / 255.0);
+    Element outside;
+    outside.type = "Rectangle";
+    outside.properties.insert("color", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
+    // The layer's element sits at its rect; the canvas starts at -rect.topLeft()
+    outputRect(QRectF(-shape->rect().topLeft(), QSizeF(canvasSize())), &outside);
+    element->children.prepend(outside);
 }
 
 bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
