@@ -111,13 +111,30 @@ capture_one() {
   local output="$2"
   local script="$3"
   mkdir -p "$(dirname "${output}")"
-  if "${script}" "${input}" "${output}"; then
+  # timeout makes itself leader of a new process group (pgid == its pid) and
+  # signals that group on expiry. Run it as a background job so its pid is
+  # known, then SIGKILL the group afterwards: a child that ignores SIGTERM,
+  # or a viewer / LVGL binary that outlives the script, must not stay behind
+  # and keep the job-draining loop (or the output pipe) waiting.
+  local rc=0 pid
+  timeout --kill-after="${capture_kill_after}" "${capture_timeout}" \
+    "${script}" "${input}" "${output}" &
+  pid=$!
+  wait "${pid}" || rc=$?
+  kill -KILL -- "-${pid}" >/dev/null 2>&1 || true
+  if [[ "${rc}" -eq 0 ]]; then
     return 0
+  fi
+  if [[ "${rc}" -eq 124 || "${rc}" -eq 137 ]]; then
+    echo "TIMEOUT: capture exceeded ${capture_timeout}s and was killed: ${input}" >&2
   fi
   return 1
 }
 
 max_capture_jobs="${QTPSD_CAPTURE_JOBS:-8}"
+# Per-capture limit in seconds (timeout duration syntax is accepted too)
+capture_timeout="${QTPSD_CAPTURE_TIMEOUT:-120}"
+capture_kill_after="${QTPSD_CAPTURE_KILL_AFTER:-10}"
 fail_file="$(mktemp)"
 echo 0 > "${fail_file}"
 ok_file="$(mktemp)"
@@ -141,6 +158,7 @@ echo "Slint png output: ${slint_output_root}"
 echo "Flutter png output: ${flutter_output_root}"
 echo "LVGL png output: ${lvgl_output_root}"
 echo "Max parallel capture jobs: ${max_capture_jobs}"
+echo "Per-capture timeout: ${capture_timeout}s (kill after ${capture_kill_after}s)"
 
 export QT_QPA_PLATFORM=xcb
 export QML_VIEWER_BIN="${QML_VIEWER_BIN:-qml}"
