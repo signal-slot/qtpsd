@@ -38,9 +38,21 @@ class MainWindow extends StatelessWidget {
                 color: Color.fromARGB(255, 0, 0, 0),
                 fontFamily: "Roboto",
                 fontSize: 30,
-                fontVariations: [FontVariation.weight(700)],
-                fontWeight: FontWeight.w700,
+                fontVariations: [FontVariation.weight(400)],
+                fontWeight: FontWeight.w400,
                 height: 1.75,
+                shadows: [
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(0.75, 0),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(-0.75, 0),
+                  ),
+                ],
               ),
             ),
           ),

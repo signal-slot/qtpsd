@@ -18,14 +18,19 @@ Item {
         width: 162
         x: 19
         y: 19
-        Image {
+        Item {
             id: _rmask_0
-            fillMode: Image.PreserveAspectFit
             height: 162
             layer.enabled: true
-            source: "images/dual_mask_mask.png"
             visible: false
             width: 162
+            Image {
+                height: 100
+                source: "images/dual_mask_mask.png"
+                width: 100
+                x: 31
+                y: 31
+            }
         }
         Rectangle {
             color: "#ffff0000"

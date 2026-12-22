@@ -25,6 +25,7 @@ Item {
                 Text {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
+                    Layout.leftMargin: 24.2969
                     color: "#ff000000"
                     font.family: "Roboto"
                     font.pixelSize: 18
@@ -35,6 +36,15 @@ Item {
                     text: "A first item long enough to wrap onto a second line"
                     verticalAlignment: Text.AlignBottom
                     wrapMode: Text.WordWrap
+                    Rectangle {
+                        antialiasing: true
+                        color: "#ff000000"
+                        height: 3.87
+                        radius: 1.935
+                        width: 3.87
+                        x: -23.0834
+                        y: parent.baselineOffset + -8.541
+                    }
                 }
             }
             RowLayout {
@@ -43,6 +53,7 @@ Item {
                 Text {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
+                    Layout.leftMargin: 24.2969
                     color: "#ff000000"
                     font.family: "Roboto"
                     font.pixelSize: 18
@@ -53,6 +64,15 @@ Item {
                     text: "A second item that also wraps inside the box"
                     verticalAlignment: Text.AlignBottom
                     wrapMode: Text.WordWrap
+                    Rectangle {
+                        antialiasing: true
+                        color: "#ff000000"
+                        height: 3.87
+                        radius: 1.935
+                        width: 3.87
+                        x: -23.0834
+                        y: parent.baselineOffset + -8.541
+                    }
                 }
             }
             RowLayout {
@@ -61,6 +81,7 @@ Item {
                 Text {
                     Layout.fillHeight: true
                     Layout.fillWidth: true
+                    Layout.leftMargin: 24.2969
                     color: "#ff000000"
                     font.family: "Roboto"
                     font.pixelSize: 18
@@ -71,6 +92,15 @@ Item {
                     text: "Short"
                     verticalAlignment: Text.AlignBottom
                     wrapMode: Text.WordWrap
+                    Rectangle {
+                        antialiasing: true
+                        color: "#ff000000"
+                        height: 3.87
+                        radius: 1.935
+                        width: 3.87
+                        x: -23.0834
+                        y: parent.baselineOffset + -8.541
+                    }
                 }
             }
         }

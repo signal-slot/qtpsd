@@ -53,6 +53,13 @@ class MainWindow extends StatelessWidget {
                 fontVariations: [FontVariation.weight(700)],
                 fontWeight: FontWeight.w700,
                 height: 1.75,
+                shadows: [
+                  Shadow(
+                    blurRadius: 8,
+                    color: Color.fromARGB(230, 0, 0, 0),
+                    offset: Offset(2.82843, 2.82843),
+                  ),
+                ],
               ),
             ),
           ),

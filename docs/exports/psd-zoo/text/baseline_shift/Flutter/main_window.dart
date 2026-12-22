@@ -25,7 +25,7 @@ class MainWindow extends StatelessWidget {
           Positioned(
             height: 48,
             left: 30,
-            top: 86.6016,
+            top: 76.6016,
             width: 114,
             child: Text(
               "Shifted", 

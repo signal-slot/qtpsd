@@ -20,14 +20,19 @@ Item {
         width: 200
         x: 0
         y: 0
-        Image {
+        Item {
             id: _rmask_0
-            fillMode: Image.PreserveAspectFit
             height: 200
             layer.enabled: true
-            source: "images/mask_inverted_mask.png"
             visible: false
             width: 200
+            Image {
+                height: 1
+                source: "images/mask_inverted_mask.png"
+                width: 1
+                x: 0
+                y: 0
+            }
         }
         layer.effect: MultiEffect {
             maskEnabled: true
