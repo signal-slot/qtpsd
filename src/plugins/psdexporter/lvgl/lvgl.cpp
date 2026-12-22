@@ -10,7 +10,9 @@
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
 #include <QtCore/QTextStream>
+#include <QtCore/QtMath>
 
+#include <array>
 #include <optional>
 #include <QtGui/QBrush>
 #include <QtGui/QConicalGradient>
@@ -102,6 +104,7 @@ private:
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputBaked(const QModelIndex &index, Element *element) const;
     void bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const;
+    void matchTextGamma(const QModelIndex &textIndex, const QString &name) const;
     void wrapBorder(const QPsdBorder *border, Element *element) const;
 
     QString generateGradientName(const QString &layerName) const;
@@ -432,9 +435,11 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
 }
 
 // True when lv_label with a built-in Montserrat cannot reproduce the runs:
-// bold or italic (no such fonts are bundled), faux styles, small caps,
-// scaling, baseline shift, emoji, or effects on the text layer. The layer
-// transform (rotation) is not exposed by QPsdTextLayerItem.
+// a font other than Montserrat at an even size of 8..48 px, runs of
+// different sizes or colors, tracking, underline, strikethrough, bold or
+// italic (no such fonts are bundled), faux styles, small caps, scaling,
+// baseline shift, emoji, no or Strong anti-aliasing, or effects on the text
+// layer. The layer transform (rotation) is not exposed by QPsdTextLayerItem.
 static bool lvglCannotExpressText(const QPsdTextLayerItem *text)
 {
     const auto isEmoji = [](char32_t c) {
@@ -442,7 +447,41 @@ static bool lvglCannotExpressText(const QPsdTextLayerItem *text)
     };
     if (!text->effects().isEmpty() || !text->dropShadow().isEmpty())
         return true;
-    for (const auto &run : text->runs()) {
+    // lv_label draws with LVGL's 4 bpp anti-aliasing: no aliased glyphs and
+    // no Strong emboldening
+    const auto aa = text->antiAliasMethod();
+    if (aa == QPsdTextLayerItem::AntiAliasMethod::None || aa == QPsdTextLayerItem::AntiAliasMethod::Strong)
+        return true;
+    const auto runs = text->runs();
+    for (const auto &run : runs) {
+        // Only the built-in Montserrat fonts (even sizes 8..48) are drawn as
+        // the document draws them; any other family or size would be
+        // replaced by the nearest Montserrat. The PSD's own font name counts
+        // too, for hosts where Montserrat is not installed.
+        if (run.font.family().compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
+            && run.originalFontName.compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
+            && !run.originalFontName.startsWith("Montserrat-"_L1, Qt::CaseInsensitive))
+            return true;
+        const qreal size = run.font.pointSizeF();
+        const int whole = qRound(size);
+        if (qAbs(size - whole) > 0.001 || whole % 2 != 0 || whole < 8 || whole > 48)
+            return true;
+        // One label has a single font, color and letter space, and no
+        // underline, strikethrough or Photoshop tracking
+        if (run.underline || run.strikethrough)
+            return true;
+        const QFont &f = run.font;
+        const qreal ls = f.letterSpacing();
+        const bool tracked = f.letterSpacingType() == QFont::AbsoluteSpacing
+            ? qAbs(ls) > 0.01
+            : (ls > 0.01 && qAbs(ls - 100.0) > 0.01);
+        if (tracked)
+            return true;
+        const auto &first = runs.first();
+        if (run.font.pointSizeF() != first.font.pointSizeF() || run.color != first.color)
+            return true;
+    }
+    for (const auto &run : runs) {
         if (run.font.bold() || run.font.italic() || run.fauxBold || run.fauxItalic || run.fontCaps == 1)
             return true;
         if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
@@ -469,10 +508,14 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     // Warped text: the layer raster contains Photoshop's warped rendering,
     // which lv_label cannot reproduce. Text larger than the biggest built-in
     // Montserrat would be drawn too small, so it uses the raster as well.
+    // The raster is Photoshop's own rendering of the layer; its mask, fill
+    // opacity and inner effects are applied like for any layer image.
     if ((text->isWarped() || lvglCannotExpressText(text) || largestFont > maxMontserratSize) && !text->image().isNull()) {
-        QPsdImageStore imageStore(dir, "images"_L1);
-        const QString name = imageStore.save(imageFileName(text->name(), "PNG"_L1), text->image(), "PNG");
+        imageStore = QPsdImageStore(dir, "images"_L1);
+        const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
         if (!name.isEmpty()) {
+            bakeColorOverlay(text, name);
+            matchTextGamma(textIndex, name);
             QFileInfo fi(name);
             exportedImages.append(qMakePair(fi.completeBaseName(), name));
             element->type = "lv_image";
@@ -767,6 +810,101 @@ void QPsdExporterLvglPlugin::bakeColorOverlay(const QPsdAbstractLayerItem *item,
         }
         img.save(path);
     }
+}
+
+// Photoshop composites text in a gamma 1.45 space of linear light ("Blend
+// Text Colors Using Gamma: 1.45" in its Color Settings, on by default), while
+// LVGL blends images in sRGB values, so the text layer's raster drawn as it is
+// comes out too heavy for dark text on a light background (psd-zoo
+// text/small_font: a glyph pixel of alpha 187 shows as 68 instead of the
+// Image Data's 107). The coverage of every partly covered pixel of the saved
+// raster (images/<name>) is remapped so that sRGB blending over the backdrop
+// gives the Photoshop-merged composite: the backdrop is recovered from the
+// Image Data by undoing the gamma blend, and the new alpha is the least
+// squares solution of merged = a * text + (1 - a) * backdrop. Fully covered
+// and empty pixels, and the colors, stay as they are.
+//
+// Only done when the merged composite at the layer is the plain text over an
+// opaque backdrop: the layer is visible, has Normal blending, full opacity and
+// no effects, and QPsdLayerBake finds nothing above it or around it that
+// changes those pixels again. Otherwise the raster is left untouched.
+void QPsdExporterLvglPlugin::matchTextGamma(const QModelIndex &textIndex, const QString &name) const
+{
+    const auto *text = model()->layerItem(textIndex);
+    if (!text || imageScaling)
+        return;
+    for (QModelIndex i = textIndex; i.isValid(); i = i.parent()) {
+        const auto *it = model()->layerItem(i);
+        if (!it || !it->isVisible())
+            return;
+    }
+    if (!text->effects().isEmpty() || !text->dropShadow().isEmpty() || text->border()
+        || text->opacity() < 1.0 || text->fillOpacity() < 1.0
+        || text->record().blendMode() != QPsdBlend::Mode::Normal)
+        return;
+    const QImage merged = model()->guiLayerTreeItemModel()->mergedImage().convertToFormat(QImage::Format_ARGB32);
+    if (merged.isNull() || merged.size() != canvasSize())
+        return;
+    const auto bake = QPsdLayerBake::bake(model(), textIndex, lvglBakeCapabilities());
+    if (bake.isNull() || !bake.exact)
+        return;
+
+    const QString path = dir.absoluteFilePath("images/"_L1 + name);
+    QImage img(path);
+    if (img.isNull() || img.size() != text->rect().size())
+        return;
+    img = img.convertToFormat(QImage::Format_ARGB32);
+
+    constexpr qreal gamma = 1.45;
+    static const auto toBlend = [] {
+        std::array<qreal, 256> t {};
+        for (int v = 0; v < 256; ++v) {
+            const qreal s = v / 255.0;
+            const qreal linear = s <= 0.04045 ? s / 12.92 : qPow((s + 0.055) / 1.055, 2.4);
+            t[v] = qPow(linear, 1.0 / gamma);
+        }
+        return t;
+    }();
+    const auto fromBlend = [](qreal e) {
+        const qreal linear = qPow(qBound(0.0, e, 1.0), gamma);
+        const qreal s = linear <= 0.0031308 ? linear * 12.92 : 1.055 * qPow(linear, 1.0 / 2.4) - 0.055;
+        return s * 255.0;
+    };
+
+    const QPoint origin = text->rect().topLeft();
+    bool changed = false;
+    for (int y = 0; y < img.height(); ++y) {
+        const int cy = origin.y() + y;
+        if (cy < 0 || cy >= merged.height())
+            continue;
+        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        const QRgb *mline = reinterpret_cast<const QRgb *>(merged.constScanLine(cy));
+        for (int x = 0; x < img.width(); ++x) {
+            const int cx = origin.x() + x;
+            const int sa = qAlpha(line[x]);
+            if (sa == 0 || sa == 255 || cx < 0 || cx >= merged.width() || qAlpha(mline[cx]) != 255)
+                continue;
+            const qreal a = sa / 255.0;
+            const int s[3] = { qRed(line[x]), qGreen(line[x]), qBlue(line[x]) };
+            const int m[3] = { qRed(mline[cx]), qGreen(mline[cx]), qBlue(mline[cx]) };
+            qreal num = 0, den = 0;
+            for (int c = 0; c < 3; ++c) {
+                const qreal b = fromBlend((toBlend[m[c]] - a * toBlend[s[c]]) / (1.0 - a));
+                num += (b - s[c]) * (b - m[c]);
+                den += (b - s[c]) * (b - s[c]);
+            }
+            // Text and backdrop of about the same color: any alpha fits
+            if (den < 3 * 4.0 * 4.0)
+                continue;
+            const int na = qBound(1, qRound(qBound(0.0, num / den, 1.0) * 255), 255);
+            if (na != sa) {
+                line[x] = qRgba(s[0], s[1], s[2], na);
+                changed = true;
+            }
+        }
+    }
+    if (changed)
+        img.save(path);
 }
 
 // Turns element into a bordered container around itself. LVGL lays children

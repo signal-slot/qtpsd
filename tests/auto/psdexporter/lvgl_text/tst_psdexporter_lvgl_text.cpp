@@ -1,9 +1,11 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
-// LVGL text: text lv_label cannot match with the built-in Montserrat (bold,
-// italic, faux styles, small caps, scale, baseline shift, emoji) is drawn from
-// the text layer's own raster as an lv_image; plain text stays an lv_label.
+// LVGL text: text lv_label cannot match with the built-in Montserrat (another
+// font, bold, italic, faux styles, small caps, scale, baseline shift, emoji,
+// tracking, decorations, effects) is drawn from the text layer's own raster as
+// an lv_image; text without a raster stays an lv_label. Every psd-zoo text file
+// is set in Roboto, so only a layer without pixels (text/nobreak) is a label.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -20,7 +22,6 @@ private slots:
     void initTestCase();
     void textOrImage_data();
     void textOrImage();
-    void letterSpace();
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
@@ -54,9 +55,10 @@ void tst_PsdExporterLvglText::textOrImage_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<bool>("raster");
-    for (const char *name : {"align_left", "align_center", "align_right", "all_caps"})
-        QTest::newRow(name) << u"text/%1.psd"_s.arg(QLatin1StringView(name)) << false;
-    for (const char *name : {"horizontal_scale", "vertical_scale", "small_caps", "baseline_shift",
+    QTest::newRow("nobreak") << u"text/nobreak.psd"_s << false;
+    for (const char *name : {"align_left", "align_center", "align_right", "all_caps",
+                             "tracking", "underline", "strikethrough", "anti_alias_none",
+                             "anti_alias_strong", "paragraph_box", "horizontal_scale", "vertical_scale", "small_caps", "baseline_shift",
                              "faux_bold", "faux_italic", "emoji", "bold", "italic", "drop_shadow", "with_effect"})
         QTest::newRow(name) << u"text/%1.psd"_s.arg(QLatin1StringView(name)) << true;
 }
@@ -76,24 +78,6 @@ void tst_PsdExporterLvglText::textOrImage()
     } else {
         QVERIFY2(hasLabel, qPrintable(file + " should stay an lv_label"_L1));
     }
-}
-
-void tst_PsdExporterLvglText::letterSpace()
-{
-    // Find text files whose label carries a letter space; at least one of the
-    // tracking files must emit it
-    int found = 0;
-    for (const char *name : {"tracking"}) {
-        const QString rel = u"text/%1.psd"_s.arg(QLatin1StringView(name));
-        if (zoo(rel).isEmpty())
-            continue;
-        QTemporaryDir tmp;
-        const QString code = exportFile(rel, tmp.path());
-        if (code.contains("lv_obj_set_style_text_letter_space("_L1))
-            ++found;
-    }
-    if (!found)
-        QSKIP("no tracking file in psd-zoo emits a letter space");
 }
 
 QTEST_MAIN(tst_PsdExporterLvglText)

@@ -1,11 +1,12 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
-// Text sizing of the LVGL exporter on large and high-dpi canvases. LVGL only
-// ships Montserrat up to 48 px, so larger text is exported from the text
-// layer's own raster; point text must not wrap, and labels sit on the
-// Photoshop baseline. Pixel checks compare with the Photoshop-merged Image
-// Data of the same file, the only ground truth used here.
+// Text of the LVGL exporter on large and high-dpi canvases. LVGL only ships
+// Montserrat up to 48 px, and these files are set in Roboto, so their text is
+// exported from the text layer's own raster (tst_psdexporter_lvgl_text_raster
+// covers the raster in detail). Pixel checks compare with the
+// Photoshop-merged Image Data of the same file, the only ground truth used
+// here.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -139,9 +140,6 @@ private slots:
     void initTestCase();
     void canvasText_data();
     void canvasText();
-    void paragraphTextWraps();
-    void alignedPointText_data();
-    void alignedPointText();
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
@@ -184,7 +182,7 @@ QString tst_PsdExporterLvglCanvas::exportFile(const QString &rel, const QDir &ou
 void tst_PsdExporterLvglCanvas::canvasText_data()
 {
     QTest::addColumn<QString>("psd");
-    QTest::addColumn<bool>("raster"); // the text is larger than 48 px
+    QTest::addColumn<bool>("large"); // the text is larger than 48 px
     QTest::newRow("canvas/landscape") << "canvas/landscape.psd" << false;
     QTest::newRow("canvas/portrait") << "canvas/portrait.psd" << false;
     QTest::newRow("canvas/large") << "canvas/large.psd" << true;
@@ -197,7 +195,7 @@ void tst_PsdExporterLvglCanvas::canvasText_data()
 void tst_PsdExporterLvglCanvas::canvasText()
 {
     QFETCH(QString, psd);
-    QFETCH(bool, raster);
+    QFETCH(bool, large);
 
     QTemporaryDir tmp;
     tmp.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
@@ -210,7 +208,7 @@ void tst_PsdExporterLvglCanvas::canvasText()
     QCOMPARE(texts.size(), 1);
     const TextLayer &text = texts.first();
     QCOMPARE(text.type, QPsdTextLayerItem::TextType::PointText);
-    QCOMPARE(text.largestFont > 48, raster);
+    QCOMPARE(text.largestFont > 48, large);
 
     // LVGL has no Montserrat above 48 px
     static const QRegularExpression anyFont(R"(lv_font_montserrat_(\d+))");
@@ -219,134 +217,54 @@ void tst_PsdExporterLvglCanvas::canvasText()
         QVERIFY2(font <= 48, qPrintable(u"font %1 in %2"_s.arg(font).arg(psd)));
     }
 
+    // The text is drawn from the text layer's own raster
     const QList<Obj> objs = parseC(code);
-    QList<Obj> labels;
+    for (const Obj &o : objs)
+        QVERIFY2(o.type != "lv_label"_L1, "Roboto text must not become an lv_label");
+    const Obj *image = nullptr;
     for (const Obj &o : objs) {
-        if (o.type == "lv_label"_L1)
-            labels.append(o);
+        if (o.type == "lv_image"_L1 && o.x == text.rect.x() && o.y == text.rect.y()
+            && o.width.toInt() == text.rect.width() && o.height.toInt() == text.rect.height())
+            image = &o;
     }
-    for (const Obj &label : labels) {
-        QVERIFY(label.font >= 8 && label.font <= 48);
-        // Point text keeps its lines: a non-wrapping long mode is set
-        QVERIFY2(!label.longMode.isEmpty(), "point text label must set a long mode");
-        QVERIFY2(!label.longMode.contains("WRAP"_L1), qPrintable(label.longMode));
+    QVERIFY2(image, "the text must become an lv_image at the layer's position");
+    QVERIFY(image->src.startsWith("images/"_L1));
+    const QImage png = QImage(dir.filePath(image->src)).convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!png.isNull());
+    // It is the layer raster, not a crop of the merged composite: same size,
+    // footprint and colors (only the coverage of partly covered pixels is
+    // remapped for Photoshop's text gamma)
+    QCOMPARE(png.size(), text.image.size());
+    const QImage raster = text.image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < png.height(); ++y) {
+        for (int x = 0; x < png.width(); ++x) {
+            const QRgb e = png.pixel(x, y), r = raster.pixel(x, y);
+            QCOMPARE(qAlpha(e) == 0, qAlpha(r) == 0);
+            if (qAlpha(r) != 0)
+                QCOMPARE(e & 0xffffff, r & 0xffffff);
+        }
     }
 
-    if (raster) {
-        // Large text is drawn from the text layer's own raster
-        QVERIFY2(labels.isEmpty(), "text above 48 px must not become an lv_label");
-        const Obj *image = nullptr;
+    // Composed in order, the images reproduce the Image Data where the
+    // text is. The exported raster measures 1.0 here; the layer raster as it
+    // is measured 0.92 to 0.97, and moving it by 3 px drops that to 0.59 to
+    // 0.86.
+    QImage canvas(size, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(Qt::transparent);
+    {
+        QPainter p(&canvas);
         for (const Obj &o : objs) {
-            if (o.type == "lv_image"_L1 && o.x == text.rect.x() && o.y == text.rect.y()
-                && o.width.toInt() == text.rect.width() && o.height.toInt() == text.rect.height())
-                image = &o;
+            if (o.type != "lv_image"_L1)
+                continue;
+            const QImage img(dir.filePath(o.src));
+            p.drawImage(QRect(o.x, o.y, o.width.toInt(), o.height.toInt()), img);
         }
-        QVERIFY2(image, "large text must become an lv_image at the layer's position");
-        QVERIFY(image->src.startsWith("images/"_L1));
-        const QImage png(dir.filePath(image->src));
-        QVERIFY(!png.isNull());
-        // It is the layer raster, not a crop of the merged composite
-        QCOMPARE(png.size(), text.image.size());
-        QCOMPARE(png.convertToFormat(QImage::Format_ARGB32),
-                 text.image.convertToFormat(QImage::Format_ARGB32));
-
-        // Composed in order, the images reproduce the Image Data where the
-        // text is. The layer raster measures 0.92 to 0.97 here; moving it by
-        // 3 px drops that to 0.59 to 0.86.
-        QImage canvas(size, QImage::Format_ARGB32_Premultiplied);
-        canvas.fill(Qt::transparent);
-        {
-            QPainter p(&canvas);
-            for (const Obj &o : objs) {
-                if (o.type != "lv_image"_L1)
-                    continue;
-                const QImage img(dir.filePath(o.src));
-                p.drawImage(QRect(o.x, o.y, o.width.toInt(), o.height.toInt()), img);
-            }
-        }
-        const QRect area = text.rect.intersected(QRect(QPoint(0, 0), size));
-        QVERIFY(!area.isEmpty());
-        const qreal s = similarity(canvas, truth, area);
-        qInfo() << psd << "text area similarity to Image Data" << s;
-        QVERIFY2(s >= 0.9,qPrintable(QString::number(s)));
-    } else {
-        QCOMPARE(labels.size(), 1);
-        const Obj &label = labels.first();
-        QCOMPARE(label.font, 48);
-        QCOMPARE(label.text, text.name);
-        // Left-aligned point text grows with its content
-        QCOMPARE(label.width, "LV_SIZE_CONTENT"_L1);
-        // Montserrat 48: line_height 52, base_line 9. The baseline is on the
-        // Photoshop text origin, so the label is not pushed down by the
-        // Roboto-measured box.
-        QCOMPARE(label.height, "52"_L1);
-        QCOMPARE(label.y + 52 - 9, qRound(text.origin.y()));
-        QVERIFY(label.y >= 0 && label.y + 52 <= size.height());
     }
-}
-
-void tst_PsdExporterLvglCanvas::paragraphTextWraps()
-{
-    QTemporaryDir tmp;
-    tmp.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
-    QList<TextLayer> texts;
-    const QString code = exportFile("text/paragraph_box.psd", QDir(tmp.path()), nullptr, nullptr, &texts);
-    QVERIFY(!code.isEmpty());
-    QCOMPARE(texts.size(), 1);
-    QCOMPARE(texts.first().type, QPsdTextLayerItem::TextType::ParagraphText);
-    QVERIFY(texts.first().largestFont <= 48);
-
-    const QList<Obj> objs = parseC(code);
-    int labels = 0;
-    for (const Obj &o : objs) {
-        if (o.type != "lv_label"_L1)
-            continue;
-        ++labels;
-        // Paragraph text keeps LVGL's default wrapping inside its frame
-        QVERIFY2(o.longMode.isEmpty(), qPrintable(o.longMode));
-        QVERIFY(o.width.toInt() > 0);
-    }
-    QCOMPARE(labels, 1);
-}
-
-void tst_PsdExporterLvglCanvas::alignedPointText_data()
-{
-    QTest::addColumn<QString>("psd");
-    QTest::newRow("text/align_center") << "text/align_center.psd";
-    QTest::newRow("text/align_right") << "text/align_right.psd";
-}
-
-void tst_PsdExporterLvglCanvas::alignedPointText()
-{
-    QFETCH(QString, psd);
-    QTemporaryDir tmp;
-    tmp.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
-    QList<TextLayer> texts;
-    const QString code = exportFile(psd, QDir(tmp.path()), nullptr, nullptr, &texts);
-    QVERIFY(!code.isEmpty());
-    QCOMPARE(texts.size(), 1);
-    const TextLayer &text = texts.first();
-    if (text.type != QPsdTextLayerItem::TextType::PointText)
-        QSKIP("not point text");
-
-    QList<Obj> labels;
-    for (const Obj &o : parseC(code)) {
-        if (o.type == "lv_label"_L1)
-            labels.append(o);
-    }
-    QCOMPARE(labels.size(), 1);
-    const Obj &label = labels.first();
-    QCOMPARE(label.longMode, "LV_LABEL_LONG_MODE_CLIP"_L1);
-    // The box is wider than the PSD-measured text so Montserrat fits, and
-    // stays anchored where the alignment anchors it
-    const int width = label.width.toInt();
-    QVERIFY(width >= 2 * qFloor(text.bounds.width()));
-    if (text.alignment & Qt::AlignHCenter)
-        QVERIFY(qAbs(label.x + width / 2.0 - text.bounds.center().x()) <= 1.5);
-    else if (text.alignment & Qt::AlignRight)
-        QVERIFY(qAbs(label.x + width - text.bounds.right()) <= 1.5);
-    else
-        QFAIL("unexpected alignment");
+    const QRect area = text.rect.intersected(QRect(QPoint(0, 0), size));
+    QVERIFY(!area.isEmpty());
+    const qreal s = similarity(canvas, truth, area);
+    qInfo() << psd << "text area similarity to Image Data" << s;
+    QVERIFY2(s >= 0.99, qPrintable(QString::number(s)));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglCanvas)
