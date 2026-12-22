@@ -94,6 +94,20 @@ double exactFraction(const QImage &a, const QImage &b)
     return double(same) / (qint64(a.width()) * a.height());
 }
 
+// 100 - mean absolute RGB difference, in percent
+double similarity(const QImage &a, const QImage &b)
+{
+    double diff = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        const QRgb *la = reinterpret_cast<const QRgb *>(a.constScanLine(y));
+        const QRgb *lb = reinterpret_cast<const QRgb *>(b.constScanLine(y));
+        for (int x = 0; x < a.width(); ++x)
+            diff += std::abs(qRed(la[x]) - qRed(lb[x])) + std::abs(qGreen(la[x]) - qGreen(lb[x]))
+                    + std::abs(qBlue(la[x]) - qBlue(lb[x]));
+    }
+    return 100.0 - diff / (3.0 * 255.0 * a.width() * a.height()) * 100.0;
+}
+
 // Pixels well inside the disc inscribed in rect
 QList<QPoint> discInterior(const QRect &rect)
 {
@@ -247,6 +261,13 @@ void tst_GrainRender::invertAboveGrain()
     qInfo("clarity_grain_stacked exact match: %.4f%% (grain hidden: %.4f%%)", exact * 100, exactWithout * 100);
     QVERIFY2(exact >= 0.999, qPrintable(u"exact match %1%"_s.arg(exact * 100)));
     QVERIFY2(exact > exactWithout, "drawing the grain must beat leaving it out");
+    // Before the fix the grain was left out here, which is what hiding it
+    // renders. The similarity to the Image Data has to rise above that.
+    const double score = similarity(rendered, l.merged);
+    const double scoreWithout = similarity(without, l.merged);
+    qInfo("clarity_grain_stacked similarity: %.2f%% (grain hidden: %.2f%%)", score, scoreWithout);
+    QVERIFY2(score > scoreWithout, qPrintable(u"%1% does not rise above %2%"_s.arg(score).arg(scoreWithout)));
+    QVERIFY2(score >= 98.5, qPrintable(u"similarity %1%"_s.arg(score)));
 }
 
 // Hiding a layer below the grain in the view must not bring it back through
