@@ -5,6 +5,8 @@
 #include <QtPsdExporter/qpsdimagestore.h>
 #include <QtPsdExporter/qpsdlayerbake.h>
 
+#include "lvglgradientstops.h"
+
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
 #include <QtCore/QTextStream>
@@ -72,11 +74,7 @@ private:
 
     mutable QList<QPair<QString, QString>> exportedImages; // name, filename
 
-    struct GradientStop {
-        int offset; // 0-255
-        quint32 rgb; // 0xRRGGBB
-        int opa; // 0-255
-    };
+    using GradientStop = LvglGradientStop;
     struct GradientDef {
         QString name;
         enum Type { Linear, Radial, Conical } type = Linear;
@@ -954,20 +952,23 @@ QString QPsdExporterLvglPlugin::imageSourcePath(const QString &imageName) const
 void QPsdExporterLvglPlugin::emitGradient(QTextStream &out, const GradientDef &grad) const
 {
     const QString n = grad.name;
+    // lv_grad_init_stops() takes at most LV_GRADIENT_MAX_STOPS (8 by default)
+    // stops and hangs on more: every emitted gradient is capped here
+    const QList<GradientStop> stops = lvglCapGradientStops(grad.stops);
     out << "    static lv_grad_dsc_t grad_" << n << ";\n";
     out << "    {\n";
     out << "        static const lv_color_t stops_" << n << "_colors[] = {";
-    for (const auto &stop : grad.stops)
+    for (const auto &stop : stops)
         out << " LV_COLOR_MAKE(0x" << QString::number((stop.rgb >> 16) & 0xFF, 16)
             << ", 0x" << QString::number((stop.rgb >> 8) & 0xFF, 16)
             << ", 0x" << QString::number(stop.rgb & 0xFF, 16) << "),";
     out << " };\n";
     out << "        static const lv_opa_t stops_" << n << "_opa[] = {";
-    for (const auto &stop : grad.stops)
+    for (const auto &stop : stops)
         out << " " << stop.opa << ",";
     out << " };\n";
     out << "        static const uint8_t stops_" << n << "_fracs[] = {";
-    for (const auto &stop : grad.stops)
+    for (const auto &stop : stops)
         out << " " << stop.offset << ",";
     out << " };\n";
     switch (grad.type) {
@@ -985,7 +986,7 @@ void QPsdExporterLvglPlugin::emitGradient(QTextStream &out, const GradientDef &g
         break;
     }
     out << "        lv_grad_init_stops(&grad_" << n << ", stops_" << n << "_colors, stops_" << n
-        << "_opa, stops_" << n << "_fracs, " << grad.stops.size() << ");\n";
+        << "_opa, stops_" << n << "_fracs, " << stops.size() << ");\n";
     out << "    }\n";
 }
 
