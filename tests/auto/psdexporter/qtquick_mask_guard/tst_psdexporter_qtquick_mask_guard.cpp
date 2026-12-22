@@ -89,7 +89,7 @@ static const Row rows[] = {
     {"mask/vector_mask_density.psd", 0},
     {"mask/vector_mask_disabled.psd", 98},
     {"mask/vector_mask_ellipse.psd", 98},
-    {"mask/vector_mask_feather.psd", 40},
+    {"mask/vector_mask_feather.psd", 90},
     {"mask/vector_mask_rectangle.psd", 98},
     {"mask/vector_mask_triangle.psd", 98},
 };
