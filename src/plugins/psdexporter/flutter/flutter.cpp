@@ -579,6 +579,19 @@ bool QPsdExporterFlutterPlugin::outputPositioned(const QModelIndex &index, Eleme
     return true;
 }
 
+namespace {
+bool isRotatedText(const QPsdTextLayerItem *text)
+{
+    return qAbs(text->rotationAngle()) > 0.01;
+}
+
+int rotatedFirstAlignment(const QPsdTextLayerItem *text)
+{
+    const auto runs = text->runs();
+    return runs.isEmpty() ? int(Qt::AlignLeft) : int(runs.first().alignment & Qt::AlignHorizontal_Mask);
+}
+} // namespace
+
 bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &index, Element *element) const
 {
     const auto *item = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
@@ -598,6 +611,17 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
             });
             if (same)
                 rect.translate(0, -shift);
+        }
+    }
+    // Rotated text: place the unrotated text frame so the text origin (the
+    // start of the first baseline) is where Photoshop has it; the Text is
+    // rotated about that point (see outputText)
+    if (!item->isWarped() && isRotatedText(item)) {
+        const qreal originX = item->textOrigin().x();
+        switch (static_cast<Qt::Alignment>(rotatedFirstAlignment(item))) {
+        case Qt::AlignHCenter: rect.moveLeft(originX - rect.width() / 2.0); break;
+        case Qt::AlignRight: rect.moveLeft(originX - rect.width()); break;
+        default: rect.moveLeft(originX); break;
         }
     }
     if (model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
@@ -885,7 +909,11 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
 
     // Same reading of the font's letter spacing as the Slint exporter
     if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
-        const qreal ls = run.font.letterSpacing();
+        qreal ls = run.font.letterSpacing();
+        // Photoshop's tracking is a whole number of 1/1000 em; QFont keeps
+        // the spacing in 1/64 pixel, so snap to that to get 7.2, not 7.1875
+        if (fontSize > 0)
+            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
         if (qAbs(ls) > 0.01)
             style.properties.insert("letterSpacing", ls * fontScaleFactor);
     } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
@@ -1114,6 +1142,37 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
             transform.properties.insert("child", QVariant::fromValue(*element));
             *element = transform;
         }
+    }
+
+    // Rotation of the text layer (Photoshop's transform, positive clockwise
+    // as in Flutter): about the text origin, which is at the first baseline
+    // start of the frame outputPositionedTextBounds() placed
+    if (isRotatedText(text)) {
+        const QRect bounds = computeTextBounds(text);
+        qreal originX = 0;
+        switch (static_cast<Qt::Alignment>(rotatedFirstAlignment(text))) {
+        case Qt::AlignHCenter: originX = bounds.width() / 2.0; break;
+        case Qt::AlignRight: originX = bounds.width(); break;
+        default: break;
+        }
+        qreal shift = 0;
+        const auto runs = text->runs();
+        if (!runs.isEmpty()) {
+            shift = runs.first().baselineShift;
+            for (const auto &run : runs) {
+                if (!qFuzzyCompare(run.baselineShift + 1, shift + 1))
+                    shift = 0;
+            }
+        }
+        Element rotate;
+        rotate.type = "Transform.rotate";
+        rotate.properties.insert("alignment", "Alignment.topLeft"_L1);
+        rotate.properties.insert("origin", u"Offset(%1, %2)"_s
+            .arg(originX * horizontalScale)
+            .arg((std::max(0.0, firstBaselineOffset(text)) + shift) * verticalScale));
+        rotate.properties.insert("angle", qDegreesToRadians(text->rotationAngle()));
+        rotate.properties.insert("child", QVariant::fromValue(*element));
+        *element = rotate;
     }
 
     return true;
