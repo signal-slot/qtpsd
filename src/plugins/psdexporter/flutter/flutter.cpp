@@ -26,6 +26,8 @@
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
+#include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdadjustments.h>
 
 QT_BEGIN_NAMESPACE
@@ -108,6 +110,12 @@ private:
     // Color overlay and drop shadow of a raster layer, which the baked
     // asset does not carry
     void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
+    // Pattern Overlay effect (lfx2 patternFill) over the layer raster
+    // element: the pattern tiled over the layer rect as an asset,
+    // composited inside the layer's alpha
+    void outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
+    // The pattern image of the item's Pattern Overlay, null without one
+    QImage patternOverlayImage(const QPsdAbstractLayerItem *item) const;
 
     // Layer mask and vector mask density of a shape layer, applied to the
     // element outputShape() produced
@@ -1346,13 +1354,19 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     // Fills Flutter cannot express (pattern fills, sampled brushes such as
     // the diamond gradient) and shapes without any fill have no usable
     // BoxDecoration color: draw the layer's own raster instead.
-    if (!effectiveGradient(shape)) {
+    // A pattern stroke (vstk with a pattern) and a Pattern Overlay have no
+    // BoxDecoration counterpart either (a Border is one solid colour):
+    // Photoshop's layer raster carries the fill and the pattern stroke, and
+    // traverseTree() composites the overlay over it (outputPatternOverlay).
+    const bool patternContent = (!shape->strokePatternId().isEmpty() && shape->pen().style() != Qt::NoPen)
+        || !patternOverlayImage(shape).isNull();
+    if (!effectiveGradient(shape) || patternContent) {
         const Qt::BrushStyle style = shape->brush().style();
         const bool inexpressible = !shape->vscgPatternId().isEmpty()
             || style == Qt::NoBrush
             || (style != Qt::SolidPattern && style != Qt::LinearGradientPattern
                 && style != Qt::RadialGradientPattern && style != Qt::ConicalGradientPattern);
-        if (inexpressible && !shape->image().isNull()) {
+        if ((inexpressible || patternContent) && !shape->image().isNull()) {
             const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
             element->type = "Image.asset";
             element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
@@ -1601,6 +1615,92 @@ QString dartDouble(qreal value)
 }
 } // namespace
 
+QImage QPsdExporterFlutterPlugin::patternOverlayImage(const QPsdAbstractLayerItem *item) const
+{
+    const QPsdPatternFill *fill = item ? item->patternFill() : nullptr;
+    const auto *guiModel = model()->guiLayerTreeItemModel();
+    if (!fill || !guiModel || fill->opacity() <= 0)
+        return {};
+    return guiModel->patternImage(fill->patternID());
+}
+
+void QPsdExporterFlutterPlugin::outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+{
+    QImage pattern = patternOverlayImage(item);
+    const QRect rect = item->rect();
+    if (pattern.isNull() || rect.isEmpty() || !findLayerImage(*element))
+        return;
+    const QPsdPatternFill &fill = *item->patternFill();
+
+    // The pattern tiled over the layer rect the way QPsdView paints it:
+    // scaled by the fill's scale, anchored at the document origin, turned
+    // counterclockwise by the angle and shifted by the phase
+    const qreal sc = fill.scale() / 100.0;
+    if (sc > 0 && sc != 1.0) {
+        pattern = pattern.scaled(qMax(1, qRound(pattern.width() * sc)),
+                                 qMax(1, qRound(pattern.height() * sc)),
+                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    QBrush brush(pattern);
+    brush.setTransform(fill.brushTransform(-QPointF(rect.topLeft())));
+    QImage tiled(rect.size(), QImage::Format_ARGB32_Premultiplied);
+    if (tiled.isNull())
+        return;
+    tiled.fill(Qt::transparent);
+    {
+        QPainter painter(&tiled);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(tiled.rect(), brush);
+    }
+    const QString name = imageStore.save(imageFileName(item->name() + "_pattern"_L1, "PNG"_L1), tiled, "PNG");
+    if (name.isEmpty())
+        return;
+
+    const qreal opacity = std::clamp(fill.opacity(), 0.0, 1.0);
+    const QPsdBlend::Mode mode = fill.blendMode();
+    const QString blend = mode == QPsdBlend::Normal || mode == QPsdBlend::Invalid
+        ? QString() : flutterBlendMode(mode);
+    if (blend.isEmpty() && mode != QPsdBlend::Normal && mode != QPsdBlend::Invalid)
+        qWarning() << mode << "is not supported for a Flutter pattern overlay; drawn as normal";
+
+    m_needsBlendWidget = true;
+    imports->insert("package:flutter/rendering.dart"_L1);
+    wrapLayerImage(element, [&](const Element &image) {
+        Element overlayImage;
+        overlayImage.type = "Image.asset"_L1;
+        overlayImage.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+        outputRectProp(rect, &overlayImage);
+        overlayImage.properties.insert("fit"_L1, "BoxFit.fill"_L1);
+
+        Element stack;
+        stack.type = "Stack"_L1;
+        stack.children.append(image);
+        // Normal: the pattern at the effect's opacity over the content,
+        // inside the content's alpha (srcATop). Other modes: the pattern
+        // blended onto the content, then the content's alpha put back with
+        // dstIn.
+        Element overlay;
+        overlay.type = "PsdNativeBlend"_L1;
+        overlay.properties.insert("blendMode"_L1, blend.isEmpty() ? u"BlendMode.srcATop"_s : blend);
+        overlay.properties.insert("opacity"_L1, opacity);
+        overlay.properties.insert("child"_L1, QVariant::fromValue(overlayImage));
+        stack.children.append(overlay);
+        if (!blend.isEmpty()) {
+            Element alpha;
+            alpha.type = "PsdNativeBlend"_L1;
+            alpha.properties.insert("blendMode"_L1, "BlendMode.dstIn"_L1);
+            alpha.properties.insert("child"_L1, QVariant::fromValue(image));
+            stack.children.append(alpha);
+        }
+        // In a layer of its own, so the backdrop stays out of the blend
+        Element isolated;
+        isolated.type = "PsdNativeBlend"_L1;
+        isolated.properties.insert("blendMode"_L1, "BlendMode.srcOver"_L1);
+        isolated.properties.insert("child"_L1, QVariant::fromValue(stack));
+        return isolated;
+    });
+}
+
 void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
 {
     const auto useBlendWidget = [&]() {
@@ -1820,12 +1920,14 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             break; }
         case QPsdAbstractLayerItem::Shape: {
             outputShape(index, &element, imports, exports);
+            outputPatternOverlay(item, &element, imports);
             outputShapeMasks(index, &element, imports, exports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
             if (!outputImage(index, &element))
                 return true;
+            outputPatternOverlay(item, &element, imports);
             outputRasterEffects(item, &element, imports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
