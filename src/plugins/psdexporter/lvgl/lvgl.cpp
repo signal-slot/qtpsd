@@ -9,6 +9,8 @@
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QTextStream>
 #include <QtCore/QtMath>
 
@@ -182,6 +184,26 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
             outputRect(QRect { QPoint { 0, 0 }, canvasSize() }, &img);
             img.attributes.insert("src", imageName);
             view.children.append(img);
+        }
+    }
+
+    // LVGL's PNG decoder corrupts its heap on 16-bit-per-channel PNGs
+    {
+        const QDir imageDir(dir.absoluteFilePath("images"_L1));
+        const auto pngs = imageDir.entryInfoList({ "*.png"_L1 }, QDir::Files);
+        for (const QFileInfo &fi : pngs) {
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const QByteArray head = f.read(26); // IHDR bit depth is byte 24
+            f.close();
+            if (head.size() < 25 || static_cast<quint8>(head.at(24)) == 8)
+                continue;
+            QImage img(fi.absoluteFilePath());
+            if (img.isNull())
+                continue;
+            img = img.convertToFormat(QImage::Format_ARGB32);
+            img.save(fi.absoluteFilePath(), "PNG");
         }
     }
 
