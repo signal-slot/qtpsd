@@ -6,6 +6,7 @@ qt_internal_add_plugin(QPsdExporterLvglPlugin
     PLUGIN_TYPE psdexporter
     SOURCES
         lvgl.cpp
+        lvglgradientstops.h
     LIBRARIES
         Qt::Core
         Qt::PsdExporter
