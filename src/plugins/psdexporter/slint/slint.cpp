@@ -386,7 +386,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                         const auto runs = textItem->runs();
                         QString text;
                         for (const auto &run : runs) {
-                            text += run.text.trimmed();
+                            text += run.fontCaps == 2 ? run.text.trimmed().toUpper() : run.text.trimmed();
                         }
                         // Translatable lives on the Native Button itself
                         // (the layer that owns the textSource hint).
