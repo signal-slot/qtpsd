@@ -94,10 +94,9 @@ class PsdClipGroup extends SingleChildRenderObjectWidget {
       _PsdClipLayerRender(BlendMode.srcOver);
 }
 
-// Paints its child only where the backdrop (the base layer) has alpha.
-// The clipped layer's own opacity rides on this saveLayer's paint: an
-// Opacity widget here would push a compositing layer that escapes the
-// srcATop blend and paints outside the base.
+// Paints its child only where the backdrop (the base layer) has alpha. The
+// clipped layer's opacity is applied here: an Opacity widget would composite
+// outside this saveLayer and escape the clip
 class PsdClipped extends SingleChildRenderObjectWidget {
   const PsdClipped({super.key, this.opacity = 1.0, super.child});
 
@@ -106,13 +105,25 @@ class PsdClipped extends SingleChildRenderObjectWidget {
   @override
   RenderObject createRenderObject(BuildContext context) =>
       _PsdClipLayerRender(BlendMode.srcATop, opacity);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdClipLayerRender renderObject) {
+    renderObject.opacity = opacity;
+  }
 }
 
 class _PsdClipLayerRender extends RenderProxyBox {
   _PsdClipLayerRender(this._blendMode, [this._opacity = 1.0]);
 
   final BlendMode _blendMode;
-  final double _opacity;
+
+  double _opacity;
+  set opacity(double value) {
+    if (value == _opacity) return;
+    _opacity = value;
+    markNeedsPaint();
+  }
 
   @override
   void paint(PaintingContext context, Offset offset) {
