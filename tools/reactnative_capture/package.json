@@ -1,0 +1,21 @@
+{
+  "name": "qtpsd-reactnative-capture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless react-native-web renderer for QtPsd React Native exports (scripts/reactnative2png.sh)",
+  "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@puppeteer/browsers": "3.3.3",
+    "esbuild": "0.28.2",
+    "puppeteer-core": "26.3.0",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "react-native-svg": "15.16.2",
+    "react-native-web": "0.22.0",
+    "yauzl": "3.4.0"
+  }
+}

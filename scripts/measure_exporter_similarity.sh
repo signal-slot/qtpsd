@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Headless similarity measurement of the psd-zoo exports (Slint, LVGL, and
-# QtQuick/Flutter when their tools exist) against the Photoshop-merged
+# Headless similarity measurement of the psd-zoo exports (Slint, LVGL, React
+# Native, and QtQuick/Flutter when their tools exist) against the Photoshop-merged
 # composite ("Image Data") stored in the same PSD file.
 #
 # Needs neither Docker nor any file under docs/: the Image Data PNGs, the
@@ -21,7 +21,7 @@ Measure options:
   --build-dir <dir>   Build directory with psdexporter, the exporter plugins and the
                       tests (default: build/check; configure with -DQT_BUILD_TESTS=ON)
   --out <dir>         Output directory (default: <build-dir>/similarity/psd-zoo-exporters)
-  --exporters <list>  Comma separated: slint,lvgl (default), qtquick, flutter
+  --exporters <list>  Comma separated: slint,lvgl (default), qtquick, flutter, reactnative
   --filter <x>        Only (re)measure files whose psd-zoo relative path matches the
                       bash glob <x> (e.g. 'blend_mode/*'), or is listed in the file <x>
                       (one relative path per line). The other lines of each TSV are
@@ -64,6 +64,10 @@ Capture tools (environment variables; see tools/slint_capture/README.md):
                           <deps>/lvgl_capture_build/capture_env.sh, built when missing.
   QTPSD_QML_CAPTURE_SCRIPT, QTPSD_FLUTTER_CAPTURE_SCRIPT   as in the similarity test
                           (qtquick/flutter need their tools and an X display).
+  REACTNATIVE_CAPTURE_HOME  Toolchain of scripts/reactnative2png.sh (node, react-native-web,
+                          chrome-headless-shell). Default: <deps>/reactnative_capture,
+                          installed by tools/reactnative_capture/prepare.sh when missing.
+  QTPSD_REACTNATIVE_CAPTURE_SCRIPT   capture script (default scripts/reactnative2png.sh)
 EOF
 }
 
@@ -167,7 +171,7 @@ done
 # exporter name -> export type, entry file, capture command, images sub-dir
 IFS=',' read -r -a exp_list <<< "${exporters// /}"
 for e in "${exp_list[@]}"; do
-  case "$e" in slint|lvgl|qtquick|flutter) ;; *) echo "Unknown exporter: $e" >&2; exit 2 ;; esac
+  case "$e" in slint|lvgl|qtquick|flutter|reactnative) ;; *) echo "Unknown exporter: $e" >&2; exit 2 ;; esac
 done
 
 export PATH="${CARGO_HOME:-${deps_dir}/cargo}/bin:${PATH}"
@@ -222,7 +226,16 @@ prepare_lvgl() {
   echo "== LVGL capture: ${env} =="
 }
 
-slint_cmd=(); lvgl_cmd=(); qtquick_cmd=(); flutter_cmd=()
+prepare_reactnative() {
+  export REACTNATIVE_CAPTURE_HOME="${REACTNATIVE_CAPTURE_HOME:-${deps_dir}/reactnative_capture}"
+  # once, before the parallel captures (idempotent; fetches node, npm packages, chrome-headless-shell)
+  "${repo_root}/tools/reactnative_capture/prepare.sh" > "${out_dir}/logs/prepare_reactnative_capture.log" 2>&1 \
+    || { echo "tools/reactnative_capture/prepare.sh failed, see ${out_dir}/logs/prepare_reactnative_capture.log" >&2; exit 1; }
+  reactnative_cmd=("${QTPSD_REACTNATIVE_CAPTURE_SCRIPT:-${repo_root}/scripts/reactnative2png.sh}")
+  echo "== React Native capture: react-native-web in chrome-headless-shell (${REACTNATIVE_CAPTURE_HOME}) =="
+}
+
+slint_cmd=(); lvgl_cmd=(); qtquick_cmd=(); flutter_cmd=(); reactnative_cmd=()
 for e in "${exp_list[@]}"; do
   case "$e" in
     slint) prepare_slint ;;
@@ -234,6 +247,7 @@ for e in "${exp_list[@]}"; do
     flutter)
       flutter_cmd=("${QTPSD_FLUTTER_CAPTURE_SCRIPT:-${repo_root}/scripts/flutter2png.sh}")
       command -v flutter >/dev/null 2>&1 || { echo "flutter needs the 'flutter' tool" >&2; exit 1; } ;;
+    reactnative) prepare_reactnative ;;
   esac
 done
 
@@ -335,6 +349,7 @@ export_one() {  # export_one <exporter> <relative psd path>; CMD_STR/PLUGIN_STR 
     lvgl) type=LVGL; entry=main_screen.c ;;
     qtquick) type=QtQuick; entry=MainWindow.ui.qml ;;
     flutter) type=Flutter; entry=main_window.dart ;;
+    reactnative) type=ReactNative; entry=components/MainScreen.tsx ;;
   esac
   local rel="${f%.*}" odir="${exports_dir}/${f%.*}/${type}"
   local png="${images}/${e}/${source_id}/${rel}.png"
@@ -349,6 +364,7 @@ export_one() {  # export_one <exporter> <relative psd path>; CMD_STR/PLUGIN_STR 
     lvgl) capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
     qtquick) QML_DISABLE_DISTANCE_FIELD=1 QML_CAPTURE_DELAY=2 capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
     flutter) capture_retry "${log}" timeout -k 5 $((tmo * 3)) "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
+    reactnative) QTPSD_RN_CAPTURE_TIMEOUT=$((tmo * 3)) capture_retry "${log}" timeout -k 10 $((tmo * 3 + 15)) "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
   esac
   return 0
 }
@@ -363,6 +379,7 @@ for e in "${exp_list[@]}"; do
     lvgl) cmd_str="$(printf '%q ' "${lvgl_cmd[@]}")" ;;
     qtquick) cmd_str="$(printf '%q ' "${qtquick_cmd[@]}")" ;;
     flutter) cmd_str="$(printf '%q ' "${flutter_cmd[@]}")" ;;
+    reactnative) cmd_str="$(printf '%q ' "${reactnative_cmd[@]}")" ;;
   esac
   plugin_str="$(printf '%q ' "${qt_plugin_env[@]}")"
   export CMD_STR="${cmd_str}" PLUGIN_STR="${plugin_str}"
@@ -380,7 +397,8 @@ run_env 3600 env \
   || { echo "generateReport failed, see ${out_dir}/logs/report.log" >&2; exit 1; }
 report="${out_dir}/similarity_report_${source_id}.md"
 
-# column of a similarity report (field index in the ' | ' split): QtQuick 3, Slint 4, Flutter 5, LVGL 6
+# column of a similarity report (field index in the ' | ' split): QtQuick 3, Slint 4, Flutter 5, LVGL 6,
+# React Native 7 (that column is only written when reactnative is measured)
 report_to_tsv() {  # $1 report, $2 field
   awk -F' \\| ' -v col="$2" '
     /^## / { cat = substr($0, 4); next }
@@ -401,6 +419,7 @@ bake_state() {  # bake_state <exporter> <rel path without extension>
     lvgl) d="${d}/LVGL/images" ;;
     qtquick) d="${d}/QtQuick/images" ;;
     flutter) d="${d}/Flutter/assets/images" ;;
+    reactnative) d="${d}/ReactNative/assets/images" ;;
   esac
   if [[ -f "${d}/merged.png" ]]; then echo baked
   elif compgen -G "${d}/*_baked.*" > /dev/null; then echo partial
@@ -409,7 +428,7 @@ bake_state() {  # bake_state <exporter> <rel path without extension>
 
 summary=()
 for e in "${exp_list[@]}"; do
-  case "$e" in qtquick) col=3 ;; slint) col=4 ;; flutter) col=5 ;; lvgl) col=6 ;; esac
+  case "$e" in qtquick) col=3 ;; slint) col=4 ;; flutter) col=5 ;; lvgl) col=6 ;; reactnative) col=7 ;; esac
   rtsv="${out_dir}/${e}_report.tsv"
   report_to_tsv "${report}" "${col}" > "${rtsv}"
   merged="${out_dir}/${e}_scores.tsv.new"
@@ -462,6 +481,7 @@ for item in "${summary[@]}"; do
       lvgl) d="${d}/LVGL/images" ;;
       qtquick) d="${d}/QtQuick/images" ;;
       flutter) d="${d}/Flutter/assets/images" ;;
+      reactnative) d="${d}/ReactNative/assets/images" ;;
     esac
     compgen -G "${d}/*_baked.*" > /dev/null && pb=$((pb + 1))
     [[ -f "${d}/merged.png" ]] && mg=$((mg + 1))
