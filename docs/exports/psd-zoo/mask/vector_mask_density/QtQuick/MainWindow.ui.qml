@@ -17,6 +17,13 @@ Item {
         x: 19
         y: 19
         Rectangle {
+            color: "#7f0080ff"
+            height: 200
+            width: 200
+            x: -19
+            y: -19
+        }
+        Rectangle {
             color: "#ff0080ff"
             height: 160
             width: 160

@@ -27,21 +27,70 @@ class MainWindow extends StatelessWidget {
             left: 45,
             top: 37.7344,
             width: 100,
-            child: Text(
-              "Apples\nPears\nPlums", 
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(
+                    text: "Apples\n",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Roboto",
+                      fontSize: 24,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.2,
+                      shadows: [
+                        Shadow(
+                          blurRadius: 3,
+                          color: Color.fromARGB(153, 0, 0, 0),
+                          offset: Offset(1.5, 2.59808),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextSpan(
+                    text: "Pears\n",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Roboto",
+                      fontSize: 24,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.2,
+                      shadows: [
+                        Shadow(
+                          blurRadius: 3,
+                          color: Color.fromARGB(153, 0, 0, 0),
+                          offset: Offset(1.5, 2.59808),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextSpan(
+                    text: "Plums",
+                    style: TextStyle(
+                      color: Color.fromARGB(255, 0, 0, 0),
+                      fontFamily: "Roboto",
+                      fontSize: 24,
+                      fontVariations: [FontVariation.weight(400)],
+                      fontWeight: FontWeight.w400,
+                      height: 1.2,
+                      shadows: [
+                        Shadow(
+                          blurRadius: 3,
+                          color: Color.fromARGB(153, 0, 0, 0),
+                          offset: Offset(1.5, 2.59808),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
               overflow: TextOverflow.visible,
               softWrap: false,
               textAlign: TextAlign.left,
               textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: false),
               textScaler: TextScaler.linear(1),
-              style: TextStyle(
-                color: Color.fromARGB(255, 0, 0, 0),
-                fontFamily: "Roboto",
-                fontSize: 24,
-                fontVariations: [FontVariation.weight(400)],
-                fontWeight: FontWeight.w400,
-                height: 1.2,
-              ),
             ),
           ),
         ],

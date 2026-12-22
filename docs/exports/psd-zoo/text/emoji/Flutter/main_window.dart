@@ -35,6 +35,7 @@ class MainWindow extends StatelessWidget {
                     style: TextStyle(
                       color: Color.fromARGB(255, 0, 0, 0),
                       fontFamily: "Noto Color Emoji",
+                      fontFamilyFallback: ['Noto Color Emoji'],
                       fontSize: 36,
                       fontVariations: [FontVariation.weight(400)],
                       fontWeight: FontWeight.w400,
@@ -57,6 +58,7 @@ class MainWindow extends StatelessWidget {
                     style: TextStyle(
                       color: Color.fromARGB(255, 0, 0, 0),
                       fontFamily: "Noto Color Emoji",
+                      fontFamilyFallback: ['Noto Color Emoji'],
                       fontSize: 36,
                       fontVariations: [FontVariation.weight(400)],
                       fontWeight: FontWeight.w400,
@@ -79,6 +81,7 @@ class MainWindow extends StatelessWidget {
                     style: TextStyle(
                       color: Color.fromARGB(255, 0, 0, 0),
                       fontFamily: "Noto Color Emoji",
+                      fontFamilyFallback: ['Noto Color Emoji'],
                       fontSize: 36,
                       fontVariations: [FontVariation.weight(400)],
                       fontWeight: FontWeight.w400,
@@ -101,6 +104,7 @@ class MainWindow extends StatelessWidget {
                     style: TextStyle(
                       color: Color.fromARGB(255, 0, 0, 0),
                       fontFamily: "Noto Color Emoji",
+                      fontFamilyFallback: ['Noto Color Emoji'],
                       fontSize: 36,
                       fontVariations: [FontVariation.weight(400)],
                       fontWeight: FontWeight.w400,
