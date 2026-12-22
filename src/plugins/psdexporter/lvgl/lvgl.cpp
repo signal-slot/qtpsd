@@ -536,7 +536,7 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
 
     QString fullText;
     for (const auto &run : runs) {
-        fullText += run.text.trimmed();
+        fullText += run.fontCaps == 2 ? run.text.trimmed().toUpper() : run.text.trimmed();
     }
     element->attributes.insert("text", fullText);
 
