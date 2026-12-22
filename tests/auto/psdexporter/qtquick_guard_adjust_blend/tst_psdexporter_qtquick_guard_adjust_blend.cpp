@@ -28,84 +28,95 @@ using namespace Qt::Literals::StringLiterals;
 // export is rendered offscreen in-process and compared with the Photoshop-merged
 // Image Data decoded by qtpsd, using the metric of
 // scripts/measure_exporter_similarity.sh (compareImages below is the one of
-// tst_psdexporter_similarity). The minimum is the score measured on the tip
+// tst_psdexporter_similarity). The minimums are the scores measured on the tip
 // minus 2 points, rounded down to one decimal.
+//
+// The offscreen software scene graph ignores ShaderEffect, so the adjustment
+// and blend files that rely on it render blank there (score 0). Those rows
+// (NeedsGl) are skipped on the software backend and asserted only
+// when a real scene graph is available, e.g.
+//   QT_QPA_PLATFORM=xcb xvfb-run -a tst_psdexporter_qtquick_guard_adjust_blend
+// with Mesa OpenGL. glMinimum comes from that capture.
 struct Guard {
     const char *category;
     const char *name;
-    double minimum; // percent
+    double softwareMinimum; // percent, software scene graph; NeedsGl = skipped there
+    double glMinimum;       // percent, real GPU/Mesa OpenGL scene graph
 };
 
+// Marks rows that need ShaderEffect; they only run on a real scene graph.
+static constexpr double NeedsGl = -1.0;
+
 static const Guard guards[] = {
-    {"adjustment", "black_white", 0.0},
-    {"adjustment", "brightness", 47.0},
-    {"adjustment", "brightness_legacy", 0.0},
-    {"adjustment", "clarity_clipped", 98.0},
-    {"adjustment", "clarity_dehaze", 98.0},
-    {"adjustment", "clarity_dehaze_both", 95.5},
-    {"adjustment", "clarity_dehaze_max", 38.3},
-    {"adjustment", "clarity_grain_stacked", 31.9},
-    {"adjustment", "clarity_negative", 98.0},
-    {"adjustment", "clarity_positive", 98.0},
-    {"adjustment", "clipped", 82.5},
-    {"adjustment", "color_balance", 98.0},
-    {"adjustment", "color_lookup", 98.0},
-    {"adjustment", "curves", 98.0},
-    {"adjustment", "curves_perchannel", 88.0},
-    {"adjustment", "dehaze_negative", 97.5},
-    {"adjustment", "dehaze_positive", 88.6},
-    {"adjustment", "disabled", 98.0},
-    {"adjustment", "exposure", 0.0},
-    {"adjustment", "gradient_map", 84.4},
-    {"adjustment", "gradient_map_custom", 38.2},
-    {"adjustment", "gradient_map_perceptual", 0.0},
-    {"adjustment", "grain", 98.0},
-    {"adjustment", "grain_blend_overlay", 98.0},
-    {"adjustment", "grain_clipped", 97.9},
-    {"adjustment", "grain_coarse", 97.9},
-    {"adjustment", "grain_fine", 97.9},
-    {"adjustment", "grain_hidden", 98.0},
-    {"adjustment", "grain_max", 97.6},
-    {"adjustment", "grain_smooth_large", 97.6},
-    {"adjustment", "hue_saturation", 98.0},
-    {"adjustment", "invert", 0.0},
-    {"adjustment", "levels", 98.0},
-    {"adjustment", "levels_perchannel", 36.3},
-    {"adjustment", "photo_filter", 98.0},
-    {"adjustment", "posterize", 36.3},
-    {"adjustment", "selective_color", 98.0},
-    {"adjustment", "selective_perchannel", 98.0},
-    {"adjustment", "threshold", 0.0},
-    {"adjustment", "vibrance", 98.0},
-    {"adjustment", "with_mask", 67.4},
-    {"blend_mode", "blend_interior_effects", 98.0},
-    {"blend_mode", "color", 98.0},
-    {"blend_mode", "colorburn", 98.0},
-    {"blend_mode", "colordodge", 98.0},
-    {"blend_mode", "darken", 0.0},
-    {"blend_mode", "darkercolor", 0.0},
-    {"blend_mode", "difference", 0.0},
-    {"blend_mode", "dissolve", 98.0},
-    {"blend_mode", "divide", 98.0},
-    {"blend_mode", "exclusion", 0.0},
-    {"blend_mode", "hardlight", 0.0},
-    {"blend_mode", "hardmix", 98.0},
-    {"blend_mode", "hue", 98.0},
-    {"blend_mode", "lighten", 98.0},
-    {"blend_mode", "lightercolor", 0.0},
-    {"blend_mode", "linearburn", 0.0},
-    {"blend_mode", "lineardodge", 98.0},
-    {"blend_mode", "linearlight", 13.5},
-    {"blend_mode", "luminosity", 0.0},
-    {"blend_mode", "multiply", 0.0},
-    {"blend_mode", "opacity_fill_blend_combined", 0.0},
-    {"blend_mode", "overlay", 98.0},
-    {"blend_mode", "pinlight", 13.5},
-    {"blend_mode", "saturation", 98.0},
-    {"blend_mode", "screen", 98.0},
-    {"blend_mode", "softlight", 98.0},
-    {"blend_mode", "subtract", 0.0},
-    {"blend_mode", "vividlight", 98.0},
+    {"adjustment", "black_white", NeedsGl, 98.0},
+    {"adjustment", "brightness", 47.0, 98.0},
+    {"adjustment", "brightness_legacy", NeedsGl, 98.0},
+    {"adjustment", "clarity_clipped", 98.0, 98.0},
+    {"adjustment", "clarity_dehaze", 98.0, 98.0},
+    {"adjustment", "clarity_dehaze_both", 95.5, 95.7},
+    {"adjustment", "clarity_dehaze_max", 38.3, 38.4},
+    {"adjustment", "clarity_grain_stacked", 31.9, 97.1},
+    {"adjustment", "clarity_negative", 98.0, 98.0},
+    {"adjustment", "clarity_positive", 98.0, 98.0},
+    {"adjustment", "clipped", 82.5, 98.0},
+    {"adjustment", "color_balance", 98.0, 98.0},
+    {"adjustment", "color_lookup", 98.0, 98.0},
+    {"adjustment", "curves", 98.0, 98.0},
+    {"adjustment", "curves_perchannel", 88.0, 98.0},
+    {"adjustment", "dehaze_negative", 97.5, 97.4},
+    {"adjustment", "dehaze_positive", 88.6, 88.9},
+    {"adjustment", "disabled", 98.0, 98.0},
+    {"adjustment", "exposure", NeedsGl, 98.0},
+    {"adjustment", "gradient_map", 84.4, 98.0},
+    {"adjustment", "gradient_map_custom", 38.2, 98.0},
+    {"adjustment", "gradient_map_perceptual", NeedsGl, 98.0},
+    {"adjustment", "grain", 98.0, 98.0},
+    {"adjustment", "grain_blend_overlay", 98.0, 98.0},
+    {"adjustment", "grain_clipped", 97.9, 97.9},
+    {"adjustment", "grain_coarse", 97.9, 97.9},
+    {"adjustment", "grain_fine", 97.9, 97.9},
+    {"adjustment", "grain_hidden", 98.0, 98.0},
+    {"adjustment", "grain_max", 97.6, 97.6},
+    {"adjustment", "grain_smooth_large", 97.6, 97.6},
+    {"adjustment", "hue_saturation", 98.0, 98.0},
+    {"adjustment", "invert", NeedsGl, 98.0},
+    {"adjustment", "levels", 98.0, 98.0},
+    {"adjustment", "levels_perchannel", 36.3, 98.0},
+    {"adjustment", "photo_filter", 98.0, 98.0},
+    {"adjustment", "posterize", 36.3, 98.0},
+    {"adjustment", "selective_color", 98.0, 98.0},
+    {"adjustment", "selective_perchannel", 98.0, 98.0},
+    {"adjustment", "threshold", NeedsGl, 98.0},
+    {"adjustment", "vibrance", 98.0, 98.0},
+    {"adjustment", "with_mask", 67.4, 98.0},
+    {"blend_mode", "blend_interior_effects", 98.0, 98.0},
+    {"blend_mode", "color", 98.0, 98.0},
+    {"blend_mode", "colorburn", 98.0, 98.0},
+    {"blend_mode", "colordodge", 98.0, 98.0},
+    {"blend_mode", "darken", NeedsGl, 98.0},
+    {"blend_mode", "darkercolor", NeedsGl, 98.0},
+    {"blend_mode", "difference", NeedsGl, 98.0},
+    {"blend_mode", "dissolve", 98.0, 98.0},
+    {"blend_mode", "divide", 98.0, 98.0},
+    {"blend_mode", "exclusion", NeedsGl, 98.0},
+    {"blend_mode", "hardlight", NeedsGl, 98.0},
+    {"blend_mode", "hardmix", 98.0, 98.0},
+    {"blend_mode", "hue", 98.0, 98.0},
+    {"blend_mode", "lighten", 98.0, 98.0},
+    {"blend_mode", "lightercolor", NeedsGl, 98.0},
+    {"blend_mode", "linearburn", NeedsGl, 98.0},
+    {"blend_mode", "lineardodge", 98.0, 98.0},
+    {"blend_mode", "linearlight", 13.5, 98.0},
+    {"blend_mode", "luminosity", NeedsGl, 98.0},
+    {"blend_mode", "multiply", NeedsGl, 98.0},
+    {"blend_mode", "opacity_fill_blend_combined", NeedsGl, 98.0},
+    {"blend_mode", "overlay", 98.0, 98.0},
+    {"blend_mode", "pinlight", 13.5, 98.0},
+    {"blend_mode", "saturation", 98.0, 98.0},
+    {"blend_mode", "screen", 98.0, 98.0},
+    {"blend_mode", "softlight", 98.0, 98.0},
+    {"blend_mode", "subtract", NeedsGl, 98.0},
+    {"blend_mode", "vividlight", 98.0, 98.0},
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -256,6 +267,7 @@ private slots:
 
 private:
     QString m_zoo;
+    bool m_software = false;
 };
 
 void tst_QtQuickGuardAdjustBlend::initTestCase()
@@ -264,23 +276,38 @@ void tst_QtQuickGuardAdjustBlend::initTestCase()
     if (!QFileInfo::exists(m_zoo + "/blend_mode/multiply.psd"))
         QSKIP("psd-zoo submodule is not checked out");
     QVERIFY(QPsdExporterPlugin::keys().contains("QtQuick"));
+
+    // The platform plugin picks the software backend when it has no GL, but
+    // only once a window exists, so create one before asking.
+    { QQuickWindow probe; }
+    m_software = QQuickWindow::sceneGraphBackend() == "software"_L1
+        || qEnvironmentVariable("QT_QUICK_BACKEND") == "software"_L1;
 }
 
 void tst_QtQuickGuardAdjustBlend::similarity_data()
 {
     QTest::addColumn<QString>("category");
     QTest::addColumn<QString>("name");
-    QTest::addColumn<double>("minimum");
+    QTest::addColumn<double>("softwareMinimum");
+    QTest::addColumn<double>("glMinimum");
     for (const Guard &g : guards)
         QTest::newRow(qPrintable(QLatin1String(g.category) + "/" + g.name))
-            << QString::fromLatin1(g.category) << QString::fromLatin1(g.name) << g.minimum;
+            << QString::fromLatin1(g.category) << QString::fromLatin1(g.name)
+            << g.softwareMinimum << g.glMinimum;
 }
 
 void tst_QtQuickGuardAdjustBlend::similarity()
 {
     QFETCH(QString, category);
     QFETCH(QString, name);
-    QFETCH(double, minimum);
+    QFETCH(double, softwareMinimum);
+    QFETCH(double, glMinimum);
+
+    const bool software = m_software;
+    if (software && softwareMinimum == NeedsGl)
+        QSKIP("Needs ShaderEffect, which the software scene graph ignores; "
+              "run with an OpenGL-capable platform (QT_QPA_PLATFORM=xcb under xvfb-run, Mesa)");
+    const double minimum = software ? softwareMinimum : glMinimum;
 
     // Photoshop's merged composite, decoded by qtpsd.
     const QString psd = m_zoo + "/" + category + "/" + name + ".psd";
@@ -310,8 +337,7 @@ void tst_QtQuickGuardAdjustBlend::similarity()
     // The software scene graph backend (the only one on a headless machine)
     // cannot run MultiEffect; it drops the layer it is attached to. Render
     // without the effects there, as the other QtQuick effect tests do.
-    if (QQuickWindow::sceneGraphBackend() == "software"_L1
-        || qEnvironmentVariable("QT_QUICK_BACKEND") == "software"_L1) {
+    if (software) {
         QFile file(qmlPath);
         QVERIFY(file.open(QIODevice::ReadWrite));
         QString qml = QString::fromUtf8(file.readAll());
