@@ -40,12 +40,14 @@ private:
         double similarityImageDataVsSlint = 0.0;
         double similarityImageDataVsFlutter = 0.0;
         double similarityImageDataVsLvgl = 0.0;
+        double similarityImageDataVsReactNative = 0.0;
 
         bool passedImageDataVsPsdView = false;
         bool passedImageDataVsQtQuick = false;
         bool passedImageDataVsSlint = false;
         bool passedImageDataVsFlutter = false;
         bool passedImageDataVsLvgl = false;
+        bool passedImageDataVsReactNative = false;
 
         bool hasImageData = false;
         bool hasPsdView = false;
@@ -53,16 +55,19 @@ private:
         bool hasSlint = false;
         bool hasFlutter = false;
         bool hasLvgl = false;
+        bool hasReactNative = false;
         bool hasQtQuickSource = false;
         bool hasSlintSource = false;
         bool hasFlutterSource = false;
         bool hasLvglSource = false;
+        bool hasReactNativeSource = false;
 
         // 0 = native elements, 1 = individual layers baked from the merged
         // image, 2 = whole document exported as the merged image
         int slintBakeState = 0;
         int flutterBakeState = 0;
         int lvglBakeState = 0;
+        int reactNativeBakeState = 0;
 
         QString imageDataRel;
         QString psdViewRel;
@@ -75,6 +80,8 @@ private:
         QString flutterDiffRel;
         QString lvglRel;
         QString lvglDiffRel;
+        QString reactNativeRel;
+        QString reactNativeDiffRel;
         // QPsdView details for QTPSD_SIMILARITY_DETAIL_TSV
         CompareStats psdViewStats;
         int layerRecords = -1;     // -1 = not read
@@ -87,6 +94,9 @@ private:
         ImageDataVsSlint,
         ImageDataVsFlutter,
         ImageDataVsLvgl,
+        // Opt-in (QTPSD_SIMILARITY_EXPORTERS=...,reactnative): its report column is
+        // written only when requested, so the default report keeps its layout
+        ImageDataVsReactNative,
     };
 
     QString findProjectRoot() const;
@@ -97,6 +107,7 @@ private:
     QString findSlintCaptureScript() const;
     QString findFlutterCaptureScript() const;
     QString findLvglCaptureScript() const;
+    QString findReactNativeCaptureScript() const;
 
     QString formatFileSize(qint64 fileSize) const;
     double compareImages(const QImage &img1, const QImage &img2, CompareStats *stats = nullptr) const;
@@ -127,6 +138,9 @@ private:
     QImage renderLvgl(const QString &lvglPath,
                       const QString &outPngPath,
                       QString *errorMessage) const;
+    QImage renderReactNative(const QString &screenPath,
+                             const QString &outPngPath,
+                             QString *errorMessage) const;
 
     double metricSimilarity(const Result &result, Metric metric) const;
     bool metricPassed(const Result &result, Metric metric) const;
@@ -156,6 +170,7 @@ private:
     QString m_slintCaptureScript;
     QString m_flutterCaptureScript;
     QString m_lvglCaptureScript;
+    QString m_reactNativeCaptureScript;
 
     bool m_runExport = true;
     bool m_exportOnly = false;
@@ -163,6 +178,7 @@ private:
     bool m_renderSlint = true;
     bool m_renderFlutter = true;
     bool m_renderLvgl = true;
+    bool m_renderReactNative = false;
     int m_limit = 0;
 };
 
@@ -279,6 +295,21 @@ QString tst_PsdExporterSimilarity::findLvglCaptureScript() const
     }
 
     const QString scriptPath = m_projectRoot + "/scripts/lvgl2png.sh";
+    if (QFileInfo::exists(scriptPath)) {
+        return scriptPath;
+    }
+
+    return QString();
+}
+
+QString tst_PsdExporterSimilarity::findReactNativeCaptureScript() const
+{
+    const QString fromEnv = qEnvironmentVariable("QTPSD_REACTNATIVE_CAPTURE_SCRIPT");
+    if (!fromEnv.isEmpty() && QFileInfo::exists(fromEnv)) {
+        return fromEnv;
+    }
+
+    const QString scriptPath = m_projectRoot + "/scripts/reactnative2png.sh";
     if (QFileInfo::exists(scriptPath)) {
         return scriptPath;
     }
@@ -673,6 +704,30 @@ QImage tst_PsdExporterSimilarity::renderLvgl(const QString &lvglPath,
     return image;
 }
 
+QImage tst_PsdExporterSimilarity::renderReactNative(const QString &screenPath,
+                                                    const QString &outPngPath,
+                                                    QString *errorMessage) const
+{
+    if (m_reactNativeCaptureScript.isEmpty()) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("react native capture script is not found");
+        }
+        return QImage();
+    }
+
+    QDir().mkpath(QFileInfo(outPngPath).absolutePath());
+    QFile::remove(outPngPath);
+    if (!runProcess(m_reactNativeCaptureScript, {screenPath, outPngPath}, QString(), 300000, errorMessage)) {
+        return QImage();
+    }
+
+    QImage image(outPngPath);
+    if (image.isNull() && errorMessage) {
+        *errorMessage = QString("Failed to load captured React Native image: %1").arg(outPngPath);
+    }
+    return image;
+}
+
 double tst_PsdExporterSimilarity::metricSimilarity(const Result &result, Metric metric) const
 {
     switch (metric) {
@@ -686,6 +741,8 @@ double tst_PsdExporterSimilarity::metricSimilarity(const Result &result, Metric 
         return result.similarityImageDataVsFlutter;
     case Metric::ImageDataVsLvgl:
         return result.similarityImageDataVsLvgl;
+    case Metric::ImageDataVsReactNative:
+        return result.similarityImageDataVsReactNative;
     }
     return 0.0;
 }
@@ -703,6 +760,8 @@ bool tst_PsdExporterSimilarity::metricPassed(const Result &result, Metric metric
         return result.passedImageDataVsFlutter;
     case Metric::ImageDataVsLvgl:
         return result.passedImageDataVsLvgl;
+    case Metric::ImageDataVsReactNative:
+        return result.passedImageDataVsReactNative;
     }
     return false;
 }
@@ -720,6 +779,8 @@ QString tst_PsdExporterSimilarity::metricTargetImage(const Result &result, Metri
         return result.flutterRel;
     case Metric::ImageDataVsLvgl:
         return result.lvglRel;
+    case Metric::ImageDataVsReactNative:
+        return result.reactNativeRel;
     }
     return QString();
 }
@@ -737,6 +798,8 @@ QString tst_PsdExporterSimilarity::metricDiffImage(const Result &result, Metric 
         return result.flutterDiffRel;
     case Metric::ImageDataVsLvgl:
         return result.lvglDiffRel;
+    case Metric::ImageDataVsReactNative:
+        return result.reactNativeDiffRel;
     }
     return QString();
 }
@@ -778,6 +841,8 @@ bool tst_PsdExporterSimilarity::metricSourceExists(const Result &result, Metric 
         return result.hasFlutterSource;
     case Metric::ImageDataVsLvgl:
         return result.hasLvglSource;
+    case Metric::ImageDataVsReactNative:
+        return result.hasReactNativeSource;
     }
     return false;
 }
@@ -795,6 +860,8 @@ bool tst_PsdExporterSimilarity::metricOutputExists(const Result &result, Metric 
         return result.hasFlutter;
     case Metric::ImageDataVsLvgl:
         return result.hasLvgl;
+    case Metric::ImageDataVsReactNative:
+        return result.hasReactNative;
     }
     return false;
 }
@@ -897,11 +964,18 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
     const auto [slTotal, slPassed, slAvg] = accumulate(Metric::ImageDataVsSlint);
     const auto [flTotal, flPassed, flAvg] = accumulate(Metric::ImageDataVsFlutter);
     const auto [lvTotal, lvPassed, lvAvg] = accumulate(Metric::ImageDataVsLvgl);
+    const auto [rnTotal, rnPassed, rnAvg] = accumulate(Metric::ImageDataVsReactNative);
+    // The React Native column only exists when it was requested
+    const bool rn = m_renderReactNative;
+    auto rnCell = [&](const QString &cell) { return rn ? cell + QStringLiteral(" |") : QString(); };
 
     stream << "## Summary Statistics\n\n";
-    stream << "| Metric | Image Data vs QPsdView | Image Data vs QtQuick Export | Image Data vs Slint Export | Image Data vs Flutter Export | Image Data vs LVGL Export |\n";
-    stream << "|--------|------------------------|------------------------------|----------------------------|------------------------------|---------------------------|\n";
-    stream << "| Total Tests | " << pvTotal << " | " << qtTotal << " | " << slTotal << " | " << flTotal << " | " << lvTotal << " |\n";
+    stream << "| Metric | Image Data vs QPsdView | Image Data vs QtQuick Export | Image Data vs Slint Export | Image Data vs Flutter Export | Image Data vs LVGL Export |"
+           << rnCell(QStringLiteral(" Image Data vs React Native Export")) << "\n";
+    stream << "|--------|------------------------|------------------------------|----------------------------|------------------------------|---------------------------|"
+           << (rn ? "-----------------------------------|" : "") << "\n";
+    stream << "| Total Tests | " << pvTotal << " | " << qtTotal << " | " << slTotal << " | " << flTotal << " | " << lvTotal << " |"
+           << rnCell(u' ' + QString::number(rnTotal)) << "\n";
     stream << "| Passed Tests (>50%) | " << pvPassed << " ("
            << QString::number(pvTotal > 0 ? 100.0 * pvPassed / pvTotal : 0.0, 'f', 1)
            << "%) | " << qtPassed << " ("
@@ -912,16 +986,19 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
            << QString::number(flTotal > 0 ? 100.0 * flPassed / flTotal : 0.0, 'f', 1)
            << "%) | " << lvPassed << " ("
            << QString::number(lvTotal > 0 ? 100.0 * lvPassed / lvTotal : 0.0, 'f', 1)
-           << "%) |\n";
+           << "%) |"
+           << rnCell(QStringLiteral(" %1 (%2%)").arg(rnPassed).arg(QString::number(rnTotal > 0 ? 100.0 * rnPassed / rnTotal : 0.0, 'f', 1)))
+           << "\n";
     stream << "| Average Similarity | "
            << QString::number(pvAvg, 'f', 2) << "% | "
            << QString::number(qtAvg, 'f', 2) << "% | "
            << QString::number(slAvg, 'f', 2) << "% | "
            << QString::number(flAvg, 'f', 2) << "% | "
-           << QString::number(lvAvg, 'f', 2) << "% |\n";
+           << QString::number(lvAvg, 'f', 2) << "% |"
+           << rnCell(u' ' + QString::number(rnAvg, 'f', 2) + u'%') << "\n";
 
     // Transparency: how many documents rely on the Photoshop-merged raster
-    int slPartial = 0, slBaked = 0, flPartial = 0, flBaked = 0, lvPartial = 0, lvBaked = 0;
+    int slPartial = 0, slBaked = 0, flPartial = 0, flBaked = 0, lvPartial = 0, lvBaked = 0, rnPartial = 0, rnBaked = 0;
     for (const auto &result : results) {
         slPartial += result.slintBakeState == 1;
         slBaked += result.slintBakeState == 2;
@@ -929,9 +1006,13 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
         flBaked += result.flutterBakeState == 2;
         lvPartial += result.lvglBakeState == 1;
         lvBaked += result.lvglBakeState == 2;
+        rnPartial += result.reactNativeBakeState == 1;
+        rnBaked += result.reactNativeBakeState == 2;
     }
-    stream << "| Partially baked docs | - | - | " << slPartial << " | " << flPartial << " | " << lvPartial << " |\n";
-    stream << "| Fully baked docs | - | - | " << slBaked << " | " << flBaked << " | " << lvBaked << " |\n\n";
+    stream << "| Partially baked docs | - | - | " << slPartial << " | " << flPartial << " | " << lvPartial << " |"
+           << rnCell(u' ' + QString::number(rnPartial)) << "\n";
+    stream << "| Fully baked docs | - | - | " << slBaked << " | " << flBaked << " | " << lvBaked << " |"
+           << rnCell(u' ' + QString::number(rnBaked)) << "\n\n";
     stream << "*baked* cells export the Photoshop-merged raster for the whole document, "
               "*partial* cells replace only unexpressible layers with their merged region; "
               "their similarity measures output fidelity, not native feature support. "
@@ -954,6 +1035,8 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
             return QString("exports/%1/%2/Flutter").arg(m_sourceId, relNoExt);
         case Metric::ImageDataVsLvgl:
             return QString("exports/%1/%2/LVGL").arg(m_sourceId, relNoExt);
+        case Metric::ImageDataVsReactNative:
+            return QString("exports/%1/%2/ReactNative").arg(m_sourceId, relNoExt);
         case Metric::ImageDataVsPsdView:
             break;
         }
@@ -978,6 +1061,7 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
         case Metric::ImageDataVsSlint: bake = r.slintBakeState; break;
         case Metric::ImageDataVsFlutter: bake = r.flutterBakeState; break;
         case Metric::ImageDataVsLvgl: bake = r.lvglBakeState; break;
+        case Metric::ImageDataVsReactNative: bake = r.reactNativeBakeState; break;
         default: break;
         }
         const QString suffix = bake == 2 ? QStringLiteral(" *baked*")
@@ -999,9 +1083,11 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
     };
 
     const QString sourceRepoBase = sourceRepositoryBaseUrl();
-    const QString tableHeader =
-        "| Image Data | QPsdView | QtQuick | Slint | Flutter | LVGL |\n"
-        "|---:|---:|---:|---:|---:|---:|\n";
+    const QString tableHeader = rn
+        ? QStringLiteral("| Image Data | QPsdView | QtQuick | Slint | Flutter | LVGL | React Native |\n"
+                         "|---:|---:|---:|---:|---:|---:|---:|\n")
+        : QStringLiteral("| Image Data | QPsdView | QtQuick | Slint | Flutter | LVGL |\n"
+                         "|---:|---:|---:|---:|---:|---:|\n");
 
     QString currentCategory;
     bool firstCategory = true;
@@ -1035,14 +1121,16 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
                << similarityCell(result, Metric::ImageDataVsQtQuick) << " | "
                << similarityCell(result, Metric::ImageDataVsSlint) << " | "
                << similarityCell(result, Metric::ImageDataVsFlutter) << " | "
-               << similarityCell(result, Metric::ImageDataVsLvgl) << " |\n";
+               << similarityCell(result, Metric::ImageDataVsLvgl) << " |"
+               << rnCell(u' ' + similarityCell(result, Metric::ImageDataVsReactNative)) << "\n";
         stream << "| "
                << imageCell(result.imageDataRel, result.hasImageData) << " | "
                << imageCell(result.psdViewRel, result.hasPsdView) << " | "
                << imageCell(result.qtQuickRel, result.hasQtQuick) << " | "
                << imageCell(result.slintRel, result.hasSlint) << " | "
                << imageCell(result.flutterRel, result.hasFlutter) << " | "
-               << imageCell(result.lvglRel, result.hasLvgl) << " |\n";
+               << imageCell(result.lvglRel, result.hasLvgl) << " |"
+               << rnCell(u' ' + imageCell(result.reactNativeRel, result.hasReactNative)) << "\n";
     }
     stream << "\n";
 }
@@ -1085,13 +1173,14 @@ void tst_PsdExporterSimilarity::initTestCase()
     m_renderSlint = exporterList.contains("slint");
     m_renderFlutter = exporterList.contains("flutter");
     m_renderLvgl = exporterList.contains("lvgl");
+    m_renderReactNative = exporterList.contains("reactnative");
 
     bool limitOk = false;
     const int limit = qEnvironmentVariable("QTPSD_SIMILARITY_LIMIT").toInt(&limitOk);
     m_limit = (limitOk && limit > 0) ? limit : 0;
 
     m_psdExporterBin = findPsdExporterBin();
-    if ((m_renderQtQuick || m_renderSlint || m_renderFlutter || m_renderLvgl) && m_runExport) {
+    if ((m_renderQtQuick || m_renderSlint || m_renderFlutter || m_renderLvgl || m_renderReactNative) && m_runExport) {
         QVERIFY2(!m_psdExporterBin.isEmpty(), "psdexporter binary not found. Set QTPSD_PSDEXPORTER_BIN or add it to PATH.");
     }
 
@@ -1116,6 +1205,12 @@ void tst_PsdExporterSimilarity::initTestCase()
         QVERIFY2(!m_lvglCaptureScript.isEmpty(), "LVGL capture script not found. Expected scripts/lvgl2png.sh or set QTPSD_LVGL_CAPTURE_SCRIPT.");
     }
 
+    m_reactNativeCaptureScript = findReactNativeCaptureScript();
+    if (m_renderReactNative) {
+        QVERIFY2(!m_reactNativeCaptureScript.isEmpty(), "React Native capture script not found. Expected scripts/reactnative2png.sh or set QTPSD_REACTNATIVE_CAPTURE_SCRIPT.");
+        QDir().mkpath(m_outputBaseDir + "/images/reactnative/" + m_sourceId);
+    }
+
     QDir().mkpath(m_outputBaseDir + "/images/qtquick/" + m_sourceId);
     QDir().mkpath(m_outputBaseDir + "/images/slint/" + m_sourceId);
     QDir().mkpath(m_outputBaseDir + "/images/flutter/" + m_sourceId);
@@ -1126,7 +1221,7 @@ void tst_PsdExporterSimilarity::initTestCase()
     qInfo() << "PSD root:" << m_psdRoot;
     qInfo() << "Output directory:" << m_outputBaseDir;
     qInfo() << "Run export:" << m_runExport << "QtQuick:" << m_renderQtQuick << "Slint:" << m_renderSlint << "Flutter:" << m_renderFlutter
-            << "LVGL:" << m_renderLvgl
+            << "LVGL:" << m_renderLvgl << "React Native:" << m_renderReactNative
             << "Export-only:" << m_exportOnly;
 }
 
@@ -1166,6 +1261,8 @@ void tst_PsdExporterSimilarity::generateReport()
         const QString flutterDiffRel = "images/flutter/" + m_sourceId + "/" + relNoExt + "_diff.png";
         const QString lvglRel = "images/lvgl/" + m_sourceId + "/" + relNoExt + ".png";
         const QString lvglDiffRel = "images/lvgl/" + m_sourceId + "/" + relNoExt + "_diff.png";
+        const QString reactNativeRel = "images/reactnative/" + m_sourceId + "/" + relNoExt + ".png";
+        const QString reactNativeDiffRel = "images/reactnative/" + m_sourceId + "/" + relNoExt + "_diff.png";
 
         result.imageDataRel = imageDataRel;
         result.psdViewRel = psdViewRel;
@@ -1178,6 +1275,8 @@ void tst_PsdExporterSimilarity::generateReport()
         result.flutterDiffRel = flutterDiffRel;
         result.lvglRel = lvglRel;
         result.lvglDiffRel = lvglDiffRel;
+        result.reactNativeRel = reactNativeRel;
+        result.reactNativeDiffRel = reactNativeDiffRel;
 
         const QString imageDataAbs = m_outputBaseDir + "/" + imageDataRel;
         const QString psdViewAbs = m_outputBaseDir + "/" + psdViewRel;
@@ -1190,15 +1289,19 @@ void tst_PsdExporterSimilarity::generateReport()
         const QString flutterDiffAbs = m_outputBaseDir + "/" + flutterDiffRel;
         const QString lvglAbs = m_outputBaseDir + "/" + lvglRel;
         const QString lvglDiffAbs = m_outputBaseDir + "/" + lvglDiffRel;
+        const QString reactNativeAbs = m_outputBaseDir + "/" + reactNativeRel;
+        const QString reactNativeDiffAbs = m_outputBaseDir + "/" + reactNativeDiffRel;
         const QString qtQuickSourceAbs = m_outputBaseDir + "/exports/" + m_sourceId + "/" + relNoExt + "/QtQuick/MainWindow.ui.qml";
         const QString slintSourceAbs = m_outputBaseDir + "/exports/" + m_sourceId + "/" + relNoExt + "/Slint/MainWindow.slint";
         const QString flutterSourceAbs = m_outputBaseDir + "/exports/" + m_sourceId + "/" + relNoExt + "/Flutter/main_window.dart";
         const QString lvglSourceAbs = m_outputBaseDir + "/exports/" + m_sourceId + "/" + relNoExt + "/LVGL/main_screen.c";
+        const QString reactNativeSourceAbs = m_outputBaseDir + "/exports/" + m_sourceId + "/" + relNoExt + "/ReactNative/components/MainScreen.tsx";
 
         result.hasQtQuickSource = QFileInfo::exists(qtQuickSourceAbs);
         result.hasSlintSource = QFileInfo::exists(slintSourceAbs);
         result.hasFlutterSource = QFileInfo::exists(flutterSourceAbs);
         result.hasLvglSource = QFileInfo::exists(lvglSourceAbs);
+        result.hasReactNativeSource = QFileInfo::exists(reactNativeSourceAbs);
 
         // Classify how much of the export is baked from the merged image
         auto bakeState = [&](const QString &exporterDir, const QString &imagesSub) -> int {
@@ -1213,6 +1316,7 @@ void tst_PsdExporterSimilarity::generateReport()
         result.slintBakeState = bakeState(QStringLiteral("Slint"), QStringLiteral("images"));
         result.flutterBakeState = bakeState(QStringLiteral("Flutter"), QStringLiteral("assets/images"));
         result.lvglBakeState = bakeState(QStringLiteral("LVGL"), QStringLiteral("images"));
+        result.reactNativeBakeState = bakeState(QStringLiteral("ReactNative"), QStringLiteral("assets/images"));
 
         QImage imageDataImage(imageDataAbs);
         QImage psdViewImage(psdViewAbs);
@@ -1385,6 +1489,41 @@ void tst_PsdExporterSimilarity::generateReport()
                 result.passedImageDataVsLvgl = result.similarityImageDataVsLvgl > 50.0;
                 QDir().mkpath(QFileInfo(lvglDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, lvglImage).save(lvglDiffAbs);
+            }
+        }
+
+        if (m_renderReactNative) {
+            QImage reactNativeImage;
+
+            if (m_runExport) {
+                const QString exportDir = m_outputBaseDir + "/exports/" + m_sourceId + "/" + relNoExt + "/ReactNative";
+                QString errorMessage;
+                if (!exportPsd(psdPath, QStringLiteral("ReactNative"), exportDir, &errorMessage)) {
+                    qWarning().noquote() << "React Native export failed:" << relPsdPath << "\n" << errorMessage;
+                } else {
+                    const QString screenPath = exportDir + "/components/MainScreen.tsx";
+                    result.hasReactNativeSource = QFileInfo::exists(screenPath);
+                    if (result.hasReactNativeSource) {
+                        reactNativeImage = renderReactNative(screenPath, reactNativeAbs, &errorMessage);
+                        if (reactNativeImage.isNull()) {
+                            qWarning().noquote() << "React Native render failed:" << relPsdPath << "\n" << errorMessage;
+                        }
+                    } else {
+                        qWarning() << "React Native output is missing components/MainScreen.tsx:" << relPsdPath;
+                    }
+                }
+            }
+
+            if (reactNativeImage.isNull()) {
+                reactNativeImage.load(reactNativeAbs);
+            }
+
+            result.hasReactNative = !reactNativeImage.isNull();
+            if (!m_exportOnly && result.hasImageData && result.hasReactNative && imageDataImage.size() == reactNativeImage.size()) {
+                result.similarityImageDataVsReactNative = compareImages(imageDataImage, reactNativeImage);
+                result.passedImageDataVsReactNative = result.similarityImageDataVsReactNative > 50.0;
+                QDir().mkpath(QFileInfo(reactNativeDiffAbs).absolutePath());
+                createDiffImage(imageDataImage, reactNativeImage).save(reactNativeDiffAbs);
             }
         }
 
