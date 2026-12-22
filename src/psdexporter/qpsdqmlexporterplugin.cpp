@@ -34,6 +34,7 @@
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/qpsdadjustments.h>
+#include <QtPsdGui/qpsdfontfeatures.h>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -1537,6 +1538,24 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
 }
 
 namespace {
+// All Caps / Small Caps of a run. Photoshop draws All Caps with the font's
+// 'cpsp' feature and Small Caps with 'smcp' when the font has it; Qt's
+// synthesised small caps stay the fallback for fonts without 'smcp'.
+void insertCaps(QVariantHash &properties, const QFont &font, int fontCaps, const QString &text)
+{
+    if (fontCaps == 1) {
+        if (QtPsdGui::fontFeatureSubstitutesGlyphs(font, text, "smcp"))
+            properties.insert("font.features", "({ \"smcp\": 1 })"_L1);
+        else
+            properties.insert("font.capitalization", "Font.SmallCaps"_L1);
+    } else if (fontCaps == 2) {
+        properties.insert("font.capitalization", "Font.AllUppercase"_L1);
+        properties.insert("font.features", "({ \"cpsp\": 1 })"_L1);
+    }
+}
+}
+
+namespace {
 // Photoshop's faux italic slants the regular glyphs about the baseline by
 // about 14 degrees (measured against Photoshop-merged composites)
 constexpr qreal fauxItalicShear = 0.25;
@@ -1854,10 +1873,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 textElement->properties.insert("font.underline", true);
             if (run.strikethrough)
                 textElement->properties.insert("font.strikeout", true);
-            if (run.fontCaps == 1)
-                textElement->properties.insert("font.capitalization", "Font.SmallCaps"_L1);
-            else if (run.fontCaps == 2)
-                textElement->properties.insert("font.capitalization", "Font.AllUppercase"_L1);
+            insertCaps(textElement->properties, run.font, run.fontCaps, span.text);
 
             qreal letterSpacing = 0;
             if (span.tracking) {
@@ -2169,10 +2185,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             element->properties.insert("font.underline", true);
         if (run.strikethrough)
             element->properties.insert("font.strikeout", true);
-        if (run.fontCaps == 1)
-            element->properties.insert("font.capitalization", "Font.SmallCaps"_L1);
-        else if (run.fontCaps == 2)
-            element->properties.insert("font.capitalization", "Font.AllUppercase"_L1);
+        insertCaps(element->properties, run.font, run.fontCaps, run.text);
         if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
             const qreal ls = run.font.letterSpacing();
             if (qAbs(ls) > 0.01)
@@ -2349,10 +2362,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     textElement.properties.insert("font.underline", true);
                 if (run.strikethrough)
                     textElement.properties.insert("font.strikeout", true);
-                if (run.fontCaps == 1)
-                    textElement.properties.insert("font.capitalization", "Font.SmallCaps"_L1);
-                else if (run.fontCaps == 2)
-                    textElement.properties.insert("font.capitalization", "Font.AllUppercase"_L1);
+                insertCaps(textElement.properties, run.font, run.fontCaps, text);
                 if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
                     const qreal ls = run.font.letterSpacing();
                     if (qAbs(ls) > 0.01)
