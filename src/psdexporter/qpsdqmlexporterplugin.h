@@ -98,6 +98,7 @@ protected:
     // stroke as a gradient-filled outline drawn over them
     bool outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     void outputVectorMaskDensity(const QPsdShapeLayerItem *shape, Element *element) const;
+    void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     // A shape layer exported as Photoshop's raster with the effects Qt Quick
