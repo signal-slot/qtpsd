@@ -840,6 +840,9 @@ qreal QPsdExporterFlutterPlugin::textTopShift(const QPsdTextLayerItem *text)
     return text->textOrigin().y() - ascent - computeTextBounds(text).y();
 }
 
+// Extra stem width of Photoshop's Faux Bold, as a fraction of the font size
+static constexpr qreal fauxBoldStemRatio = 0.05;
+
 QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QPsdTextLayerItem::Run &run, const QPsdTextLayerItem *text) const
 {
     Element style;
@@ -855,13 +858,12 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
         }
     }
 
-    // QFont weights are CSS weights (100-900) as are Flutter's. Faux bold
-    // asks for bold: Flutter emboldens the face when the family has none.
+    // QFont weights are CSS weights (100-900) as are Flutter's. Photoshop's
+    // Faux Bold only thickens the regular face, which is drawn below with
+    // same-colour shadow copies rather than by asking for the Bold face.
     int weight = run.font.weight();
     if (weight <= 0)
         weight = QFont::Normal;
-    if (run.fauxBold)
-        weight = std::max(weight, int(QFont::Bold));
     weight = std::clamp((weight + 50) / 100 * 100, 100, 900);
     style.properties.insert("fontWeight", u"FontWeight.w%1"_s.arg(weight));
     style.properties.insert("fontVariations", u"[FontVariation.weight(%1)]"_s.arg(weight));
@@ -900,6 +902,21 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
         }
     }
     style.properties.insert("color", colorValue(textColor));
+    if (run.fauxBold) {
+        // Synthetic emboldening: copies of the glyphs shifted sideways
+        // thicken the stems by fauxBoldStemRatio of the font size
+        const qreal d = fontSize * fontScaleFactor * fauxBoldStemRatio / 2;
+        QVariantList shadows = style.properties.value("shadows").toList();
+        for (const qreal dx : { -d, d }) {
+            Element s;
+            s.type = "Shadow";
+            s.properties.insert("color", colorValue(textColor));
+            s.properties.insert("offset", u"Offset(%1, 0)"_s.arg(dx));
+            s.properties.insert("blurRadius", 0);
+            shadows.prepend(QVariant::fromValue(s));
+        }
+        style.properties.insert("shadows", shadows);
+    }
     if (run.underline && run.strikethrough)
         style.properties.insert("decoration", "TextDecoration.combine([TextDecoration.underline, TextDecoration.lineThrough])"_L1);
     else if (run.underline)
