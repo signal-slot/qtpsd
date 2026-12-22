@@ -568,6 +568,11 @@ static bool slintCannotExpressText(const QPsdTextLayerItem *text)
             return true;
         if (qAbs(run.baselineShift) > 0.001)
             return true;
+        // List items: Slint Text draws neither the bullet / number markers
+        // nor the marker column's indent, and the multi-run layout below
+        // joins the items' paragraphs into one line.
+        if (run.listLevel >= 0)
+            return true;
         const auto ucs = run.text.toUcs4();
         for (const char32_t c : ucs)
             if (isEmoji(c))
@@ -584,7 +589,8 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         return false;
     }
     // Warped text and text with features a single Slint Text cannot express
-    // (scale, small caps, baseline shift, emoji, faux bold/italic): draw the
+    // (scale, small caps, baseline shift, emoji, faux bold/italic, list
+    // markers): draw the
     // text layer's own raster (never the merged composite). The @tr
     // translatable hint is lost for raster text.
     if (text->isWarped() || slintCannotExpressText(text)) {
