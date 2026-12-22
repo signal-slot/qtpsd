@@ -27,6 +27,12 @@ Measure options:
                       (one relative path per line). The other lines of each TSV are
                       kept from the previous run in --out; files never measured are
                       not listed. Without --filter everything is run.
+  --files <listfile>  Restrict the measured files AND the printed averages / TSV lines to the
+                      psd-zoo relative paths listed in <listfile> (one per line). Applies
+                      before --filter; implies --all's file universe for the lookup.
+  --files-from-report <commit>
+                      Same, with the list taken from docs/similarity_report_psd-zoo.md at
+                      <commit> (git show <commit>:docs/similarity_report_psd-zoo.md).
   --all               Measure every psd/psb of the submodule. Default: only the files listed in
                       docs/similarity_report_psd-zoo.md (the original 337), read-only, so the
                       averages are comparable with the committed report.
@@ -68,6 +74,8 @@ build_dir="${repo_root}/build/check"
 out_dir=""
 exporters="slint,lvgl"
 filter=""
+files_list=""
+files_commit=""
 all_files=0
 threshold="0.05"
 mode="measure"
@@ -82,6 +90,8 @@ while [[ $# -gt 0 ]]; do
     --out) out_dir="$2"; shift 2 ;;
     --exporters) exporters="$2"; shift 2 ;;
     --filter) filter="$2"; shift 2 ;;
+    --files) files_list="$2"; shift 2 ;;
+    --files-from-report) files_commit="$2"; shift 2 ;;
     --all) all_files=1; shift ;;
     --jobs) jobs="$2"; shift 2 ;;
     --timeout) tmo="$2"; shift 2 ;;
@@ -241,6 +251,23 @@ if [[ "${all_files}" == "0" && -f "${baseline_report}" ]]; then
 else
   cp "${all_found}" "${all_list}"
 fi
+if [[ -n "${files_commit}" ]]; then
+  [[ -z "${files_list}" ]] || { echo "--files and --files-from-report are exclusive" >&2; exit 2; }
+  files_list="${out_dir}/files_from_report.txt"
+  git -C "${repo_root}" show "${files_commit}:docs/similarity_report_psd-zoo.md" \
+    | sed -n 's#^| \[[^]]*\](https://github.com/signal-slot/psd-zoo/blob/[^/]*/\([^)]*\)).*#\1#p' | LC_ALL=C sort -u > "${files_list}" \
+    || { echo "cannot read the report at ${files_commit}" >&2; exit 1; }
+elif [[ -n "${files_list}" ]]; then
+  [[ -f "${files_list}" ]] || { echo "--files: no such file: ${files_list}" >&2; exit 2; }
+fi
+if [[ -n "${files_list}" ]]; then
+  grep -v '^[[:space:]]*$' "${files_list}" | LC_ALL=C sort -u > "${all_list}.req" || true
+  grep -Fxf "${all_list}.req" "${all_found}" > "${all_list}" || true
+  [[ "$(wc -l < "${all_list}")" == "$(wc -l < "${all_list}.req")" ]] \
+    || echo "   warning: some listed files are not in the psd-zoo submodule" >&2
+  rm -f "${all_list}.req"
+  [[ -s "${all_list}" ]] || { echo "--files: none of the listed files exist" >&2; exit 1; }
+fi
 selected="${out_dir}/selected_files.txt"
 if [[ -z "${filter}" ]]; then
   cp "${all_list}" "${selected}"
@@ -285,6 +312,20 @@ while IFS= read -r f; do
 done < "${selected}"
 
 # ---- Step 2: export + capture, in parallel ---------------------------------
+# capture_retry <log> <cmd...>: run a capture; if it fails with an X-server connection error
+# (parallel xvfb), retry once serially (flock) before giving up.
+capture_retry() {
+  local log="$1"; shift
+  local mark; mark="$(wc -c < "${log}")"
+  "$@" >> "${log}" 2>&1 && return 0
+  if tail -c +"$((mark + 1))" "${log}" | grep -q 'Failed to open connection to X server\|cannot open display\|Cannot connect to X'; then
+    echo "   X server connection error, retrying serially: ${log##*/}"
+    echo "== retry (serial) ==" >> "${log}"
+    flock "${out_dir}/logs/.capture_retry.lock" "$@" >> "${log}" 2>&1
+    return $?
+  fi
+  return 1
+}
 export_one() {  # export_one <exporter> <relative psd path>; CMD_STR/PLUGIN_STR carry the arrays
   local e="$1" f="$2" type entry
   local -a cap_cmd qt_plugin_env
@@ -304,14 +345,14 @@ export_one() {  # export_one <exporter> <relative psd path>; CMD_STR/PLUGIN_STR 
   fi
   [[ -f "${odir}/${entry}" ]] || { echo "   no ${entry}: ${e} ${f}"; return 0; }
   case "$e" in
-    slint) timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" >> "${log}" 2>&1 || echo "   capture failed: ${e} ${f}" ;;
-    lvgl) timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" >> "${log}" 2>&1 || echo "   capture failed: ${e} ${f}" ;;
-    qtquick) QML_DISABLE_DISTANCE_FIELD=1 QML_CAPTURE_DELAY=2 timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" >> "${log}" 2>&1 || echo "   capture failed: ${e} ${f}" ;;
-    flutter) timeout -k 5 $((tmo * 3)) "${cap_cmd[@]}" "${odir}/${entry}" "${png}" >> "${log}" 2>&1 || echo "   capture failed: ${e} ${f}" ;;
+    slint) capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
+    lvgl) capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
+    qtquick) QML_DISABLE_DISTANCE_FIELD=1 QML_CAPTURE_DELAY=2 capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
+    flutter) capture_retry "${log}" timeout -k 5 $((tmo * 3)) "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
   esac
   return 0
 }
-export -f export_one run_env
+export -f export_one run_env capture_retry
 export exports_dir images source_id out_dir psdexporter_bin source_root tmo
 
 for e in "${exp_list[@]}"; do
