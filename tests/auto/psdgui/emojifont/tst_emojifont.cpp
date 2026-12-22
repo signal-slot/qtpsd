@@ -391,7 +391,7 @@ void tst_EmojiFont::renderMatchesPhotoshopComposite()
     // artwork (another version of Noto Color Emoji, Apple Color Emoji, Segoe
     // UI Emoji, a monochrome fallback) is another face: the test skips,
     // naming the needed and the resolved face, rather than lowering the floor.
-    constexpr double kFloor = 95;
+    constexpr double kFloor = 97;
 
     QDir root(QFileInfo(probe).absolutePath());
     QVERIFY2(root.cdUp(), qPrintable(u"cannot reach the psd-zoo root from %1"_s
