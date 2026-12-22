@@ -159,7 +159,6 @@ layer's shape), `mask/multiple_masks` 42.1, `psb/layer_mask` 21.7,
 
 ### 8. Shapes and vector masks
 Smallest loss. Beyond the gradient/pattern/stroke items above only `shape/no_fill` 81.7 and `shape/vector_stroke` 93.9 lose points; the other shape files are 100%.
-fills/strokes).
 
 ## Notes for the fix items
 - Empty-`require` and `< />` fixes are exporter-only and cheap; the `< />` one
