@@ -638,6 +638,15 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     if (!shape->layerMask().isNull())
         return outputShapeImage(shape, shapeIndex, element);
 
+    // A texture brush (the diamond gradient fill) or a hatch pattern is not a
+    // colour lv_obj can show: reading its colour would draw solid black. The
+    // layer image carries the fill.
+    if (!effectiveGradient(shape)) {
+        const Qt::BrushStyle bs = shape->brush().style();
+        if (bs != Qt::NoBrush && bs != Qt::SolidPattern)
+            return outputShapeImage(shape, shapeIndex, element);
+    }
+
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::None: {
         const QGradient *g = effectiveGradient(shape);
