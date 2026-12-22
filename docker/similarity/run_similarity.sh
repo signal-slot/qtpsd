@@ -140,7 +140,11 @@ echo 0 > "${fail_file}"
 ok_file="$(mktemp)"
 echo 0 > "${ok_file}"
 orig_trap="$(trap -p EXIT | sed "s/^trap -- '//;s/' EXIT$//")"
-trap "${orig_trap}; rm -f '${fail_file}' '${ok_file}'" EXIT
+if [[ -n "${orig_trap}" ]]; then
+  trap "${orig_trap}; rm -f '${fail_file}' '${ok_file}'" EXIT
+else
+  trap "rm -f '${fail_file}' '${ok_file}'" EXIT
+fi
 
 run_capture() {
   local kind="$1" input="$2" output="$3" script="$4" rel="$5"
