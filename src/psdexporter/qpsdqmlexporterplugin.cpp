@@ -653,6 +653,12 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
 
         const auto dropShadowMap = item->dropShadow();
         auto shadow = parseDropShadow(dropShadowMap);
+        // With "Transparency Shapes Layer" off (tsly 0) the effect shape is
+        // the full canvas, so a drop shadow the layer knocks out is covered
+        // everywhere and nothing of it shows (as QPsdView does)
+        if (shadow && dropShadowMap.value("layerConceals"_L1).toBool(true)
+            && !item->transparencyShapesLayer())
+            shadow.reset();
         if (shadow) {
             Element effect;
             // "Use Global Light" takes the document's angle instead of the
