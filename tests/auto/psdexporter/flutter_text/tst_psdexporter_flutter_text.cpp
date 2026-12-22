@@ -26,7 +26,7 @@ private slots:
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
-    QString exportFile(const QString &rel, QList<QPsdTextLayerItem::Run> *runs = nullptr) const;
+    QString exportFile(const QString &rel, QList<QPsdTextLayerItem::Run> *runs = nullptr, QPointF *origin = nullptr) const;
 };
 
 void tst_PsdExporterFlutterText::initTestCase()
@@ -36,7 +36,7 @@ void tst_PsdExporterFlutterText::initTestCase()
     QVERIFY(QPsdExporterPlugin::plugin("Flutter"));
 }
 
-QString tst_PsdExporterFlutterText::exportFile(const QString &rel, QList<QPsdTextLayerItem::Run> *runs) const
+QString tst_PsdExporterFlutterText::exportFile(const QString &rel, QList<QPsdTextLayerItem::Run> *runs, QPointF *origin) const
 {
     QPsdGuiLayerTreeItemModel guiModel;
     QPsdExporterTreeItemModel model;
@@ -46,8 +46,11 @@ QString tst_PsdExporterFlutterText::exportFile(const QString &rel, QList<QPsdTex
         std::function<void(const QModelIndex &)> visit = [&](const QModelIndex &parent) {
             for (int i = 0; i < model.rowCount(parent); ++i) {
                 const auto idx = model.index(i, 0, parent);
-                if (const auto *t = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(idx)))
+                if (const auto *t = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(idx))) {
                     *runs = t->runs();
+                    if (origin)
+                        *origin = t->textOrigin();
+                }
                 visit(idx);
             }
         };
@@ -80,7 +83,8 @@ static qreal positionedTop(const QString &code)
 void tst_PsdExporterFlutterText::baselineShift()
 {
     QList<QPsdTextLayerItem::Run> runs;
-    const QString shifted = exportFile("text/baseline_shift.psd", &runs);
+    QPointF origin;
+    const QString shifted = exportFile("text/baseline_shift.psd", &runs, &origin);
     QVERIFY(!shifted.isEmpty());
     QVERIFY(!runs.isEmpty());
     // decoded from the Photoshop-authored file: every run is shifted up
@@ -88,13 +92,22 @@ void tst_PsdExporterFlutterText::baselineShift()
     QVERIFY(shift > 1.0);
     for (const auto &run : runs)
         QCOMPARE(run.baselineShift, shift);
-    // The plain text of the same layout is placed at the unshifted top
     const qreal top = positionedTop(shifted);
     QVERIFY(!qIsNaN(top));
-    // The unshifted placement of this 36 px point text is at top 86.6016;
-    // the Photoshop baseline shift (10) moves the box up by that amount
-    QCOMPARE_NE(runs.first().font.pointSizeF(), 0.0);
-    QVERIFY2(qAbs(top - (86.6016 - shift)) < 0.01, qPrintable(QString::number(top)));
+    // Flutter puts the first baseline one ascent below the top of the Text and
+    // Photoshop has it at the text origin, so without the shift the top would
+    // be origin.y - ascent. The ascent comes from the host's font, which
+    // differs between systems (fallback face, OS/2 vs hhea metrics), so it is
+    // taken from the host's own metrics with a tolerance of 15% of the font
+    // size. That is below the Photoshop shift (10 px at 36 px), so a top that
+    // does not subtract the shift, or subtracts it twice, still fails.
+    const qreal size = runs.first().font.pointSizeF();
+    QVERIFY(size > 0);
+    QFont font = runs.first().font;
+    font.setPixelSize(qRound(size));
+    const qreal expectedUnshifted = origin.y() - QFontMetricsF(font).ascent();
+    QVERIFY2(qAbs(top + shift - expectedUnshifted) < 0.15 * size && 0.15 * size < shift,
+             qPrintable(QString::number(top)));
 }
 
 void tst_PsdExporterFlutterText::dropShadowAndOverlay()
