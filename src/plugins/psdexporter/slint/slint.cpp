@@ -550,10 +550,14 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
 };
 
 // True when a Slint Text element cannot reproduce the text layer's runs.
-// The layer transform (rotation) is not exposed by QPsdTextLayerItem, so
-// rotated text is not detected here.
+// Rotated, skewed or non-uniformly scaled text cannot be a plain Text either
+// (a uniform scale is already folded into the font size).
 static bool slintCannotExpressText(const QPsdTextLayerItem *text)
 {
+    const QTransform t = text->transform();
+    if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+        || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
+        return true;
     const auto isEmoji = [](char32_t c) {
         return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
     };
