@@ -11,15 +11,23 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 
 #include <QtGui/QBrush>
+#include <QtGui/QConicalGradient>
+#include <QtGui/QLinearGradient>
+#include <QtGui/QRadialGradient>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
 
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/qpsddescriptor.h>
+#include <QtPsdCore/qpsdenum.h>
+#include <QtPsdCore/qpsdvectorstrokedata.h>
 #include <QtPsdGui/QPsdBorder>
+#include <QtPsdGui/QPsdPatternFill>
 
 QT_BEGIN_NAMESPACE
 
@@ -81,6 +89,16 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    // How the fill of a shape layer is drawn (shapeFill())
+    enum class ShapeFill {
+        Plain,      // a colour (backgroundColor, an SVG fill colour) or none
+        Gradient,   // an SVG LinearGradient or RadialGradient
+        Pattern,    // an SVG Pattern of the pattern image
+        Omitted,    // left out (reported)
+    };
+    ShapeFill shapeFill(const QPsdShapeLayerItem *shape) const;
+    QString outputSvgFill(const QPsdShapeLayerItem *shape, ShapeFill kind, Element *svg,
+                          const std::function<QColor(const QColor &)> &color, bool *opaque) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     void reportUnsupported(const QModelIndex &index) const;
     QString outputPathData(const QPainterPath &path) const;
@@ -560,6 +578,102 @@ void reportOmitted(const QPsdAbstractLayerItem *item, const QString &attribute)
     qWarning().noquote() << u"reactnative exporter: layer '%1': %2"_s.arg(item->name(), attribute);
 }
 
+// ---- SVG scaffolding (react-native-svg) ------------------------------------
+// An Svg element keeps its definitions (gradients, patterns, clips, masks) in
+// one Defs child, its first. Ids are global in the rendered document (the
+// DOM on the web), so each is the kind of definition and the layer id:
+// "fill12", "strokeClip12", ... (svgId()). The generic renderer in saveTo()
+// prints the props of these elements (svgPropOrder()): a QString prop as an
+// attribute string, a number as a {number} expression, "href" as the
+// expression it holds (a require()).
+
+// The Defs child of an Svg element, created as its first child when missing
+QPsdExporterReactNativePlugin::Element &svgDefs(QPsdExporterReactNativePlugin::Element *svg)
+{
+    if (svg->children.isEmpty() || svg->children.first().type != "Defs"_L1) {
+        QPsdExporterReactNativePlugin::Element defs;
+        defs.type = "Defs"_L1;
+        svg->children.prepend(defs);
+    }
+    return svg->children.first();
+}
+
+// The document-wide id of a definition of kind for the layer
+QString svgId(const QPsdAbstractLayerItem *item, QLatin1StringView kind)
+{
+    return u"%1%2"_s.arg(kind).arg(item->id());
+}
+
+// "url(#<id>)"
+QString svgUrl(const QString &id)
+{
+    return u"url(#%1)"_s.arg(id);
+}
+
+// A number of SVG geometry with at most four decimals
+double svgNumber(qreal v)
+{
+    return std::round(v * 10000) / 10000.0;
+}
+
+// An SVG transform attribute for a QTransform ("matrix(a b c d e f)"), empty
+// for the identity
+QString svgTransform(const QTransform &t)
+{
+    if (t.isIdentity())
+        return {};
+    const auto n = [](qreal v) { return QString::number(svgNumber(v), 'g', 12); };
+    return u"matrix(%1 %2 %3 %4 %5 %6)"_s.arg(n(t.m11()), n(t.m12()), n(t.m21()), n(t.m22()), n(t.dx()), n(t.dy()));
+}
+
+// The order the generic renderer prints the props of SVG elements in
+const QList<QLatin1StringView> &svgPropOrder()
+{
+    static const QList<QLatin1StringView> order = {
+        "id"_L1, "gradientUnits"_L1, "patternUnits"_L1, "maskUnits"_L1, "fill"_L1,
+        "x"_L1, "y"_L1, "x1"_L1, "y1"_L1, "x2"_L1, "y2"_L1,
+        "cx"_L1, "cy"_L1, "r"_L1, "fx"_L1, "fy"_L1,
+        "width"_L1, "height"_L1, "offset"_L1, "stopColor"_L1, "stopOpacity"_L1,
+        "gradientTransform"_L1, "patternTransform"_L1, "preserveAspectRatio"_L1, "href"_L1,
+    };
+    return order;
+}
+
+// <Stop>s of a QGradient: colours as #RRGGBB, alpha as stopOpacity
+QList<QPsdExporterReactNativePlugin::Element> svgStops(const QGradientStops &stops, const std::function<QColor(const QColor &)> &color)
+{
+    QList<QPsdExporterReactNativePlugin::Element> ret;
+    for (const auto &stop : stops) {
+        const QColor c = color(stop.second);
+        QPsdExporterReactNativePlugin::Element s;
+        s.type = "Stop"_L1;
+        s.props.insert("offset"_L1, svgNumber(std::clamp(stop.first, 0.0, 1.0)));
+        s.props.insert("stopColor"_L1, c.name(QColor::HexRgb).toUpper());
+        if (c.alpha() != 255)
+            s.props.insert("stopOpacity"_L1, svgNumber(c.alphaF()));
+        ret.append(s);
+    }
+    return ret;
+}
+
+// The GdFl descriptor of a gradient fill layer (empty without one)
+QHash<QByteArray, QVariant> gradientFillDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    if (!info.contains("GdFl"))
+        return {};
+    return info.value("GdFl").value<QPsdDescriptor>().data();
+}
+
+// Does the layer paint its fill at all (a vector stroke may turn it off)
+bool shapeFillEnabled(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    if (!info.contains("vstk"))
+        return true;
+    return info.value("vstk").value<QPsdVectorStrokeData>().fillEnabled();
+}
+
 // The stroke effect of an image layer React Native draws as a View border:
 // one enabled stroke (several in lfx2 are not read) filled with one colour.
 // The border follows the layer's box, not its pixels' outline.
@@ -593,10 +707,163 @@ QString blendModeName(QPsdBlend::Mode mode)
 
 } // namespace
 
+// How React Native draws the fill of a shape layer, reporting what it leaves
+// out. Gradients and patterns are SVG paints (outputSvgFill()): the sampled
+// stops of QPsdShapeLayerItem::brush() already carry Photoshop's
+// interpolation, midpoints, opacity stops, reverse and reflection, and its
+// geometry the angle, scale and offset. React Native has no conic and no
+// diamond gradient, so those fills are left out; dither is ignored.
+QPsdExporterReactNativePlugin::ShapeFill QPsdExporterReactNativePlugin::shapeFill(const QPsdShapeLayerItem *shape) const
+{
+    // A gradient overlay effect replaces the fill (effectiveGradient()); it
+    // is drawn in one colour and reported by outputShape()
+    if (shape->gradient() || !shapeFillEnabled(shape))
+        return ShapeFill::Plain;
+
+    const auto gdfl = gradientFillDescriptor(shape);
+    const QBrush brush = shape->brush();
+    const QByteArray type = gdfl.value("Type").value<QPsdEnum>().value();
+    if (const QGradient *g = brush.gradient()) {
+        if (g->type() == QGradient::LinearGradient || g->type() == QGradient::RadialGradient) {
+            if (gdfl.value("Dthr").toBool())
+                reportOmitted(shape, u"gradient dither unsupported, ignored"_s);
+            return ShapeFill::Gradient;
+        }
+        if (g->type() == QGradient::ConicalGradient)
+            reportOmitted(shape, u"gradient fill type Angle unsupported, fill omitted"_s);
+        else
+            reportOmitted(shape, u"gradient fill unsupported, fill omitted"_s);
+        return ShapeFill::Omitted;
+    }
+    if (brush.style() == Qt::TexturePattern) {
+        // The diamond gradient (QPsdShapeLayerItem renders it as an image)
+        if (type == "Dmnd")
+            reportOmitted(shape, u"gradient fill type Diamond unsupported, fill omitted"_s);
+        else
+            reportOmitted(shape, u"gradient fill unsupported, fill omitted"_s);
+        return ShapeFill::Omitted;
+    }
+    if (brush.style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty()) {
+        if (model()->guiLayerTreeItemModel()->patternImage(shape->vscgPatternId()).isNull()) {
+            reportOmitted(shape, u"pattern fill image missing, fill omitted"_s);
+            return ShapeFill::Omitted;
+        }
+        if (nativeColorOverlay(shape))
+            reportOmitted(shape, u"effect color overlay over a pattern fill unsupported, omitted"_s);
+        return ShapeFill::Pattern;
+    }
+    if (brush.style() == Qt::NoBrush && !gdfl.isEmpty()) {
+        // A gradient without colour stops (noise)
+        reportOmitted(shape, u"gradient fill without colour stops (noise) unsupported, fill omitted"_s);
+        return ShapeFill::Omitted;
+    }
+    return ShapeFill::Plain;
+}
+
+// The SVG paint of a Gradient or Pattern fill: its definition is added to
+// the Defs of svg (svgDefs()) with the id svgId(shape, "fill"), and the fill
+// attribute value is returned. The geometry is in layer pixels, the Svg's
+// own coordinates before the export scale (gradientTransform,
+// patternTransform). color maps each colour (a native colour overlay);
+// opaque tells whether every pixel of the paint is opaque.
+QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *shape, ShapeFill kind, Element *svg,
+                                                     const std::function<QColor(const QColor &)> &color, bool *opaque) const
+{
+    *opaque = false;
+    const QString id = svgId(shape, "fill"_L1);
+    const QTransform exportScale = QTransform::fromScale(horizontalScale, verticalScale);
+    Element paint;
+    paint.props.insert("id"_L1, id);
+
+    if (kind == ShapeFill::Gradient) {
+        const QGradient *g = shape->brush().gradient();
+        if (!g)
+            return u"none"_s;
+        paint.props.insert("gradientUnits"_L1, u"userSpaceOnUse"_s);
+        if (g->type() == QGradient::LinearGradient) {
+            const auto *linear = static_cast<const QLinearGradient *>(g);
+            paint.type = "LinearGradient"_L1;
+            paint.props.insert("x1"_L1, svgNumber(linear->start().x()));
+            paint.props.insert("y1"_L1, svgNumber(linear->start().y()));
+            paint.props.insert("x2"_L1, svgNumber(linear->finalStop().x()));
+            paint.props.insert("y2"_L1, svgNumber(linear->finalStop().y()));
+        } else {
+            const auto *radial = static_cast<const QRadialGradient *>(g);
+            paint.type = "RadialGradient"_L1;
+            paint.props.insert("cx"_L1, svgNumber(radial->center().x()));
+            paint.props.insert("cy"_L1, svgNumber(radial->center().y()));
+            paint.props.insert("r"_L1, svgNumber(radial->radius()));
+            paint.props.insert("fx"_L1, svgNumber(radial->focalPoint().x()));
+            paint.props.insert("fy"_L1, svgNumber(radial->focalPoint().y()));
+        }
+        const QString transform = svgTransform(exportScale);
+        if (!transform.isEmpty())
+            paint.props.insert("gradientTransform"_L1, transform);
+        paint.children = svgStops(g->stops(), color);
+        *opaque = std::all_of(g->stops().cbegin(), g->stops().cend(), [&](const QGradientStop &stop) {
+            return color(stop.second).alpha() == 255;
+        });
+    } else if (kind == ShapeFill::Pattern) {
+        // A tile of the pattern image anchored on the document origin and
+        // rotated by the angle, as QPsdShapeItem paints it
+        const QString patternId = shape->vscgPatternId();
+        const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
+        const QString name = tile.isNull() ? QString()
+            : imageStore.save(imageFileName(u"pattern_%1"_s.arg(patternId), "PNG"_L1), tile, "PNG");
+        if (name.isEmpty()) {
+            reportOmitted(shape, u"pattern fill image missing, fill omitted"_s);
+            return u"none"_s;
+        }
+        qreal scale = shape->vscgPatternScale();
+        if (scale <= 0)
+            scale = 1;
+        const int width = qMax(1, qRound(tile.width() * scale));
+        const int height = qMax(1, qRound(tile.height() * scale));
+        paint.type = "Pattern"_L1;
+        paint.props.insert("patternUnits"_L1, u"userSpaceOnUse"_s);
+        paint.props.insert("width"_L1, width);
+        paint.props.insert("height"_L1, height);
+        const QTransform brush = QPsdPatternFill::brushTransform(shape->vscgPatternAngle(), QPointF(),
+                                                                 -QPointF(shape->rect().topLeft()));
+        const QString transform = svgTransform(brush * exportScale);
+        if (!transform.isEmpty())
+            paint.props.insert("patternTransform"_L1, transform);
+        Element image;
+        image.type = "SvgImage"_L1;
+        image.props.insert("width"_L1, width);
+        image.props.insert("height"_L1, height);
+        image.props.insert("preserveAspectRatio"_L1, u"none"_s);
+        image.props.insert("href"_L1, imagePath(name));
+        paint.children.append(image);
+        *opaque = !tile.hasAlphaChannel();
+    } else {
+        return u"none"_s;
+    }
+
+    svgDefs(svg).children.append(paint);
+    return svgUrl(id);
+}
+
 bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
-    const auto path = shape->pathInfo();
+    auto path = shape->pathInfo();
+
+    // A gradient or a pattern fill is an SVG paint: a rectangle (or the
+    // whole layer) is then drawn as an Svg path as well
+    const ShapeFill fill = shapeFill(shape);
+    const bool svgPaint = fill == ShapeFill::Gradient || fill == ShapeFill::Pattern;
+    if (svgPaint && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
+        const QRectF r = path.type == QPsdAbstractLayerItem::PathInfo::None || path.rect.isEmpty()
+            ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
+        QPainterPath p;
+        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+            p.addRoundedRect(r, path.radius, path.radius);
+        else
+            p.addRect(r);
+        path.type = QPsdAbstractLayerItem::PathInfo::Path;
+        path.path = p;
+    }
 
     // The stroke React Native draws: one colour (a View border, an SVG
     // stroke). A gradient or pattern stroke is left out and reported; the
@@ -611,12 +878,10 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         reportOmitted(shape, u"gradient stroke unsupported, stroke omitted"_s);
         hasStroke = false;
     }
-    // A gradient fill, or the gradient overlay that replaces it
-    // (QPsdAbstractLayerItem::gradient()), is drawn in one colour of it
+    // The gradient overlay that replaces the fill
+    // (QPsdAbstractLayerItem::gradient()) is drawn in one colour of it
     if (shape->gradient())
         reportOmitted(shape, u"effect gradient overlay unsupported, drawn in one colour"_s);
-    else if (effectiveGradient(shape))
-        reportOmitted(shape, u"gradient fill unsupported, drawn in one colour"_s);
     strokeColor = withColorOverlay(shape, strokeColor);
     const auto fillColor = [&](const QColor &c) { return withColorOverlay(shape, c); };
 
@@ -626,16 +891,12 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         if (!outputBase(shapeIndex, element))
             return false;
 
-        // Background color
-        const QGradient *g = effectiveGradient(shape);
-        if (g) {
-            if (!g->stops().isEmpty()) {
-                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(g->stops().first().second))});
-            }
-        } else {
-            if (shape->brush() != Qt::NoBrush) {
-                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
-            }
+        // Background color (a gradient or pattern fill is an Svg path)
+        if (const QGradient *overlay = shape->gradient()) {
+            if (!overlay->stops().isEmpty())
+                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(overlay->stops().first().second))});
+        } else if (fill == ShapeFill::Plain && shape->brush() != Qt::NoBrush) {
+            element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
         }
         break;
     }
@@ -687,18 +948,13 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             }
         }
 
-        // Background color
-        const QGradient *g = effectiveGradient(shape);
-        if (g) {
-            // React Native has no gradient backgrounds: the first colour
-            // (reported above)
-            if (!g->stops().isEmpty()) {
-                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(g->stops().first().second))});
-            }
-        } else {
-            if (shape->brush() != Qt::NoBrush) {
-                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
-            }
+        // Background color (a gradient or pattern fill is an Svg path)
+        if (const QGradient *overlay = shape->gradient()) {
+            // The first colour of a gradient overlay (reported above)
+            if (!overlay->stops().isEmpty())
+                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(overlay->stops().first().second))});
+        } else if (fill == ShapeFill::Plain && shape->brush() != Qt::NoBrush) {
+            element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
         }
 
         // Border
@@ -734,6 +990,12 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         const QRectF bounds = path.path.boundingRect();
         element->props.insert("width"_L1, qRound(bounds.width() * horizontalScale));
         element->props.insert("height"_L1, qRound(bounds.height() * verticalScale));
+        if (svgPaint) {
+            // The paint covers the layer rect
+            const QRect layerRect = computeBaseRect(shapeIndex, {});
+            element->props.insert("width"_L1, qMax(element->props.value("width"_L1).toInt(), qRound(layerRect.width() * horizontalScale)));
+            element->props.insert("height"_L1, qMax(element->props.value("height"_L1).toInt(), qRound(layerRect.height() * verticalScale)));
+        }
 
         Element pathElement;
         pathElement.type = "Path"_L1;
@@ -741,9 +1003,12 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
 
         // Fill color
         bool opaqueFill = false;
-        const QGradient *g = effectiveGradient(shape);
-        if (g) {
-            if (!g->stops().isEmpty()) {
+        if (svgPaint) {
+            pathElement.props.insert("fill"_L1, outputSvgFill(shape, fill, element, fillColor, &opaqueFill));
+        } else if (fill == ShapeFill::Omitted) {
+            pathElement.props.insert("fill"_L1, "none"_L1);
+        } else if (const QGradient *overlay = shape->gradient()) {
+            if (!overlay->stops().isEmpty()) {
                 const QColor c = fillColor(shape->brush().color());
                 pathElement.props.insert("fill"_L1, c.name().toUpper());
                 opaqueFill = c.alpha() == 255;
@@ -813,21 +1078,19 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         }
 
         if (aligned && !strokeBelowFill) {
-            // Ids are document-wide in the rendered DOM: use the layer id
-            Element defs;
-            defs.type = "Defs"_L1;
+            // Ids are document-wide in the rendered DOM (svgId())
             Element clip;
             Element shapeRef;
             shapeRef.type = "Path"_L1;
             shapeRef.props.insert("d"_L1, pathElement.props.value("d"_L1));
             if (alignment == QPsdShapeLayerItem::StrokeInside) {
                 clip.type = "ClipPath"_L1;
-                clip.props.insert("id"_L1, u"strokeClip%1"_s.arg(shape->id()));
+                clip.props.insert("id"_L1, svgId(shape, "strokeClip"_L1));
                 clip.children.append(shapeRef);
-                strokeElement.props.insert("clipPath"_L1, u"url(#strokeClip%1)"_s.arg(shape->id()));
+                strokeElement.props.insert("clipPath"_L1, svgUrl(svgId(shape, "strokeClip"_L1)));
             } else {
                 clip.type = "Mask"_L1;
-                clip.props.insert("id"_L1, u"strokeMask%1"_s.arg(shape->id()));
+                clip.props.insert("id"_L1, svgId(shape, "strokeMask"_L1));
                 // The default mask region (the path bounds plus 10%) would
                 // cut a wide stroke: cover the whole Svg
                 clip.props.insert("maskUnits"_L1, "userSpaceOnUse"_L1);
@@ -841,10 +1104,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
                 shapeRef.props.insert("fill"_L1, "black"_L1);
                 clip.children.append(all);
                 clip.children.append(shapeRef);
-                strokeElement.props.insert("mask"_L1, u"url(#strokeMask%1)"_s.arg(shape->id()));
+                strokeElement.props.insert("mask"_L1, svgUrl(svgId(shape, "strokeMask"_L1)));
             }
-            defs.children.append(clip);
-            element->children.append(defs);
+            svgDefs(element).children.append(clip);
         }
 
         if (strokeBelowFill) {
@@ -1243,9 +1505,14 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
         QStringList svgNamedImports;
         std::function<void(const Element *)> collectSvgImports;
         collectSvgImports = [&](const Element *elem) {
-            static const QStringList svgTypes = { u"Path"_s, u"Rect"_s, u"Circle"_s, u"Defs"_s, u"ClipPath"_s, u"Mask"_s };
-            if (svgTypes.contains(elem->type) && !svgNamedImports.contains(elem->type))
-                svgNamedImports.append(elem->type);
+            static const QStringList svgTypes = {
+                u"Path"_s, u"Rect"_s, u"Circle"_s, u"Defs"_s, u"ClipPath"_s, u"Mask"_s,
+                u"LinearGradient"_s, u"RadialGradient"_s, u"Stop"_s, u"Pattern"_s, u"SvgImage"_s,
+            };
+            // react-native-svg's Image would clash with React Native's
+            const QString import = elem->type == "SvgImage"_L1 ? u"Image as SvgImage"_s : elem->type;
+            if (svgTypes.contains(elem->type) && !svgNamedImports.contains(import))
+                svgNamedImports.append(import);
             for (const auto &child : elem->children) {
                 collectSvgImports(&child);
             }
@@ -1389,16 +1656,20 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             }
             result += indentStr + "/>\n";
         } else if (elem->type == "Defs"_L1 || elem->type == "ClipPath"_L1 || elem->type == "Mask"_L1
-                   || elem->type == "Rect"_L1) {
-            // SVG definitions (the clip and the mask of an aligned stroke)
+                   || elem->type == "Rect"_L1 || elem->type == "LinearGradient"_L1
+                   || elem->type == "RadialGradient"_L1 || elem->type == "Stop"_L1
+                   || elem->type == "Pattern"_L1 || elem->type == "SvgImage"_L1) {
+            // SVG definitions and their content (svgDefs()): string props
+            // as attribute strings, numbers and href as expressions
             result += indentStr + "<" + elem->type;
-            for (const auto name : { "id"_L1, "maskUnits"_L1, "fill"_L1 }) {
-                if (elem->props.contains(name))
-                    result += u" %1=\"%2\""_s.arg(name, elem->props.value(name).toString());
-            }
-            for (const auto name : { "width"_L1, "height"_L1 }) {
-                if (elem->props.contains(name))
-                    result += u" %1={%2}"_s.arg(name, elem->props.value(name).toString());
+            for (const auto name : svgPropOrder()) {
+                if (!elem->props.contains(name))
+                    continue;
+                const QVariant value = elem->props.value(name);
+                if (name != "href"_L1 && value.typeId() == QMetaType::QString)
+                    result += u" %1=\"%2\""_s.arg(name, value.toString());
+                else
+                    result += u" %1={%2}"_s.arg(name, value.toString());
             }
             if (elem->children.isEmpty()) {
                 result += " />\n";
