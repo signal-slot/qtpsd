@@ -494,10 +494,133 @@ QString QPsdExporterReactNativePlugin::outputPathData(const QPainterPath &path) 
     return d.trimmed();
 }
 
+namespace {
+
+// The layer's colour overlay when it has exactly one that is enabled
+// (QPsdLayerBake::layerEffects() decides that, masterFXSwitch included). The
+// item keeps it as the last QPsdSofiEffect of effects(): the lfx2 one
+// replaces the legacy lrFX copy. Several overlays (lmfx) are not read here.
+std::optional<QPsdSofiEffect> singleColorOverlay(const QPsdAbstractLayerItem *item)
+{
+    if (!item || item->record().additionalLayerInformation().contains("lmfx")
+        || !QPsdLayerBake::layerEffects(item).testFlag(QPsdLayerBake::Capabilities::ColorOverlay))
+        return std::nullopt;
+    const auto effects = item->effects();
+    for (auto it = effects.crbegin(); it != effects.crend(); ++it) {
+        if (it->metaType() == QMetaType::fromType<QPsdSofiEffect>())
+            return it->value<QPsdSofiEffect>();
+    }
+    return std::nullopt;
+}
+
+// Can React Native draw the layer's colour overlay: one overlay blending
+// with Normal (withColorOverlay())
+bool nativeColorOverlay(const QPsdAbstractLayerItem *item)
+{
+    const auto sofi = singleColorOverlay(item);
+    return sofi && QColor(sofi->nativeColor()).isValid()
+        && (sofi->blendMode() == QPsdBlend::Normal || sofi->blendMode() == QPsdBlend::Invalid);
+}
+
+// The tintColor of an image layer whose colour overlay React Native draws:
+// a Normal overlay at full opacity replaces the colour of every pixel and
+// keeps its alpha, which is what tintColor does. Invalid otherwise.
+QColor imageTintColor(const QPsdAbstractLayerItem *item)
+{
+    if (!item || item->type() != QPsdAbstractLayerItem::Image || !nativeColorOverlay(item))
+        return {};
+    const auto sofi = *singleColorOverlay(item);
+    if (sofi.opacity() < 0.999)
+        return {};
+    return QColor(sofi.nativeColor());
+}
+
+// A colour of the layer's content with its colour overlay painted over it
+// the way Photoshop does with Normal blending: the overlay colour at the
+// effect's opacity over the content, keeping the content's alpha. React
+// Native draws that natively for the solid colours of a shape layer.
+QColor withColorOverlay(const QPsdAbstractLayerItem *item, QColor color)
+{
+    if (!color.isValid() || !nativeColorOverlay(item))
+        return color;
+    const auto sofi = *singleColorOverlay(item);
+    const QColor overlay(sofi.nativeColor());
+    const qreal opacity = std::clamp(sofi.opacity(), 0.0, 1.0);
+    return QColor::fromRgbF(color.redF() + (overlay.redF() - color.redF()) * opacity,
+                            color.greenF() + (overlay.greenF() - color.greenF()) * opacity,
+                            color.blueF() + (overlay.blueF() - color.blueF()) * opacity,
+                            color.alphaF());
+}
+
+// The average of a brush's colours: its gradient stops or its texture
+QColor averageColor(const QBrush &brush)
+{
+    if (const QGradient *g = brush.gradient()) {
+        const auto stops = g->stops();
+        if (stops.isEmpty())
+            return {};
+        // Each stop weighted by the span of the ramp it is nearest to
+        qreal r = 0, gr = 0, b = 0, a = 0, total = 0;
+        for (qsizetype i = 0; i < stops.size(); ++i) {
+            const qreal from = i == 0 ? 0 : (stops.at(i - 1).first + stops.at(i).first) / 2;
+            const qreal to = i == stops.size() - 1 ? 1 : (stops.at(i).first + stops.at(i + 1).first) / 2;
+            const qreal w = std::max(to - from, 0.0) + 1e-6;
+            const QColor &c = stops.at(i).second;
+            r += c.redF() * w; gr += c.greenF() * w; b += c.blueF() * w; a += c.alphaF() * w;
+            total += w;
+        }
+        return QColor::fromRgbF(r / total, gr / total, b / total, a / total);
+    }
+    if (brush.style() == Qt::TexturePattern) {
+        const QImage image = brush.textureImage().convertToFormat(QImage::Format_ARGB32);
+        if (image.isNull())
+            return {};
+        double r = 0, g = 0, b = 0, a = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                const qreal pa = qAlpha(line[x]) / 255.0;
+                r += qRed(line[x]) * pa; g += qGreen(line[x]) * pa; b += qBlue(line[x]) * pa; a += pa;
+            }
+        }
+        if (a <= 0)
+            return {};
+        return QColor::fromRgbF(r / a / 255.0, g / a / 255.0, b / a / 255.0,
+                                a / (qreal(image.width()) * image.height()));
+    }
+    return brush.color();
+}
+
+void reportOmission(const QPsdAbstractLayerItem *item, const QString &what)
+{
+    qWarning().noquote() << u"reactnative exporter: layer '%1': %2"_s.arg(item->name(), what);
+}
+
+} // namespace
+
 bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
+
+    // The stroke React Native draws: one colour (a View border, an SVG
+    // stroke). A gradient or texture stroke is drawn in its average colour
+    // and a pattern stroke is left out; both are reported. The fill and the
+    // shape stay native either way.
+    const QPen pen = shape->pen();
+    bool hasStroke = pen.style() != Qt::NoPen;
+    QColor strokeColor = pen.color();
+    if (hasStroke && !shape->strokePatternId().isEmpty()) {
+        reportOmission(shape, u"pattern stroke unsupported, stroke omitted"_s);
+        hasStroke = false;
+    } else if (hasStroke && (pen.brush().gradient() || pen.brush().style() == Qt::TexturePattern)) {
+        strokeColor = averageColor(pen.brush());
+        reportOmission(shape, u"gradient stroke unsupported, drawn in its average colour"_s);
+        if (!strokeColor.isValid())
+            hasStroke = false;
+    }
+    strokeColor = withColorOverlay(shape, strokeColor);
+    const auto fillColor = [&](const QColor &c) { return withColorOverlay(shape, c); };
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::None: {
@@ -509,11 +632,11 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         const QGradient *g = effectiveGradient(shape);
         if (g) {
             if (!g->stops().isEmpty()) {
-                element->styles.append({"backgroundColor"_L1, colorValue(g->stops().first().second)});
+                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(g->stops().first().second))});
             }
         } else {
             if (shape->brush() != Qt::NoBrush) {
-                element->styles.append({"backgroundColor"_L1, colorValue(shape->brush().color())});
+                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
             }
         }
         break;
@@ -522,13 +645,49 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: {
         element->type = "View"_L1;
 
-        QRect rectBounds;
-        if (shape->pen().style() != Qt::NoPen) {
-            qreal dw = computeStrokeWidth(shape->pen(), unitScale);
-            rectBounds = adjustRectForStroke(QRectF(shape->rect()), shape->strokeAlignment(), dw).toRect();
+        // A React Native border lies inside the View's box, so the box is
+        // the shape's path rect grown by how far the stroke reaches out of
+        // it: nothing (inside), half the width (center) or the width
+        // (outside). Fractional positions keep the stroke on Photoshop's
+        // pixels (a 3 px center stroke covers 28.5..31.5).
+        const qreal strokeWidth = hasStroke ? qMax(qreal(1.0), pen.widthF()) : 0.0;
+        qreal strokeOut = 0;
+        if (hasStroke) {
+            switch (shape->strokeAlignment()) {
+            case QPsdShapeLayerItem::StrokeCenter: strokeOut = strokeWidth / 2; break;
+            case QPsdShapeLayerItem::StrokeOutside: strokeOut = strokeWidth; break;
+            case QPsdShapeLayerItem::StrokeInside: break;
+            }
         }
-        if (!outputBase(shapeIndex, element, rectBounds))
+        // path.rect is relative to the layer rect
+        QRectF box = path.rect.isEmpty() ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
+        box.translate(QPointF(shape->rect().topLeft()));
+        box.adjust(-strokeOut, -strokeOut, strokeOut, strokeOut);
+        // Parent-relative, as computeBaseRect() does for the layer rect
+        if (shapeIndex.parent().isValid()) {
+            if (const auto *parentItem = model()->layerItem(shapeIndex.parent()))
+                box.translate(-QPointF(parentItem->rect().topLeft()));
+        }
+        const QRect alignedBox = hasStroke ? box.toAlignedRect() : QRect();
+        if (!outputBase(shapeIndex, element, alignedBox))
             return false;
+        // outputBase() works in whole pixels (and may move a merged layer);
+        // keep its offset but give the exact box
+        if (hasStroke) {
+            const QPointF shift = QPointF(computeBaseRect(shapeIndex, alignedBox).topLeft() - alignedBox.topLeft());
+            const QRectF exact = box.translated(shift);
+            const auto px = [](qreal v) { return qRound(v * 100) / 100.0; };
+            for (auto &style : element->styles) {
+                if (style.name == "left"_L1)
+                    style.value = px(exact.x() * horizontalScale);
+                else if (style.name == "top"_L1)
+                    style.value = px(exact.y() * verticalScale);
+                else if (style.name == "width"_L1)
+                    style.value = px(exact.width() * horizontalScale);
+                else if (style.name == "height"_L1)
+                    style.value = px(exact.height() * verticalScale);
+            }
+        }
 
         // Background color
         const QGradient *g = effectiveGradient(shape);
@@ -536,24 +695,31 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             // React Native doesn't support gradients natively
             // Use first color as fallback
             if (!g->stops().isEmpty()) {
-                element->styles.append({"backgroundColor"_L1, colorValue(g->stops().first().second)});
+                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(g->stops().first().second))});
             }
         } else {
             if (shape->brush() != Qt::NoBrush) {
-                element->styles.append({"backgroundColor"_L1, colorValue(shape->brush().color())});
+                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
             }
         }
 
         // Border
-        if (shape->pen().style() != Qt::NoPen) {
-            qreal dw = computeStrokeWidth(shape->pen(), unitScale);
-            element->styles.append({"borderWidth"_L1, qRound(dw)});
-            element->styles.append({"borderColor"_L1, colorValue(shape->pen().color())});
+        if (hasStroke) {
+            element->styles.append({"borderWidth"_L1, qRound(strokeWidth * unitScale * 100) / 100.0});
+            element->styles.append({"borderColor"_L1, colorValue(strokeColor)});
+            if (pen.style() == Qt::CustomDashLine && !pen.dashPattern().isEmpty()) {
+                // A View border has only React Native's own dash pattern
+                reportOmission(shape, u"dash pattern unsupported on a rectangle border, drawn solid"_s);
+            }
         }
 
-        // Border radius
+        // Border radius: the outer edge of the box, so it grows with the
+        // part of the stroke outside the path
         if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
-            element->styles.append({"borderRadius"_L1, qRound(path.radius * unitScale)});
+            if (hasStroke)
+                element->styles.append({"borderRadius"_L1, qRound((path.radius + strokeOut) * unitScale * 100) / 100.0});
+            else
+                element->styles.append({"borderRadius"_L1, qRound(path.radius * unitScale)});
         }
         break;
     }
@@ -576,26 +742,122 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         pathElement.props.insert("d"_L1, outputPathData(path.path));
 
         // Fill color
+        bool opaqueFill = false;
         const QGradient *g = effectiveGradient(shape);
         if (g) {
             if (!g->stops().isEmpty()) {
-                pathElement.props.insert("fill"_L1, shape->brush().color().name().toUpper());
+                const QColor c = fillColor(shape->brush().color());
+                pathElement.props.insert("fill"_L1, c.name().toUpper());
+                opaqueFill = c.alpha() == 255;
             }
         } else {
             if (shape->brush() != Qt::NoBrush) {
-                pathElement.props.insert("fill"_L1, shape->brush().color().name().toUpper());
+                const QColor c = fillColor(shape->brush().color());
+                pathElement.props.insert("fill"_L1, c.name().toUpper());
+                opaqueFill = c.alpha() == 255;
             } else {
                 pathElement.props.insert("fill"_L1, "none"_L1);
             }
         }
 
-        // Stroke
-        if (shape->pen().style() != Qt::NoPen) {
-            pathElement.props.insert("stroke"_L1, shape->pen().color().name().toUpper());
-            pathElement.props.insert("strokeWidth"_L1, qRound(shape->pen().width() * unitScale));
+        if (!hasStroke) {
+            element->children.append(pathElement);
+            break;
         }
 
-        element->children.append(pathElement);
+        // Stroke. An SVG stroke is centred on the path, so an inside or
+        // outside stroke is the centred stroke of twice the width with the
+        // half on the wrong side cut away: by a clip to the path (inside), by
+        // the opaque fill drawn over it (outside) or by a mask that hides the
+        // path's interior (outside, fill not opaque).
+        const auto alignment = shape->strokeAlignment();
+        const bool aligned = alignment != QPsdShapeLayerItem::StrokeCenter;
+        const bool strokeBelowFill = alignment == QPsdShapeLayerItem::StrokeOutside && opaqueFill;
+
+        // The stroke reaches out of the path bounds: the Svg covers the
+        // layer rect, which Photoshop sizes to the painted pixels
+        const QRect layerRect = computeBaseRect(shapeIndex, {});
+        element->props.insert("width"_L1, qMax(element->props.value("width"_L1).toInt(), qRound(layerRect.width() * horizontalScale)));
+        element->props.insert("height"_L1, qMax(element->props.value("height"_L1).toInt(), qRound(layerRect.height() * verticalScale)));
+
+        const qreal width = qMax(qreal(1.0), pen.widthF()) * (aligned ? 2 : 1);
+        const auto num = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
+        // A centred stroke is drawn by the filled path itself
+        Element strokeElement = pathElement;
+        if (aligned)
+            strokeElement.props.insert("fill"_L1, "none"_L1);
+        strokeElement.props.insert("stroke"_L1, strokeColor.name().toUpper());
+        if (strokeColor.alpha() != 255)
+            strokeElement.props.insert("strokeOpacity"_L1, num(strokeColor.alphaF()));
+        strokeElement.props.insert("strokeWidth"_L1, num(width * unitScale));
+        switch (pen.capStyle()) {
+        case Qt::RoundCap: strokeElement.props.insert("strokeLinecap"_L1, "round"_L1); break;
+        case Qt::SquareCap: strokeElement.props.insert("strokeLinecap"_L1, "square"_L1); break;
+        default: break;
+        }
+        switch (pen.joinStyle()) {
+        case Qt::RoundJoin: strokeElement.props.insert("strokeLinejoin"_L1, "round"_L1); break;
+        case Qt::BevelJoin: strokeElement.props.insert("strokeLinejoin"_L1, "bevel"_L1); break;
+        default:
+            if (!qFuzzyCompare(pen.miterLimit(), qreal(4))) // the SVG default
+                strokeElement.props.insert("strokeMiterlimit"_L1, num(pen.miterLimit()));
+            break;
+        }
+        // Qt dashes and their offset are in units of the pen width; the
+        // doubled width of an aligned stroke keeps Photoshop's dash lengths
+        if (pen.style() == Qt::CustomDashLine && !pen.dashPattern().isEmpty()) {
+            QStringList dashes;
+            for (const qreal d : pen.dashPattern())
+                dashes.append(num(d * pen.widthF() * unitScale));
+            strokeElement.props.insert("strokeDasharray"_L1, dashes.join(u' '));
+            if (!qFuzzyIsNull(pen.dashOffset()))
+                strokeElement.props.insert("strokeDashoffset"_L1, num(pen.dashOffset() * pen.widthF() * unitScale));
+        }
+
+        if (aligned && !strokeBelowFill) {
+            // Ids are document-wide in the rendered DOM: use the layer id
+            Element defs;
+            defs.type = "Defs"_L1;
+            Element clip;
+            Element shapeRef;
+            shapeRef.type = "Path"_L1;
+            shapeRef.props.insert("d"_L1, pathElement.props.value("d"_L1));
+            if (alignment == QPsdShapeLayerItem::StrokeInside) {
+                clip.type = "ClipPath"_L1;
+                clip.props.insert("id"_L1, u"strokeClip%1"_s.arg(shape->id()));
+                clip.children.append(shapeRef);
+                strokeElement.props.insert("clipPath"_L1, u"url(#strokeClip%1)"_s.arg(shape->id()));
+            } else {
+                clip.type = "Mask"_L1;
+                clip.props.insert("id"_L1, u"strokeMask%1"_s.arg(shape->id()));
+                // The default mask region (the path bounds plus 10%) would
+                // cut a wide stroke: cover the whole Svg
+                clip.props.insert("maskUnits"_L1, "userSpaceOnUse"_L1);
+                clip.props.insert("width"_L1, element->props.value("width"_L1));
+                clip.props.insert("height"_L1, element->props.value("height"_L1));
+                Element all;
+                all.type = "Rect"_L1;
+                all.props.insert("width"_L1, element->props.value("width"_L1));
+                all.props.insert("height"_L1, element->props.value("height"_L1));
+                all.props.insert("fill"_L1, "white"_L1);
+                shapeRef.props.insert("fill"_L1, "black"_L1);
+                clip.children.append(all);
+                clip.children.append(shapeRef);
+                strokeElement.props.insert("mask"_L1, u"url(#strokeMask%1)"_s.arg(shape->id()));
+            }
+            defs.children.append(clip);
+            element->children.append(defs);
+        }
+
+        if (strokeBelowFill) {
+            element->children.append(strokeElement);
+            element->children.append(pathElement);
+        } else {
+            // An aligned stroke over the fill drawn by its own element
+            if (aligned && pathElement.props.value("fill"_L1).toString() != "none"_L1)
+                element->children.append(pathElement);
+            element->children.append(strokeElement);
+        }
         break;
     }
     default:
@@ -621,6 +883,11 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     element->props.insert("source"_L1, imagePath(name));
     element->props.insert("resizeMode"_L1, "'contain'"_L1);
 
+    // A colour overlay needsRasterFallback() left native
+    const QColor tint = imageTintColor(image);
+    if (tint.isValid())
+        element->styles.append({"tintColor"_L1, colorValue(tint)});
+
     const auto *border = image->border();
     if (border && border->isEnable()) {
         element->styles.append({"borderWidth"_L1, qRound(border->size() * unitScale)});
@@ -637,8 +904,21 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
 QPsdLayerBake::Decision QPsdExporterReactNativePlugin::needsRasterFallback(const QModelIndex &index) const
 {
     auto ret = QPsdLayerBake::decide(model(), index, reactNativeBakeCapabilities());
-    if (ret.bake)
+    if (ret.bake) {
+        // Normal colour overlays are native on shape layers (they only
+        // change the solid fill and stroke colours, withColorOverlay()) and,
+        // at full opacity, on image layers (an <Image> tintColor paints
+        // every pixel in the colour and keeps its alpha)
+        const auto *item = model()->layerItem(index);
+        if (item && (item->type() == QPsdAbstractLayerItem::Shape || imageTintColor(item).isValid())
+            && ret.effects.testFlag(QPsdLayerBake::Capabilities::ColorOverlay)
+            && nativeColorOverlay(item)) {
+            auto caps = reactNativeBakeCapabilities();
+            caps.effects |= QPsdLayerBake::Capabilities::ColorOverlay;
+            return QPsdLayerBake::decide(model(), index, caps);
+        }
         return ret;
+    }
     // Text a React Native <Text> cannot draw like Photoshop (see
     // reactNativeCannotExpressText), when the layer is shown at all
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
@@ -933,13 +1213,9 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
         QStringList svgNamedImports;
         std::function<void(const Element *)> collectSvgImports;
         collectSvgImports = [&](const Element *elem) {
-            if (elem->type == "Path"_L1 && !svgNamedImports.contains("Path"_L1)) {
-                svgNamedImports.append("Path"_L1);
-            } else if (elem->type == "Rect"_L1 && !svgNamedImports.contains("Rect"_L1)) {
-                svgNamedImports.append("Rect"_L1);
-            } else if (elem->type == "Circle"_L1 && !svgNamedImports.contains("Circle"_L1)) {
-                svgNamedImports.append("Circle"_L1);
-            }
+            static const QStringList svgTypes = { u"Path"_s, u"Rect"_s, u"Circle"_s, u"Defs"_s, u"ClipPath"_s, u"Mask"_s };
+            if (svgTypes.contains(elem->type) && !svgNamedImports.contains(elem->type))
+                svgNamedImports.append(elem->type);
             for (const auto &child : elem->children) {
                 collectSvgImports(&child);
             }
@@ -1071,9 +1347,37 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                 result += indentStr + "  stroke=\"" + elem->props.value("stroke"_L1).toString() + "\"\n";
             }
             if (elem->props.contains("strokeWidth"_L1)) {
-                result += indentStr + u"  strokeWidth={%1}\n"_s.arg(elem->props.value("strokeWidth"_L1).toInt());
+                result += indentStr + u"  strokeWidth={%1}\n"_s.arg(elem->props.value("strokeWidth"_L1).toString());
+            }
+            for (const auto name : { "strokeOpacity"_L1, "strokeMiterlimit"_L1, "strokeDashoffset"_L1 }) {
+                if (elem->props.contains(name))
+                    result += indentStr + u"  %1={%2}\n"_s.arg(name, elem->props.value(name).toString());
+            }
+            for (const auto name : { "strokeLinecap"_L1, "strokeLinejoin"_L1, "strokeDasharray"_L1, "clipPath"_L1, "mask"_L1 }) {
+                if (elem->props.contains(name))
+                    result += indentStr + u"  %1=\"%2\"\n"_s.arg(name, elem->props.value(name).toString());
             }
             result += indentStr + "/>\n";
+        } else if (elem->type == "Defs"_L1 || elem->type == "ClipPath"_L1 || elem->type == "Mask"_L1
+                   || elem->type == "Rect"_L1) {
+            // SVG definitions (the clip and the mask of an aligned stroke)
+            result += indentStr + "<" + elem->type;
+            for (const auto name : { "id"_L1, "maskUnits"_L1, "fill"_L1 }) {
+                if (elem->props.contains(name))
+                    result += u" %1=\"%2\""_s.arg(name, elem->props.value(name).toString());
+            }
+            for (const auto name : { "width"_L1, "height"_L1 }) {
+                if (elem->props.contains(name))
+                    result += u" %1={%2}"_s.arg(name, elem->props.value(name).toString());
+            }
+            if (elem->children.isEmpty()) {
+                result += " />\n";
+            } else {
+                result += ">\n";
+                for (auto &child : elem->children)
+                    result += renderElement(&child, indent + 1);
+                result += indentStr + "</" + elem->type + ">\n";
+            }
         } else if (elem->type == "TouchableOpacity"_L1) {
             result += indentStr + "<TouchableOpacity";
             if (!elem->styles.isEmpty()) {
