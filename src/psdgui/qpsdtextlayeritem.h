@@ -171,6 +171,9 @@ public:
 
     // The full text transform (text space -> document), translation included
     QTransform transform() const;
+    // Sets the transform and the values derived from it (textOrigin from
+    // dx/dy), for text built without TySh data (e.g. Figma imports)
+    void setTransform(const QTransform &transform);
 
     // Rotation of the text baseline in degrees: atan2(m12, m11)
     qreal rotationAngle() const;
