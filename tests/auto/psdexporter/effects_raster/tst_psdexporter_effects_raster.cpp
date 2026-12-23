@@ -22,8 +22,11 @@ using namespace Qt::StringLiterals;
 // QtQuick and Flutter exporters, composites the written layer images at the
 // positions the generated code places them, and scores the result against
 // the Photoshop-merged Image Data stored in the same file. Neither target
-// has a native satin or inner glow, so the effects must be rasterized into
-// the layer images by QPsdExporterPlugin::saveLayerImage().
+// has a native satin or inner glow. By the owner's no-rasterization policy
+// of 2026-12-23 (docs/export_policy.md) QPsdExporterPlugin::saveLayerImage()
+// must not bake them into the layer images: the layer is still written as an
+// image with its own pixels, and the export reports the omitted effect. The
+// score is only logged; its drop is the correct result of the policy.
 //
 // Ground truth is only the Photoshop-merged Image Data inside the psd-zoo
 // files.
@@ -312,29 +315,27 @@ void tst_PsdExporterEffectsRaster::initTestCase()
     m_zoo = QFINDTESTDATA("../../3rdparty/psd-zoo/");
 }
 
-// Floors sit a little below the scores measured when this test was written
-// (similarity / mean absolute error, both in percent; same for both exporters):
+// Scores (similarity / mean absolute error, both in percent; same for both
+// exporters) with the effects baked, before the policy, were
 //   effect/satin               99.95 / 0.34
 //   effect/inner_glow_center   94.27 / 6.48
-// With the effects left out of the layer images the same files score
-// 12.9 / 17.0 and 15.3 / 29.0. The rest of the inner glow gap is in the glow
-// model of QtPsdGui (choke and the distance falloff), shared with QPsdView.
+// and with the effects left out of the layer images, as now,
+// 12.9 / 17.0 and 15.3 / 29.0.
 void tst_PsdExporterEffectsRaster::effects_data()
 {
     QTest::addColumn<QString>("psd");
     QTest::addColumn<QString>("plugin");
     QTest::addColumn<QString>("mainFile");
-    QTest::addColumn<double>("floor");
-    QTest::addColumn<double>("maxError");
+    QTest::addColumn<QString>("attribute");
 
-    auto row = [](const char *psd, double floor, double maxError) {
+    auto row = [](const char *psd, const QString &attribute) {
         QTest::addRow("%s QtQuick", psd) << QString::fromLatin1(psd) << u"QtQuick"_s
-                                         << u"MainWindow.ui.qml"_s << floor << maxError;
+                                         << u"MainWindow.ui.qml"_s << attribute;
         QTest::addRow("%s Flutter", psd) << QString::fromLatin1(psd) << u"Flutter"_s
-                                         << u"main_window.dart"_s << floor << maxError;
+                                         << u"main_window.dart"_s << attribute;
     };
-    row("effect/satin.psd", 99.5, 0.6);
-    row("effect/inner_glow_center.psd", 93.5, 7.5);
+    row("effect/satin.psd", u"satin effect"_s);
+    row("effect/inner_glow_center.psd", u"inner glow effect"_s);
 }
 
 void tst_PsdExporterEffectsRaster::effects()
@@ -342,8 +343,7 @@ void tst_PsdExporterEffectsRaster::effects()
     QFETCH(QString, psd);
     QFETCH(QString, plugin);
     QFETCH(QString, mainFile);
-    QFETCH(double, floor);
-    QFETCH(double, maxError);
+    QFETCH(QString, attribute);
 
     if (m_zoo.isEmpty())
         QSKIP("psd-zoo submodule is not checked out");
@@ -389,8 +389,8 @@ void tst_PsdExporterEffectsRaster::effects()
     const double mae = meanAbsoluteError(expected, rendered);
     qInfo().noquote() << plugin << psd << "score" << QString::number(score, 'f', 2)
                       << "mean error" << QString::number(mae, 'f', 2);
-    // The layer carrying the effect is written as an image at its own rect
-    // and differs from the layer's raw pixels.
+    // The layer carrying the effect is still written as an image at its own
+    // rect, with the layer's own pixels and no effect baked in.
     const QPsdAbstractLayerItem *effectLayer = nullptr;
     std::function<void(const QModelIndex &)> find = [&](const QModelIndex &parent) {
         for (int row = 0; row < model.rowCount(parent); ++row) {
@@ -403,21 +403,23 @@ void tst_PsdExporterEffectsRaster::effects()
     };
     find({});
     QVERIFY2(effectLayer, "no layer with satin or inner glow");
+    // Several images may share the layer's rect (the background covers the
+    // canvas too): take the one named after the layer
+    const QString fileStem = effectLayer->name().toLower().replace(u' ', u'_');
     const auto placed = std::find_if(placements.cbegin(), placements.cend(), [&](const Placement &p) {
-        return p.rect == effectLayer->rect();
+        return p.rect == effectLayer->rect()
+                && QFileInfo(p.file).completeBaseName().toLower() == fileStem;
     });
     QVERIFY2(placed != placements.cend(), "the effect layer is not placed as an image");
     const QImage written = QImage(outDir + u"/"_s + placed->file).convertToFormat(QImage::Format_ARGB32);
     const QImage raw = effectLayer->image().convertToFormat(QImage::Format_ARGB32);
     QCOMPARE(written.size(), raw.size());
-    QVERIFY2(written != raw, "the layer image was written without its effect");
+    QVERIFY2(written == raw, "the effect was baked into the layer image");
 
-    QVERIFY2(score >= floor, qPrintable(u"%1 %2: score %3 < floor %4"_s
-                                            .arg(plugin, psd)
-                                            .arg(score, 0, 'f', 2).arg(floor, 0, 'f', 1)));
-    QVERIFY2(mae <= maxError, qPrintable(u"%1 %2: mean error %3 > %4"_s
-                                             .arg(plugin, psd)
-                                             .arg(mae, 0, 'f', 2).arg(maxError, 0, 'f', 2)));
+    // ... and the omitted effect is reported with the layer's name
+    const QPsdExporterPlugin::UnsupportedAttribute omitted { effectLayer->name(), attribute };
+    QVERIFY2(exporter->unsupportedAttributes().contains(omitted),
+             qPrintable(u"'%1' of layer '%2' is not reported"_s.arg(attribute, effectLayer->name())));
 }
 
 QTEST_MAIN(tst_PsdExporterEffectsRaster)
