@@ -29,6 +29,7 @@
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdadjustments.h>
+#include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -109,7 +110,7 @@ private:
     bool outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const;
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
-    bool outputImage(const QModelIndex &imageIndex, Element *element) const;
+    bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     // Color overlay and drop shadow of a raster layer, which the baked
     // asset does not carry
     void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
@@ -119,6 +120,13 @@ private:
     void outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // The pattern image of the item's Pattern Overlay, null without one
     QImage patternOverlayImage(const QPsdAbstractLayerItem *item) const;
+
+    // Stroke effects (FrFX) of the layer drawn natively (QtPsdStroke: the
+    // outline stroked with a colour or a Flutter gradient) above the
+    // element. What Flutter cannot express (pattern or diamond gradient
+    // strokes, a stroke blend mode) is omitted and logged with the layer
+    // name. Returns false, element untouched, when nothing is drawn.
+    bool outputStrokeEffects(const QPsdAbstractLayerItem *item, const QPainterPath &outline, Element *element, ImportData *imports) const;
 
     // Layer mask and vector mask density of a shape layer, applied to the
     // element outputShape() produced
@@ -1763,7 +1771,145 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     return true;
 }
 
-bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
+bool QPsdExporterFlutterPlugin::outputStrokeEffects(const QPsdAbstractLayerItem *item, const QPainterPath &outline, Element *element, ImportData *imports) const
+{
+    const QRectF layerRect(QPointF(0, 0), QSizeF(item->rect().size()));
+    if (layerRect.isEmpty() || outline.isEmpty())
+        return false;
+
+    const auto omit = [&](const QString &attribute) {
+        qWarning().noquote() << u"flutter exporter: layer '%1': %2 of the stroke effect is not exported"_s
+                                .arg(item->name(), attribute);
+    };
+
+    // Photoshop lists the top-most stroke first: paint the last one first
+    const auto borders = item->borders();
+    QList<Element> widgets;
+    for (auto it = borders.crbegin(); it != borders.crend(); ++it) {
+        const QPsdBorder *border = *it;
+        if (!border || !border->isEnable() || border->size() <= 0)
+            continue;
+        if (border->blendMode() != QPsdBlend::Normal && border->blendMode() != QPsdBlend::Invalid)
+            omit(u"the blend mode (drawn as normal)"_s);
+
+        Element stroke;
+        stroke.type = "QtPsdStroke"_L1;
+        outputPathProp(outline, &stroke, imports, nullptr);
+        stroke.properties.insert("width"_L1, border->size() * unitScale);
+        stroke.properties.insert("position"_L1, border->position() == QPsdBorder::Outer ? 0
+                                                    : border->position() == QPsdBorder::Inner ? 1 : 2);
+        if (border->opacity() < 1.0)
+            stroke.properties.insert("opacity"_L1, std::clamp(border->opacity(), 0.0, 1.0));
+
+        switch (border->fillType()) {
+        case QPsdBorder::Solid:
+            stroke.properties.insert("color"_L1, colorValue(border->color()));
+            break;
+        case QPsdBorder::Pattern:
+            omit(u"the pattern fill (the stroke)"_s);
+            continue;
+        case QPsdBorder::Gradient: {
+            const QByteArray type = border->gradientType();
+            if (type == "Dmnd") {
+                omit(u"the diamond gradient (the stroke)"_s);
+                continue;
+            }
+            const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                                  border->isGradientReversed());
+            if (spec.colorStops.isEmpty()) {
+                omit(u"the gradient without colours (the stroke)"_s);
+                continue;
+            }
+            QGradientStops stops = QtPsdGui::gradientStops(spec);
+            if (stops.isEmpty())
+                continue;
+            // The gradient box of Photoshop: the content bounds grown by the
+            // part of the stroke outside of them
+            const qreal outset = border->position() == QPsdBorder::Outer ? border->size()
+                    : border->position() == QPsdBorder::Center ? border->size() / 2.0 : 0.0;
+            const QRectF box = layerRect.adjusted(-outset, -outset, outset, outset);
+            const auto align = [&](const QPointF &p) {
+                return u"Alignment(%1, %2)"_s.arg((p.x() - box.left()) * 2 / box.width() - 1)
+                                              .arg((p.y() - box.top()) * 2 / box.height() - 1);
+            };
+            const qreal angle = qDegreesToRadians(border->gradientAngle());
+            const qreal scale = border->gradientScale();
+            const QPointF dir(std::cos(angle), -std::sin(angle));
+            const QPointF c = box.center();
+            Element gradient;
+            if (type == "Rdl ") {
+                gradient.type = "RadialGradient"_L1;
+                gradient.properties.insert("center"_L1, align(c));
+                gradient.properties.insert("radius"_L1, std::hypot(box.width() / 2, box.height() / 2) * scale
+                                                         / std::min(box.width(), box.height()));
+            } else if (type == "Angl") {
+                gradient.type = "SweepGradient"_L1;
+                gradient.properties.insert("center"_L1, align(c));
+                // Counterclockwise from the angle in Photoshop; Flutter
+                // sweeps clockwise: start at -angle, stops reversed
+                qreal start = std::fmod(-angle, 2 * M_PI);
+                if (start < 0)
+                    start += 2 * M_PI;
+                gradient.properties.insert("startAngle"_L1, start);
+                gradient.properties.insert("endAngle"_L1, start + 2 * M_PI);
+                QGradientStops reversed;
+                for (auto s = stops.crbegin(); s != stops.crend(); ++s)
+                    reversed.append({ 1.0 - s->first, s->second });
+                stops = reversed;
+            } else {
+                const qreal lin = std::max(1e-6, (std::abs(box.width() * dir.x()) + std::abs(box.height() * dir.y())) * scale);
+                gradient.type = "LinearGradient"_L1;
+                gradient.properties.insert("begin"_L1, align(c - dir * lin / 2));
+                gradient.properties.insert("end"_L1, align(c + dir * lin / 2));
+                if (type == "Rflc") {
+                    // Mirrored about the centre
+                    QGradientStops mirrored;
+                    for (auto s = stops.crbegin(); s != stops.crend(); ++s)
+                        mirrored.append({ 0.5 - s->first / 2, s->second });
+                    for (const auto &s : std::as_const(stops))
+                        mirrored.append({ 0.5 + s.first / 2, s.second });
+                    stops = mirrored;
+                }
+            }
+            QVariantList positions;
+            QVariantList colors;
+            for (const auto &s : std::as_const(stops)) {
+                positions.append(s.first);
+                colors.append(colorValue(s.second));
+            }
+            gradient.properties.insert("stops"_L1, positions);
+            gradient.properties.insert("colors"_L1, colors);
+            stroke.properties.insert("gradient"_L1, QVariant::fromValue(gradient));
+            stroke.properties.insert("gradientRect"_L1, u"Rect.fromLTWH(%1, %2, %3, %4)"_s
+                .arg(box.x() * horizontalScale).arg(box.y() * verticalScale)
+                .arg(box.width() * horizontalScale).arg(box.height() * verticalScale));
+            break; }
+        }
+
+        Element positioned;
+        positioned.type = "Positioned.fill"_L1;
+        positioned.properties.insert("child"_L1, QVariant::fromValue(stroke));
+        widgets.append(positioned);
+    }
+    if (widgets.isEmpty())
+        return false;
+
+    saveStaticFile("qtpsd_stroke.dart"_L1);
+    imports->insert(u"./qtpsd_stroke.dart"_s);
+
+    Element layer;
+    layer.type = "Positioned.fill"_L1;
+    layer.properties.insert("child"_L1, QVariant::fromValue(*element));
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children.append(layer);
+    stack.children.append(widgets);
+    *element = stack;
+    return true;
+}
+
+bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
@@ -1777,6 +1923,40 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
     outputRectProp(image->rect(), element);
     element->properties.insert("fit", "BoxFit.contain");
+
+    // Solid stroke around opaque rectangular content: a Border.all. Any other
+    // stroke (gradient, several, or around content with transparency) is
+    // drawn on the layer outline natively; Flutter cannot outline a raster.
+    const auto borders = image->borders();
+    const bool anyStroke = std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *b) {
+        return b && b->isEnable() && b->size() > 0;
+    });
+    if (anyStroke) {
+        const QImage content = image->image();
+        bool opaque = !content.isNull();
+        for (int y = 0; opaque && y < content.height(); ++y) {
+            for (int x = 0; x < content.width(); ++x) {
+                if (qAlpha(content.pixel(x, y)) < 255) {
+                    opaque = false;
+                    break;
+                }
+            }
+        }
+        const QPsdBlend::Mode mode = borders.first()->blendMode();
+        const bool simple = borders.size() == 1 && borders.first()->fillType() == QPsdBorder::Solid
+            && (mode == QPsdBlend::Normal || mode == QPsdBlend::Invalid);
+        if (!(opaque && simple)) {
+            if (opaque) {
+                QPainterPath outline;
+                outline.addRect(QRectF(QPointF(0, 0), QSizeF(image->rect().size())));
+                outputStrokeEffects(image, outline, element, imports);
+            } else {
+                qWarning().noquote() << u"flutter exporter: layer '%1': the stroke effect around content with transparency is not exported"_s
+                                        .arg(image->name());
+            }
+            return true;
+        }
+    }
 
     const auto *border = image->border();
     if (border && border->isEnable()) {
@@ -2171,10 +2351,29 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             outputShape(index, &element, imports, exports);
             outputPatternOverlay(item, &element, imports);
             outputShapeMasks(index, &element, imports, exports);
+            {
+                const auto info = static_cast<const QPsdShapeLayerItem *>(item)->pathInfo();
+                QPainterPath outline;
+                switch (info.type) {
+                case QPsdAbstractLayerItem::PathInfo::Rectangle:
+                    outline.addRect(info.rect);
+                    break;
+                case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+                    outline.addRoundedRect(info.rect, info.radius, info.radius);
+                    break;
+                case QPsdAbstractLayerItem::PathInfo::Path:
+                    outline = info.path;
+                    break;
+                case QPsdAbstractLayerItem::PathInfo::None:
+                    outline.addRect(QRectF(QPointF(0, 0), QSizeF(item->rect().size())));
+                    break;
+                }
+                outputStrokeEffects(item, outline, &element, imports);
+            }
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputImage(index, &element))
+            if (!outputImage(index, &element, imports))
                 return true;
             outputPatternOverlay(item, &element, imports);
             outputRasterEffects(item, &element, imports);
@@ -2506,7 +2705,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputImage(index, &component))
+            if (!outputImage(index, &component, &i))
                 return true;
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
