@@ -35,24 +35,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "${work_dir}/lib/export/assets/images"
-cp -a "${export_dir}/." "${work_dir}/lib/export/"
-mkdir -p "${work_dir}/assets"
-rm -f "${work_dir}/assets/images"
-ln -s "${work_dir}/lib/export/assets/images" "${work_dir}/assets/images"
-mkdir -p "$(dirname "${output_png}")"
+# The project scaffold (pubspec, resolved packages in .dart_tool) is identical
+# for every capture, so it is created once per Flutter version and cached.
+# Each invocation works on its own copy of it, which keeps concurrent captures
+# independent; only lib/, assets/ and the shader entries differ per export.
+flutter_bin="$(readlink -f "$(command -v flutter)")"
+flutter_root="$(dirname "$(dirname "${flutter_bin}")")"
+flutter_version="$(sed -n 's/.*"frameworkVersion": *"\([^"]*\)".*/\1/p' "${flutter_root}/bin/cache/flutter.version.json" 2>/dev/null | head -n 1)"
+if [[ -z "${flutter_version}" ]]; then
+  flutter_version="$(flutter --version 2>/dev/null | head -n 1 | tr -c 'A-Za-z0-9._-' '_')"
+fi
+template_root="${QTPSD_FLUTTER_TEMPLATE_DIR:-${TMPDIR:-/tmp}/qtpsd-flutter-template-$(id -u)}"
+template_dir="${template_root}/${flutter_version}"
+mkdir -p "${template_root}"
 
-# Generated Flutter exports can contain empty placeholder nodes:
-#   (
-#   ),
-# Remove them before compiling the temporary capture project.
-while IFS= read -r dart_file; do
-  perl -0pi -e 's/^\h*\(\h*\n\h*\),\h*\n//mg' "${dart_file}"
-  # Some exports emit a named-record literal where Flutter expects Decoration.
-  perl -0pi -e 's/(\b(?:decoration|foregroundDecoration):\s*)\(/\1BoxDecoration(/g' "${dart_file}"
-done < <(find "${work_dir}/lib/export" -type f -name '*.dart' | sort)
-
-cat >"${work_dir}/pubspec.yaml" <<'YAML'
+create_template() {
+  local tmp
+  tmp="$(mktemp -d "${template_root}/new-XXXXXX")"
+  mkdir -p "${tmp}/lib" "${tmp}/assets/images"
+  cat >"${tmp}/pubspec.yaml" <<'YAML'
 name: qtpsd_capture
 description: Temporary project for QtPsd screenshot capture
 publish_to: "none"
@@ -69,6 +70,64 @@ flutter:
   assets:
     - assets/images/
 YAML
+  if ! (
+    cd "${tmp}"
+    export FLUTTER_SUPPRESS_ANALYTICS=true
+    export PUB_ENVIRONMENT=bot.cli
+    timeout "${pub_timeout_seconds}" flutter pub get
+    # Warm build/test_cache (the compiled Flutter framework), which every
+    # capture copy then reuses instead of recompiling it.
+    mkdir -p test
+    cat >test/warm_test.dart <<'DART'
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('warm', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Material()));
+  });
+}
+DART
+    timeout "${test_timeout_seconds}" flutter test --no-pub test/warm_test.dart
+    rm -rf test
+  ) >"${log_file}" 2>&1; then
+    rm -rf "${tmp}"
+    return 1
+  fi
+  mv "${tmp}" "${template_dir}"
+}
+
+# Serialise template creation; capture copies need no lock afterwards.
+{
+  flock 9
+  if [[ ! -f "${template_dir}/.dart_tool/package_config.json" ]]; then
+    rm -rf "${template_dir}"
+    create_template || {
+      echo "Flutter pub get failed while creating the capture template" >&2
+      keep_work_dir=1
+      tail -n 200 "${log_file}" >&2 || true
+      exit 1
+    }
+  fi
+} 9>"${template_root}/${flutter_version}.lock"
+
+cp -a "${template_dir}/." "${work_dir}/"
+mkdir -p "${work_dir}/lib/export/assets/images"
+cp -a "${export_dir}/." "${work_dir}/lib/export/"
+rm -rf "${work_dir}/assets"
+mkdir -p "${work_dir}/assets"
+ln -s "${work_dir}/lib/export/assets/images" "${work_dir}/assets/images"
+mkdir -p "$(dirname "${output_png}")"
+
+# Generated Flutter exports can contain empty placeholder nodes:
+#   (
+#   ),
+# Remove them before compiling the temporary capture project.
+while IFS= read -r dart_file; do
+  perl -0pi -e 's/^\h*\(\h*\n\h*\),\h*\n//mg' "${dart_file}"
+  # Some exports emit a named-record literal where Flutter expects Decoration.
+  perl -0pi -e 's/(\b(?:decoration|foregroundDecoration):\s*)\(/\1BoxDecoration(/g' "${dart_file}"
+done < <(find "${work_dir}/lib/export" -type f -name '*.dart' | sort)
 
 # Exports with adjustment layers or non-native blend modes ship fragment
 # shaders that must be declared in the pubspec so impellerc compiles them
@@ -196,10 +255,9 @@ if ! (
   cd "${work_dir}"
   export FLUTTER_SUPPRESS_ANALYTICS=true
   export PUB_ENVIRONMENT=bot.cli
-  timeout "${pub_timeout_seconds}" flutter pub get >"${log_file}" 2>&1
   timeout "${test_timeout_seconds}" flutter test --no-pub test_capture.dart \
     --dart-define=QTPSD_OUT_PNG="${output_png}" \
-    >>"${log_file}" 2>&1
+    >"${log_file}" 2>&1
 ); then
   echo "Flutter capture failed: ${input_dart}" >&2
   keep_work_dir=1
