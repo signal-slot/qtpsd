@@ -30,10 +30,14 @@ QT_BEGIN_NAMESPACE
 
 // What LVGL draws natively. Everything else is baked per layer from the
 // Photoshop-merged composite (QPsdLayerBake): LVGL blends with Multiply,
-// Additive (Linear Dodge), Subtractive and Difference only, has no
-// adjustment layers, no clipping, no isolated group blending, no satin and no
-// inner glow, and color overlays are applied to the layer image with Normal
-// blending only. Layer masks are applied to the exported layer images.
+// Additive (Linear Dodge), Subtractive and Difference only, and has no
+// adjustment layers, no clipping and no isolated group blending. Of the layer
+// effects only the color overlay (Normal blending, bakeColorOverlay) and the
+// gradient overlay (applyGradient in saveLayerImage) are applied to the layer
+// image. Drop and inner shadows, glows, bevel and emboss, satin, pattern
+// overlays and strokes are not drawn (wrapBorder only frames the layer's
+// bounding box), so layers with them are baked. Layer masks are applied to
+// the exported layer images.
 static const QPsdLayerBake::Capabilities &lvglBakeCapabilities()
 {
     static const QPsdLayerBake::Capabilities caps = [] {
@@ -42,7 +46,7 @@ static const QPsdLayerBake::Capabilities &lvglBakeCapabilities()
         c.blendModes = { QPsdBlend::Mode::Multiply, QPsdBlend::Mode::LinearDodge,
                          QPsdBlend::Mode::Subtract, QPsdBlend::Mode::Difference };
         c.layerMasks = true;
-        c.effects = Caps::Effects(Caps::AllEffects) & ~Caps::Effects(Caps::Satin | Caps::InnerGlow);
+        c.effects = Caps::ColorOverlay | Caps::GradientOverlay;
         return c;
     }();
     return caps;
@@ -839,7 +843,7 @@ void QPsdExporterLvglPlugin::bakeColorOverlay(const QPsdAbstractLayerItem *item,
                                 qRound(qBlue(line[x]) * (1.0 - opacity) + color.blue() * opacity), a);
             }
         }
-        img.save(path);
+        img.save(path, "PNG");
     }
 }
 
@@ -935,7 +939,7 @@ void QPsdExporterLvglPlugin::matchTextGamma(const QModelIndex &textIndex, const 
         }
     }
     if (changed)
-        img.save(path);
+        img.save(path, "PNG");
 }
 
 // Turns element into a bordered container around itself. LVGL lays children
