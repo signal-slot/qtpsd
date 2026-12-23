@@ -55,3 +55,11 @@ QTPSD_SIMILARITY_LIMIT=20 ./scripts/update_similarity_report.sh
 - `find docs/images/flutter/psd-zoo -type f | wc -l`
 - `find docs/images/lvgl/psd-zoo -type f | wc -l`
 - Confirm `docs/similarity_report_psd-zoo.md` has links and percentages for `QPsdView`, `QtQuick`, `Slint`, `Flutter`, `LVGL`.
+
+## Export policy: no rasterization
+
+Owner's export policy of 2026-12-23 (see [export_policy.md](export_policy.md)): exporters no longer rasterize (bake to an image) what a target cannot express natively. This covers text, paths, fills, gradients, strokes, effects, blends and the whole screen. The element is kept and only the unsupported attribute is left out; each omission is reported (layer name + attribute) in `unsupported_attributes.txt`.
+
+Similarity scores therefore go down compared with reports made before this policy. That is correct, not a regression: baking raised scores without making the exporters better. Do not "fix" a lower score by reintroducing a rasterization fallback.
+
+Ground truth stays Photoshop's merged composite only (the composite inside a Photoshop-authored file and Photoshop renders); never use third-party PSD readers or writers to judge results.
