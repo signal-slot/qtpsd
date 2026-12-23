@@ -28,6 +28,7 @@
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdPatternFill>
+#include <QtPsdGui/private/qpsdstrokerasterizer_p.h>
 #include <QtPsdGui/qpsdadjustments.h>
 
 QT_BEGIN_NAMESPACE
@@ -116,6 +117,11 @@ private:
     void outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // The pattern image of the item's Pattern Overlay, null without one
     QImage patternOverlayImage(const QPsdAbstractLayerItem *item) const;
+
+    // Stroke effects (FrFX) the element tree cannot draw: rendered with
+    // QPsdStrokeRasterizer as image assets placed behind and above the
+    // layer element. Returns false (element untouched) without any.
+    bool outputStrokeEffects(const QPsdAbstractLayerItem *item, Element *element, bool onlyNonSolid) const;
 
     // Layer mask and vector mask density of a shape layer, applied to the
     // element outputShape() produced
@@ -1639,6 +1645,104 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     return true;
 }
 
+bool QPsdExporterFlutterPlugin::outputStrokeEffects(const QPsdAbstractLayerItem *item, Element *element, bool onlyNonSolid) const
+{
+    const auto borders = item->borders();
+    const bool any = std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *b) {
+        return b && b->isEnable() && b->size() > 0;
+    });
+    if (!any || item->rect().isEmpty())
+        return false;
+    QImage content = item->image().convertToFormat(QImage::Format_ARGB32);
+    if (content.isNull())
+        return false;
+    if (onlyNonSolid) {
+        // Keep Border.all for solid strokes on opaque rectangular content
+        bool needed = std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *b) {
+            return b && b->isEnable() && b->size() > 0 && b->fillType() != QPsdBorder::Solid;
+        });
+        for (int y = 0; !needed && y < content.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(content.constScanLine(y));
+            for (int x = 0; x < content.width(); ++x) {
+                if (qAlpha(line[x]) < 255) {
+                    needed = true;
+                    break;
+                }
+            }
+        }
+        if (!needed)
+            return false;
+    }
+    // The layer pixels are the bare fill: fill opacity applies on top
+    if (item->fillOpacity() < 1.0) {
+        for (int y = 0; y < content.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(content.scanLine(y));
+            for (int x = 0; x < content.width(); ++x)
+                line[x] = qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]),
+                                qRound(qAlpha(line[x]) * item->fillOpacity()));
+        }
+    }
+    const auto *guiModel = model()->guiLayerTreeItemModel();
+    const QPsdStrokeRasterizer::Strokes strokes(
+        content, QRect(QPoint(0, 0), content.size()), borders, 1.0,
+        [guiModel](const QString &id) { return guiModel ? guiModel->patternImage(id) : QImage(); },
+        item->rect().topLeft());
+    if (strokes.isEmpty())
+        return false;
+    for (qsizetype i = 0; i < strokes.count(); ++i) {
+        if (strokes.border(i)->blendMode() != QPsdBlend::Normal && strokes.border(i)->blendMode() != QPsdBlend::Invalid)
+            qWarning().noquote() << u"flutter exporter: layer '%1': stroke blend mode %2 is not supported; drawn as normal"_s
+                                    .arg(item->name()).arg(int(strokes.border(i)->blendMode()));
+    }
+
+    const auto place = [&](const QImage &layer, const QString &suffix) -> std::optional<Element> {
+        const QString name = imageStore.save(imageFileName(item->name() + suffix, "PNG"_L1), layer, "PNG");
+        if (name.isEmpty())
+            return std::nullopt;
+        Element image;
+        image.type = "Image.asset"_L1;
+        image.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+        image.properties.insert("fit"_L1, "BoxFit.fill"_L1);
+        Element positioned;
+        positioned.type = "Positioned"_L1;
+        positioned.properties.insert("left"_L1, strokes.origin().x() * horizontalScale);
+        positioned.properties.insert("top"_L1, strokes.origin().y() * verticalScale);
+        positioned.properties.insert("width"_L1, layer.width() * horizontalScale);
+        positioned.properties.insert("height"_L1, layer.height() * verticalScale);
+        positioned.properties.insert("child"_L1, QVariant::fromValue(image));
+        return positioned;
+    };
+    const auto compose = [&](bool behind) {
+        QImage out(strokes.behind(0).size(), QImage::Format_ARGB32_Premultiplied);
+        out.fill(Qt::transparent);
+        QPainter painter(&out);
+        painter.translate(-strokes.origin());
+        if (behind)
+            strokes.paintBehind(&painter, 1.0);
+        else
+            strokes.paintAbove(&painter, 1.0);
+        painter.end();
+        return out.convertToFormat(QImage::Format_ARGB32);
+    };
+    const auto behind = place(compose(true), "_stroke_behind"_L1);
+    const auto above = place(compose(false), "_stroke_above"_L1);
+    if (!behind || !above)
+        return false;
+
+    Element layer;
+    layer.type = "Positioned.fill"_L1;
+    layer.properties.insert("child"_L1, QVariant::fromValue(*element));
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.id = u"qtpsd-strokes"_s; // wrapLayerImage() looks only at the layer
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children.append(*behind);
+    stack.children.append(layer);
+    stack.children.append(*above);
+    *element = stack;
+    return true;
+}
+
 bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
@@ -1653,6 +1757,12 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
     outputRectProp(image->rect(), element);
     element->properties.insert("fit", "BoxFit.contain");
+
+    // A gradient or pattern stroke, or a stroke around content that is not
+    // a plain rectangle, is rendered; only a solid stroke on a rectangle is
+    // a Border.all
+    if (outputStrokeEffects(image, element, true))
+        return true;
 
     const auto *border = image->border();
     if (border && border->isEnable()) {
@@ -1716,6 +1826,10 @@ bool wrapLayerImage(FlutterElement *element, const std::function<FlutterElement(
             return true;
         }
     }
+    // The stroke images around a layer are no layer raster: only the
+    // layer in the middle is
+    if (element->id == "qtpsd-strokes"_L1 && element->children.size() == 3)
+        return wrapLayerImage(&element->children[1], wrap);
     for (auto &c : element->children) {
         if (wrapLayerImage(&c, wrap))
             return true;
@@ -2047,6 +2161,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             outputShape(index, &element, imports, exports);
             outputPatternOverlay(item, &element, imports);
             outputShapeMasks(index, &element, imports, exports);
+            outputStrokeEffects(item, &element, false);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
