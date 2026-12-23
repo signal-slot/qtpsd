@@ -615,6 +615,11 @@ QString QPsdExporterReactNativePlugin::outputPathData(const QPainterPath &path) 
     for (const auto &cmd : commands) {
         switch (cmd.type) {
         case PathCommand::MoveTo:
+            // pathToCommands() closes only the last subpath; close each one
+            // (a boolean result or several shapes on a layer), or the stroke
+            // of the earlier ones ends in caps instead of a join
+            if (!d.isEmpty())
+                d += "Z "_L1;
             d += u"M %1 %2 "_s.arg(cmd.x).arg(cmd.y);
             break;
         case PathCommand::LineTo:
@@ -752,6 +757,8 @@ const QList<QLatin1StringView> &svgPropOrder()
         "cx"_L1, "cy"_L1, "r"_L1, "fx"_L1, "fy"_L1,
         "width"_L1, "height"_L1, "offset"_L1, "stopColor"_L1, "stopOpacity"_L1,
         "gradientTransform"_L1, "patternTransform"_L1, "preserveAspectRatio"_L1, "href"_L1,
+        // vector masks (vectorMaskFill())
+        "filterUnits"_L1, "stdDeviation"_L1, "fillOpacity"_L1, "mask"_L1,
     };
     return order;
 }
@@ -961,6 +968,94 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
     return svgUrl(id);
 }
 
+namespace {
+
+// Is a RoundedRectangle's outline the rect with one circular radius, so that
+// a View's borderRadius draws it exactly? QPsdVectorMaskSetting reads the
+// radius horizontally from the eight anchors (top edge start minus left edge
+// x); a corner scaled out of round has another vertical radius (left edge
+// start minus top edge y), which only the path itself draws.
+bool hasCircularCorners(const QPsdAbstractLayerItem::PathInfo &path)
+{
+    const QPainterPath &p = path.path;
+    // moveTo + 8 cubics (3 elements each)
+    if (p.elementCount() < 25)
+        return true;
+    const QPointF top = p.elementAt(0);
+    const QPointF left = p.elementAt(21);
+    const qreal rx = top.x() - left.x();
+    const qreal ry = left.y() - top.y();
+    return qAbs(qAbs(rx) - qAbs(ry)) < 0.5;
+}
+
+// The fill of a shape whose vector mask is below full density or feathered:
+// a Rect of paint over the whole Svg, masked (svgId(shape, "vectorMask")) by
+// white at (255 - density) / 255 everywhere and white inside the path, the
+// path blurred by the feather as a Gaussian sigma (svgId(shape,
+// "vectorMaskFeather")), as QPsdView draws it: alpha = outside + (1 -
+// outside) * coverage. The Defs go into svg, whose width/height/viewBox
+// (from origin) give the area; path is the shape's Path element.
+QPsdExporterReactNativePlugin::Element vectorMaskFill(const QPsdShapeLayerItem *shape, QPsdExporterReactNativePlugin::Element *svg,
+                                                      const QPsdExporterReactNativePlugin::Element &path, const QString &paint,
+                                                      const QPointF &origin, qreal unitScale)
+{
+    using Element = QPsdExporterReactNativePlugin::Element;
+    const QVariant width = svg->props.value("width"_L1);
+    const QVariant height = svg->props.value("height"_L1);
+    const auto area = [&](Element *e) {
+        if (!qFuzzyIsNull(origin.x()))
+            e->props.insert("x"_L1, svgNumber(origin.x()));
+        if (!qFuzzyIsNull(origin.y()))
+            e->props.insert("y"_L1, svgNumber(origin.y()));
+        e->props.insert("width"_L1, width);
+        e->props.insert("height"_L1, height);
+    };
+
+    Element mask;
+    mask.type = "Mask"_L1;
+    mask.props.insert("id"_L1, svgId(shape, "vectorMask"_L1));
+    mask.props.insert("maskUnits"_L1, "userSpaceOnUse"_L1);
+    area(&mask);
+    if (const quint8 density = shape->vectorMaskDensity(); density < 255) {
+        Element outside;
+        outside.type = "Rect"_L1;
+        area(&outside);
+        outside.props.insert("fill"_L1, "white"_L1);
+        outside.props.insert("fillOpacity"_L1, svgNumber((255 - density) / 255.0));
+        mask.children.append(outside);
+    }
+    Element inside;
+    inside.type = "Path"_L1;
+    inside.props.insert("d"_L1, path.props.value("d"_L1));
+    inside.props.insert("fill"_L1, "white"_L1);
+    if (path.props.contains("fillRule"_L1))
+        inside.props.insert("fillRule"_L1, path.props.value("fillRule"_L1));
+    if (const double feather = shape->vectorMaskFeather(); feather > 0) {
+        Element filter;
+        filter.type = "Filter"_L1;
+        filter.props.insert("id"_L1, svgId(shape, "vectorMaskFeather"_L1));
+        filter.props.insert("filterUnits"_L1, "userSpaceOnUse"_L1);
+        area(&filter);
+        Element blur;
+        blur.type = "FeGaussianBlur"_L1;
+        blur.props.insert("stdDeviation"_L1, svgNumber(feather * unitScale));
+        filter.children.append(blur);
+        svgDefs(svg).children.append(filter);
+        inside.props.insert("filter"_L1, svgUrl(svgId(shape, "vectorMaskFeather"_L1)));
+    }
+    mask.children.append(inside);
+    svgDefs(svg).children.append(mask);
+
+    Element fill;
+    fill.type = "Rect"_L1;
+    area(&fill);
+    fill.props.insert("fill"_L1, paint);
+    fill.props.insert("mask"_L1, svgUrl(svgId(shape, "vectorMask"_L1)));
+    return fill;
+}
+
+} // namespace
+
 bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
@@ -970,7 +1065,16 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     // whole layer) is then drawn as an Svg path as well
     const ShapeFill fill = shapeFill(shape);
     const bool svgPaint = fill == ShapeFill::Gradient || fill == ShapeFill::Pattern;
-    if (svgPaint && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
+    // A vector mask below full density or feathered is an SVG mask of the
+    // fill (vectorMaskFill()): the shape is then an Svg path as well
+    const bool maskedFill = shape->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        && (shape->vectorMaskDensity() < 255 || shape->vectorMaskFeather() > 0);
+    // A rounded rectangle with elliptical corners is no View borderRadius
+    if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && !path.path.isEmpty()
+        && !hasCircularCorners(path)) {
+        path.type = QPsdAbstractLayerItem::PathInfo::Path;
+    }
+    if ((svgPaint || maskedFill) && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
         const QRectF r = path.type == QPsdAbstractLayerItem::PathInfo::None || path.rect.isEmpty()
             ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
         QPainterPath p;
@@ -1035,33 +1139,27 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             case QPsdShapeLayerItem::StrokeInside: break;
             }
         }
-        // path.rect is relative to the layer rect
+        // path.rect is relative to the layer rect, which Photoshop grows by
+        // the antialiased edge (a 160 px square at 20 has the layer rect
+        // 19..181): the View is the path rect, not the layer rect
         QRectF box = path.rect.isEmpty() ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
-        box.translate(QPointF(shape->rect().topLeft()));
         box.adjust(-strokeOut, -strokeOut, strokeOut, strokeOut);
-        // Parent-relative, as computeBaseRect() does for the layer rect
-        if (shapeIndex.parent().isValid()) {
-            if (const auto *parentItem = model()->layerItem(shapeIndex.parent()))
-                box.translate(-QPointF(parentItem->rect().topLeft()));
-        }
-        const QRect alignedBox = hasStroke ? box.toAlignedRect() : QRect();
-        if (!outputBase(shapeIndex, element, alignedBox))
+        if (!outputBase(shapeIndex, element))
             return false;
-        // outputBase() works in whole pixels (and may move a merged layer);
-        // keep its offset but give the exact box
-        if (hasStroke) {
-            const QPointF shift = QPointF(computeBaseRect(shapeIndex, alignedBox).topLeft() - alignedBox.topLeft());
-            const QRectF exact = box.translated(shift);
+        // outputBase() places the layer rect in whole pixels (parent- and
+        // artboard-relative, a merged layer moved); keep that placement and
+        // give the exact box
+        {
             const auto px = [](qreal v) { return qRound(v * 100) / 100.0; };
             for (auto &style : element->styles) {
                 if (style.name == "left"_L1)
-                    style.value = px(exact.x() * horizontalScale);
+                    style.value = px(style.value.toDouble() + box.x() * horizontalScale);
                 else if (style.name == "top"_L1)
-                    style.value = px(exact.y() * verticalScale);
+                    style.value = px(style.value.toDouble() + box.y() * verticalScale);
                 else if (style.name == "width"_L1)
-                    style.value = px(exact.width() * horizontalScale);
+                    style.value = px(box.width() * horizontalScale);
                 else if (style.name == "height"_L1)
-                    style.value = px(exact.height() * verticalScale);
+                    style.value = px(box.height() * verticalScale);
             }
         }
 
@@ -1103,20 +1201,63 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         if (!outputBase(shapeIndex, element))
             return false;
 
-        // Get bounding rect for SVG viewBox
+        // The path is in layer coordinates and the Svg sits at the layer
+        // rect: it reaches to the path's right and bottom edge (a path
+        // inset by the antialiased edge would lose its last pixel) and
+        // covers the layer rect (a paint covers it)
         const QRectF bounds = path.path.boundingRect();
-        element->props.insert("width"_L1, qRound(bounds.width() * horizontalScale));
-        element->props.insert("height"_L1, qRound(bounds.height() * verticalScale));
-        if (svgPaint) {
-            // The paint covers the layer rect
+        {
             const QRect layerRect = computeBaseRect(shapeIndex, {});
-            element->props.insert("width"_L1, qMax(element->props.value("width"_L1).toInt(), qRound(layerRect.width() * horizontalScale)));
-            element->props.insert("height"_L1, qMax(element->props.value("height"_L1).toInt(), qRound(layerRect.height() * verticalScale)));
+            element->props.insert("width"_L1, qMax(qCeil(bounds.right() * horizontalScale - 0.001), qRound(layerRect.width() * horizontalScale)));
+            element->props.insert("height"_L1, qMax(qCeil(bounds.bottom() * verticalScale - 0.001), qRound(layerRect.height() * verticalScale)));
         }
 
         Element pathElement;
         pathElement.type = "Path"_L1;
         pathElement.props.insert("d"_L1, outputPathData(path.path));
+        // SVG fills non-zero by default; Photoshop keeps the rule per path
+        // (several subpaths, a boolean result with holes)
+        if (path.path.fillRule() == Qt::OddEvenFill) {
+            int subpaths = 0;
+            for (int i = 0; i < path.path.elementCount(); ++i)
+                subpaths += path.path.elementAt(i).isMoveTo() ? 1 : 0;
+            if (subpaths > 1)
+                pathElement.props.insert("fillRule"_L1, "evenodd"_L1);
+        }
+
+        // A vector mask below full density shows the fill across the whole
+        // canvas, a feathered one beyond the path: the Svg grows to that
+        // area (viewBox keeps the layer coordinates)
+        QPointF svgOrigin;
+        if (maskedFill) {
+            const QSizeF svgSize(element->props.value("width"_L1).toInt() / horizontalScale,
+                                 element->props.value("height"_L1).toInt() / verticalScale);
+            QRectF area(QPointF(), svgSize);
+            if (shape->vectorMaskDensity() < 255) {
+                area |= QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvasSize()));
+            } else {
+                const qreal m = qCeil(3 * shape->vectorMaskFeather());
+                area |= QRectF(QPointF(), QSizeF(shape->rect().size())).adjusted(-m, -m, m, m);
+            }
+            area = QRectF(QPointF(std::floor(area.x()), std::floor(area.y())),
+                          QPointF(std::ceil(area.right()), std::ceil(area.bottom())));
+            svgOrigin = QPointF(area.x() * horizontalScale, area.y() * verticalScale);
+            const int w = qRound(area.width() * horizontalScale);
+            const int h = qRound(area.height() * verticalScale);
+            element->props.insert("width"_L1, w);
+            element->props.insert("height"_L1, h);
+            element->props.insert("viewBox"_L1, u"%1 %2 %3 %4"_s.arg(svgOrigin.x()).arg(svgOrigin.y()).arg(w).arg(h));
+            for (auto &style : element->styles) {
+                if (style.name == "left"_L1)
+                    style.value = style.value.toDouble() + svgOrigin.x();
+                else if (style.name == "top"_L1)
+                    style.value = style.value.toDouble() + svgOrigin.y();
+                else if (style.name == "width"_L1)
+                    style.value = w;
+                else if (style.name == "height"_L1)
+                    style.value = h;
+            }
+        }
 
         // Fill color
         bool opaqueFill = false;
@@ -1140,8 +1281,20 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             }
         }
 
+        // The masked fill: a rect of the paint over the Svg, masked by the
+        // path at full strength, by the density share elsewhere and with
+        // the edge blurred by the feather; the path draws the stroke alone
+        if (maskedFill) {
+            const QString paint = pathElement.props.value("fill"_L1).toString();
+            pathElement.props.insert("fill"_L1, "none"_L1);
+            opaqueFill = false;
+            if (paint != "none"_L1)
+                element->children.append(vectorMaskFill(shape, element, pathElement, paint, svgOrigin, unitScale));
+        }
+
         if (!hasStroke) {
-            element->children.append(pathElement);
+            if (!maskedFill)
+                element->children.append(pathElement);
             break;
         }
 
@@ -1200,6 +1353,10 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             Element shapeRef;
             shapeRef.type = "Path"_L1;
             shapeRef.props.insert("d"_L1, pathElement.props.value("d"_L1));
+            if (pathElement.props.contains("fillRule"_L1)) {
+                shapeRef.props.insert(alignment == QPsdShapeLayerItem::StrokeInside ? "clipRule"_L1 : "fillRule"_L1,
+                                      pathElement.props.value("fillRule"_L1));
+            }
             if (alignment == QPsdShapeLayerItem::StrokeInside) {
                 clip.type = "ClipPath"_L1;
                 clip.props.insert("id"_L1, svgId(shape, "strokeClip"_L1));
@@ -1215,6 +1372,13 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
                 clip.props.insert("height"_L1, element->props.value("height"_L1));
                 Element all;
                 all.type = "Rect"_L1;
+                // The Svg's area starts at its viewBox origin
+                if (!svgOrigin.isNull()) {
+                    for (Element *e : { &clip, &all }) {
+                        e->props.insert("x"_L1, svgNumber(svgOrigin.x()));
+                        e->props.insert("y"_L1, svgNumber(svgOrigin.y()));
+                    }
+                }
                 all.props.insert("width"_L1, element->props.value("width"_L1));
                 all.props.insert("height"_L1, element->props.value("height"_L1));
                 all.props.insert("fill"_L1, "white"_L1);
@@ -1632,6 +1796,7 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             static const QStringList svgTypes = {
                 u"Path"_s, u"Rect"_s, u"Circle"_s, u"Defs"_s, u"ClipPath"_s, u"Mask"_s,
                 u"LinearGradient"_s, u"RadialGradient"_s, u"Stop"_s, u"Pattern"_s, u"SvgImage"_s,
+                u"Filter"_s, u"FeGaussianBlur"_s,
             };
             // react-native-svg's Image would clash with React Native's
             const QString import = elem->type == "SvgImage"_L1 ? u"Image as SvgImage"_s : elem->type;
@@ -1748,6 +1913,8 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             if (elem->props.contains("height"_L1)) {
                 result += u" height={%1}"_s.arg(elem->props.value("height"_L1).toInt());
             }
+            if (elem->props.contains("viewBox"_L1))
+                result += u" viewBox=\"%1\""_s.arg(elem->props.value("viewBox"_L1).toString());
             if (!elem->styles.isEmpty()) {
                 result += u" style={styles.%1}"_s.arg(styleName);
             }
@@ -1778,11 +1945,16 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                 if (elem->props.contains(name))
                     result += indentStr + u"  %1=\"%2\"\n"_s.arg(name, elem->props.value(name).toString());
             }
+            for (const auto name : { "fillRule"_L1, "clipRule"_L1, "filter"_L1 }) {
+                if (elem->props.contains(name))
+                    result += indentStr + u"  %1=\"%2\"\n"_s.arg(name, elem->props.value(name).toString());
+            }
             result += indentStr + "/>\n";
         } else if (elem->type == "Defs"_L1 || elem->type == "ClipPath"_L1 || elem->type == "Mask"_L1
                    || elem->type == "Rect"_L1 || elem->type == "LinearGradient"_L1
                    || elem->type == "RadialGradient"_L1 || elem->type == "Stop"_L1
-                   || elem->type == "Pattern"_L1 || elem->type == "SvgImage"_L1) {
+                   || elem->type == "Pattern"_L1 || elem->type == "SvgImage"_L1
+                   || elem->type == "Filter"_L1 || elem->type == "FeGaussianBlur"_L1) {
             // SVG definitions and their content (svgDefs()): string props
             // as attribute strings, numbers and href as expressions
             result += indentStr + "<" + elem->type;
