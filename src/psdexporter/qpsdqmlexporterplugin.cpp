@@ -2833,6 +2833,16 @@ static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
         && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None;
 }
 
+// True for a vector shape whose own vector stroke (vstk) is painted with a
+// pattern. ShapePath strokes only take a colour, so the layer is exported as
+// Photoshop's raster, which carries the pattern stroke.
+static bool hasPatternStroke(const QPsdAbstractLayerItem *item)
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    return shape && !shape->strokePatternId().isEmpty()
+        && shape->pen().style() != Qt::NoPen && !shape->image().isNull();
+}
+
 // The pattern fill of a vector shape painted inside its path, in layer
 // coordinates, the way QPsdView paints it: tiles anchored at the document
 // origin, scaled, turned counterclockwise by the pattern angle. Null when
@@ -3149,7 +3159,7 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     // (no path) keep their own pattern handling below.
     if (hasStrokeEffect(shape)
         || (shape->patternFill() && path.type != QPsdAbstractLayerItem::PathInfo::None)
-        || hasPatternPathFill(shape)) {
+        || hasPatternPathFill(shape) || hasPatternStroke(shape)) {
         if (outputBakedShape(shapeIndex, element, imports))
             return true;
     }
