@@ -5,7 +5,7 @@ const MainScreen: React.FC = () => {
   return (
     <View style={styles.root}>
       <View style={styles.style0}>
-        <Text style={styles.style1}>.</Text>
+        <Text style={styles.style1}>{'.'}</Text>
       </View>
     </View>
   );
@@ -28,14 +28,17 @@ const styles = StyleSheet.create({
   },
   style1: {
     position: 'absolute',
-    left: 125,
-    top: 71,
-    width: 9,
-    height: 49,
+    left: 94,
+    top: 70,
+    width: 72,
     fontFamily: 'Source Han Sans',
     fontSize: 30,
     color: '#000000',
+    fontWeight: '500',
+    letterSpacing: 3,
+    lineHeight: 52.5,
     textAlign: 'center',
+    includeFontPadding: false,
   },
 });
 

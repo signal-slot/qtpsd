@@ -9,10 +9,14 @@
 #include <QtCore/QDir>
 #include <QtCore/QQueue>
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 #include <QtGui/QBrush>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QPen>
+#include <QtGui/QRawFont>
 
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdGui/QPsdBorder>
@@ -86,6 +90,7 @@ private:
     bool outputBase(const QModelIndex &index, Element *element, QRect rectBounds = {}) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
+    QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     QPsdLayerBake::Decision needsRasterFallback(const QModelIndex &index) const;
@@ -153,71 +158,316 @@ bool QPsdExporterReactNativePlugin::outputFolder(const QModelIndex &folderIndex,
     return true;
 }
 
+namespace {
+
+bool isEmojiCodePoint(char32_t c)
+{
+    return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
+}
+
+// Why a text layer cannot be drawn by a React Native <Text> close to
+// Photoshop (it then falls back to its region of the merged composite), or
+// an empty string when it can. React Native has no warp, no vertical writing
+// mode, no glyph scaling, no faux styles, no list markers and no colour emoji
+// font fallback in a style; rotated and skewed text is left to the fallback
+// as well.
+QString reactNativeCannotExpressText(const QPsdTextLayerItem *text)
+{
+    if (text->isWarped())
+        return u"warped text"_s;
+    if (text->orientation() == Qt::Vertical)
+        return u"vertical text"_s;
+    const QTransform t = text->transform();
+    if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+        || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001)
+        return u"transformed text"_s;
+    const auto runs = text->runs();
+    if (runs.isEmpty())
+        return {};
+    const qreal shift = runs.first().baselineShift;
+    for (const auto &run : runs) {
+        if (run.fauxBold)
+            return u"faux bold"_s;
+        // Photoshop slants the regular face; React Native picks the
+        // family's italic face, whose glyphs differ
+        if (run.fauxItalic)
+            return u"faux italic"_s;
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            return u"scaled glyphs"_s;
+        if (qAbs(run.baselineShift - shift) > 0.001)
+            return u"mixed baseline shift"_s;
+        if (run.listLevel >= 0)
+            return u"list item"_s;
+        for (const char32_t c : run.text.toUcs4()) {
+            if (isEmojiCodePoint(c))
+                return u"emoji"_s;
+        }
+    }
+    return {};
+}
+
+// Ascent and descent the way a browser engine (Blink/Skia) and React Native
+// lay out a line: the font's hhea ascender/descender scaled to the pixel
+// size and rounded to whole pixels.
+std::pair<qreal, qreal> lineAscentDescent(const QFont &font, qreal pixelSize)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (raw.isValid() && raw.unitsPerEm() > 0) {
+        const QByteArray hhea = raw.fontTable("hhea");
+        if (hhea.size() >= 8) {
+            const auto *d = reinterpret_cast<const uchar *>(hhea.constData());
+            const qint16 asc = qint16((d[4] << 8) | d[5]);
+            const qint16 desc = qint16((d[6] << 8) | d[7]);
+            if (asc > 0) {
+                const qreal scale = pixelSize / raw.unitsPerEm();
+                return { std::round(asc * scale), std::round(qAbs(desc) * scale) };
+            }
+        }
+        raw.setPixelSize(pixelSize);
+        return { std::round(raw.ascent()), std::round(raw.descent()) };
+    }
+    QFont f = font;
+    f.setPixelSize(qMax(1, qRound(pixelSize)));
+    const QFontMetricsF fm(f);
+    return { std::round(fm.ascent()), std::round(fm.descent()) };
+}
+
+// Height of the ascenders (the "d" glyph, or the cap height without one):
+// Photoshop puts the first baseline of paragraph (box) text this far below
+// the top of the box (same measure as the Flutter exporter)
+qreal ascenderHeight(const QFont &font, qreal pixelSize)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (pixelSize <= 0 || !raw.isValid() || raw.unitsPerEm() <= 0)
+        return -1;
+    raw.setPixelSize(raw.unitsPerEm());
+    const qreal scale = pixelSize / raw.unitsPerEm();
+    const QList<quint32> glyphs = raw.glyphIndexesForString(u"d"_s);
+    qreal height = -1;
+    if (glyphs.size() == 1 && glyphs.first() != 0)
+        height = -raw.boundingRect(glyphs.first()).top() * scale;
+    if (height <= 0)
+        height = raw.capHeight() * scale;
+    return height;
+}
+
+// Photoshop's line advance of a run in document pixels: its leading, else
+// the paragraph's auto leading ratio times the font size, else 0 (natural)
+qreal runLeading(const QPsdTextLayerItem::Run &run)
+{
+    if (run.lineHeight > 0)
+        return run.lineHeight;
+    if (run.autoLeading > 0)
+        return run.autoLeading * run.font.pointSizeF();
+    return 0;
+}
+
+// A JSX expression holding text as a JavaScript string literal
+QString jsxText(const QString &text)
+{
+    QString ret;
+    ret.reserve(text.size() + 4);
+    ret += "{'"_L1;
+    for (const QChar c : text) {
+        switch (c.unicode()) {
+        case '\\': ret += "\\\\"_L1; break;
+        case '\'': ret += "\\'"_L1; break;
+        case '\n': ret += "\\n"_L1; break;
+        case '\r': ret += "\\n"_L1; break;
+        case '\t': ret += "\\t"_L1; break;
+        case 0x2028: ret += "\\u2028"_L1; break;
+        case 0x2029: ret += "\\u2029"_L1; break;
+        default: ret += c;
+        }
+    }
+    ret += "'}"_L1;
+    return ret;
+}
+
+} // namespace
+
+QList<QPsdExporterReactNativePlugin::StyleProperty> QPsdExporterReactNativePlugin::textRunStyles(const QPsdTextLayerItem::Run &run) const
+{
+    QList<StyleProperty> styles;
+    const qreal fontSize = run.font.pointSizeF();
+    styles.append({"fontFamily"_L1, u"'%1'"_s.arg(run.font.family())});
+    styles.append({"fontSize"_L1, fontSize * fontScaleFactor});
+    styles.append({"color"_L1, colorValue(run.color)});
+    // QFont weights are CSS weights (100-900), as are React Native's
+    int weight = run.font.weight();
+    if (weight <= 0)
+        weight = QFont::Normal;
+    weight = std::clamp((weight + 50) / 100 * 100, 100, 900);
+    if (weight != QFont::Normal)
+        styles.append({"fontWeight"_L1, u"'%1'"_s.arg(weight)});
+    if (run.font.italic() || run.fauxItalic)
+        styles.append({"fontStyle"_L1, "'italic'"_L1});
+    // Same reading of the font's letter spacing as the Flutter exporter
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        qreal ls = run.font.letterSpacing();
+        // Photoshop's tracking is a whole number of 1/1000 em; QFont keeps
+        // the spacing in 1/64 pixel, so snap to that to get 7.2, not 7.1875
+        if (fontSize > 0)
+            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
+        if (qAbs(ls) > 0.01)
+            styles.append({"letterSpacing"_L1, ls * fontScaleFactor});
+    } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
+        const qreal ls = run.font.letterSpacing();
+        if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
+            styles.append({"letterSpacing"_L1, (ls - 100.0) / 100.0 * fontSize * fontScaleFactor});
+    }
+    if (run.underline && run.strikethrough)
+        styles.append({"textDecorationLine"_L1, "'underline line-through'"_L1});
+    else if (run.underline)
+        styles.append({"textDecorationLine"_L1, "'underline'"_L1});
+    else if (run.strikethrough)
+        styles.append({"textDecorationLine"_L1, "'line-through'"_L1});
+    if (run.fontCaps == 2)
+        styles.append({"textTransform"_L1, "'uppercase'"_L1});
+    else if (run.fontCaps == 1)
+        styles.append({"fontVariant"_L1, "['small-caps']"_L1});
+    return styles;
+}
+
 bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const
 {
     Q_UNUSED(imports);
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
-    const auto runs = text->runs();
+    if (!text)
+        return false;
+
+    // The runs, with the text as a whole trimmed (not each run: the spaces
+    // between runs are part of the text)
+    auto runs = text->runs();
+    while (!runs.isEmpty() && runs.first().text.trimmed().isEmpty())
+        runs.removeFirst();
+    while (!runs.isEmpty() && runs.last().text.trimmed().isEmpty())
+        runs.removeLast();
+    if (runs.isEmpty())
+        return true;
+    {
+        auto &first = runs.first().text;
+        qsizetype i = 0;
+        while (i < first.size() && first.at(i).isSpace())
+            ++i;
+        first.remove(0, i);
+        auto &last = runs.last().text;
+        qsizetype j = last.size();
+        while (j > 0 && last.at(j - 1).isSpace())
+            --j;
+        last.truncate(j);
+    }
+
+    // One line advance for the whole layer: the largest of the runs
+    qreal leading = 0;
+    qreal maxSize = 0;
+    for (const auto &run : runs) {
+        leading = std::max(leading, runLeading(run));
+        maxSize = std::max(maxSize, run.font.pointSizeF());
+    }
+
+    // Distance from the top of the <Text> to its first baseline, as the
+    // renderer lays out the first line: each inline box is centred in the
+    // line height (half leading above the ascent), the line's baseline is
+    // the lowest of them.
+    const qreal lineHeightOut = leading * fontScaleFactor;
+    qreal baselineOffset = 0;
+    bool firstLine = true;
+    for (const auto &run : runs) {
+        if (!firstLine)
+            break;
+        const qreal px = run.font.pointSizeF() * fontScaleFactor;
+        const auto [a, d] = lineAscentDescent(run.font, px);
+        const qreal half = leading > 0 ? (lineHeightOut - a - d) / 2.0 : 0;
+        baselineOffset = std::max(baselineOffset, a + half);
+        if (run.text.contains(u'\n') || run.text.contains(u'\r'))
+            firstLine = false;
+    }
+
+    const auto &firstRun = runs.first();
+    const Qt::Alignment hAlign = firstRun.alignment & Qt::AlignHorizontal_Mask;
+
+    // Where Photoshop has the first baseline, and the box the text lays
+    // out in, in document coordinates
+    qreal left = 0;
+    qreal width = 0;
+    qreal baseline = 0;
+    const QRectF frame = text->textFrame();
+    if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText && frame.isValid()) {
+        // Box text wraps in the frame; the ascenders touch its top
+        left = frame.x();
+        width = frame.width();
+        qreal ascender = -1;
+        for (const auto &run : runs) {
+            ascender = std::max(ascender, ascenderHeight(run.font, run.font.pointSizeF()));
+            if (run.text.contains(u'\n') || run.text.contains(u'\r'))
+                break;
+        }
+        baseline = frame.y() + (ascender > 0 ? ascender : maxSize * 0.75);
+    } else {
+        // Point text never wraps: a box wider than the text, anchored on
+        // the text origin by the alignment
+        const QPointF origin = text->textOrigin();
+        width = std::ceil(text->bounds().width() * 1.25 + 2 * maxSize);
+        if (hAlign & Qt::AlignHCenter)
+            left = origin.x() - width / 2.0;
+        else if (hAlign & (Qt::AlignRight | Qt::AlignTrailing))
+            left = origin.x() - width;
+        else
+            left = origin.x();
+        baseline = origin.y();
+    }
+    // Baseline shift (positive = up); mixed shifts go to the raster fallback
+    baseline -= firstRun.baselineShift;
+
+    // Parent-relative position, the same convention as computeBaseRect()
+    QPointF offset;
+    if (model()->layerHint(textIndex).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
+        offset = adjustRectForMerge(textIndex, QRect()).topLeft();
+    } else if (textIndex.parent().isValid()) {
+        if (const auto *parentItem = model()->layerItem(textIndex.parent()))
+            offset = -QPointF(parentItem->rect().topLeft());
+    }
+    left += offset.x();
+    baseline += offset.y();
+
+    element->type = "Text"_L1;
+    element->styles.append({"position"_L1, "'absolute'"_L1});
+    element->styles.append({"left"_L1, qRound(left * horizontalScale)});
+    // The renderer puts the baseline on a whole pixel below the (whole
+    // pixel) top
+    element->styles.append({"top"_L1, qRound(baseline * verticalScale) - qFloor(baselineOffset)});
+    element->styles.append({"width"_L1, qRound(width * horizontalScale)});
+    if (auto opac = displayOpacity(text))
+        element->styles.append({"opacity"_L1, *opac});
 
     if (runs.size() == 1) {
-        const auto run = runs.first();
-        element->type = "Text"_L1;
-        QRect rect = computeTextBounds(text);
-        if (!outputBase(textIndex, element, rect))
-            return false;
-
-        element->textContent = run.text.trimmed().replace("\n"_L1, "\\n"_L1);
-        element->styles.append({"fontFamily"_L1, u"'%1'"_s.arg(run.font.family())});
-        element->styles.append({"fontSize"_L1, qRound(run.font.pointSizeF() * fontScaleFactor)});
-        element->styles.append({"color"_L1, colorValue(run.color)});
-
-        if (run.font.bold() || run.fauxBold) {
-            element->styles.append({"fontWeight"_L1, "'bold'"_L1});
-        }
-        if (run.font.italic() || run.fauxItalic) {
-            element->styles.append({"fontStyle"_L1, "'italic'"_L1});
-        }
-        if (run.underline)
-            element->styles.append({"textDecorationLine"_L1, "'underline'"_L1});
-        if (run.strikethrough)
-            element->styles.append({"textDecorationLine"_L1, "'line-through'"_L1});
-        if (run.fontCaps == 2)
-            element->styles.append({"textTransform"_L1, "'uppercase'"_L1});
-
-        element->styles.append({"textAlign"_L1,
-            horizontalAlignmentString(run.alignment, {"'left'"_L1, "'right'"_L1, "'center'"_L1, "'justify'"_L1})});
+        element->styles.append(textRunStyles(firstRun));
+        element->textContent = jsxText(firstRun.text);
     } else {
-        // Multiple runs - wrap in View with nested Text elements
-        element->type = "View"_L1;
-        QRect multiRect = computeTextBounds(text);
-        if (!outputBase(textIndex, element, multiRect))
-            return false;
-
+        // The paragraph's font is the largest run's, so that its line box
+        // holds every run; each run is a nested <Text> span
+        auto largest = std::max_element(runs.cbegin(), runs.cend(), [](const auto &a, const auto &b) {
+            return a.font.pointSizeF() < b.font.pointSizeF();
+        });
+        element->styles.append({"fontFamily"_L1, u"'%1'"_s.arg(largest->font.family())});
+        element->styles.append({"fontSize"_L1, largest->font.pointSizeF() * fontScaleFactor});
         for (const auto &run : runs) {
-            const auto texts = run.text.trimmed().split("\n"_L1);
-            for (const auto &textLine : texts) {
-                Element textElement;
-                textElement.type = "Text"_L1;
-                textElement.textContent = textLine;
-                textElement.styles.append({"fontFamily"_L1, u"'%1'"_s.arg(run.font.family())});
-                textElement.styles.append({"fontSize"_L1, qRound(run.font.pointSizeF() * fontScaleFactor)});
-                textElement.styles.append({"color"_L1, colorValue(run.color)});
-                if (run.font.bold() || run.fauxBold) {
-                    textElement.styles.append({"fontWeight"_L1, "'bold'"_L1});
-                }
-                if (run.font.italic() || run.fauxItalic) {
-                    textElement.styles.append({"fontStyle"_L1, "'italic'"_L1});
-                }
-                if (run.underline)
-                    textElement.styles.append({"textDecorationLine"_L1, "'underline'"_L1});
-                if (run.strikethrough)
-                    textElement.styles.append({"textDecorationLine"_L1, "'line-through'"_L1});
-                if (run.fontCaps == 2)
-                    textElement.styles.append({"textTransform"_L1, "'uppercase'"_L1});
-                element->children.append(textElement);
-            }
+            if (run.text.isEmpty())
+                continue;
+            Element span;
+            span.type = "Text"_L1;
+            span.styles = textRunStyles(run);
+            span.textContent = jsxText(run.text);
+            element->children.append(span);
         }
     }
+    if (leading > 0)
+        element->styles.append({"lineHeight"_L1, lineHeightOut});
+    element->styles.append({"textAlign"_L1,
+        horizontalAlignmentString(firstRun.alignment, {"'left'"_L1, "'right'"_L1, "'center'"_L1, "'justify'"_L1})});
+    // Android adds the font's extra top/bottom padding unless told not to
+    element->styles.append({"includeFontPadding"_L1, "false"_L1});
     return true;
 }
 
@@ -386,7 +636,26 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
 // support (through reactNativeBakeCapabilities()).
 QPsdLayerBake::Decision QPsdExporterReactNativePlugin::needsRasterFallback(const QModelIndex &index) const
 {
-    return QPsdLayerBake::decide(model(), index, reactNativeBakeCapabilities());
+    auto ret = QPsdLayerBake::decide(model(), index, reactNativeBakeCapabilities());
+    if (ret.bake)
+        return ret;
+    // Text a React Native <Text> cannot draw like Photoshop (see
+    // reactNativeCannotExpressText), when the layer is shown at all
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
+    if (!text || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged)
+        return ret;
+    for (QModelIndex i = index; i.isValid(); i = i.parent()) {
+        const auto hint = model()->layerHint(i);
+        const auto *item = model()->layerItem(i);
+        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !item || !item->isVisible())
+            return ret;
+    }
+    const QString why = reactNativeCannotExpressText(text);
+    if (!why.isEmpty()) {
+        ret.bake = true;
+        ret.why = why;
+    }
+    return ret;
 }
 
 // Emit an <Image> of the layer's region of the Photoshop-merged composite
@@ -754,6 +1023,13 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             }
             result += ">";
             result += elem->textContent;
+            if (!elem->children.isEmpty()) {
+                // Nested <Text> spans (style runs) flow inline
+                result += "\n";
+                for (auto &child : elem->children)
+                    result += renderElement(&child, indent + 1);
+                result += indentStr;
+            }
             result += "</Text>\n";
         } else if (elem->type == "Image"_L1) {
             result += indentStr + "<Image\n";

@@ -8,7 +8,7 @@ const MainScreen: React.FC = () => {
         <View style={styles.style1}>
           <View style={styles.style2} />
           <View style={styles.style3} />
-          <Text style={styles.style4}>Example1</Text>
+          <Text style={styles.style4}>{'Example1'}</Text>
         </View>
       </View>
     </View>
@@ -53,14 +53,17 @@ const styles = StyleSheet.create({
   },
   style4: {
     position: 'absolute',
-    left: 50,
-    top: 71,
-    width: 160,
-    height: 49,
+    left: 0,
+    top: 70,
+    width: 260,
     fontFamily: 'Source Han Sans',
     fontSize: 30,
     color: '#000000',
+    fontWeight: '500',
+    letterSpacing: 3,
+    lineHeight: 52.5,
     textAlign: 'center',
+    includeFontPadding: false,
   },
 });
 

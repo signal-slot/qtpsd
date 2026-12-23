@@ -5,10 +5,9 @@ const MainScreen: React.FC = () => {
   return (
     <View style={styles.root}>
       <View style={styles.style0}>
-        <Text style={styles.style1}></Text>
+        <View style={styles.style1} />
         <View style={styles.style2} />
-        <View style={styles.style3} />
-        <Text style={styles.style4}>shooting</Text>
+        <Text style={styles.style3}>{'shooting'}</Text>
       </View>
     </View>
   );
@@ -31,22 +30,13 @@ const styles = StyleSheet.create({
   },
   style1: {
     position: 'absolute',
-    left: 0,
-    top: 0,
-    fontFamily: 'Source Han Sans',
-    fontSize: 50,
-    color: '#000000',
-    textAlign: 'center',
-  },
-  style2: {
-    position: 'absolute',
     left: 29,
     top: 19,
     width: 242,
     height: 100,
     backgroundColor: '#A8F6ED',
   },
-  style3: {
+  style2: {
     position: 'absolute',
     left: 29,
     top: 19,
@@ -54,16 +44,19 @@ const styles = StyleSheet.create({
     height: 52,
     backgroundColor: '#7F64F6',
   },
-  style4: {
+  style3: {
     position: 'absolute',
-    left: 30,
-    top: 6,
-    width: 239,
-    height: 12,
+    left: -50,
+    top: 41,
+    width: 400,
     fontFamily: 'Source Han Sans',
     fontSize: 50,
     color: '#000000',
+    fontWeight: '500',
+    letterSpacing: 5,
+    lineHeight: 12,
     textAlign: 'center',
+    includeFontPadding: false,
   },
 });
 
