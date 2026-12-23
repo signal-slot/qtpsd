@@ -4,7 +4,13 @@
 #include "figmasynthetic.h"
 
 #include <QtPsdGui/QPsdShapeLayerItem>
+#include <QtPsdGui/QPsdTextLayerItem>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtTest/QtTest>
+
+#include <cmath>
 
 using namespace Qt::StringLiterals;
 
@@ -14,6 +20,10 @@ class tst_PsdImporterFigmaSynthetic : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
+    void rotatedRectangleIsPath();
+    void rotatedTextTransform();
+    void unrotatedNodesUnchanged();
+    void rotatedEllipseAndPointText();
     void framePositions();
     void roundedClipAndBackground();
     void hiddenInstanceChildIsDropped();
@@ -33,6 +43,219 @@ void tst_PsdImporterFigmaSynthetic::initTestCase()
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
     QVERIFY(QPsdImporterPlugin::plugin("figma"));
     QVERIFY(FigmaSynthetic::importDocument(&m_model, m_json, m_images.path()));
+}
+
+// Figma relativeTransform [[a,b,tx],[c,d,ty]] as Qt's row-vector QTransform
+static QTransform figmaMatrix(qreal a, qreal b, qreal tx, qreal c, qreal d, qreal ty)
+{
+    return QTransform(a, c, b, d, tx, ty);
+}
+
+static bool near(const QPointF &p, const QPointF &q, qreal eps = 0.5)
+{
+    return std::hypot(p.x() - q.x(), p.y() - q.y()) < eps;
+}
+
+static QString pt(const QPointF &p)
+{
+    return u"(%1, %2)"_s.arg(p.x()).arg(p.y());
+}
+
+void tst_PsdImporterFigmaSynthetic::rotatedRectangleIsPath()
+{
+    // 'Bar' is a 200x4 rectangle rotated about 96 degrees; its bbox is the
+    // rotated bounds (24.88 x 199.32).
+    const auto frame = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
+    const auto bar = FigmaSynthetic::findLayer(&m_model, u"Bar"_s, frame);
+    QVERIFY(frame.isValid() && bar.isValid());
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(bar));
+    QVERIFY(shape);
+    const auto info = shape->pathInfo();
+    QCOMPARE(info.type, QPsdAbstractLayerItem::PathInfo::Path);
+    const QPainterPath &path = info.path;
+    QCOMPARE(path.elementCount(), 5); // moveTo + 4 lineTo (closed rectangle)
+
+    // The path's edges are the unrotated 200x4 rectangle rotated by the matrix
+    const QTransform m = figmaMatrix(-0.1045, -0.9945, 324.8838, 0.9945, -0.1045, 120.4181);
+    const QPointF e0 = path.elementAt(0), e1 = path.elementAt(1), e3 = path.elementAt(3);
+    QVERIFY2(near(e1 - e0, m.map(QPointF(200, 0)) - m.map(QPointF(0, 0)), 0.01), qPrintable(pt(e1 - e0)));
+    QVERIFY2(near(e3 - e0, m.map(QPointF(0, 4)) - m.map(QPointF(0, 0)), 0.01), qPrintable(pt(e3 - e0)));
+    const qreal angle = qRadiansToDegrees(std::atan2(e1.y() - e0.y(), e1.x() - e0.x()));
+    QVERIFY2(qAbs(angle - 96.0) < 0.1, qPrintable(QString::number(angle)));
+    QVERIFY(qAbs(path.boundingRect().width() - 24.8838) < 0.01);
+    QVERIFY(qAbs(path.boundingRect().height() - 199.3225) < 0.01);
+    QVERIFY(near(path.boundingRect().topLeft(), QPointF(0, 0), 1e-6));
+
+    // Placed at the node's rect: the path's (0,0) corner lands on the
+    // matrix's translation in the parent frame
+    const QPointF frameOrigin = m_model.layerItem(frame)->rect().topLeft();
+    const QPointF corner = QPointF(shape->rect().topLeft()) + e0;
+    QVERIFY2(near(corner - frameOrigin, QPointF(324.8838, 120.4181)), qPrintable(pt(corner - frameOrigin)));
+    QCOMPARE(shape->rect().size(), QSize(25, 199));
+}
+
+void tst_PsdImporterFigmaSynthetic::rotatedTextTransform()
+{
+    // Paragraph texts (textAutoResize NONE) of size 100x30, rotated 38 and
+    // -38 degrees (y-down sense: positive turns clockwise on screen).
+    const auto frame = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
+    QVERIFY(frame.isValid());
+    const QPointF frameOrigin = m_model.layerItem(frame)->rect().topLeft();
+    struct Case { QString name; qreal angle; QPointF translation; };
+    const QList<Case> cases = {
+        { u"Tilt Up"_s, 38.0, QPointF(168.4698, 330) },
+        { u"Tilt Down"_s, -38.0, QPointF(280, 391.5661) },
+    };
+    for (const auto &c : cases) {
+        const auto index = FigmaSynthetic::findLayer(&m_model, c.name, frame);
+        QVERIFY2(index.isValid(), qPrintable(c.name));
+        const auto *text = dynamic_cast<const QPsdTextLayerItem *>(m_model.layerItem(index));
+        QVERIFY2(text, qPrintable(c.name));
+        QCOMPARE(text->textType(), QPsdTextLayerItem::TextType::ParagraphText);
+        QVERIFY2(qAbs(text->rotationAngle() - c.angle) < 0.1,
+                 qPrintable(c.name + u": "_s + QString::number(text->rotationAngle())));
+        const QTransform t = text->transform();
+        QVERIFY(qAbs(std::hypot(t.m11(), t.m12()) - 1.0) < 0.01);
+        // Text space is the unrotated box; its origin (the box's top-left)
+        // maps onto the matrix's translation in the parent frame.
+        QCOMPARE(text->bounds(), QRectF(0, 0, 100, 30));
+        QVERIFY2(near(t.map(QPointF(0, 0)) - frameOrigin, c.translation),
+                 qPrintable(c.name + u": "_s + pt(t.map(QPointF(0, 0)) - frameOrigin)));
+        QCOMPARE(text->textOrigin(), QPointF(t.dx(), t.dy()));
+        // The rotated box fills the layer rect (the rotated bounds)
+        const QRectF mapped = t.mapRect(text->bounds());
+        QVERIFY2(near(mapped.topLeft(), QPointF(text->rect().topLeft())), qPrintable(pt(mapped.topLeft())));
+        QVERIFY(qAbs(mapped.width() - 97.2709) < 0.01);
+        QVERIFY(qAbs(mapped.height() - 85.2065) < 0.01);
+    }
+}
+
+void tst_PsdImporterFigmaSynthetic::unrotatedNodesUnchanged()
+{
+    const auto frame = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
+    const QPoint frameOrigin = m_model.layerItem(frame)->rect().topLeft();
+
+    const auto label = FigmaSynthetic::findLayer(&m_model, u"Label"_s, frame);
+    QVERIFY(label.isValid());
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(m_model.layerItem(label));
+    QVERIFY(text);
+    QVERIFY(text->transform().isIdentity());
+    QVERIFY(text->bounds().isNull());
+    QCOMPARE(text->rect(), QRect(frameOrigin + QPoint(120, 200), QSize(240, 40)));
+    QCOMPARE(text->textFrame().left(), qreal(text->rect().left()));
+    QCOMPARE(text->textFrame().size(), QSizeF(240, 40));
+
+    struct Case { QString name; QRect rect; };
+    const QList<Case> cases = {
+        { u"Overflow"_s, QRect(frameOrigin + QPoint(-60, -60), QSize(200, 200)) },
+        { u"Half"_s, QRect(frameOrigin + QPoint(220, 420), QSize(40, 40)) },
+    };
+    for (const auto &c : cases) {
+        const auto index = FigmaSynthetic::findLayer(&m_model, c.name, frame);
+        QVERIFY2(index.isValid(), qPrintable(c.name));
+        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(index));
+        QVERIFY(shape);
+        QCOMPARE(shape->rect(), c.rect);
+        QCOMPARE(shape->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Rectangle);
+        QCOMPARE(shape->pathInfo().rect, QRectF(QPointF(0, 0), c.rect.size()));
+    }
+}
+
+void tst_PsdImporterFigmaSynthetic::rotatedEllipseAndPointText()
+{
+    // A plain ELLIPSE (full arcData as Figma writes it) of size 100x50
+    // rotated 30 degrees, and an auto-width (point) TEXT rotated 90 degrees.
+    auto box = [](qreal x, qreal y, qreal w, qreal h) {
+        return QJsonObject{ { u"x"_s, x }, { u"y"_s, y }, { u"width"_s, w }, { u"height"_s, h } };
+    };
+    auto matrix = [](qreal a, qreal b, qreal tx, qreal c, qreal d, qreal ty) {
+        return QJsonArray{ QJsonArray{ a, b, tx }, QJsonArray{ c, d, ty } };
+    };
+    const QJsonArray white{ QJsonObject{ { u"type"_s, u"SOLID"_s },
+                                         { u"color"_s, QJsonObject{ { u"r"_s, 1 }, { u"g"_s, 1 }, { u"b"_s, 1 }, { u"a"_s, 1 } } } } };
+    const qreal c30 = std::cos(qDegreesToRadians(30.0)), s30 = std::sin(qDegreesToRadians(30.0));
+    // Ellipse: local centre (50,25) maps to (100,250) + (50c - 25s, 50s + 25c)
+    const QPointF ellipseCentre(100 + 50 * c30 - 25 * s30, 250 + 50 * s30 + 25 * c30);
+    const qreal ehw = std::hypot(50 * c30, 25 * s30), ehh = std::hypot(50 * s30, 25 * c30);
+    const QJsonObject ellipse{
+        { u"id"_s, u"9:2"_s }, { u"name"_s, u"Oval"_s }, { u"type"_s, u"ELLIPSE"_s },
+        { u"absoluteBoundingBox"_s, box(ellipseCentre.x() - ehw, ellipseCentre.y() - ehh, 2 * ehw, 2 * ehh) },
+        { u"size"_s, QJsonObject{ { u"x"_s, 100 }, { u"y"_s, 50 } } },
+        { u"relativeTransform"_s, matrix(c30, -s30, 100, s30, c30, 250) },
+        { u"arcData"_s, QJsonObject{ { u"startingAngle"_s, 0 }, { u"endingAngle"_s, 6.2831854820251465 }, { u"innerRadius"_s, 0 } } },
+        { u"fills"_s, white },
+    };
+    // Point text 80x29 rotated 90 degrees: (x,y) -> (200 - y, 100 + x)
+    const QJsonObject text{
+        { u"id"_s, u"9:3"_s }, { u"name"_s, u"Spin"_s }, { u"type"_s, u"TEXT"_s },
+        { u"absoluteBoundingBox"_s, box(171, 100, 29, 80) },
+        { u"size"_s, QJsonObject{ { u"x"_s, 80 }, { u"y"_s, 29 } } },
+        { u"relativeTransform"_s, matrix(0, -1, 200, 1, 0, 100) },
+        { u"characters"_s, u"Spin"_s },
+        { u"style"_s, QJsonObject{ { u"fontFamily"_s, u"Inter"_s }, { u"fontSize"_s, 24 },
+                                   { u"textAlignHorizontal"_s, u"LEFT"_s },
+                                   { u"textAutoResize"_s, u"WIDTH_AND_HEIGHT"_s } } },
+        { u"fills"_s, white },
+    };
+    const QJsonObject frameNode{
+        { u"id"_s, u"9:1"_s }, { u"name"_s, u"Holder"_s }, { u"type"_s, u"FRAME"_s },
+        { u"absoluteBoundingBox"_s, box(0, 0, 400, 400) },
+        { u"size"_s, QJsonObject{ { u"x"_s, 400 }, { u"y"_s, 400 } } },
+        { u"relativeTransform"_s, matrix(1, 0, 0, 0, 1, 0) },
+        { u"fills"_s, QJsonArray{} },
+        { u"children"_s, QJsonArray{ ellipse, text } },
+    };
+    const QJsonObject doc{
+        { u"name"_s, u"Rotation"_s },
+        { u"document"_s, QJsonObject{
+            { u"id"_s, u"0:0"_s }, { u"name"_s, u"Document"_s }, { u"type"_s, u"DOCUMENT"_s },
+            { u"children"_s, QJsonArray{ QJsonObject{
+                { u"id"_s, u"0:1"_s }, { u"name"_s, u"Page 1"_s }, { u"type"_s, u"CANVAS"_s },
+                { u"children"_s, QJsonArray{ frameNode } } } } } } },
+    };
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(u"rotation.json"_s);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(QJsonDocument(doc).toJson());
+    file.close();
+
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, path, dir.path()));
+    const auto holder = FigmaSynthetic::findLayer(&model, u"Holder"_s);
+    QVERIFY(holder.isValid());
+    const QPointF holderOrigin = model.layerItem(holder)->rect().topLeft();
+
+    const auto oval = FigmaSynthetic::findLayer(&model, u"Oval"_s, holder);
+    QVERIFY(oval.isValid());
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(oval));
+    QVERIFY(shape);
+    QCOMPARE(shape->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Path);
+    const QPainterPath &ep = shape->pathInfo().path;
+    QVERIFY2(qAbs(ep.boundingRect().width() - 2 * ehw) < 0.5, qPrintable(QString::number(ep.boundingRect().width())));
+    QVERIFY(qAbs(ep.boundingRect().height() - 2 * ehh) < 0.5);
+    // Along the rotated major axis the ellipse reaches 50 from its centre,
+    // across it only 25
+    const QPointF centre(ehw, ehh);
+    QVERIFY(ep.contains(centre + 0.95 * QPointF(50 * c30, 50 * s30)));
+    QVERIFY(!ep.contains(centre + 1.5 * QPointF(-25 * s30, 25 * c30)));
+    QVERIFY(near(QPointF(shape->rect().topLeft()) + centre - holderOrigin, ellipseCentre, 1.0));
+
+    const auto spin = FigmaSynthetic::findLayer(&model, u"Spin"_s, holder);
+    QVERIFY(spin.isValid());
+    const auto *t = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(spin));
+    QVERIFY(t);
+    QCOMPARE(t->textType(), QPsdTextLayerItem::TextType::PointText);
+    QVERIFY2(qAbs(t->rotationAngle() - 90.0) < 0.01, qPrintable(QString::number(t->rotationAngle())));
+    // Point text: text space origin is the first baseline anchor (left
+    // aligned: the box's left edge), bounds() the box around it.
+    const QRectF b = t->bounds();
+    QCOMPARE(b.size(), QSizeF(80, 29));
+    QCOMPARE(b.left(), 0.0);
+    QVERIFY(b.top() < 0);
+    QVERIFY(near(t->transform().map(b.topLeft()) - holderOrigin, QPointF(200, 100), 0.01));
+    QCOMPARE(t->textOrigin(), t->transform().map(QPointF(0, 0)));
 }
 
 void tst_PsdImporterFigmaSynthetic::framePositions()
