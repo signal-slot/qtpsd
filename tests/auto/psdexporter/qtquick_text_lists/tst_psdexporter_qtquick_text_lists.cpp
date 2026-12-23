@@ -42,6 +42,8 @@ private slots:
     void initTestCase();
     void markers_data();
     void markers();
+    void pointMarkers_data();
+    void pointMarkers();
     void score_data();
     void score();
 
@@ -125,19 +127,78 @@ void tst_QtQuickTextLists::markers()
     QCOMPARE(indented, 3);
 }
 
+void tst_QtQuickTextLists::pointMarkers_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("bullets");
+    QTest::addColumn<QStringList>("texts");
+    QTest::newRow("bullet_bold_font") << QStringLiteral("text/list_bullet_bold_font.psd") << 3 << QStringList();
+    QTest::newRow("bullet_with_effect") << QStringLiteral("text/list_bullet_with_effect.psd") << 3 << QStringList();
+    QTest::newRow("numbered_mixed_fonts") << QStringLiteral("text/list_numbered_mixed_fonts.psd") << 0
+                                          << QStringList { QStringLiteral("1."), QStringLiteral("2."), QStringLiteral("3.") };
+}
+
+// Point text (several runs, one list item each): the markers decoded by qtpsd
+// are drawn and every item is indented to the text after its marker. The
+// Photoshop composite shows them: the items start at the marker column and
+// the text sits one marker width further right.
+void tst_QtQuickTextLists::pointMarkers()
+{
+    QFETCH(QString, file);
+    QFETCH(int, bullets);
+    QFETCH(QStringList, texts);
+
+    const QString psd = m_zoo + "/" + file;
+    const QImage truth = decodeImageData(psd);
+    QVERIFY(!truth.isNull());
+    QString qml;
+    render(psd, truth.size(), &qml);
+    QVERIFY(!qml.isEmpty());
+
+    for (const QString &marker : std::as_const(texts))
+        QVERIFY2(qml.contains(QStringLiteral("text: \"%1\"").arg(marker)), qPrintable(marker));
+    const QRegularExpression dot(QStringLiteral("Rectangle \\{[^}]*radius:"));
+    QCOMPARE(qml.count(dot), bullets);
+
+    // Each of the three item rows is moved right of the layer's left edge
+    static const QRegularExpression rowX(QStringLiteral("Row \\{\\s*x: ([0-9.]+)"));
+    int indented = 0;
+    for (auto it = rowX.globalMatch(qml); it.hasNext();) {
+        QVERIFY(it.next().captured(1).toDouble() > 10);
+        ++indented;
+    }
+    QCOMPARE(indented, 3);
+}
+
 void tst_QtQuickTextLists::score_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("minimum");
+    // The software scene graph (QT_QPA_PLATFORM=offscreen) cannot draw
+    // the MultiEffect of the drop shadow of bullet_with_effect
+    QTest::addColumn<double>("softwareMinimum");
     // Floors of tst_psdexporter_qtquick_text_guard plus one point
-    QTest::newRow("bullet") << QStringLiteral("text/list_bullet_paragraph_box.psd") << 94.9 + 1;
-    QTest::newRow("numbered") << QStringLiteral("text/list_numbered_paragraph_box.psd") << 93.9 + 1;
+    QTest::newRow("bullet") << QStringLiteral("text/list_bullet_paragraph_box.psd") << 94.9 + 1 << 94.9 + 1;
+    QTest::newRow("numbered") << QStringLiteral("text/list_numbered_paragraph_box.psd") << 93.9 + 1 << 93.9 + 1;
+    // Point text lists, measured with scripts/measure_exporter_similarity.sh
+    // (QtQuick, xcb): bold_font 98.44, with_effect 99.08, mixed_fonts 98.75;
+    // 80.02, 81.74 and 86.25 without markers and indents
+    QTest::newRow("bullet_bold_font") << QStringLiteral("text/list_bullet_bold_font.psd") << 97.4 << 97.4;
+    QTest::newRow("bullet_with_effect") << QStringLiteral("text/list_bullet_with_effect.psd") << 98.1 << 86.5;
+    QTest::newRow("numbered_mixed_fonts") << QStringLiteral("text/list_numbered_mixed_fonts.psd") << 97.7 << 97.7;
+    // 93.42 before the list items were indented; the Row of each item
+    // starts at the floored text column (98.74, xcb)
+    QTest::newRow("numbered_long") << QStringLiteral("text/list_numbered_long.psd") << 97.7 << 97.7;
 }
 
 void tst_QtQuickTextLists::score()
 {
     QFETCH(QString, file);
     QFETCH(double, minimum);
+    QFETCH(double, softwareMinimum);
+    if (QQuickWindow::sceneGraphBackend() == "software"_L1
+        || qEnvironmentVariable("QT_QUICK_BACKEND") == "software"_L1)
+        minimum = softwareMinimum;
 
     const QString psd = m_zoo + "/" + file;
     const QImage truth = decodeImageData(psd);
