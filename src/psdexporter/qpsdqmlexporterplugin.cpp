@@ -118,6 +118,15 @@ QString QPsdQmlExporterPlugin::blendModeString(QPsdBlend::Mode mode)
     }
 }
 
+QString QPsdQmlExporterPlugin::blendModeName(QPsdBlend::Mode mode)
+{
+    QString name = blendModeString(mode);
+    if (name.isEmpty())
+        return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
+    name[0] = name[0].toUpper();
+    return name;
+}
+
 void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
 {
     // Layer effects are stored in element.layers during tree construction,
@@ -155,7 +164,9 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     window.properties.insert("width", canvasSize().width() * horizontalScale);
     window.properties.insert("height", canvasSize().height() * verticalScale);
 
-    // Helper: use the merged image from Image Data section (pre-composited by Photoshop)
+    // The merged image from the Image Data section (pre-composited by
+    // Photoshop). Used only for a PSD without layers: the merged image is then
+    // the document itself, not a rasterized stand-in for layers.
     auto appendMergedImage = [&]() {
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (merged.isNull())
@@ -175,44 +186,18 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
         window.children.append(img);
     };
 
-    // Detect NoGPU mode with blend modes — requires merged image fallback
-    bool needsMergedFallback = false;
-    const QImage mergedImage = model->guiLayerTreeItemModel()->mergedImage();
-    if (effectMode() == NoGPU && !mergedImage.isNull()) {
-        std::function<void(const QModelIndex &)> scanForFallback = [&](const QModelIndex &idx) {
-            if (needsMergedFallback) return;
-            if (idx.isValid()) {
-                const auto *layer = model->layerItem(idx);
-                if (layer) {
-                    const auto mode = layer->record().blendMode();
-                    if (mode != QPsdBlend::Normal && mode != QPsdBlend::PassThrough && mode != QPsdBlend::Invalid) {
-                        needsMergedFallback = true;
-                        return;
-                    }
-                }
-            }
-            for (int r = 0; r < model->rowCount(idx); r++)
-                scanForFallback(model->index(r, 0, idx));
-        };
-        scanForFallback(QModelIndex());
+    for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
+        QModelIndex childIndex = model->index(i, 0, QModelIndex {});
+        if (!traverseTree(childIndex, &window, &imports, &exports, std::nullopt))
+            return false;
     }
 
-    if (needsMergedFallback) {
+    // Apply blend modes for root-level layers (same logic as inside outputFolder)
+    applyBlendModes(&window, &imports);
+
+    // A PSD without layers: its merged image is the whole document
+    if (model->rowCount(QModelIndex {}) == 0 && window.children.isEmpty())
         appendMergedImage();
-    } else {
-        for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
-            QModelIndex childIndex = model->index(i, 0, QModelIndex {});
-            if (!traverseTree(childIndex, &window, &imports, &exports, std::nullopt))
-                return false;
-        }
-
-        // Apply blend modes for root-level layers (same logic as inside outputFolder)
-        applyBlendModes(&window, &imports);
-
-        // Flattened PSD fallback: if no layers were produced, use the merged image
-        if (window.children.isEmpty())
-            appendMergedImage();
-    }
 
     // Expose artboard children as property aliases for external control (z, visible, etc.)
     // Only generate aliases for top-level artboard folders (identified by clip:true from outputFolder)
@@ -826,11 +811,16 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     QPsdBlend::Mode nextGroupBlendMode = groupBlendMode;
     if (folderBlendMode != QPsdBlend::PassThrough && folderBlendMode != QPsdBlend::Normal && folderBlendMode != QPsdBlend::Invalid) {
         nextGroupBlendMode = folderBlendMode;
-        // Enable layer compositing so the group renders as a unit
-        element->properties.insert("layer.enabled", true);
-        const auto modeStr = blendModeString(folderBlendMode);
-        if (!modeStr.isEmpty())
-            element->properties.insert("property string blendMode", u"\"%1\""_s.arg(modeStr));
+        if (effectMode() == NoGPU) {
+            // No blend shader: the group is drawn Normal
+            reportUnsupported(item, u"group blend mode %1"_s.arg(blendModeName(folderBlendMode)));
+        } else {
+            // Enable layer compositing so the group renders as a unit
+            element->properties.insert("layer.enabled", true);
+            const auto modeStr = blendModeString(folderBlendMode);
+            if (!modeStr.isEmpty())
+                element->properties.insert("property string blendMode", u"\"%1\""_s.arg(modeStr));
+        }
     }
 
     if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent) {
@@ -4563,7 +4553,12 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             } else if (groupBlendMode != QPsdBlend::PassThrough && groupBlendMode != QPsdBlend::Invalid) {
                 effectiveMode = groupBlendMode;
             }
-            if (effectiveMode != QPsdBlend::Invalid) {
+            if (effectiveMode != QPsdBlend::Invalid && effectMode() == NoGPU) {
+                // No blend shader: the layer is drawn Normal. A blend
+                // inherited from a group was reported on the group.
+                if (effectiveMode == leafMode)
+                    reportUnsupported(item, u"blend mode %1"_s.arg(blendModeName(leafMode)));
+            } else if (effectiveMode != QPsdBlend::Invalid) {
                 element.properties.insert("layer.enabled", true);
                 const auto modeStr = blendModeString(effectiveMode);
                 if (!modeStr.isEmpty())

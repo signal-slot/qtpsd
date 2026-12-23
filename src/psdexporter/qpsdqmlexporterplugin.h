@@ -119,6 +119,9 @@ protected:
     // string. Returns empty for modes with no direct mapping (PassThrough,
     // Invalid). Subclasses that don't honour blend modes simply ignore it.
     static QString blendModeString(QPsdBlend::Mode mode);
+    // The blend mode as named in unsupported-attribute reports ("Multiply",
+    // "ColorBurn", ...).
+    static QString blendModeName(QPsdBlend::Mode mode);
 
     // Resolve a layer-property colour to either a `Theme.<token>` identifier
     // (when the layer carries a Variables binding for `propertyKey`, e.g.

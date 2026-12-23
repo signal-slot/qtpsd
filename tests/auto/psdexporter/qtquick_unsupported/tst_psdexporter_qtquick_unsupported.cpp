@@ -1,0 +1,286 @@
+// Copyright (C) 2026 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+
+// Owner policy (2026-12-23): what a target cannot express stays unsupported;
+// the whole screen is never replaced by an image to imitate Photoshop.
+//
+// QtQuick in NoGPU mode and Qt for MCUs have no blend shader. They used to
+// export the Photoshop merged image as merged.png instead of the layer tree
+// as soon as any layer had a non-Normal blend mode. Now the layers are
+// exported as usual, the blend mode is left out of the layer (it is drawn
+// Normal) and reported as "<layer> / blend mode <Name>". QtQuick with a blend
+// shader (EffectMaker) still draws the blend natively and reports nothing.
+//
+// Fixtures are written with QPsdWriter (../shared/policyfixtures.h); they are
+// no ground truth and nothing here compares pixels.
+
+#include "policyfixtures.h"
+
+#include <QtPsdExporter/QPsdExporterPlugin>
+#include <QtPsdExporter/QPsdExporterTreeItemModel>
+#include <QtPsdGui/QPsdAbstractLayerItem>
+#include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+
+#include <QtCore/QDirIterator>
+#include <QtCore/QTemporaryDir>
+#include <QtTest/QtTest>
+
+using namespace Qt::StringLiterals;
+
+namespace {
+
+using Unsupported = QPsdExporterPlugin::UnsupportedAttribute;
+
+// Every PNG of the export, relative to its root
+QStringList pngsIn(const QString &dir)
+{
+    QStringList found;
+    QDirIterator it(dir, { u"*.png"_s, u"*.PNG"_s }, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        found.append(QDir(dir).relativeFilePath(it.next()));
+    found.sort();
+    return found;
+}
+
+// All generated QML of the export, concatenated
+QString generatedQml(const QString &dir)
+{
+    QString code;
+    QDirIterator it(dir, { u"*.qml"_s }, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QFile f(it.next());
+        if (f.open(QFile::ReadOnly))
+            code += QString::fromUtf8(f.readAll()) + u'\n';
+    }
+    return code;
+}
+
+QString readFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QFile::ReadOnly))
+        return {};
+    return QString::fromUtf8(f.readAll());
+}
+
+} // namespace
+
+class tst_PsdExporterQtQuickUnsupported : public QObject
+{
+    Q_OBJECT
+private slots:
+    void initTestCase();
+
+    void blendLayerKeptAndReported_data();
+    void blendLayerKeptAndReported();
+    void blendDrawnNatively();
+    void groupBlendKeptAndReported_data();
+    void groupBlendKeptAndReported();
+    void noLayersKeepsMergedImage_data();
+    void noLayersKeepsMergedImage();
+
+private:
+    // Exports psd with the plugin `key` (and, if set, its effectMode);
+    // returns the plugin used, nullptr on failure
+    QPsdExporterPlugin *exportPsd(const QString &psd, const QByteArray &key,
+                                  const QByteArray &effectMode, const QString &outDir);
+
+    QTemporaryDir m_fixtures;
+    QString m_multiply;
+    QString m_noLayers;
+};
+
+void tst_PsdExporterQtQuickUnsupported::initTestCase()
+{
+    QVERIFY(m_fixtures.isValid());
+    QString error;
+    m_multiply = PolicyFixtures::writeMultiplyBlend(m_fixtures.path(), &error);
+    QVERIFY2(!m_multiply.isEmpty(), qPrintable(error));
+    m_noLayers = PolicyFixtures::writeNoLayers(m_fixtures.path(), &error);
+    QVERIFY2(!m_noLayers.isEmpty(), qPrintable(error));
+}
+
+QPsdExporterPlugin *tst_PsdExporterQtQuickUnsupported::exportPsd(const QString &psd, const QByteArray &key,
+                                                                 const QByteArray &effectMode, const QString &outDir)
+{
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+
+    auto *exporter = QPsdExporterPlugin::plugin(key);
+    if (!exporter) {
+        qWarning() << key << "exporter is not available";
+        return nullptr;
+    }
+    // Plugins are shared instances: put the effect mode back afterwards
+    const QVariant previousMode = exporter->property("effectMode");
+    if (!effectMode.isEmpty() && !exporter->setProperty("effectMode", effectMode.constData())) {
+        qWarning() << "cannot set effectMode" << effectMode;
+        return nullptr;
+    }
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    const bool ok = exporter->exportTo(&model, outDir, config);
+    if (!effectMode.isEmpty())
+        exporter->setProperty("effectMode", previousMode);
+    return ok ? exporter : nullptr;
+}
+
+void tst_PsdExporterQtQuickUnsupported::blendLayerKeptAndReported_data()
+{
+    QTest::addColumn<QByteArray>("key");
+    QTest::addColumn<QByteArray>("effectMode");
+
+    QTest::newRow("QtQuick NoGPU") << "QtQuick"_ba << "NoGPU"_ba;
+    QTest::newRow("Qt for MCUs") << "QtForMCU"_ba << QByteArray();
+}
+
+void tst_PsdExporterQtQuickUnsupported::blendLayerKeptAndReported()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, effectMode);
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(m_multiply, key, effectMode, out.path());
+    QVERIFY(exporter);
+
+    // Both layers are exported as their own elements, the blended one above
+    const QString qml = generatedQml(out.path());
+    const auto multiplyPng = u"images/policy_multiply.png"_s;
+    const auto pixelPng = u"images/policy_pixel.png"_s;
+    const qsizetype multiplyAt = qml.indexOf(u"\"%1\""_s.arg(multiplyPng));
+    const qsizetype pixelAt = qml.indexOf(u"\"%1\""_s.arg(pixelPng));
+    QVERIFY2(multiplyAt >= 0, qPrintable(u"no element for the Multiply layer in:\n"_s + qml));
+    QVERIFY2(pixelAt >= 0, qPrintable(u"no element for the pixel layer in:\n"_s + qml));
+    QVERIFY2(pixelAt < multiplyAt, qPrintable(qml));
+
+    // ... drawn Normal: no blend shader, no blend annotation
+    QVERIFY2(!qml.contains(u"blendMode"_s), qPrintable(qml));
+    QVERIFY2(!qml.contains(u"ShaderEffect"_s), qPrintable(qml));
+    QVERIFY2(!qml.contains(u"GE.Blend"_s), qPrintable(qml));
+
+    // No generated image: only the two image layers' own PNGs, no merged.png
+    QCOMPARE(pngsIn(out.path()), QStringList({ multiplyPng, pixelPng }));
+
+    // The blend is reported, by layer name, once
+    const QList<Unsupported> expected = {
+        { QString::fromLatin1(PolicyFixtures::MultiplyLayerName), u"blend mode Multiply"_s },
+    };
+    QCOMPARE(exporter->unsupportedAttributes(), expected);
+    const QString report = readFile(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QCOMPARE(report, u"Policy Multiply\tblend mode Multiply\n"_s);
+}
+
+// Control: with a blend shader QtQuick draws Multiply itself and reports nothing
+void tst_PsdExporterQtQuickUnsupported::blendDrawnNatively()
+{
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(m_multiply, "QtQuick"_ba, "EffectMaker"_ba, out.path());
+    QVERIFY(exporter);
+
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(qml.contains(u"property int blendMode: 0"_s), qPrintable(qml));
+    QVERIFY(exporter->unsupportedAttributes().isEmpty());
+    QVERIFY(!QFileInfo::exists(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName())));
+    QVERIFY(!pngsIn(out.path()).contains(u"images/merged.png"_s));
+}
+
+void tst_PsdExporterQtQuickUnsupported::groupBlendKeptAndReported_data()
+{
+    blendLayerKeptAndReported_data();
+}
+
+// The Photoshop-authored psd-zoo file group/nested_groups_blend.psd: groups
+// with blend modes. Every group and layer is exported, each blend is
+// reported on the layer or group that carries it, and nothing is rasterized.
+void tst_PsdExporterQtQuickUnsupported::groupBlendKeptAndReported()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, effectMode);
+
+    const QString psd = QStringLiteral(PSD_ZOO_DIR) + u"/group/nested_groups_blend.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("psd-zoo submodule is not checked out");
+
+    // What the file carries: (name, attribute) for each blended layer
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QList<Unsupported> blended;
+    QStringList imageLayers;
+    std::function<void(const QModelIndex &)> scan = [&](const QModelIndex &parent) {
+        for (int r = 0; r < model.rowCount(parent); ++r) {
+            const QModelIndex index = model.index(r, 0, parent);
+            const auto *item = model.layerItem(index);
+            QVERIFY(item);
+            QVERIFY2(item->isVisible(), qPrintable(item->name()));
+            const auto mode = item->record().blendMode();
+            const bool folder = item->type() == QPsdAbstractLayerItem::Folder;
+            if (mode != QPsdBlend::Normal && mode != QPsdBlend::PassThrough && mode != QPsdBlend::Invalid)
+                blended.append({ item->name(), folder ? u"group blend mode"_s : u"blend mode"_s });
+            if (item->type() == QPsdAbstractLayerItem::Image)
+                imageLayers.append(item->name());
+            scan(index);
+        }
+    };
+    scan({});
+    QVERIFY(!blended.isEmpty());
+    QVERIFY(std::any_of(blended.cbegin(), blended.cend(), [](const Unsupported &u) {
+        return u.attribute.startsWith(u"group "_s);
+    }));
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(psd, key, effectMode, out.path());
+    QVERIFY(exporter);
+
+    // Each blend is reported once, on its own layer or group, by name
+    const auto reported = exporter->unsupportedAttributes();
+    QCOMPARE(reported.size(), blended.size());
+    for (qsizetype i = 0; i < reported.size(); ++i) {
+        QCOMPARE(reported.at(i).layerName, blended.at(i).layerName);
+        QVERIFY2(reported.at(i).attribute.startsWith(blended.at(i).attribute + u' '),
+                 qPrintable(reported.at(i).attribute));
+    }
+
+    // Drawn Normal, nothing rasterized: one PNG per image layer, no merged.png
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(!qml.contains(u"blendMode"_s), qPrintable(qml));
+    const QStringList pngs = pngsIn(out.path());
+    QVERIFY2(!pngs.contains(u"images/merged.png"_s), qPrintable(pngs.join(u", "_s)));
+    QCOMPARE(pngs.size(), imageLayers.size());
+}
+
+void tst_PsdExporterQtQuickUnsupported::noLayersKeepsMergedImage_data()
+{
+    QTest::addColumn<QByteArray>("key");
+    QTest::addColumn<QByteArray>("effectMode");
+
+    QTest::newRow("QtQuick NoGPU") << "QtQuick"_ba << "NoGPU"_ba;
+    QTest::newRow("QtQuick EffectMaker") << "QtQuick"_ba << "EffectMaker"_ba;
+    QTest::newRow("Qt for MCUs") << "QtForMCU"_ba << QByteArray();
+}
+
+// A PSD without layers: its merged image is the document and stays
+void tst_PsdExporterQtQuickUnsupported::noLayersKeepsMergedImage()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, effectMode);
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(m_noLayers, key, effectMode, out.path());
+    QVERIFY(exporter);
+
+    QCOMPARE(pngsIn(out.path()), QStringList({ u"images/merged.png"_s }));
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(qml.contains(u"source: \"images/merged.png\""_s), qPrintable(qml));
+    QVERIFY(exporter->unsupportedAttributes().isEmpty());
+}
+
+QTEST_MAIN(tst_PsdExporterQtQuickUnsupported)
+#include "tst_psdexporter_qtquick_unsupported.moc"
