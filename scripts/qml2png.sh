@@ -15,6 +15,8 @@ input_qml="$1"
 output_png="$2"
 capture_delay="${QML_CAPTURE_DELAY:-0.25}"
 
+# The previewer must run on xcb (under xvfb) whatever the caller exported,
+# e.g. QT_QPA_PLATFORM=offscreen shows no window to capture.
 viewer_bin="${QML_VIEWER_BIN:-}"
 if [[ -z "${viewer_bin}" ]]; then
   for candidate in qml6 qml; do
@@ -119,7 +121,7 @@ QML
   <policy domain="resource" name="disk" value="8GiB"/>
 </policymap>
 XML
-    "${viewer_bin}" "${work_dir}/capture.qml" >"${work_dir}/log" 2>&1 || true
+    QT_QPA_PLATFORM=xcb "${viewer_bin}" "${work_dir}/capture.qml" >"${work_dir}/log" 2>&1 || true
     cols=$(( (root_w + strip_px - 1) / strip_px ))
     rows=$(( (root_h + strip_px - 1) / strip_px ))
     row_files=()
@@ -139,7 +141,7 @@ XML
 fi
 
 log_file="${TMPDIR:-/tmp}/qml-preview-$$.log"
-"${viewer_bin}" "${input_qml}" >"${log_file}" 2>&1 &
+QT_QPA_PLATFORM=xcb "${viewer_bin}" "${input_qml}" >"${log_file}" 2>&1 &
 viewer_pid=$!
 
 cleanup() {
