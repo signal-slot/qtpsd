@@ -119,6 +119,16 @@ QColor descriptorColor(const QByteArray &classId, const QHash<QByteArray, QVaria
     return QColor();
 }
 
+QColor descriptorCmykColor(const QPsdDescriptor &descriptor)
+{
+    const auto &d = descriptor.data();
+    if (!(descriptor.classID() == "CMYC" || (descriptor.classID().isEmpty() && d.contains("Cyn "))))
+        return QColor();
+    if (!d.contains("Cyn "))
+        return QColor();
+    return QColor::fromCmykF(pct(d, "Cyn "), pct(d, "Mgnt"), pct(d, "Ylw "), pct(d, "Blck"));
+}
+
 QColor descriptorColor(const QPsdDescriptor &descriptor)
 {
     return descriptorColor(descriptor.classID(), descriptor.data());

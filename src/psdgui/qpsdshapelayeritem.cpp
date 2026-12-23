@@ -8,6 +8,7 @@
 
 #include <QtCore/QtMath>
 #include <QtGui/QColor>
+#include <QtGui/QColorSpace>
 #include <QtGui/QConicalGradient>
 #include <QtGui/QImage>
 #include <QtGui/QTransform>
@@ -483,6 +484,7 @@ class QPsdShapeLayerItem::Private
 public:
     QPen pen = Qt::NoPen;
     QBrush brush = Qt::NoBrush;
+    QColor cmykFill; // valid when the solid fill is a CMYK colour
     QPsdShapeLayerItem::StrokeAlignment strokeAlignment = QPsdShapeLayerItem::StrokeCenter;
     QPsdAbstractLayerItem::PathInfo path;
     QString vscgPatternId;
@@ -663,6 +665,7 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
             } else if (additionalLayerInformation.contains("SoCo")) {
                 const auto soco = additionalLayerInformation.value("SoCo").value<QPsdDescriptor>().data();
                 d->brush = QBrush(colorFromDescriptor(soco.value("Clr ").value<QPsdDescriptor>()));
+                d->cmykFill = QtPsdGui::descriptorCmykColor(soco.value("Clr ").value<QPsdDescriptor>());
             } else if (additionalLayerInformation.contains("PtFl")) {
                 const auto ptfl = additionalLayerInformation.value("PtFl").value<QPsdDescriptor>().data();
                 const auto ptrn = ptfl.value("Ptrn").value<QPsdDescriptor>().data();
@@ -684,6 +687,7 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
         if (additionalLayerInformation.contains("SoCo")) {
             const auto soco = additionalLayerInformation.value("SoCo").value<QPsdDescriptor>().data();
             d->brush = QBrush(colorFromDescriptor(soco.value("Clr ").value<QPsdDescriptor>()));
+            d->cmykFill = QtPsdGui::descriptorCmykColor(soco.value("Clr ").value<QPsdDescriptor>());
         } else if (additionalLayerInformation.contains("PtFl")) {
             const auto ptfl = additionalLayerInformation.value("PtFl").value<QPsdDescriptor>().data();
             const auto ptrn = ptfl.value("Ptrn").value<QPsdDescriptor>().data();
@@ -713,6 +717,33 @@ QPsdShapeLayerItem::~QPsdShapeLayerItem() = default;
 void QPsdShapeLayerItem::setPen(const QPen &pen)
 {
     d->pen = pen;
+}
+
+void QPsdShapeLayerItem::setIccProfile(const QByteArray &iccProfile)
+{
+    QPsdAbstractLayerItem::setIccProfile(iccProfile);
+    if (!d->cmykFill.isValid() || iccProfile.isEmpty() || d->brush.style() != Qt::SolidPattern)
+        return;
+    const QColorSpace cmykSpace = QColorSpace::fromIccProfile(iccProfile);
+    if (!cmykSpace.isValid())
+        return;
+    // Same path as the layer raster: a CMYK8888 pixel through the profile
+    QImage pixel(1, 1, QImage::Format_CMYK8888);
+    pixel.setColorSpace(cmykSpace);
+    // Written byte-wise: QImage::setPixelColor() does not store the channels of
+    // a CMYK colour in C, M, Y, K order
+    uchar *bits = pixel.bits();
+    bits[0] = uchar(qRound(d->cmykFill.cyanF() * 255));
+    bits[1] = uchar(qRound(d->cmykFill.magentaF() * 255));
+    bits[2] = uchar(qRound(d->cmykFill.yellowF() * 255));
+    bits[3] = uchar(qRound(d->cmykFill.blackF() * 255));
+    const QColor converted = pixel.convertedToColorSpace(QColorSpace(QColorSpace::SRgb)).pixelColor(0, 0);
+    if (converted.isValid()) {
+        QColor c = converted;
+        c.setAlphaF(d->brush.color().alphaF());
+        d->brush.setColor(c);
+    }
+    d->cmykFill = QColor();
 }
 
 void QPsdShapeLayerItem::setBrush(const QBrush &brush)
