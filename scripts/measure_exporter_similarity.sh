@@ -177,6 +177,16 @@ done
 export PATH="${CARGO_HOME:-${deps_dir}/cargo}/bin:${PATH}"
 [[ -n "${CARGO_HOME:-}" || -d "${deps_dir}/cargo" ]] && export CARGO_HOME="${CARGO_HOME:-${deps_dir}/cargo}" RUSTUP_HOME="${RUSTUP_HOME:-${deps_dir}/rustup}"
 
+# own_display_wrap <array name>: make every capture of an X-grabbing script run on its own Xvfb
+# (xvfb-run -a per capture). Captures that share one display overlap their windows and
+# `import -window` grabs black. An existing $DISPLAY is only reused with --jobs 1.
+own_display_wrap() {
+  local -n _cmd="$1"
+  if command -v xvfb-run >/dev/null 2>&1 && { [[ -z "${DISPLAY:-}" ]] || (( jobs > 1 )); }; then
+    _cmd=(xvfb-run -a -s "-screen 0 8192x8192x24" "${_cmd[@]}")
+  fi
+}
+
 prepare_slint() {
   local mode="${SLINT_CAPTURE_MODE:-auto}"
   if [[ "${mode}" == "auto" ]]; then
@@ -189,7 +199,7 @@ prepare_slint() {
   fi
   if [[ "${mode}" == "viewer" ]]; then
     slint_cmd=("${repo_root}/scripts/slint2png.sh")
-    [[ -n "${DISPLAY:-}" ]] || slint_cmd=(xvfb-run -a -s "-screen 0 8192x8192x24" "${repo_root}/scripts/slint2png.sh")
+    own_display_wrap slint_cmd
     echo "== Slint capture: slint-viewer (${SLINT_VIEWER_BIN:-slint-viewer}) =="
     return
   fi
@@ -242,7 +252,7 @@ for e in "${exp_list[@]}"; do
     lvgl) prepare_lvgl ;;
     qtquick)
       qtquick_cmd=("${QTPSD_QML_CAPTURE_SCRIPT:-${repo_root}/scripts/qml2png.sh}")
-      [[ -n "${DISPLAY:-}" ]] || { command -v xvfb-run >/dev/null 2>&1 && qtquick_cmd=(xvfb-run -a -s "-screen 0 8192x8192x24" "${qtquick_cmd[@]}"); }
+      own_display_wrap qtquick_cmd
       command -v "${QML_VIEWER_BIN:-qml}" >/dev/null 2>&1 || { echo "qtquick needs the 'qml' tool (QML_VIEWER_BIN)" >&2; exit 1; } ;;
     flutter)
       flutter_cmd=("${QTPSD_FLUTTER_CAPTURE_SCRIPT:-${repo_root}/scripts/flutter2png.sh}")
@@ -327,12 +337,13 @@ done < "${selected}"
 
 # ---- Step 2: export + capture, in parallel ---------------------------------
 # capture_retry <log> <cmd...>: run a capture; if it fails with an X-server connection error
-# (parallel xvfb), retry once serially (flock) before giving up.
+# (parallel xvfb, e.g. the display-number race of xvfb-run -a), retry once serially (flock)
+# on a fresh display before giving up.
 capture_retry() {
   local log="$1"; shift
   local mark; mark="$(wc -c < "${log}")"
   "$@" >> "${log}" 2>&1 && return 0
-  if tail -c +"$((mark + 1))" "${log}" | grep -q 'Failed to open connection to X server\|cannot open display\|Cannot connect to X'; then
+  if tail -c +"$((mark + 1))" "${log}" | grep -q 'Failed to open connection to X server\|cannot open display\|Cannot connect to X\|could not connect to display\|Could not connect to display\|platform plugin "xcb"\|xvfb-run: error\|Xvfb failed\|Server is already active for display'; then
     echo "   X server connection error, retrying serially: ${log##*/}"
     echo "== retry (serial) ==" >> "${log}"
     flock "${out_dir}/logs/.capture_retry.lock" "$@" >> "${log}" 2>&1
