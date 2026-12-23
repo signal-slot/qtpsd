@@ -46,6 +46,18 @@ public:
     QPainterPath textPath;
     qreal textPathStart = 0;
     qreal textPathEnd = 0;
+
+    // Stores the transform and the values derived from it: the baseline
+    // anchor (dx, dy) and the rotation-free scales along (h) and across (v)
+    // the baseline. Shared by the TySh path and setTransform().
+    struct Scales { qreal h; qreal v; };
+    Scales applyTransform(const QTransform &t, bool setOrigin = true)
+    {
+        transform = t;
+        if (setOrigin)
+            textOrigin = QPointF(t.dx(), t.dy());
+        return { std::hypot(t.m11(), t.m12()), std::hypot(t.m21(), t.m22()) };
+    }
 };
 
 namespace {
@@ -239,19 +251,14 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
             transformParam[2], transformParam[3],
             transformParam[4], transformParam[5])
         : QTransform();
-    d->transform = transform;
     // Rotation-free scales: along (h) and across (v) the baseline
-    const qreal hScale = std::hypot(transform.m11(), transform.m12());
-    const qreal vScale = std::hypot(transform.m21(), transform.m22());
+    const auto scales = d->applyTransform(transform, transformParam.size() >= 6);
+    const qreal hScale = scales.h;
+    const qreal vScale = scales.v;
     bool hasTextIndex = false;
     const int textIndex = textData.data().value("TextIndex").toInt(&hasTextIndex);
     if (hasTextIndex)
         d->textIndex = textIndex;
-
-    // Store text origin (tx, ty) - this is the baseline anchor for point text
-    if (transformParam.size() >= 6) {
-        d->textOrigin = QPointF(transformParam[4], transformParam[5]);
-    }
 
     const auto engineDataData = textData.data().value("EngineData").toByteArray();
     if (engineDataData.isEmpty()) {
@@ -866,6 +873,11 @@ void QPsdTextLayerItem::setBounds(const QRectF &bounds)
 void QPsdTextLayerItem::setTextType(TextType type)
 {
     d->textType = type;
+}
+
+void QPsdTextLayerItem::setTransform(const QTransform &transform)
+{
+    d->applyTransform(transform);
 }
 
 void QPsdTextLayerItem::setTextOrigin(const QPointF &origin)

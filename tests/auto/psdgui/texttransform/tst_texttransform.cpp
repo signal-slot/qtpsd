@@ -18,6 +18,7 @@ class tst_TextTransform : public QObject
 private slots:
     void rotated();
     void unrotated();
+    void setTransform();
     void sizes_data();
     void sizes();
 };
@@ -53,6 +54,18 @@ void tst_TextTransform::rotated()
     for (const auto &run : runs)
         QVERIFY2(qAbs(run.font.pointSizeF() - 30.0) < 0.1, qPrintable(QString::number(run.font.pointSizeF())));
     qDeleteAll(layers);
+}
+
+void tst_TextTransform::setTransform()
+{
+    QPsdTextLayerItem item;
+    QTransform t;
+    t.translate(120.0, 45.0);
+    t.rotate(38.0);
+    item.setTransform(t);
+    QCOMPARE(item.transform(), t);
+    QVERIFY(qAbs(item.rotationAngle() - 38.0) < 1e-9);
+    QCOMPARE(item.textOrigin(), QPointF(120.0, 45.0));
 }
 
 void tst_TextTransform::unrotated()
