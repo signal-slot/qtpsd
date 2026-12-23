@@ -1,0 +1,2178 @@
+[
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:120",
+  "name": "Rectangle",
+  "type": "FRAME",
+  "file": "renders/01-Rectangle-1_120.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:122",
+  "name": "Rectangle Rounded",
+  "type": "FRAME",
+  "file": "renders/01-Rectangle_Rounded-1_122.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:124",
+  "name": "Rectangle Mixed Corners",
+  "type": "FRAME",
+  "file": "renders/01-Rectangle_Mixed_Corners-1_124.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:126",
+  "name": "Ellipse",
+  "type": "FRAME",
+  "file": "renders/01-Ellipse-1_126.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:128",
+  "name": "Circle",
+  "type": "FRAME",
+  "file": "renders/01-Circle-1_128.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:130",
+  "name": "Ellipse Tall",
+  "type": "FRAME",
+  "file": "renders/01-Ellipse_Tall-1_130.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:132",
+  "name": "Ellipse Wide",
+  "type": "FRAME",
+  "file": "renders/01-Ellipse_Wide-1_132.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:134",
+  "name": "Line",
+  "type": "FRAME",
+  "file": "renders/01-Line-1_134.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:136",
+  "name": "Polygon Triangle",
+  "type": "FRAME",
+  "file": "renders/01-Polygon_Triangle-1_136.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:138",
+  "name": "Polygon Hexagon",
+  "type": "FRAME",
+  "file": "renders/01-Polygon_Hexagon-1_138.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:140",
+  "name": "Star",
+  "type": "FRAME",
+  "file": "renders/01-Star-1_140.png"
+ },
+ {
+  "page": 1,
+  "pageName": "1 Shapes",
+  "id": "1:142",
+  "name": "No Fill",
+  "type": "FRAME",
+  "file": "renders/01-No_Fill-1_142.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:145",
+  "name": "Solid Fill",
+  "type": "FRAME",
+  "file": "renders/02-Solid_Fill-1_145.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:147",
+  "name": "Multiple Fills",
+  "type": "FRAME",
+  "file": "renders/02-Multiple_Fills-1_147.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:149",
+  "name": "Linear Gradient",
+  "type": "FRAME",
+  "file": "renders/02-Linear_Gradient-1_149.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:151",
+  "name": "Radial Gradient",
+  "type": "FRAME",
+  "file": "renders/02-Radial_Gradient-1_151.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:153",
+  "name": "Angular Gradient",
+  "type": "FRAME",
+  "file": "renders/02-Angular_Gradient-1_153.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:155",
+  "name": "Diamond Gradient",
+  "type": "FRAME",
+  "file": "renders/02-Diamond_Gradient-1_155.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:157",
+  "name": "Three Stop Gradient",
+  "type": "FRAME",
+  "file": "renders/02-Three_Stop_Gradient-1_157.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:159",
+  "name": "Gradient Opacity Stops",
+  "type": "FRAME",
+  "file": "renders/02-Gradient_Opacity_Stops-1_159.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:161",
+  "name": "Fill Opacity 50%",
+  "type": "FRAME",
+  "file": "renders/02-Fill_Opacity_50_-1_161.png"
+ },
+ {
+  "page": 2,
+  "pageName": "2 Fills",
+  "id": "1:163",
+  "name": "Fill vs Opacity",
+  "type": "FRAME",
+  "file": "renders/02-Fill_vs_Opacity-1_163.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:167",
+  "name": "Solid Stroke",
+  "type": "FRAME",
+  "file": "renders/03-Solid_Stroke-1_167.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:169",
+  "name": "Dashed Stroke",
+  "type": "FRAME",
+  "file": "renders/03-Dashed_Stroke-1_169.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:171",
+  "name": "Stroke Align Inside",
+  "type": "FRAME",
+  "file": "renders/03-Stroke_Align_Inside-1_171.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:173",
+  "name": "Stroke Align Outside",
+  "type": "FRAME",
+  "file": "renders/03-Stroke_Align_Outside-1_173.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:175",
+  "name": "Stroke Align Center",
+  "type": "FRAME",
+  "file": "renders/03-Stroke_Align_Center-1_175.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:177",
+  "name": "Stroke Caps Round",
+  "type": "FRAME",
+  "file": "renders/03-Stroke_Caps_Round-1_177.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:179",
+  "name": "Stroke Caps Square",
+  "type": "FRAME",
+  "file": "renders/03-Stroke_Caps_Square-1_179.png"
+ },
+ {
+  "page": 3,
+  "pageName": "3 Strokes",
+  "id": "1:181",
+  "name": "Gradient Stroke",
+  "type": "FRAME",
+  "file": "renders/03-Gradient_Stroke-1_181.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:184",
+  "name": "Drop Shadow",
+  "type": "FRAME",
+  "file": "renders/04-Drop_Shadow-1_184.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:186",
+  "name": "Drop Shadow Spread",
+  "type": "FRAME",
+  "file": "renders/04-Drop_Shadow_Spread-1_186.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:188",
+  "name": "Inner Shadow",
+  "type": "FRAME",
+  "file": "renders/04-Inner_Shadow-1_188.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:190",
+  "name": "Layer Blur",
+  "type": "FRAME",
+  "file": "renders/04-Layer_Blur-1_190.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:192",
+  "name": "Background Blur",
+  "type": "FRAME",
+  "file": "renders/04-Background_Blur-1_192.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:195",
+  "name": "Multiple Effects",
+  "type": "FRAME",
+  "file": "renders/04-Multiple_Effects-1_195.png"
+ },
+ {
+  "page": 4,
+  "pageName": "4 Effects",
+  "id": "1:197",
+  "name": "Disabled Effect",
+  "type": "FRAME",
+  "file": "renders/04-Disabled_Effect-1_197.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:200",
+  "name": "Single Line",
+  "type": "FRAME",
+  "file": "renders/05-Single_Line-1_200.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:202",
+  "name": "Multi Line",
+  "type": "FRAME",
+  "file": "renders/05-Multi_Line-1_202.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:204",
+  "name": "Align Left",
+  "type": "FRAME",
+  "file": "renders/05-Align_Left-1_204.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:206",
+  "name": "Align Center",
+  "type": "FRAME",
+  "file": "renders/05-Align_Center-1_206.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:208",
+  "name": "Align Right",
+  "type": "FRAME",
+  "file": "renders/05-Align_Right-1_208.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:210",
+  "name": "Align Justify",
+  "type": "FRAME",
+  "file": "renders/05-Align_Justify-1_210.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:212",
+  "name": "Bold",
+  "type": "FRAME",
+  "file": "renders/05-Bold-1_212.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:214",
+  "name": "Italic",
+  "type": "FRAME",
+  "file": "renders/05-Italic-1_214.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:216",
+  "name": "Mixed Styles",
+  "type": "FRAME",
+  "file": "renders/05-Mixed_Styles-1_216.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:218",
+  "name": "Text Color",
+  "type": "FRAME",
+  "file": "renders/05-Text_Color-1_218.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:220",
+  "name": "Auto Width",
+  "type": "FRAME",
+  "file": "renders/05-Auto_Width-1_220.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:222",
+  "name": "Fixed Size",
+  "type": "FRAME",
+  "file": "renders/05-Fixed_Size-1_222.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:224",
+  "name": "Large Font",
+  "type": "FRAME",
+  "file": "renders/05-Large_Font-1_224.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:226",
+  "name": "Small Font",
+  "type": "FRAME",
+  "file": "renders/05-Small_Font-1_226.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:228",
+  "name": "Letter Spacing",
+  "type": "FRAME",
+  "file": "renders/05-Letter_Spacing-1_228.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:230",
+  "name": "Line Height",
+  "type": "FRAME",
+  "file": "renders/05-Line_Height-1_230.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:232",
+  "name": "All Caps",
+  "type": "FRAME",
+  "file": "renders/05-All_Caps-1_232.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:234",
+  "name": "Small Caps",
+  "type": "FRAME",
+  "file": "renders/05-Small_Caps-1_234.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:236",
+  "name": "Underline",
+  "type": "FRAME",
+  "file": "renders/05-Underline-1_236.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:238",
+  "name": "Strikethrough",
+  "type": "FRAME",
+  "file": "renders/05-Strikethrough-1_238.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:240",
+  "name": "White On Black",
+  "type": "FRAME",
+  "file": "renders/05-White_On_Black-1_240.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:242",
+  "name": "Text With Effect",
+  "type": "FRAME",
+  "file": "renders/05-Text_With_Effect-1_242.png"
+ },
+ {
+  "page": 5,
+  "pageName": "5 Text",
+  "id": "1:244",
+  "name": "Long Content",
+  "type": "FRAME",
+  "file": "renders/05-Long_Content-1_244.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:247",
+  "name": "Empty Frame",
+  "type": "FRAME",
+  "file": "renders/06-Empty_Frame-1_247.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:249",
+  "name": "Frame With Children",
+  "type": "FRAME",
+  "file": "renders/06-Frame_With_Children-1_249.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:253",
+  "name": "Nested Frames",
+  "type": "FRAME",
+  "file": "renders/06-Nested_Frames-1_253.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:258",
+  "name": "Deep Nesting 5",
+  "type": "FRAME",
+  "file": "renders/06-Deep_Nesting_5-1_258.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:265",
+  "name": "Group",
+  "type": "FRAME",
+  "file": "renders/06-Group-1_265.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:269",
+  "name": "Empty Group",
+  "type": "FRAME",
+  "file": "renders/06-Empty_Group-1_269.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:272",
+  "name": "Group Opacity",
+  "type": "FRAME",
+  "file": "renders/06-Group_Opacity-1_272.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:276",
+  "name": "Siblings",
+  "type": "FRAME",
+  "file": "renders/06-Siblings-1_276.png"
+ },
+ {
+  "page": 6,
+  "pageName": "6 Groups & Containers",
+  "id": "1:281",
+  "name": "Clip Content",
+  "type": "FRAME",
+  "file": "renders/06-Clip_Content-1_281.png"
+ },
+ {
+  "page": 7,
+  "pageName": "7 Auto Layout",
+  "id": "1:285",
+  "name": "Horizontal",
+  "type": "FRAME",
+  "file": "renders/07-Horizontal-1_285.png"
+ },
+ {
+  "page": 7,
+  "pageName": "7 Auto Layout",
+  "id": "1:290",
+  "name": "Vertical",
+  "type": "FRAME",
+  "file": "renders/07-Vertical-1_290.png"
+ },
+ {
+  "page": 7,
+  "pageName": "7 Auto Layout",
+  "id": "1:295",
+  "name": "Padding Spacing",
+  "type": "FRAME",
+  "file": "renders/07-Padding_Spacing-1_295.png"
+ },
+ {
+  "page": 7,
+  "pageName": "7 Auto Layout",
+  "id": "1:299",
+  "name": "Align Items",
+  "type": "FRAME",
+  "file": "renders/07-Align_Items-1_299.png"
+ },
+ {
+  "page": 7,
+  "pageName": "7 Auto Layout",
+  "id": "1:304",
+  "name": "Wrap",
+  "type": "FRAME",
+  "file": "renders/07-Wrap-1_304.png"
+ },
+ {
+  "page": 8,
+  "pageName": "8 Components",
+  "id": "1:313",
+  "name": "Component",
+  "type": "FRAME",
+  "file": "renders/08-Component-1_313.png"
+ },
+ {
+  "page": 8,
+  "pageName": "8 Components",
+  "id": "1:315",
+  "name": "Instance",
+  "type": "FRAME",
+  "file": "renders/08-Instance-1_315.png"
+ },
+ {
+  "page": 8,
+  "pageName": "8 Components",
+  "id": "1:317",
+  "name": "Instance Override",
+  "type": "FRAME",
+  "file": "renders/08-Instance_Override-1_317.png"
+ },
+ {
+  "page": 8,
+  "pageName": "8 Components",
+  "id": "1:319",
+  "name": "Instance Resized",
+  "type": "FRAME",
+  "file": "renders/08-Instance_Resized-1_319.png"
+ },
+ {
+  "page": 9,
+  "pageName": "9 Masks & Booleans",
+  "id": "1:322",
+  "name": "Mask",
+  "type": "FRAME",
+  "file": "renders/09-Mask-1_322.png"
+ },
+ {
+  "page": 9,
+  "pageName": "9 Masks & Booleans",
+  "id": "1:325",
+  "name": "Boolean Union",
+  "type": "FRAME",
+  "file": "renders/09-Boolean_Union-1_325.png"
+ },
+ {
+  "page": 9,
+  "pageName": "9 Masks & Booleans",
+  "id": "1:329",
+  "name": "Boolean Subtract",
+  "type": "FRAME",
+  "file": "renders/09-Boolean_Subtract-1_329.png"
+ },
+ {
+  "page": 9,
+  "pageName": "9 Masks & Booleans",
+  "id": "1:333",
+  "name": "Boolean Intersect",
+  "type": "FRAME",
+  "file": "renders/09-Boolean_Intersect-1_333.png"
+ },
+ {
+  "page": 9,
+  "pageName": "9 Masks & Booleans",
+  "id": "1:337",
+  "name": "Boolean Exclude",
+  "type": "FRAME",
+  "file": "renders/09-Boolean_Exclude-1_337.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:342",
+  "name": "Opacity 100%",
+  "type": "FRAME",
+  "file": "renders/10-Opacity_100_-1_342.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:344",
+  "name": "Opacity 50%",
+  "type": "FRAME",
+  "file": "renders/10-Opacity_50_-1_344.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:346",
+  "name": "Opacity 25%",
+  "type": "FRAME",
+  "file": "renders/10-Opacity_25_-1_346.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:348",
+  "name": "Opacity 1%",
+  "type": "FRAME",
+  "file": "renders/10-Opacity_1_-1_348.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:350",
+  "name": "Opacity 99%",
+  "type": "FRAME",
+  "file": "renders/10-Opacity_99_-1_350.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:352",
+  "name": "Opacity Gradient",
+  "type": "FRAME",
+  "file": "renders/10-Opacity_Gradient-1_352.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:358",
+  "name": "Blend Multiply",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Multiply-1_358.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:361",
+  "name": "Blend Screen",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Screen-1_361.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:364",
+  "name": "Blend Overlay",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Overlay-1_364.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:367",
+  "name": "Blend Darken",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Darken-1_367.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:370",
+  "name": "Blend Lighten",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Lighten-1_370.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:373",
+  "name": "Blend Color Dodge",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Color_Dodge-1_373.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:376",
+  "name": "Blend Color Burn",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Color_Burn-1_376.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:379",
+  "name": "Blend Hard Light",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Hard_Light-1_379.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:382",
+  "name": "Blend Soft Light",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Soft_Light-1_382.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:385",
+  "name": "Blend Difference",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Difference-1_385.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:388",
+  "name": "Blend Exclusion",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Exclusion-1_388.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:391",
+  "name": "Blend Hue",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Hue-1_391.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:394",
+  "name": "Blend Saturation",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Saturation-1_394.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:397",
+  "name": "Blend Color",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Color-1_397.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:400",
+  "name": "Blend Luminosity",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Luminosity-1_400.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:403",
+  "name": "Blend Linear Dodge",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Linear_Dodge-1_403.png"
+ },
+ {
+  "page": 10,
+  "pageName": "10 Opacity & Blending",
+  "id": "1:406",
+  "name": "Blend Linear Burn",
+  "type": "FRAME",
+  "file": "renders/10-Blend_Linear_Burn-1_406.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:410",
+  "name": "Hidden Layer",
+  "type": "FRAME",
+  "file": "renders/11-Hidden_Layer-1_410.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:412",
+  "name": "Locked Layer",
+  "type": "FRAME",
+  "file": "renders/11-Locked_Layer-1_412.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:414",
+  "name": "Name Unicode",
+  "type": "FRAME",
+  "file": "renders/11-Name_Unicode-1_414.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:416",
+  "name": "Name Special Chars",
+  "type": "FRAME",
+  "file": "renders/11-Name_Special_Chars-1_416.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:418",
+  "name": "Long Name",
+  "type": "FRAME",
+  "file": "renders/11-Long_Name-1_418.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:420",
+  "name": "Empty Name",
+  "type": "FRAME",
+  "file": "renders/11-Empty_Name-1_420.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:422",
+  "name": "Many Layers",
+  "type": "FRAME",
+  "file": "renders/11-Many_Layers-1_422.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:443",
+  "name": "Layer Order",
+  "type": "FRAME",
+  "file": "renders/11-Layer_Order-1_443.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:447",
+  "name": "Positioned",
+  "type": "FRAME",
+  "file": "renders/11-Positioned-1_447.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:449",
+  "name": "Rotated",
+  "type": "FRAME",
+  "file": "renders/11-Rotated-1_449.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:451",
+  "name": "Scaled",
+  "type": "FRAME",
+  "file": "renders/11-Scaled-1_451.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:453",
+  "name": "Flipped Horizontal",
+  "type": "FRAME",
+  "file": "renders/11-Flipped_Horizontal-1_453.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:455",
+  "name": "Outside Canvas",
+  "type": "FRAME",
+  "file": "renders/11-Outside_Canvas-1_455.png"
+ },
+ {
+  "page": 11,
+  "pageName": "11 Layer Properties",
+  "id": "1:457",
+  "name": "Mixed Layer Types",
+  "type": "FRAME",
+  "file": "renders/11-Mixed_Layer_Types-1_457.png"
+ },
+ {
+  "page": 12,
+  "pageName": "12 Masks Advanced",
+  "id": "1:462",
+  "name": "Mask Rectangle",
+  "type": "FRAME",
+  "file": "renders/12-Mask_Rectangle-1_462.png"
+ },
+ {
+  "page": 12,
+  "pageName": "12 Masks Advanced",
+  "id": "1:465",
+  "name": "Mask Ellipse",
+  "type": "FRAME",
+  "file": "renders/12-Mask_Ellipse-1_465.png"
+ },
+ {
+  "page": 12,
+  "pageName": "12 Masks Advanced",
+  "id": "1:468",
+  "name": "Mask Triangle",
+  "type": "FRAME",
+  "file": "renders/12-Mask_Triangle-1_468.png"
+ },
+ {
+  "page": 12,
+  "pageName": "12 Masks Advanced",
+  "id": "1:471",
+  "name": "Clipping Mask",
+  "type": "FRAME",
+  "file": "renders/12-Clipping_Mask-1_471.png"
+ },
+ {
+  "page": 12,
+  "pageName": "12 Masks Advanced",
+  "id": "1:474",
+  "name": "Clipping Chain",
+  "type": "FRAME",
+  "file": "renders/12-Clipping_Chain-1_474.png"
+ },
+ {
+  "page": 12,
+  "pageName": "12 Masks Advanced",
+  "id": "1:478",
+  "name": "Multiple Masks",
+  "type": "FRAME",
+  "file": "renders/12-Multiple_Masks-1_478.png"
+ },
+ {
+  "page": 13,
+  "pageName": "13 Gradients Advanced",
+  "id": "1:484",
+  "name": "Gradient Shape Fill",
+  "type": "FRAME",
+  "file": "renders/13-Gradient_Shape_Fill-1_484.png"
+ },
+ {
+  "page": 13,
+  "pageName": "13 Gradients Advanced",
+  "id": "1:486",
+  "name": "Reflected Gradient",
+  "type": "FRAME",
+  "file": "renders/13-Reflected_Gradient-1_486.png"
+ },
+ {
+  "page": 13,
+  "pageName": "13 Gradients Advanced",
+  "id": "1:488",
+  "name": "Spectral Gradient",
+  "type": "FRAME",
+  "file": "renders/13-Spectral_Gradient-1_488.png"
+ },
+ {
+  "page": 13,
+  "pageName": "13 Gradients Advanced",
+  "id": "1:490",
+  "name": "Subtle Gradient",
+  "type": "FRAME",
+  "file": "renders/13-Subtle_Gradient-1_490.png"
+ },
+ {
+  "page": 13,
+  "pageName": "13 Gradients Advanced",
+  "id": "1:492",
+  "name": "Rotated Gradient",
+  "type": "FRAME",
+  "file": "renders/13-Rotated_Gradient-1_492.png"
+ },
+ {
+  "page": 14,
+  "pageName": "14 Effect Overlay & Stroke",
+  "id": "1:495",
+  "name": "Color Overlay",
+  "type": "FRAME",
+  "file": "renders/14-Color_Overlay-1_495.png"
+ },
+ {
+  "page": 14,
+  "pageName": "14 Effect Overlay & Stroke",
+  "id": "1:497",
+  "name": "Gradient Overlay",
+  "type": "FRAME",
+  "file": "renders/14-Gradient_Overlay-1_497.png"
+ },
+ {
+  "page": 14,
+  "pageName": "14 Effect Overlay & Stroke",
+  "id": "1:499",
+  "name": "Stroke Effect",
+  "type": "FRAME",
+  "file": "renders/14-Stroke_Effect-1_499.png"
+ },
+ {
+  "page": 14,
+  "pageName": "14 Effect Overlay & Stroke",
+  "id": "1:501",
+  "name": "Outer Glow",
+  "type": "FRAME",
+  "file": "renders/14-Outer_Glow-1_501.png"
+ },
+ {
+  "page": 14,
+  "pageName": "14 Effect Overlay & Stroke",
+  "id": "1:503",
+  "name": "Inner Glow",
+  "type": "FRAME",
+  "file": "renders/14-Inner_Glow-1_503.png"
+ },
+ {
+  "page": 14,
+  "pageName": "14 Effect Overlay & Stroke",
+  "id": "1:505",
+  "name": "Styled Layers",
+  "type": "FRAME",
+  "file": "renders/14-Styled_Layers-1_505.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:2",
+  "name": "Arc Half",
+  "type": "FRAME",
+  "file": "renders/15-Arc_Half-198_2.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:4",
+  "name": "Arc Quarter",
+  "type": "FRAME",
+  "file": "renders/15-Arc_Quarter-198_4.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:6",
+  "name": "Arc Pie 270",
+  "type": "FRAME",
+  "file": "renders/15-Arc_Pie_270-198_6.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:8",
+  "name": "Ring",
+  "type": "FRAME",
+  "file": "renders/15-Ring-198_8.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:10",
+  "name": "Ring Thin",
+  "type": "FRAME",
+  "file": "renders/15-Ring_Thin-198_10.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:12",
+  "name": "Ring Arc",
+  "type": "FRAME",
+  "file": "renders/15-Ring_Arc-198_12.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:14",
+  "name": "Ring Arc Stroke",
+  "type": "FRAME",
+  "file": "renders/15-Ring_Arc_Stroke-198_14.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:16",
+  "name": "Arc Oval",
+  "type": "FRAME",
+  "file": "renders/15-Arc_Oval-198_16.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:18",
+  "name": "Vector Open Path",
+  "type": "FRAME",
+  "file": "renders/15-Vector_Open_Path-198_18.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:20",
+  "name": "Vector Closed Curves",
+  "type": "FRAME",
+  "file": "renders/15-Vector_Closed_Curves-198_20.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:22",
+  "name": "Vector With Hole",
+  "type": "FRAME",
+  "file": "renders/15-Vector_With_Hole-198_22.png"
+ },
+ {
+  "page": 15,
+  "pageName": "15 Arcs & Vectors",
+  "id": "198:24",
+  "name": "Polygon Octagon",
+  "type": "FRAME",
+  "file": "renders/15-Polygon_Octagon-198_24.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:2",
+  "name": "Rotate Rect 30",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Rect_30-199_2.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:4",
+  "name": "Rotate Rect Thin 96",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Rect_Thin_96-199_4.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:6",
+  "name": "Rotate Rounded Stroke 30",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Rounded_Stroke_30-199_6.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:8",
+  "name": "Rotate Ellipse 45",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Ellipse_45-199_8.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:10",
+  "name": "Rotate Line 60",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Line_60-199_10.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:12",
+  "name": "Rotate Text 38",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Text_38-199_12.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:14",
+  "name": "Rotate Text -38",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Text_-38-199_14.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:16",
+  "name": "Rotate Text 90 Multiline",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Text_90_Multiline-199_16.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:18",
+  "name": "Rotate Frame 15",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Frame_15-199_18.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:21",
+  "name": "Rotate Group 30",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Group_30-199_21.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:25",
+  "name": "Rotate Instance 45",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Instance_45-199_25.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:27",
+  "name": "Rotate Image 20",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Image_20-199_27.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:29",
+  "name": "Rotate Nested",
+  "type": "FRAME",
+  "file": "renders/16-Rotate_Nested-199_29.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:32",
+  "name": "Flip Horizontal",
+  "type": "FRAME",
+  "file": "renders/16-Flip_Horizontal-199_32.png"
+ },
+ {
+  "page": 16,
+  "pageName": "16 Transforms",
+  "id": "199:34",
+  "name": "Flip Vertical",
+  "type": "FRAME",
+  "file": "renders/16-Flip_Vertical-199_34.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:2",
+  "name": "Clip Rounded",
+  "type": "FRAME",
+  "file": "renders/17-Clip_Rounded-200_2.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:5",
+  "name": "Clip Circle",
+  "type": "FRAME",
+  "file": "renders/17-Clip_Circle-200_5.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:8",
+  "name": "Clip Off Rounded",
+  "type": "FRAME",
+  "file": "renders/17-Clip_Off_Rounded-200_8.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:11",
+  "name": "Clip Per Corner",
+  "type": "FRAME",
+  "file": "renders/17-Clip_Per_Corner-200_11.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:14",
+  "name": "Frame Stroke Inside",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Stroke_Inside-200_14.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:16",
+  "name": "Frame Stroke Center",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Stroke_Center-200_16.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:18",
+  "name": "Frame Stroke Outside",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Stroke_Outside-200_18.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:20",
+  "name": "Frame Stroke Clip",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Stroke_Clip-200_20.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:23",
+  "name": "Frame Fill Nested",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Fill_Nested-200_23.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:27",
+  "name": "Frame Gradient Fill",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Gradient_Fill-200_27.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:30",
+  "name": "Frame Opacity 50",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Opacity_50-200_30.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:34",
+  "name": "Frame Drop Shadow",
+  "type": "FRAME",
+  "file": "renders/17-Frame_Drop_Shadow-200_34.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:36",
+  "name": "Group Offset",
+  "type": "FRAME",
+  "file": "renders/17-Group_Offset-200_36.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:41",
+  "name": "Section With Frames",
+  "type": "SECTION",
+  "file": "renders/17-Section_With_Frames-200_41.png"
+ },
+ {
+  "page": 17,
+  "pageName": "17 Frames & Sections",
+  "id": "200:46",
+  "name": "Section Nested",
+  "type": "SECTION",
+  "file": "renders/17-Section_Nested-200_46.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:90",
+  "name": "Image Fill",
+  "type": "FRAME",
+  "file": "renders/18-Image_Fill-200_90.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:92",
+  "name": "Image Fit",
+  "type": "FRAME",
+  "file": "renders/18-Image_Fit-200_92.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:94",
+  "name": "Image Crop",
+  "type": "FRAME",
+  "file": "renders/18-Image_Crop-200_94.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:96",
+  "name": "Image Tile",
+  "type": "FRAME",
+  "file": "renders/18-Image_Tile-200_96.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:98",
+  "name": "Image Rounded",
+  "type": "FRAME",
+  "file": "renders/18-Image_Rounded-200_98.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:100",
+  "name": "Image Ellipse",
+  "type": "FRAME",
+  "file": "renders/18-Image_Ellipse-200_100.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:102",
+  "name": "Image Fill Opacity 50",
+  "type": "FRAME",
+  "file": "renders/18-Image_Fill_Opacity_50-200_102.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:104",
+  "name": "Image Over Solid",
+  "type": "FRAME",
+  "file": "renders/18-Image_Over_Solid-200_104.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:106",
+  "name": "Image Fill Rotated",
+  "type": "FRAME",
+  "file": "renders/18-Image_Fill_Rotated-200_106.png"
+ },
+ {
+  "page": 18,
+  "pageName": "18 Image Fills",
+  "id": "200:108",
+  "name": "Image On Frame",
+  "type": "FRAME",
+  "file": "renders/18-Image_On_Frame-200_108.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:133",
+  "name": "Stroke Bottom Only",
+  "type": "FRAME",
+  "file": "renders/19-Stroke_Bottom_Only-200_133.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:135",
+  "name": "Stroke Per Side Mixed",
+  "type": "FRAME",
+  "file": "renders/19-Stroke_Per_Side_Mixed-200_135.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:137",
+  "name": "Join Miter",
+  "type": "FRAME",
+  "file": "renders/19-Join_Miter-200_137.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:139",
+  "name": "Join Round",
+  "type": "FRAME",
+  "file": "renders/19-Join_Round-200_139.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:141",
+  "name": "Join Bevel",
+  "type": "FRAME",
+  "file": "renders/19-Join_Bevel-200_141.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:143",
+  "name": "Arrow End",
+  "type": "FRAME",
+  "file": "renders/19-Arrow_End-200_143.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:145",
+  "name": "Arrow Both Ends",
+  "type": "FRAME",
+  "file": "renders/19-Arrow_Both_Ends-200_145.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:147",
+  "name": "Dash Round Cap",
+  "type": "FRAME",
+  "file": "renders/19-Dash_Round_Cap-200_147.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:149",
+  "name": "Stroke Gradient",
+  "type": "FRAME",
+  "file": "renders/19-Stroke_Gradient-200_149.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:151",
+  "name": "Stroke Opacity 50",
+  "type": "FRAME",
+  "file": "renders/19-Stroke_Opacity_50-200_151.png"
+ },
+ {
+  "page": 19,
+  "pageName": "19 Strokes Advanced",
+  "id": "200:153",
+  "name": "Text Stroke",
+  "type": "FRAME",
+  "file": "renders/19-Text_Stroke-200_153.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:2",
+  "name": "Box Top",
+  "type": "FRAME",
+  "file": "renders/20-Box_Top-202_2.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:5",
+  "name": "Box Middle",
+  "type": "FRAME",
+  "file": "renders/20-Box_Middle-202_5.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:8",
+  "name": "Box Bottom",
+  "type": "FRAME",
+  "file": "renders/20-Box_Bottom-202_8.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:11",
+  "name": "Box Center Middle",
+  "type": "FRAME",
+  "file": "renders/20-Box_Center_Middle-202_11.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:14",
+  "name": "Truncate One Line",
+  "type": "FRAME",
+  "file": "renders/20-Truncate_One_Line-202_14.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:16",
+  "name": "Truncate Two Lines",
+  "type": "FRAME",
+  "file": "renders/20-Truncate_Two_Lines-202_16.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:18",
+  "name": "Case Lower",
+  "type": "FRAME",
+  "file": "renders/20-Case_Lower-202_18.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:20",
+  "name": "Case Title",
+  "type": "FRAME",
+  "file": "renders/20-Case_Title-202_20.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:22",
+  "name": "Case Small Caps",
+  "type": "FRAME",
+  "file": "renders/20-Case_Small_Caps-202_22.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:24",
+  "name": "Line Height Percent",
+  "type": "FRAME",
+  "file": "renders/20-Line_Height_Percent-202_24.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:26",
+  "name": "Line Height Pixels",
+  "type": "FRAME",
+  "file": "renders/20-Line_Height_Pixels-202_26.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:28",
+  "name": "Letter Spacing Percent",
+  "type": "FRAME",
+  "file": "renders/20-Letter_Spacing_Percent-202_28.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:31",
+  "name": "Paragraph Spacing",
+  "type": "FRAME",
+  "file": "renders/20-Paragraph_Spacing-202_31.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:33",
+  "name": "Paragraph Indent",
+  "type": "FRAME",
+  "file": "renders/20-Paragraph_Indent-202_33.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:35",
+  "name": "List Bullet",
+  "type": "FRAME",
+  "file": "renders/20-List_Bullet-202_35.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:37",
+  "name": "List Numbered",
+  "type": "FRAME",
+  "file": "renders/20-List_Numbered-202_37.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:39",
+  "name": "List Nested",
+  "type": "FRAME",
+  "file": "renders/20-List_Nested-202_39.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:41",
+  "name": "Weights",
+  "type": "FRAME",
+  "file": "renders/20-Weights-202_41.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:46",
+  "name": "Font Serif",
+  "type": "FRAME",
+  "file": "renders/20-Font_Serif-202_46.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:48",
+  "name": "Font Mono",
+  "type": "FRAME",
+  "file": "renders/20-Font_Mono-202_48.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:50",
+  "name": "Font Japanese",
+  "type": "FRAME",
+  "file": "renders/20-Font_Japanese-202_50.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:52",
+  "name": "Mixed Size Color",
+  "type": "FRAME",
+  "file": "renders/20-Mixed_Size_Color-202_52.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:54",
+  "name": "Hyperlink",
+  "type": "FRAME",
+  "file": "renders/20-Hyperlink-202_54.png"
+ },
+ {
+  "page": 20,
+  "pageName": "20 Text Advanced",
+  "id": "202:56",
+  "name": "Text Gradient Fill",
+  "type": "FRAME",
+  "file": "renders/20-Text_Gradient_Fill-202_56.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:24",
+  "name": "Align Center",
+  "type": "FRAME",
+  "file": "renders/21-Align_Center-201_24.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:29",
+  "name": "Align End",
+  "type": "FRAME",
+  "file": "renders/21-Align_End-201_29.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:34",
+  "name": "Space Between",
+  "type": "FRAME",
+  "file": "renders/21-Space_Between-201_34.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:39",
+  "name": "Baseline",
+  "type": "FRAME",
+  "file": "renders/21-Baseline-201_39.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:44",
+  "name": "Fill Child",
+  "type": "FRAME",
+  "file": "renders/21-Fill_Child-201_44.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:49",
+  "name": "Hug Parent",
+  "type": "FRAME",
+  "file": "renders/21-Hug_Parent-201_49.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:54",
+  "name": "Vertical Fill",
+  "type": "FRAME",
+  "file": "renders/21-Vertical_Fill-201_54.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:59",
+  "name": "Absolute Child",
+  "type": "FRAME",
+  "file": "renders/21-Absolute_Child-201_59.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:65",
+  "name": "Nested",
+  "type": "FRAME",
+  "file": "renders/21-Nested-201_65.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:75",
+  "name": "Wrap Gap",
+  "type": "FRAME",
+  "file": "renders/21-Wrap_Gap-201_75.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:84",
+  "name": "Padding Asymmetric",
+  "type": "FRAME",
+  "file": "renders/21-Padding_Asymmetric-201_84.png"
+ },
+ {
+  "page": 21,
+  "pageName": "21 Auto Layout Advanced",
+  "id": "201:89",
+  "name": "Negative Spacing",
+  "type": "FRAME",
+  "file": "renders/21-Negative_Spacing-201_89.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:167",
+  "name": "Right Bottom",
+  "type": "FRAME",
+  "file": "renders/22-Right_Bottom-201_167.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:170",
+  "name": "Center Center",
+  "type": "FRAME",
+  "file": "renders/22-Center_Center-201_170.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:173",
+  "name": "Left Right",
+  "type": "FRAME",
+  "file": "renders/22-Left_Right-201_173.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:176",
+  "name": "Top Bottom",
+  "type": "FRAME",
+  "file": "renders/22-Top_Bottom-201_176.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:179",
+  "name": "Scale",
+  "type": "FRAME",
+  "file": "renders/22-Scale-201_179.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:182",
+  "name": "Mixed",
+  "type": "FRAME",
+  "file": "renders/22-Mixed-201_182.png"
+ },
+ {
+  "page": 22,
+  "pageName": "22 Constraints",
+  "id": "201:188",
+  "name": "Resized Instance",
+  "type": "FRAME",
+  "file": "renders/22-Resized_Instance-201_188.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:2",
+  "name": "Masters",
+  "type": "FRAME",
+  "file": "renders/23-Masters-203_2.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:32",
+  "name": "Boolean On",
+  "type": "FRAME",
+  "file": "renders/23-Boolean_On-203_32.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:37",
+  "name": "Boolean Off",
+  "type": "FRAME",
+  "file": "renders/23-Boolean_Off-203_37.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:42",
+  "name": "Text Property",
+  "type": "FRAME",
+  "file": "renders/23-Text_Property-203_42.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:47",
+  "name": "Instance Swap",
+  "type": "FRAME",
+  "file": "renders/23-Instance_Swap-203_47.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:53",
+  "name": "Variant Instances",
+  "type": "FRAME",
+  "file": "renders/23-Variant_Instances-203_53.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:74",
+  "name": "Nested Instance",
+  "type": "FRAME",
+  "file": "renders/23-Nested_Instance-203_74.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:80",
+  "name": "Nested Override",
+  "type": "FRAME",
+  "file": "renders/23-Nested_Override-203_80.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:86",
+  "name": "Fill Override",
+  "type": "FRAME",
+  "file": "renders/23-Fill_Override-203_86.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:91",
+  "name": "Instance Resized",
+  "type": "FRAME",
+  "file": "renders/23-Instance_Resized-203_91.png"
+ },
+ {
+  "page": 23,
+  "pageName": "23 Components Advanced",
+  "id": "203:96",
+  "name": "Instance Opacity",
+  "type": "FRAME",
+  "file": "renders/23-Instance_Opacity-203_96.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:169",
+  "name": "Mask Vector",
+  "type": "FRAME",
+  "file": "renders/24-Mask_Vector-203_169.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:173",
+  "name": "Mask Luminance",
+  "type": "FRAME",
+  "file": "renders/24-Mask_Luminance-203_173.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:177",
+  "name": "Mask Sibling Above",
+  "type": "FRAME",
+  "file": "renders/24-Mask_Sibling_Above-203_177.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:181",
+  "name": "Hidden Frame",
+  "type": "FRAME",
+  "file": "renders/24-Hidden_Frame-203_181.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:186",
+  "name": "Hidden Fill",
+  "type": "FRAME",
+  "file": "renders/24-Hidden_Fill-203_186.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:188",
+  "name": "Hidden Stroke",
+  "type": "FRAME",
+  "file": "renders/24-Hidden_Stroke-203_188.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:190",
+  "name": "Hidden Effect",
+  "type": "FRAME",
+  "file": "renders/24-Hidden_Effect-203_190.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:192",
+  "name": "Fill Opacity 50",
+  "type": "FRAME",
+  "file": "renders/24-Fill_Opacity_50-203_192.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:198",
+  "name": "Variable Color",
+  "type": "FRAME",
+  "file": "renders/24-Variable_Color-203_198.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:200",
+  "name": "Variable Alias",
+  "type": "FRAME",
+  "file": "renders/24-Variable_Alias-203_200.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:202",
+  "name": "Variable Mode",
+  "type": "FRAME",
+  "file": "renders/24-Variable_Mode-203_202.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:209",
+  "name": "Corner Smoothing",
+  "type": "FRAME",
+  "file": "renders/24-Corner_Smoothing-203_209.png"
+ },
+ {
+  "page": 24,
+  "pageName": "24 Masks, Visibility & Variables",
+  "id": "203:211",
+  "name": "Two Drop Shadows",
+  "type": "FRAME",
+  "file": "renders/24-Two_Drop_Shadows-203_211.png"
+ },
+ {
+  "page": 25,
+  "pageName": "25 Composite",
+  "id": "204:2",
+  "name": "Composite Masters",
+  "type": "FRAME",
+  "file": "renders/25-Composite_Masters-204_2.png"
+ },
+ {
+  "page": 25,
+  "pageName": "25 Composite",
+  "id": "204:19",
+  "name": "Round Display",
+  "type": "SECTION",
+  "file": "renders/25-Round_Display-204_19.png"
+ },
+ {
+  "page": 25,
+  "pageName": "25 Composite",
+  "id": "204:42",
+  "name": "Card List",
+  "type": "FRAME",
+  "file": "renders/25-Card_List-204_42.png"
+ },
+ {
+  "page": 25,
+  "pageName": "25 Composite",
+  "id": "204:70",
+  "name": "Gauge",
+  "type": "FRAME",
+  "file": "renders/25-Gauge-204_70.png"
+ },
+ {
+  "page": 25,
+  "pageName": "25 Composite",
+  "id": "204:87",
+  "name": "Toolbar",
+  "type": "FRAME",
+  "file": "renders/25-Toolbar-204_87.png"
+ }
+]
