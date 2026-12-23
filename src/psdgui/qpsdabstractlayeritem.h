@@ -158,7 +158,7 @@ public:
     QPsdLinkedLayer::LinkedFile linkedFile() const;
     void setLinkedFile(const QPsdLinkedLayer::LinkedFile &linkedFile);
 
-    void setIccProfile(const QByteArray &iccProfile);
+    virtual void setIccProfile(const QByteArray &iccProfile);
 
     void setId(quint32 id);
     void setName(const QString &name);

@@ -23,6 +23,9 @@ public:
     StrokeAlignment strokeAlignment() const;
     QPsdAbstractLayerItem::PathInfo pathInfo() const;
 
+    // CMYK solid fills are converted through the document profile
+    void setIccProfile(const QByteArray &iccProfile) override;
+
     void setPen(const QPen &pen);
     void setBrush(const QBrush &brush);
     void setStrokeAlignment(StrokeAlignment alignment);

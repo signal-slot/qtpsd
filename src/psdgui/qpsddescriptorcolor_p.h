@@ -38,6 +38,11 @@ namespace QtPsdGui {
 // returned (always in RGB spec) when the class is unknown or the data has no matching keys.
 Q_PSDGUI_EXPORT QColor descriptorColor(const QByteArray &classId,
                                        const QHash<QByteArray, QVariant> &data);
+
+// The 'CMYC' colour of a descriptor, kept in CMYK spec (not converted), or an
+// invalid QColor for any other colour class. For documents whose CMYK values
+// must be taken through the document ICC profile.
+Q_PSDGUI_EXPORT QColor descriptorCmykColor(const QPsdDescriptor &descriptor);
 Q_PSDGUI_EXPORT QColor descriptorColor(const QPsdDescriptor &descriptor);
 // Accepts a QColor, a QPsdDescriptor, or a QVariantMap/QVariantHash.
 Q_PSDGUI_EXPORT QColor descriptorColor(const QVariant &value);
