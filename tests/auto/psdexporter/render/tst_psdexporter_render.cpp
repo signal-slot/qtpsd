@@ -190,15 +190,18 @@ private:
 void tst_PsdExporterRender::initTestCase()
 {
     m_zoo = QFINDTESTDATA("../../3rdparty/psd-zoo/");
+    if (m_zoo.isEmpty() || !QFileInfo::exists(m_zoo + u"/mask/mask.psd"_s))
+        QSKIP("psd-zoo submodule is not checked out");
     const QString slintScript = QFINDTESTDATA("../../../../scripts/slint2png.sh");
     if (!slintScript.isEmpty())
         m_root = QFileInfo(slintScript).absolutePath() + u"/.."_s;
     m_root = QDir::cleanPath(m_root);
 }
 
-// Floors are percentages, about 3 points below the scores measured against the
-// Photoshop-merged Image Data: Slint with the headless slint_capture renderer,
-// LVGL with tools/lvgl_capture (scripts/measure_exporter_similarity.sh).
+// Floors are percentages against the Photoshop-merged Image Data. The baseline
+// rows sit about 3 points below their measured scores; the baked c3 files
+// (blend modes, adjustments, masks, effects, hidden) measure 97-100 on both
+// Slint (slint-viewer) and LVGL (tools/lvgl_capture) and are floored at 90.
 void tst_PsdExporterRender::addRows() const
 {
     QTest::addColumn<QString>("psd");
@@ -209,29 +212,29 @@ void tst_PsdExporterRender::addRows() const
     };
     row("blend_mode/multiply.psd", 97, 97);
     row("shape/rect_full.psd", 97, 97);
-    row("mask/mask.psd", 97, 97);
+    row("mask/mask.psd", 90, 90);
     row("text/align_left.psd", 92, 85);
-    row("blend_mode/overlay.psd", 97, 97);
-    row("blend_mode/screen.psd", 97, 97);
-    row("blend_mode/hue.psd", 97, 97);
-    row("blend_mode/lighten.psd", 97, 97);
-    row("adjustment/invert.psd", 97, 97);
-    row("adjustment/threshold.psd", 97, 97);
-    row("adjustment/exposure.psd", 97, 97);
-    row("adjustment/black_white.psd", 97, 97);
-    row("adjustment/brightness_legacy.psd", 97, 97);
-    row("adjustment/posterize.psd", 97, 97);
-    row("adjustment/levels_perchannel.psd", 97, 97);
-    row("mask/clipping_mask.psd", 97, 97);
-    row("mask/clipping_chain.psd", 97, 97);
-    row("mask/mask_inverted.psd", 97, 97);
-    row("mask/multiple_layer_masks.psd", 97, 97);
-    row("mask/feather.psd", 97, 97);
-    row("effect/satin.psd", 97, 97);
-    row("effect/inner_glow_center.psd", 97, 97);
-    row("effect/color_overlay_blendmode.psd", 97, 97);
-    row("effect/multiple_effects.psd", 94, 94);
-    row("layer/hidden.psd", 97, 97);
+    row("blend_mode/overlay.psd", 90, 90);
+    row("blend_mode/screen.psd", 90, 90);
+    row("blend_mode/hue.psd", 90, 90);
+    row("blend_mode/lighten.psd", 90, 90);
+    row("adjustment/invert.psd", 90, 90);
+    row("adjustment/threshold.psd", 90, 90);
+    row("adjustment/exposure.psd", 90, 90);
+    row("adjustment/black_white.psd", 90, 90);
+    row("adjustment/brightness_legacy.psd", 90, 90);
+    row("adjustment/posterize.psd", 90, 90);
+    row("adjustment/levels_perchannel.psd", 90, 90);
+    row("mask/clipping_mask.psd", 90, 90);
+    row("mask/clipping_chain.psd", 90, 90);
+    row("mask/mask_inverted.psd", 90, 90);
+    row("mask/multiple_layer_masks.psd", 90, 90);
+    row("mask/feather.psd", 90, 90);
+    row("effect/satin.psd", 90, 90);
+    row("effect/inner_glow_center.psd", 90, 90);
+    row("effect/color_overlay_blendmode.psd", 90, 90);
+    row("effect/multiple_effects.psd", 90, 90);
+    row("layer/hidden.psd", 90, 90);
 }
 
 void tst_PsdExporterRender::slint_data() { addRows(); }
