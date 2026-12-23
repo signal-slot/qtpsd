@@ -1660,11 +1660,24 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
 
     Element decorationElement;
 
+    // A Border is one solid colour: a stroke painted with a gradient or a
+    // texture cannot be expressed. Keep the shape and omit the stroke; never
+    // bake it (and never fall back to a black Border).
+    const bool unsupportedStroke = shape->pen().style() != Qt::NoPen
+        && (shape->pen().brush().gradient()
+            || shape->pen().brush().style() == Qt::TexturePattern);
+    if (unsupportedStroke) {
+        qWarning().noquote() << u"flutter exporter: shape layer '%1': gradient/texture stroke is not exported"_s
+                                    .arg(shape->name());
+    }
+
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
     case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
         decorationElement.type = "BoxDecoration"_L1;
-        if (shape->pen().style() != Qt::NoPen) {
+        if (unsupportedStroke) {
+            outputRectProp(path.rect, &containerElement);
+        } else if (shape->pen().style() != Qt::NoPen) {
             qreal dw = computeStrokeWidth(shape->pen(), unitScale);
             outputRectProp(adjustRectForStroke(path.rect, shape->strokeAlignment(), dw), &containerElement);
             Element borderElement;
@@ -1681,7 +1694,7 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         decorationElement.type = "ShapeDecoration"_L1;
         Element borderElement;
         borderElement.type = "QtPsdPathBorder"_L1;
-        if (shape->pen().style() != Qt::NoPen) {
+        if (shape->pen().style() != Qt::NoPen && !unsupportedStroke) {
             qreal dw = computeStrokeWidth(shape->pen(), unitScale);
             borderElement.properties.insert("color"_L1, colorValue(shape->pen().color()));
             borderElement.properties.insert("width"_L1, dw);
