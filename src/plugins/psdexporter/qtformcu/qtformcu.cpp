@@ -26,8 +26,9 @@ QT_BEGIN_NAMESPACE
 //   - Writes a `.qmlproject` companion file alongside the .ui.qml outputs
 //   - Strips QML constructs MCU rejects: Rectangle.border, unsupported
 //     font.family, anchors.fill on component roots, Button.highlighted
-//   - Replaces blend / adjustment composition with no-ops (non-Normal blends
-//     are pre-flattened via the Photoshop merged image in the base class)
+//   - Replaces blend / adjustment composition with no-ops (in NoGPU mode the
+//     base class draws a non-Normal blend as Normal and reports it as an
+//     unsupported attribute)
 class QPsdExporterQtForMcuPlugin : public QPsdQmlExporterPlugin
 {
     Q_OBJECT
@@ -331,9 +332,10 @@ protected:
     // Qt for MCUs' QtQuick.Controls Button has no `highlighted` property.
     bool buttonHighlightedSupported() const override { return false; }
 
-    // No ShaderEffect / Qt5Compat: non-Normal blends are already pre-flattened
-    // via the merged-image fallback in the base class. Just strip any residual
-    // `property string blendMode` annotation so it isn't serialised.
+    // No ShaderEffect / Qt5Compat: in NoGPU mode the base class draws a
+    // non-Normal blend as Normal and reports it, without annotating the
+    // element. Strip any residual `property string blendMode` annotation so
+    // it is never serialised.
     void applyBlendModes(Element *element, ImportData * /*imports*/) const override {
         for (auto &child : element->children)
             child.properties.remove(u"property string blendMode"_s);
