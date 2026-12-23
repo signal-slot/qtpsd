@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "reactnativecapture.h"
+#include "reactnativereport.h"
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
-#include <QtCore/QMutex>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
@@ -78,9 +78,9 @@ void tst_ReactNativeEffects::addRows()
     row("shape/no_fill.psd", "stroke", 98.0);                 // 100.00
     row("shape/vector_stroke.psd", "stroke", 98.0);           // 100.00
     // Drawn in its average colour before: 89.62 and 74.46
-    row("shape/stroke_gradient.psd", "omitted", 88.5, "gradient stroke unsupported");             // 90.88
-    row("shape/stroke_gradient_perceptual.psd", "omitted", 71.5, "gradient stroke unsupported");  // 73.54
-    row("shape/stroke_pattern_angle.psd", "omitted", 87.5, "pattern stroke unsupported");         // 89.45
+    row("shape/stroke_gradient.psd", "omitted", 88.5, "layer 'Gradient Stroke': gradient stroke");             // 90.88
+    row("shape/stroke_gradient_perceptual.psd", "omitted", 71.5, "layer 'Rectangle 1': gradient stroke");  // 73.54
+    row("shape/stroke_pattern_angle.psd", "omitted", 87.5, "layer 'Ellipse 1': pattern stroke");         // 89.45
 
     row("effect/color_overlay.psd", "tint", 98.0);            // 100.00
 
@@ -88,21 +88,21 @@ void tst_ReactNativeEffects::addRows()
     row("effect/stroke_center.psd", "border", 98.0);          // 100.00
     row("effect/stroke_outside.psd", "border", 98.0);         // 100.00
 
-    row("effect/color_overlay_blendmode.psd", "effect", 53.0, "layer 'ColorOverlayBlend': effect color overlay unsupported"); // 55.44
-    row("effect/multiple_effects.psd", "effect", 19.5, "layer 'MultiEffect': effect drop shadow unsupported");               // 21.62
-    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': effect stroke unsupported");                     // 100.00
-    row("effect/stroke_pattern_angle.psd", "effect", 89.0, "layer 'Ellipse 1': effect stroke unsupported");                  // 91.42
-    row("effect/drop_shadow.psd", "effect", 92.5, "layer 'Drop Shadow Layer': effect drop shadow unsupported");             // 94.76
-    row("effect/drop_shadow_spread.psd", "effect", 98.0, "layer 'Spread': effect drop shadow unsupported");                 // 100.00
-    row("effect/inner_shadow.psd", "effect", 92.5, "layer 'Inner Shadow Layer': effect inner shadow unsupported");          // 94.73
-    row("effect/outer_glow.psd", "effect", 98.0, "layer 'Outer Glow Layer': effect outer glow unsupported");                // 100.00
-    row("effect/inner_glow.psd", "effect", 98.0, "layer 'Inner Glow Layer': effect inner glow unsupported");                // 100.00
-    row("effect/satin.psd", "effect", 98.0, "layer 'Satin': effect satin unsupported");                                     // 99.95
-    row("effect/gradient_overlay_linear.psd", "effect", 33.5, "layer 'Rectangle 1': effect gradient overlay unsupported, drawn in one colour"); // 35.76
-    row("effect/pattern_overlay_angle.psd", "effect", 0.5, "layer 'Rectangle 1': effect pattern overlay unsupported");      // 2.80
-    row("effect/combined_3.psd", "effect", 92.0, "layer 'Multi Effects': effect outer glow unsupported");                   // 94.11
-    row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': effect bevel and emboss unsupported");                    // 95.93
-    row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': effect bevel and emboss unsupported");            // 100.00
+    row("effect/color_overlay_blendmode.psd", "effect", 53.0, "layer 'ColorOverlayBlend': color overlay effect"); // 55.44
+    row("effect/multiple_effects.psd", "effect", 19.5, "layer 'MultiEffect': drop shadow effect");               // 21.62
+    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect");                     // 100.00
+    row("effect/stroke_pattern_angle.psd", "effect", 89.0, "layer 'Ellipse 1': stroke effect");                  // 91.42
+    row("effect/drop_shadow.psd", "effect", 92.5, "layer 'Drop Shadow Layer': drop shadow effect");             // 94.76
+    row("effect/drop_shadow_spread.psd", "effect", 98.0, "layer 'Spread': drop shadow effect");                 // 100.00
+    row("effect/inner_shadow.psd", "effect", 92.5, "layer 'Inner Shadow Layer': inner shadow effect");          // 94.73
+    row("effect/outer_glow.psd", "effect", 98.0, "layer 'Outer Glow Layer': outer glow effect");                // 100.00
+    row("effect/inner_glow.psd", "effect", 98.0, "layer 'Inner Glow Layer': inner glow effect");                // 100.00
+    row("effect/satin.psd", "effect", 98.0, "layer 'Satin': satin effect");                                     // 99.95
+    row("effect/gradient_overlay_linear.psd", "effect", 33.5, "layer 'Rectangle 1': gradient overlay effect"); // 35.76
+    row("effect/pattern_overlay_angle.psd", "effect", 0.5, "layer 'Rectangle 1': pattern overlay effect");      // 2.80
+    row("effect/combined_3.psd", "effect", 92.0, "layer 'Multi Effects': outer glow effect");                   // 94.11
+    row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect");                    // 95.93
+    row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': bevel and emboss effect");            // 100.00
     // Disabled effects are not drawn, so nothing is reported
     row("effect/disabled.psd", "", 98.0);                     // 100.00
 }
@@ -117,20 +117,6 @@ static QString readComponents(const QString &exportDir)
             all += QString::fromUtf8(f.readAll());
     }
     return all;
-}
-
-// The omissions the exporter reports while exporting
-static QMutex reportsMutex;
-static QStringList reports;
-static QtMessageHandler previousHandler = nullptr;
-static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
-{
-    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
-        QMutexLocker locker(&reportsMutex);
-        reports.append(message);
-    }
-    if (previousHandler)
-        previousHandler(type, context, message);
 }
 
 void tst_ReactNativeEffects::structure()
@@ -151,16 +137,17 @@ void tst_ReactNativeEffects::structure()
     config.targetSize = model.size();
     QTemporaryDir out;
     QVERIFY(out.isValid());
-    {
-        QMutexLocker locker(&reportsMutex);
-        reports.clear();
-    }
-    previousHandler = qInstallMessageHandler(collectReports);
-    const bool exported = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config);
-    qInstallMessageHandler(previousHandler);
-    previousHandler = nullptr;
-    QVERIFY(exported);
-    const QString reported = reports.join(u'\n');
+    auto *plugin = QPsdExporterPlugin::plugin("ReactNative");
+    QVERIFY(plugin->exportTo(&model, out.path(), config));
+    // Each omission is reported once (warning, unsupportedAttributes()) and
+    // written to unsupported_attributes.txt, which exists only when
+    // something was left out
+    const QString reported = ReactNativeReport::reported(plugin);
+    const QString reportFile = ReactNativeReport::reportFile(out.path());
+    QCOMPARE(reportFile.isNull(), reported.isEmpty());
+    QCOMPARE(reportFile, reported);
+    // Nothing is rasterized from the Photoshop-merged composite
+    QCOMPARE(ReactNativeReport::compositeRasters(out.path()), QStringList());
 
     const QString tsx = readComponents(out.path());
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
@@ -193,7 +180,7 @@ void tst_ReactNativeEffects::structure()
         QVERIFY2(!hasStroke, "gradient or pattern stroke exported as a one-colour stroke");
         QVERIFY2(tsx.contains(u"backgroundColor:"_s) || tsx.contains(u"fill=\"#"_s), "the shape's fill was dropped");
         QCOMPARE(layerImages, 0);
-        QVERIFY2(reported.contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
+        QVERIFY2(reported.split(u'\n').contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     } else if (expect == u"tint"_s) {
         QVERIFY2(tsx.contains(u"tintColor:"_s), "no native tintColor for the colour overlay");
         QVERIFY2(reported.isEmpty(), qPrintable(reported));
@@ -201,7 +188,7 @@ void tst_ReactNativeEffects::structure()
         QVERIFY2(tsx.contains(u"borderWidth:"_s), "no native border for the stroke effect");
         QVERIFY2(reported.isEmpty(), qPrintable(reported));
     } else if (expect == u"effect"_s) {
-        QVERIFY2(reported.contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
+        QVERIFY2(reported.split(u'\n').contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     } else {
         QVERIFY2(reported.isEmpty(), qPrintable(reported));
     }

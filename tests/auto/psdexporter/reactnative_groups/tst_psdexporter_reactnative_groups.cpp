@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "reactnativecapture.h"
+#include "reactnativereport.h"
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
-#include <QtCore/QMutex>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -18,7 +18,7 @@ using namespace Qt::StringLiterals;
 // the layer record: pass-through emits nothing, the modes React Native has
 // (mixBlendMode of React Native 0.82+, New Architecture) are native, and the
 // rest are drawn Normal and reported as "layer '<name>': group blend mode
-// <mode> unsupported, drawn Normal". The screen root and every artboard clip
+// <mode>". The screen root and every artboard clip
 // (overflow: 'hidden'); the root and a group that is not pass-through and
 // holds blended layers are an isolation: 'isolate' backdrop. Nothing is
 // rasterized from the composite.
@@ -100,20 +100,6 @@ static QString readComponents(const QString &exportDir)
     return all;
 }
 
-// The omissions the exporter reports while exporting
-static QMutex reportsMutex;
-static QStringList reports;
-static QtMessageHandler previousHandler = nullptr;
-static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
-{
-    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
-        QMutexLocker locker(&reportsMutex);
-        reports.append(message);
-    }
-    if (previousHandler)
-        previousHandler(type, context, message);
-}
-
 void tst_ReactNativeGroups::structure()
 {
     QFETCH(QString, file);
@@ -133,16 +119,14 @@ void tst_ReactNativeGroups::structure()
     config.targetSize = model.size();
     QTemporaryDir out;
     QVERIFY(out.isValid());
-    {
-        QMutexLocker locker(&reportsMutex);
-        reports.clear();
-    }
-    previousHandler = qInstallMessageHandler(collectReports);
-    const bool exported = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config);
-    qInstallMessageHandler(previousHandler);
-    previousHandler = nullptr;
-    QVERIFY(exported);
-    const QString reported = reports.join(u'\n');
+    auto *plugin = QPsdExporterPlugin::plugin("ReactNative");
+    QVERIFY(plugin->exportTo(&model, out.path(), config));
+    // The same omissions in unsupportedAttributes() and the report file
+    const QString reported = ReactNativeReport::reported(plugin);
+    const QString reportFile = ReactNativeReport::reportFile(out.path());
+    QCOMPARE(reportFile.isNull(), reported.isEmpty());
+    if (!reported.isEmpty())
+        QCOMPARE(reportFile, reported);
 
     const QString tsx = readComponents(out.path());
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");

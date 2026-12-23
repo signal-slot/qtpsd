@@ -3,7 +3,6 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
-#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -24,21 +23,26 @@
 
 #include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/qpsdbevleffect.h>
 #include <QtPsdCore/qpsddescriptor.h>
 #include <QtPsdCore/qpsdenum.h>
+#include <QtPsdCore/qpsdiglweffect.h>
+#include <QtPsdCore/qpsdoglweffect.h>
+#include <QtPsdCore/qpsdshadoweffect.h>
 #include <QtPsdCore/qpsdvectorstrokedata.h>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
 
 QT_BEGIN_NAMESPACE
 
 // What React Native cannot draw stays unsupported: the layer keeps its own
-// native element and only the attribute is left out, reported as a warning
-// "reactnative exporter: layer '<name>': <attribute>" (reportOmitted).
+// native element and only the attribute is left out, reported through
+// QPsdExporterPlugin::reportUnsupported() (a warning and a line of
+// unsupported_attributes.txt naming the layer and the attribute). An
+// adjustment layer has no element: it is reported and nothing is emitted.
 // Nothing is rasterized from the Photoshop-merged composite; the only raster
 // of the composite is the whole merged image of a document without layers.
-// QPsdLayerBake::decide() is used as a read-only query of what a layer has
-// beyond Normal blending (reportUnsupported); nothing is baked or saved.
 
 class QPsdExporterReactNativePlugin : public QPsdExporterPlugin
 {
@@ -102,6 +106,11 @@ private:
                           const std::function<QColor(const QColor &)> &color, bool *opaque) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     void reportUnsupported(const QModelIndex &index) const;
+    // One omitted attribute of item (QPsdExporterPlugin::reportUnsupported())
+    void reportOmitted(const QPsdAbstractLayerItem *item, const QString &attribute) const
+    {
+        QPsdExporterPlugin::reportUnsupported(item, attribute);
+    }
     QString outputPathData(const QPainterPath &path) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
@@ -300,13 +309,13 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
 {
     QStringList ret;
     if (text->isWarped())
-        ret << u"text warp (drawn unwarped)"_s;
+        ret << u"text warp"_s;
     if (text->orientation() == Qt::Vertical)
-        ret << u"vertical text (drawn horizontal)"_s;
+        ret << u"vertical text"_s;
     const QTransform t = text->transform();
     if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
         || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001)
-        ret << u"text transform (rotation, scale or skew omitted)"_s;
+        ret << u"text transform"_s;
     const auto runs = text->runs();
     if (runs.isEmpty())
         return ret;
@@ -328,17 +337,17 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
         }
     }
     if (fauxBold)
-        ret << u"faux bold (omitted)"_s;
+        ret << u"faux bold"_s;
     if (fauxItalic)
-        ret << u"faux italic (drawn with the italic face)"_s;
+        ret << u"faux italic"_s;
     if (scaled)
-        ret << u"glyph scale (omitted)"_s;
+        ret << u"glyph scale"_s;
     if (mixedShift)
-        ret << u"mixed baseline shift (only the first run's applied)"_s;
+        ret << u"baseline shift"_s;
     if (list)
-        ret << u"list markers (omitted)"_s;
+        ret << u"list marker"_s;
     if (emoji)
-        ret << u"colour emoji (left to the platform's emoji font)"_s;
+        ret << u"color emoji glyphs"_s;
     return ret;
 }
 
@@ -633,14 +642,129 @@ QString QPsdExporterReactNativePlugin::outputPathData(const QPainterPath &path) 
 
 namespace {
 
+// A layer effect kind, as Photoshop names it in the Layer Style dialog
+enum class LayerEffect {
+    DropShadow = 0x1,
+    InnerShadow = 0x2,
+    OuterGlow = 0x4,
+    InnerGlow = 0x8,
+    BevelEmboss = 0x10,
+    Satin = 0x20,
+    ColorOverlay = 0x40,
+    GradientOverlay = 0x80,
+    PatternOverlay = 0x100,
+    Stroke = 0x200,
+};
+Q_DECLARE_FLAGS(LayerEffects, LayerEffect)
+Q_DECLARE_OPERATORS_FOR_FLAGS(LayerEffects)
+
+// The effect kinds in report order with their attribute names
+constexpr std::pair<LayerEffect, const char *> layerEffectNames[] = {
+    { LayerEffect::DropShadow, "drop shadow effect" },
+    { LayerEffect::InnerShadow, "inner shadow effect" },
+    { LayerEffect::OuterGlow, "outer glow effect" },
+    { LayerEffect::InnerGlow, "inner glow effect" },
+    { LayerEffect::BevelEmboss, "bevel and emboss effect" },
+    { LayerEffect::Satin, "satin effect" },
+    { LayerEffect::ColorOverlay, "color overlay effect" },
+    { LayerEffect::GradientOverlay, "gradient overlay effect" },
+    { LayerEffect::PatternOverlay, "pattern overlay effect" },
+    { LayerEffect::Stroke, "stroke effect" },
+};
+
+// The layer's enabled effects: lmfx (every instance) before lfx2, the
+// legacy lrFX only without either; nothing when masterFXSwitch hides them
+LayerEffects enabledLayerEffects(const QPsdAbstractLayerItem *item)
+{
+    LayerEffects ret;
+    if (!item)
+        return ret;
+    const auto info = item->record().additionalLayerInformation();
+    const QByteArray key = info.contains("lmfx") ? QByteArray("lmfx")
+        : info.contains("lfx2")                  ? QByteArray("lfx2")
+                                                 : QByteArray();
+    if (!key.isEmpty()) {
+        const QVariant v = info.value(key);
+        if (!v.canConvert<QPsdDescriptor>())
+            return ret;
+        const auto fx = v.value<QPsdDescriptor>().data();
+        if (!fx.value("masterFXSwitch", true).toBool())
+            return ret;
+        if (key == "lmfx" && info.contains("lfx2")) {
+            const QVariant l = info.value("lfx2");
+            if (l.canConvert<QPsdDescriptor>()
+                && !l.value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+                return ret;
+        }
+        struct Kind {
+            const char *single;
+            const char *multi;
+            LayerEffect effect;
+            bool enabledByDefault;
+        };
+        static const Kind kinds[] = {
+            { "DrSh", "dropShadowMulti", LayerEffect::DropShadow, true },
+            { "IrSh", "innerShadowMulti", LayerEffect::InnerShadow, false },
+            { "OrGl", nullptr, LayerEffect::OuterGlow, false },
+            { "IrGl", nullptr, LayerEffect::InnerGlow, false },
+            { "ebbl", nullptr, LayerEffect::BevelEmboss, false },
+            { "ChFX", nullptr, LayerEffect::Satin, false },
+            { "SoFi", "solidFillMulti", LayerEffect::ColorOverlay, false },
+            { "GrFl", "gradientFillMulti", LayerEffect::GradientOverlay, false },
+            { "patternFill", nullptr, LayerEffect::PatternOverlay, false },
+            { "FrFX", "frameFXMulti", LayerEffect::Stroke, false },
+        };
+        for (const auto &kind : kinds) {
+            QList<QHash<QByteArray, QVariant>> descriptors;
+            if (kind.multi && fx.contains(kind.multi)) {
+                for (const auto &d : fx.value(kind.multi).toList()) {
+                    if (d.canConvert<QPsdDescriptor>())
+                        descriptors.append(d.value<QPsdDescriptor>().data());
+                }
+            }
+            if (descriptors.isEmpty() && fx.contains(kind.single)) {
+                const QVariant d = fx.value(kind.single);
+                if (d.canConvert<QPsdDescriptor>())
+                    descriptors.append(d.value<QPsdDescriptor>().data());
+            }
+            for (const auto &data : descriptors) {
+                if (data.value("enab", kind.enabledByDefault).toBool())
+                    ret |= kind.effect;
+            }
+        }
+        return ret;
+    }
+
+    for (const QVariant &v : item->effects()) {
+        if (v.metaType() == QMetaType::fromType<QPsdShadowEffect>()) {
+            const auto e = v.value<QPsdShadowEffect>();
+            if (e.isEnabled())
+                ret |= e.type() == QPsdAbstractEffect::InnerShadow ? LayerEffect::InnerShadow : LayerEffect::DropShadow;
+        } else if (v.metaType() == QMetaType::fromType<QPsdIglwEffect>()) {
+            if (v.value<QPsdIglwEffect>().isEnabled())
+                ret |= LayerEffect::InnerGlow;
+        } else if (v.metaType() == QMetaType::fromType<QPsdOglwEffect>()) {
+            if (v.value<QPsdOglwEffect>().isEnabled())
+                ret |= LayerEffect::OuterGlow;
+        } else if (v.metaType() == QMetaType::fromType<QPsdBevlEffect>()) {
+            if (v.value<QPsdBevlEffect>().isEnabled())
+                ret |= LayerEffect::BevelEmboss;
+        } else if (v.metaType() == QMetaType::fromType<QPsdSofiEffect>()) {
+            if (v.value<QPsdSofiEffect>().isEnabled())
+                ret |= LayerEffect::ColorOverlay;
+        }
+    }
+    return ret;
+}
+
 // The layer's colour overlay when it has exactly one that is enabled
-// (QPsdLayerBake::layerEffects() decides that, masterFXSwitch included). The
+// (enabledLayerEffects() decides that, masterFXSwitch included). The
 // item keeps it as the last QPsdSofiEffect of effects(): the lfx2 one
 // replaces the legacy lrFX copy. Several overlays (lmfx) are not read here.
 std::optional<QPsdSofiEffect> singleColorOverlay(const QPsdAbstractLayerItem *item)
 {
     if (!item || item->record().additionalLayerInformation().contains("lmfx")
-        || !QPsdLayerBake::layerEffects(item).testFlag(QPsdLayerBake::Capabilities::ColorOverlay))
+        || !enabledLayerEffects(item).testFlag(LayerEffect::ColorOverlay))
         return std::nullopt;
     const auto effects = item->effects();
     for (auto it = effects.crbegin(); it != effects.crend(); ++it) {
@@ -687,12 +811,6 @@ QColor withColorOverlay(const QPsdAbstractLayerItem *item, QColor color)
                             color.greenF() + (overlay.greenF() - color.greenF()) * opacity,
                             color.blueF() + (overlay.blueF() - color.blueF()) * opacity,
                             color.alphaF());
-}
-
-// One warning per layer and attribute React Native leaves out
-void reportOmitted(const QPsdAbstractLayerItem *item, const QString &attribute)
-{
-    qWarning().noquote() << u"reactnative exporter: layer '%1': %2"_s.arg(item->name(), attribute);
 }
 
 // ---- SVG scaffolding (react-native-svg) ------------------------------------
@@ -797,13 +915,32 @@ bool shapeFillEnabled(const QPsdAbstractLayerItem *item)
 const QPsdBorder *nativeImageBorder(const QPsdAbstractLayerItem *item)
 {
     if (!item || item->type() != QPsdAbstractLayerItem::Image
-        || !QPsdLayerBake::layerEffects(item).testFlag(QPsdLayerBake::Capabilities::Stroke))
+        || !enabledLayerEffects(item).testFlag(LayerEffect::Stroke))
         return nullptr;
     const auto *border = item->border();
     if (!border || !border->isEnable() || border->fillType() != QPsdBorder::Solid || border->size() <= 0
         || item->borders().size() > 1)
         return nullptr;
     return border;
+}
+
+// The Photoshop name of an adjustment layer's kind from its key ("Curves"),
+// empty for an unknown key
+QString adjustmentKindName(const QByteArray &key)
+{
+    static const std::pair<const char *, const char *> names[] = {
+        { "brit", "Brightness/Contrast" }, { "levl", "Levels" }, { "curv", "Curves" },
+        { "expA", "Exposure" }, { "vibA", "Vibrance" }, { "hue2", "Hue/Saturation" },
+        { "blnc", "Color Balance" }, { "blwh", "Black & White" }, { "phfl", "Photo Filter" },
+        { "mixr", "Channel Mixer" }, { "clrL", "Color Lookup" }, { "nvrt", "Invert" },
+        { "post", "Posterize" }, { "thrs", "Threshold" }, { "grdm", "Gradient Map" },
+        { "selc", "Selective Color" }, { "grnA", "Grain" },
+    };
+    for (const auto &[k, name] : names) {
+        if (key == k)
+            return QString::fromLatin1(name);
+    }
+    return {};
 }
 
 // "Multiply", "Overlay", ...
@@ -843,35 +980,35 @@ QPsdExporterReactNativePlugin::ShapeFill QPsdExporterReactNativePlugin::shapeFil
     if (const QGradient *g = brush.gradient()) {
         if (g->type() == QGradient::LinearGradient || g->type() == QGradient::RadialGradient) {
             if (gdfl.value("Dthr").toBool())
-                reportOmitted(shape, u"gradient dither unsupported, ignored"_s);
+                reportOmitted(shape, u"gradient dither"_s);
             return ShapeFill::Gradient;
         }
         if (g->type() == QGradient::ConicalGradient)
-            reportOmitted(shape, u"gradient fill type Angle unsupported, fill omitted"_s);
+            reportOmitted(shape, u"angle gradient fill"_s);
         else
-            reportOmitted(shape, u"gradient fill unsupported, fill omitted"_s);
+            reportOmitted(shape, u"gradient fill"_s);
         return ShapeFill::Omitted;
     }
     if (brush.style() == Qt::TexturePattern) {
         // The diamond gradient (QPsdShapeLayerItem renders it as an image)
         if (type == "Dmnd")
-            reportOmitted(shape, u"gradient fill type Diamond unsupported, fill omitted"_s);
+            reportOmitted(shape, u"diamond gradient fill"_s);
         else
-            reportOmitted(shape, u"gradient fill unsupported, fill omitted"_s);
+            reportOmitted(shape, u"gradient fill"_s);
         return ShapeFill::Omitted;
     }
     if (brush.style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty()) {
         if (model()->guiLayerTreeItemModel()->patternImage(shape->vscgPatternId()).isNull()) {
-            reportOmitted(shape, u"pattern fill image missing, fill omitted"_s);
+            reportOmitted(shape, u"pattern fill"_s);
             return ShapeFill::Omitted;
         }
         if (nativeColorOverlay(shape))
-            reportOmitted(shape, u"effect color overlay over a pattern fill unsupported, omitted"_s);
+            reportOmitted(shape, u"color overlay effect"_s);
         return ShapeFill::Pattern;
     }
     if (brush.style() == Qt::NoBrush && !gdfl.isEmpty()) {
         // A gradient without colour stops (noise)
-        reportOmitted(shape, u"gradient fill without colour stops (noise) unsupported, fill omitted"_s);
+        reportOmitted(shape, u"noise gradient fill"_s);
         return ShapeFill::Omitted;
     }
     return ShapeFill::Plain;
@@ -928,7 +1065,7 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
         const QString name = tile.isNull() ? QString()
             : imageStore.save(imageFileName(u"pattern_%1"_s.arg(patternId), "PNG"_L1), tile, "PNG");
         if (name.isEmpty()) {
-            reportOmitted(shape, u"pattern fill image missing, fill omitted"_s);
+            reportOmitted(shape, u"pattern fill"_s);
             return u"none"_s;
         }
         qreal scale = shape->vscgPatternScale();
@@ -989,16 +1126,16 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     bool hasStroke = pen.style() != Qt::NoPen;
     QColor strokeColor = pen.color();
     if (hasStroke && !shape->strokePatternId().isEmpty()) {
-        reportOmitted(shape, u"pattern stroke unsupported, stroke omitted"_s);
+        reportOmitted(shape, u"pattern stroke"_s);
         hasStroke = false;
     } else if (hasStroke && (pen.brush().gradient() || pen.brush().style() == Qt::TexturePattern)) {
-        reportOmitted(shape, u"gradient stroke unsupported, stroke omitted"_s);
+        reportOmitted(shape, u"gradient stroke"_s);
         hasStroke = false;
     }
     // The gradient overlay that replaces the fill
     // (QPsdAbstractLayerItem::gradient()) is drawn in one colour of it
     if (shape->gradient())
-        reportOmitted(shape, u"effect gradient overlay unsupported, drawn in one colour"_s);
+        reportOmitted(shape, u"gradient overlay effect"_s);
     strokeColor = withColorOverlay(shape, strokeColor);
     const auto fillColor = [&](const QColor &c) { return withColorOverlay(shape, c); };
 
@@ -1080,7 +1217,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             element->styles.append({"borderColor"_L1, colorValue(strokeColor)});
             if (pen.style() == Qt::CustomDashLine && !pen.dashPattern().isEmpty()) {
                 // A View border has only React Native's own dash pattern
-                reportOmitted(shape, u"dash pattern unsupported on a rectangle border, drawn solid"_s);
+                reportOmitted(shape, u"dash pattern"_s);
             }
         }
 
@@ -1310,86 +1447,82 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         element->styles.append({"borderWidth"_L1, qRound(border->size() * unitScale * 100) / 100.0});
         element->styles.append({"borderColor"_L1, colorValue(color)});
         if (border->blendMode() != QPsdBlend::Normal && border->blendMode() != QPsdBlend::Invalid)
-            reportOmitted(image, u"stroke effect blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(border->blendMode())));
+            reportOmitted(image, u"stroke effect blend mode %1"_s.arg(blendModeName(border->blendMode())));
     }
 
     return true;
 }
 
 // Report what React Native leaves out of the layer at index (a layer the
-// export shows: hidden, skipped and Merged-hint layers are not reported).
-// QPsdLayerBake::decide() with no capabilities lists what the layer has
-// beyond Normal blending; what this exporter draws natively is filtered out.
+// export shows: hidden, skipped and Merged-hint layers are not reported):
+// what the layer has beyond Normal blending, less what this exporter draws
+// natively. Attribute names follow docs/export_unsupported_inventory.md.
 void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) const
 {
     const auto *item = model()->layerItem(index);
-    if (!item)
+    if (!item || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged
+        || !isShown(model(), index))
         return;
-    const auto decision = QPsdLayerBake::decide(model(), index, QPsdLayerBake::Capabilities {});
-    if (decision.reasons.testFlag(QPsdLayerBake::Adjustment))
-        reportOmitted(item, u"adjustment layer unsupported, omitted"_s);
+
+    // An adjustment layer changes the pixels below it; React Native has no
+    // element for that, so nothing of it is emitted
+    if (item->type() == QPsdAbstractLayerItem::Adjustment) {
+        const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+        const QString kind = adjustment ? adjustmentKindName(adjustment->adjustmentKey()) : QString();
+        reportOmitted(item, kind.isEmpty() ? u"adjustment layer"_s : u"adjustment layer %1"_s.arg(kind));
+        return;
+    }
+
     if (item->type() == QPsdAbstractLayerItem::Folder) {
         // The group blend mode comes from the section divider; mixBlendMode
         // is emitted by outputFolder()
         const auto blend = groupBlendMode(item);
-        if (isShown(model(), index) && !isPlainBlendMode(blend) && mixBlendModeValue(blend).isEmpty())
-            reportOmitted(item, u"group blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(blend)));
-    } else if (decision.reasons.testFlag(QPsdLayerBake::BlendMode)) {
-        reportOmitted(item, u"blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(item->record().blendMode())));
+        if (!isPlainBlendMode(blend) && mixBlendModeValue(blend).isEmpty())
+            reportOmitted(item, u"group blend mode %1"_s.arg(blendModeName(blend)));
+    } else if (const auto blendMode = item->record().blendMode(); !isPlainBlendMode(blendMode)) {
+        reportOmitted(item, u"blend mode %1"_s.arg(blendModeName(blendMode)));
     }
-    if (decision.reasons.testFlag(QPsdLayerBake::Clipping))
-        reportOmitted(item, u"clipping mask unsupported, drawn unclipped"_s);
-    // saveLayerImage() applies the layer mask of an image layer
-    if (decision.reasons.testFlag(QPsdLayerBake::LayerMask) && item->type() != QPsdAbstractLayerItem::Image)
-        reportOmitted(item, u"layer mask unsupported, omitted"_s);
-    if (decision.reasons.testFlag(QPsdLayerBake::VectorMask))
-        reportOmitted(item, u"vector mask unsupported, omitted"_s);
-    if (decision.reasons.testFlag(QPsdLayerBake::Effect)) {
-        static const std::pair<QPsdLayerBake::Capabilities::Effect, const char *> names[] = {
-            { QPsdLayerBake::Capabilities::DropShadow, "drop shadow" },
-            { QPsdLayerBake::Capabilities::InnerShadow, "inner shadow" },
-            { QPsdLayerBake::Capabilities::OuterGlow, "outer glow" },
-            { QPsdLayerBake::Capabilities::InnerGlow, "inner glow" },
-            { QPsdLayerBake::Capabilities::BevelEmboss, "bevel and emboss" },
-            { QPsdLayerBake::Capabilities::Satin, "satin" },
-            { QPsdLayerBake::Capabilities::ColorOverlay, "color overlay" },
-            { QPsdLayerBake::Capabilities::GradientOverlay, "gradient overlay" },
-            { QPsdLayerBake::Capabilities::PatternOverlay, "pattern overlay" },
-            { QPsdLayerBake::Capabilities::Stroke, "stroke" },
-        };
-        for (const auto &[effect, name] : names) {
-            if (!decision.effects.testFlag(effect))
-                continue;
-            // Normal colour overlays are native on shape layers (the solid
-            // fill and stroke colours, withColorOverlay()) and, at full
-            // opacity, on image layers (an <Image> tintColor)
-            if (effect == QPsdLayerBake::Capabilities::ColorOverlay
-                && ((item->type() == QPsdAbstractLayerItem::Shape && nativeColorOverlay(item))
-                    || imageTintColor(item).isValid()))
-                continue;
-            // The gradient overlay of a shape layer gives its fill colour
-            // (outputShape() reports it)
-            if (effect == QPsdLayerBake::Capabilities::GradientOverlay
-                && item->type() == QPsdAbstractLayerItem::Shape && item->gradient())
-                continue;
-            // A one-colour stroke effect of an image layer is a View border
-            if (effect == QPsdLayerBake::Capabilities::Stroke && nativeImageBorder(item))
-                continue;
-            reportOmitted(item, u"effect %1 unsupported, omitted"_s.arg(QLatin1StringView(name)));
+    if (item->record().clipping() == QPsdLayerRecord::NonBase) {
+        // Only a layer that has a base to clip to is drawn clipped
+        if (const auto *gui = model()->guiLayerTreeItemModel()) {
+            const QModelIndex base = model()->mapFromSource(gui->clippingMaskIndex(model()->mapToSource(index)));
+            if (base.isValid() && base != index)
+                reportOmitted(item, u"clipping mask"_s);
         }
     }
+    // saveLayerImage() applies the layer mask of an image layer
+    if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Image)
+        reportOmitted(item, u"layer mask"_s);
+    // The vector mask of a shape layer is its shape
+    if (item->type() != QPsdAbstractLayerItem::Shape && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
+        reportOmitted(item, u"vector mask"_s);
 
-    // Text a React Native <Text> draws differently from Photoshop, when the
-    // layer is shown at all
-    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item);
-    if (!text || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged)
-        return;
-    for (QModelIndex i = index; i.isValid(); i = i.parent()) {
-        const auto hint = model()->layerHint(i);
-        const auto *layer = model()->layerItem(i);
-        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !layer || !layer->isVisible())
-            return;
+    const LayerEffects effects = enabledLayerEffects(item);
+    for (const auto &[effect, name] : layerEffectNames) {
+        if (!effects.testFlag(effect))
+            continue;
+        // Normal colour overlays are native on shape layers (the solid fill
+        // and stroke colours, withColorOverlay()) and, at full opacity, on
+        // image layers (an <Image> tintColor)
+        if (effect == LayerEffect::ColorOverlay
+            && ((item->type() == QPsdAbstractLayerItem::Shape && nativeColorOverlay(item))
+                || imageTintColor(item).isValid()))
+            continue;
+        // The gradient overlay of a shape layer gives its fill colour
+        // (outputShape() reports it)
+        if (effect == LayerEffect::GradientOverlay
+            && item->type() == QPsdAbstractLayerItem::Shape && item->gradient())
+            continue;
+        // A one-colour stroke effect of an image layer is a View border
+        if (effect == LayerEffect::Stroke && nativeImageBorder(item))
+            continue;
+        reportOmitted(item, QString::fromLatin1(name));
     }
+
+    // Text a React Native <Text> draws differently from Photoshop
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item);
+    if (!text)
+        return;
     for (const QString &attribute : reactNativeTextOmissions(text))
         reportOmitted(item, attribute);
 }
@@ -1530,6 +1663,8 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
 
         Element component;
 
+        // What React Native cannot draw is left out and reported, as for Embed
+        reportUnsupported(index);
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder:
             outputFolder(index, &component, &i, &x);

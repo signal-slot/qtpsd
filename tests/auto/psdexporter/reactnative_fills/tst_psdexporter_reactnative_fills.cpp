@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "reactnativecapture.h"
+#include "reactnativereport.h"
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
-#include <QtCore/QMutex>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
@@ -21,7 +21,7 @@ using namespace Qt::StringLiterals;
 //    scale and offset, in a Defs whose ids are unique per layer;
 //  - pattern fills are an SVG Pattern of the pattern image (allowed raster);
 //  - what React Native cannot draw keeps the shape and leaves the attribute
-//    out, reported as "reactnative exporter: layer '<name>': <attribute>":
+//    out, reported as "layer '<name>': <attribute>" (unsupportedAttributes()):
 //    Angle and Diamond gradients (no native construct: the fill is omitted,
 //    so those rows score near 0, which is correct) and dither (ignored).
 // Nothing is rasterized from the composite. Each file is exported, rendered
@@ -97,9 +97,9 @@ void tst_ReactNativeFills::addRows()
 
     // Dither has no native equivalent: ignored and reported (100.00 each)
     row("fill/gradient_dither.psd", 99.5, { linear },
-        { u"layer 'Dithered Gradient': gradient dither unsupported, ignored"_s });
+        { u"layer 'Dithered Gradient': gradient dither"_s });
     row("fill/gradient_interp_linear_reverse_dither.psd", 99.5, { linear },
-        { u"layer 'Gradient Fill 1': gradient dither unsupported, ignored"_s });
+        { u"layer 'Gradient Fill 1': gradient dither"_s });
 
     row("fill/pattern.psd", 99.5, { pattern });
     row("fill/pattern_angle_0.psd", 99.5, { pattern });
@@ -112,27 +112,13 @@ void tst_ReactNativeFills::addRows()
     // No native construct: the fill is left out (0.00, 2.03, 0.00 and 0.28
     // measured; the floor only guards the export and the capture)
     row("fill/gradient_angle.psd", 0.0, {},
-        { u"layer 'Angle Gradient': gradient fill type Angle unsupported, fill omitted"_s });
+        { u"layer 'Angle Gradient': angle gradient fill"_s });
     row("fill/gradient_interp_perceptual_angle.psd", 0.0, {},
-        { u"layer 'Gradient Fill 1': gradient fill type Angle unsupported, fill omitted"_s });
+        { u"layer 'Gradient Fill 1': angle gradient fill"_s });
     row("fill/gradient_diamond.psd", 0.0, {},
-        { u"layer 'Diamond Gradient': gradient fill type Diamond unsupported, fill omitted"_s });
+        { u"layer 'Diamond Gradient': diamond gradient fill"_s });
     row("fill/gradient_interp_perceptual_diamond.psd", 0.0, {},
-        { u"layer 'Gradient Fill 1': gradient fill type Diamond unsupported, fill omitted"_s });
-}
-
-// The omissions the exporter reports while exporting
-static QMutex reportsMutex;
-static QStringList reports;
-static QtMessageHandler previousHandler = nullptr;
-static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
-{
-    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
-        QMutexLocker locker(&reportsMutex);
-        reports.append(message);
-    }
-    if (previousHandler)
-        previousHandler(type, context, message);
+        { u"layer 'Gradient Fill 1': diamond gradient fill"_s });
 }
 
 static QString readComponents(const QString &exportDir)
@@ -158,15 +144,17 @@ static QString exportFile(const QString &file, const QString &dir, QSize targetS
     model.load(QStringLiteral(PSD_ZOO_DIR) + u'/' + file);
     QPsdExporterPlugin::ExportConfig config;
     config.targetSize = targetSize.isEmpty() ? model.size() : targetSize;
-    {
-        QMutexLocker locker(&reportsMutex);
-        reports.clear();
+    auto *plugin = QPsdExporterPlugin::plugin("ReactNative");
+    *ok = plugin->exportTo(&model, dir, config);
+    *reported = ReactNativeReport::reported(plugin);
+    // unsupported_attributes.txt holds the same omissions, and is not
+    // written when there are none
+    const QString reportFile = ReactNativeReport::reportFile(dir);
+    if (reportFile.isNull() != reported->isEmpty() || (!reported->isEmpty() && reportFile != *reported)) {
+        qWarning().noquote() << "unsupported_attributes.txt differs from unsupportedAttributes():"
+                             << reportFile << "vs" << *reported;
+        *ok = false;
     }
-    previousHandler = qInstallMessageHandler(collectReports);
-    *ok = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, dir, config);
-    qInstallMessageHandler(previousHandler);
-    previousHandler = nullptr;
-    *reported = reports.join(u'\n');
     return readComponents(dir);
 }
 
