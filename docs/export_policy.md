@@ -48,8 +48,7 @@ These are not fallbacks and are kept:
 - The merged image of a PSD that has no layers.
 - Layers a person marked for image export with an export hint
   (`QPsdExporterTreeItemModel::ExportHint`, type `Merged`). In the exporter GUI
-  the hint is edited in the layer's export-hint panel; a layer used as the
-  image source of another element (e.g. the image source of a Button native
+  `Merged` is not picked directly: a layer used as the image source of another element (e.g. the image source of a Button native
   component) is set to `Merged` automatically and exported as an image.
 
 ## Ground truth
