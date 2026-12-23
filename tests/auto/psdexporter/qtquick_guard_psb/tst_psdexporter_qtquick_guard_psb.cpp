@@ -33,8 +33,8 @@ using namespace Qt::Literals::StringLiterals;
 // QT_QPA_PLATFORM=xcb xvfb-run with Mesa OpenGL minus 1 point. The offscreen
 // software scene graph ignores ShaderEffect, so gradient_and_adjustment is
 // skipped there and asserted only on a real scene graph.
-// Left out: tall_40000 and wide_40000 (too large for a unit test) and cmyk
-// (its shape colours are fixed separately).
+// Left out: tall_40000 and wide_40000 (too large for a unit test). cmyk scores
+// 100.00 in both modes since CMYK shape colours go through the document profile.
 struct Guard {
     const char *name;
     double softwareMinimum; // percent, software scene graph; NeedsGl = skipped there
@@ -48,6 +48,7 @@ static const Guard guards[] = {
     {"artboards", 99.0, 99.0},
     {"blank", 99.0, 99.0},
     {"clarity_and_grain", 98.9, 98.9},
+    {"cmyk", 98.5, 98.5},
     {"depth_16bit", 99.0, 99.0},
     {"depth_32bit", 99.0, 99.0},
     {"gradient_and_adjustment", NeedsGl, 99.0},
