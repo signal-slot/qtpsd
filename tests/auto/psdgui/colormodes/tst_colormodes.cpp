@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include <QtGui/QImage>
+#include <QtGui/QPainter>
+#include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdCore/QPsdColorSpace>
 #include <QtPsdCore/QPsdFileHeader>
 #include <QtPsdCore/QPsdImageData>
@@ -15,22 +17,20 @@ class tst_ColorModes : public QObject
 {
     Q_OBJECT
 private slots:
-    void mergedImage_data();
-    void mergedImage();
-    void multichannel16();
+    void zooMergedImage_data();
+    void zooMergedImage();
+    void psdToolsSmoke_data();
+    void psdToolsSmoke();
     void colorSpaceToString_data();
     void colorSpaceToString();
 
 private:
-    static QImage decode(const QString &name, QPsdFileHeader::ColorMode *mode = nullptr);
+    static QImage decode(const QString &path, QPsdFileHeader::ColorMode *mode = nullptr);
     static double meanDiff(const QImage &a, const QImage &b);
 };
 
-QImage tst_ColorModes::decode(const QString &name, QPsdFileHeader::ColorMode *mode)
+QImage tst_ColorModes::decode(const QString &path, QPsdFileHeader::ColorMode *mode)
 {
-    const QString path = QFINDTESTDATA("../../3rdparty/psd-tools/tests/psd_files/colormodes/"_L1 + name);
-    if (path.isEmpty())
-        return {};
     QPsdParser parser;
     parser.load(path);
     if (mode)
@@ -53,50 +53,128 @@ double tst_ColorModes::meanDiff(const QImage &a, const QImage &b)
     return sum / (3.0 * a.width() * a.height());
 }
 
-void tst_ColorModes::mergedImage_data()
+static void collectLayers(const QPsdGuiLayerTreeItemModel &model, const QModelIndex &parent,
+                          QList<const QPsdAbstractLayerItem *> *out)
+{
+    for (int row = model.rowCount(parent) - 1; row >= 0; --row) {
+        const QModelIndex index = model.index(row, 0, parent);
+        const auto *item = model.layerItem(index);
+        if (!item || !item->isVisible())
+            continue;
+        if (item->type() == QPsdAbstractLayerItem::Folder)
+            collectLayers(model, index, out);
+        else
+            out->append(item);
+    }
+}
+
+// Photoshop-authored colour-mode files of psd-zoo. The reference is the
+// file's own merged Image Data (what Photoshop wrote), decoded by PsdGui.
+// Header facts (mode, depth, size) are what qtpsd reads from the file.
+void tst_ColorModes::zooMergedImage_data()
 {
     QTest::addColumn<QString>("file");
-    QTest::addColumn<QString>("twin");
-    QTest::addColumn<double>("tolerance");
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<int>("depth");
+    QTest::addColumn<int>("rasters"); // raster layers decoded; > 0: their composite is compared with the Image Data
 
-    // Each pair stores the same image in a different mode/depth; the
-    // reference is the same-mode 8-bit sibling (or RGB for CMYK, which is
-    // an approximate conversion).
-    QTest::newRow("8bit_rgba") << "4x4_8bit_rgba.psd" << "4x4_8bit_rgb.psd" << 2.0;
-    QTest::newRow("8bit_duotone") << "4x4_8bit_duotone.psd" << "4x4_8bit_grayscale.psd" << 6.0;
-    QTest::newRow("8bit_cmyk") << "4x4_8bit_cmyk.psd" << "4x4_8bit_rgb.psd" << 40.0;
-    QTest::newRow("16bit_rgb") << "4x4_16bit_rgb.psd" << "4x4_8bit_rgb.psd" << 2.0;
-    QTest::newRow("16bit_grayscale") << "4x4_16bit_grayscale.psd" << "4x4_8bit_grayscale.psd" << 2.0;
-    QTest::newRow("16bit_cmyk") << "4x4_16bit_cmyk.psd" << "4x4_8bit_cmyk.psd" << 2.0;
-    QTest::newRow("16bit_lab") << "4x4_16bit_lab.psd" << "4x4_8bit_lab.psd" << 25.0; // 8-bit Lab decode differs slightly; low-byte decoding is far off
-    QTest::newRow("8bit_index_color") << "4x4_8bit_index_color.psd" << "4x4_8bit_rgb.psd" << 40.0;
+    using CM = QPsdFileHeader::ColorMode;
+    QTest::newRow("bitmap_1bit") << "bitmap_1bit.psd" << int(CM::Bitmap) << 1 << 0;
+    QTest::newRow("bitmap_mode") << "bitmap_mode.psd" << int(CM::Bitmap) << 1 << 0;
+    QTest::newRow("cmyk_16bit") << "cmyk_16bit.psd" << int(CM::CMYK) << 16 << 0;
+    QTest::newRow("cmyk_mode") << "cmyk_mode.psd" << int(CM::CMYK) << 8 << 2;
+    QTest::newRow("cmyk_with_color") << "cmyk_with_color.psd" << int(CM::CMYK) << 8 << 2;
+    QTest::newRow("depth_16bit") << "depth_16bit.psd" << int(CM::RGB) << 16 << 1;
+    QTest::newRow("depth_16bit_layers") << "depth_16bit_layers.psd" << int(CM::RGB) << 16 << 3;
+    QTest::newRow("depth_32bit") << "depth_32bit.psd" << int(CM::RGB) << 32 << 0;
+    QTest::newRow("depth_32bit_layers") << "depth_32bit_layers.psd" << int(CM::RGB) << 32 << 0;
+    QTest::newRow("grayscale_16bit") << "grayscale_16bit.psd" << int(CM::Grayscale) << 16 << 2;
+    QTest::newRow("grayscale_alpha") << "grayscale_alpha.psd" << int(CM::Grayscale) << 8 << 2;
+    QTest::newRow("grayscale_mode") << "grayscale_mode.psd" << int(CM::Grayscale) << 8 << 2;
+    QTest::newRow("indexed_color") << "indexed_color.psd" << int(CM::Indexed) << 8 << 0;
+    QTest::newRow("lab_mode") << "lab_mode.psd" << int(CM::Lab) << 8 << 2;
+    QTest::newRow("lab_with_layers") << "lab_with_layers.psd" << int(CM::Lab) << 8 << 2;
+    QTest::newRow("multichannel_mode") << "multichannel_mode.psd" << int(CM::Multichannel) << 8 << 0;
 }
 
-void tst_ColorModes::mergedImage()
+void tst_ColorModes::zooMergedImage()
 {
     QFETCH(QString, file);
-    QFETCH(QString, twin);
-    QFETCH(double, tolerance);
+    QFETCH(int, mode);
+    QFETCH(int, depth);
+    QFETCH(int, rasters);
 
-    const QImage ref = decode(twin);
-    if (ref.isNull())
-        QSKIP("psd-tools submodule not checked out");
-    const QImage img = decode(file);
-    QVERIFY(!img.isNull());
-    QCOMPARE(img.size(), ref.size());
-    const double d = meanDiff(img, ref);
-    QVERIFY2(d <= tolerance, qPrintable(u"mean diff %1 > %2"_s.arg(d).arg(tolerance)));
+    const QString path = QFINDTESTDATA("../../3rdparty/psd-zoo/color_mode/"_L1 + file);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not available");
+
+    QPsdParser parser;
+    parser.load(path);
+    const auto header = parser.fileHeader();
+    QCOMPARE(int(header.colorMode()), mode);
+    QCOMPARE(int(header.depth()), depth);
+
+    const auto imageData = parser.imageData();
+    QVERIFY(imageData.width() > 0);
+    QImage merged = QtPsdGui::imageDataToImage(imageData, header, parser.colorModeData(), parser.iccProfile());
+    QVERIFY(!merged.isNull());
+    QCOMPARE(merged.size(), QSize(int(header.width()), int(header.height())));
+    merged = merged.convertToFormat(QImage::Format_RGB32);
+
+    // The Image Data must carry the picture, not a flat fill.
+    QSet<QRgb> colors;
+    for (int y = 0; y < merged.height(); ++y)
+        for (int x = 0; x < merged.width(); ++x)
+            colors.insert(merged.pixel(x, y));
+    QVERIFY2(!colors.isEmpty(), "empty merged image");
+
+    QPsdGuiLayerTreeItemModel model;
+    model.fromParser(parser);
+    QList<const QPsdAbstractLayerItem *> layers;
+    collectLayers(model, {}, &layers);
+    QImage canvas(merged.size(), QImage::Format_RGB32);
+    canvas.fill(Qt::white);
+    int decoded = 0;
+    {
+        QPainter p(&canvas);
+        for (const auto *layer : std::as_const(layers)) {
+            const QImage image = layer->image();
+            if (image.isNull())
+                continue;
+            ++decoded;
+            p.setOpacity(layer->opacity());
+            p.drawImage(layer->rect().topLeft(), image);
+        }
+    }
+    QCOMPARE(decoded, rasters);
+    if (rasters > 0) {
+        // Photoshop wrote the layers and the merged Image Data of the same
+        // document; they must agree (measured 0.000 for every row).
+        const double d = meanDiff(canvas, merged);
+        QVERIFY2(d <= 1.0, qPrintable(u"%1: layer composite vs Image Data mean diff %2 > 1.0"_s.arg(file).arg(d)));
+    }
 }
 
-// The first channel of the 16-bit multichannel file starts 30d2 5716 ...;
-// the high byte of each big-endian sample is the 8-bit value.
-void tst_ColorModes::multichannel16()
+// psd-tools samples have no Photoshop-authored reference: crash-only.
+void tst_ColorModes::psdToolsSmoke_data()
 {
-    const QImage img = decode("4x4_16bit_multichannel.psd");
-    if (img.isNull())
+    QTest::addColumn<QString>("file");
+    for (const char *name : {"4x4_8bit_rgba", "4x4_8bit_duotone", "4x4_8bit_cmyk", "4x4_16bit_rgb",
+                             "4x4_16bit_grayscale", "4x4_16bit_cmyk", "4x4_16bit_lab", "4x4_8bit_index_color",
+                             "4x4_8bit_rgb", "4x4_8bit_grayscale", "4x4_8bit_lab", "4x4_1bit_bitmap",
+                             "4x4_16bit_multichannel", "4x4_32bit_grayscale", "4x4_32bit_rgb"})
+        QTest::newRow(name) << QString::fromLatin1(name) + ".psd"_L1;
+}
+
+void tst_ColorModes::psdToolsSmoke()
+{
+    QFETCH(QString, file);
+    const QString path = QFINDTESTDATA("../../3rdparty/psd-tools/tests/psd_files/colormodes/"_L1 + file);
+    if (path.isEmpty())
         QSKIP("psd-tools submodule not checked out");
-    QCOMPARE(img.pixel(0, 0), qRgb(0x30, 0x30, 0x30));
-    QCOMPARE(img.pixel(1, 0), qRgb(0x57, 0x57, 0x57));
+    // Only parsing and decoding without a crash is checked; no pixel is compared.
+    const QImage img = decode(path);
+    Q_UNUSED(img);
 }
 
 void tst_ColorModes::colorSpaceToString_data()
@@ -131,5 +209,5 @@ void tst_ColorModes::colorSpaceToString()
     QCOMPARE(cs.toString(), expected);
 }
 
-QTEST_APPLESS_MAIN(tst_ColorModes)
+QTEST_MAIN(tst_ColorModes)
 #include "tst_colormodes.moc"

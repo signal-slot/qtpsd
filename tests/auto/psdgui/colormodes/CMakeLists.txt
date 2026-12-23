@@ -8,4 +8,5 @@ qt_internal_add_test(tst_colormodes
         Qt::PsdCore
         Qt::PsdGui
         Qt::Test
+        Qt::Gui
 )
