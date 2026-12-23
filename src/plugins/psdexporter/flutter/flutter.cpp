@@ -849,6 +849,19 @@ QString QPsdExporterFlutterPlugin::dartString(const QString &text)
 }
 
 namespace {
+// Units per em from the head table: QRawFont::unitsPerEm() reports the strike
+// size for bitmap fonts (109 for Noto Color Emoji, whose head table says 2048)
+qreal headUnitsPerEm(const QRawFont &raw)
+{
+    const QByteArray head = raw.fontTable("head");
+    if (head.size() >= 20) {
+        const quint16 units = qFromBigEndian<quint16>(head.constData() + 18);
+        if (units > 0)
+            return units;
+    }
+    return raw.unitsPerEm();
+}
+
 // Ascent Flutter lays the first line out with. Skia takes it from the hhea
 // table (FreeType's face ascender) unless the OS/2 table sets
 // USE_TYPO_METRICS, while Qt may use the OS/2 values, which differ by more
@@ -858,7 +871,7 @@ qreal flutterAscent(const QFont &font, qreal pixelSize)
     QRawFont raw = QRawFont::fromFont(font);
     if (pixelSize <= 0 || !raw.isValid() || raw.unitsPerEm() <= 0)
         return -1;
-    const qreal scale = pixelSize / raw.unitsPerEm();
+    const qreal scale = pixelSize / headUnitsPerEm(raw);
     auto int16At = [](const QByteArray &table, int offset) -> std::optional<qint16> {
         if (table.size() < offset + 2)
             return std::nullopt;
@@ -885,8 +898,9 @@ qreal ascenderHeight(const QFont &font, qreal pixelSize)
     QRawFont raw = QRawFont::fromFont(font);
     if (pixelSize <= 0 || !raw.isValid() || raw.unitsPerEm() <= 0)
         return -1;
-    raw.setPixelSize(raw.unitsPerEm());
-    const qreal scale = pixelSize / raw.unitsPerEm();
+    const qreal units = headUnitsPerEm(raw);
+    raw.setPixelSize(units);
+    const qreal scale = pixelSize / units;
     const QList<quint32> glyphs = raw.glyphIndexesForString(u"d"_s);
     qreal height = -1;
     if (glyphs.size() == 1 && glyphs.first() != 0)
