@@ -72,8 +72,9 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         { u"layer 'Screen Layer': blend mode Screen unsupported"_s });
     row("blend_mode/color.psd", 0.0,  // 0.00
         { u"layer 'Color Layer': blend mode Color unsupported"_s });
-    row("group/blend_multiply.psd", 0.0,  // 0.00
-        { u"layer 'Multiply Group': blend mode Multiply unsupported"_s });
+    // A group's Multiply is a native mixBlendMode (reactnative_groups)
+    row("group/blend_multiply.psd", 98.0,  // 100.00
+        {});
     row("group/passthrough.psd", 49.0,  // 51.00
         { u"layer 'Content': blend mode Multiply unsupported"_s });
     row("mask/clipping_chain.psd", 35.0,  // 37.21

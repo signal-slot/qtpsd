@@ -18,6 +18,7 @@
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
 
+#include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdGui/QPsdBorder>
 
@@ -114,14 +115,115 @@ bool QPsdExporterReactNativePlugin::outputRect(const QRectF &rect, Element *elem
     return true;
 }
 
+namespace {
+
+// The blend mode of a group: Photoshop stores it in the section divider
+// (lsdk, else lsct), and the layer record of a pass-through group may still
+// say Normal, so the record is only the last resort.
+QPsdBlend::Mode groupBlendMode(const QPsdAbstractLayerItem *item)
+{
+    const auto ali = item->record().additionalLayerInformation();
+    for (const QByteArray &key : { QByteArray("lsdk"), QByteArray("lsct") }) {
+        if (ali.contains(key)) {
+            const auto mode = ali.value(key).value<QPsdSectionDividerSetting>().key();
+            if (mode != QPsdBlend::Invalid)
+                return mode;
+        }
+    }
+    return item->record().blendMode();
+}
+
+// The blend mode a layer composites with; for a group the divider's.
+QPsdBlend::Mode effectiveBlendMode(const QPsdAbstractLayerItem *item)
+{
+    return item->type() == QPsdAbstractLayerItem::Folder ? groupBlendMode(item) : item->record().blendMode();
+}
+
+bool isPlainBlendMode(QPsdBlend::Mode mode)
+{
+    return mode == QPsdBlend::PassThrough || mode == QPsdBlend::Normal || mode == QPsdBlend::Invalid;
+}
+
+// The React Native mixBlendMode value (React Native 0.82+, New Architecture)
+// of a blend mode, empty when React Native has none.
+QString mixBlendModeValue(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Darken: return u"'darken'"_s;
+    case QPsdBlend::Multiply: return u"'multiply'"_s;
+    case QPsdBlend::ColorBurn: return u"'color-burn'"_s;
+    case QPsdBlend::Lighten: return u"'lighten'"_s;
+    case QPsdBlend::Screen: return u"'screen'"_s;
+    case QPsdBlend::ColorDodge: return u"'color-dodge'"_s;
+    case QPsdBlend::Overlay: return u"'overlay'"_s;
+    case QPsdBlend::SoftLight: return u"'soft-light'"_s;
+    case QPsdBlend::HardLight: return u"'hard-light'"_s;
+    case QPsdBlend::Difference: return u"'difference'"_s;
+    case QPsdBlend::Exclusion: return u"'exclusion'"_s;
+    case QPsdBlend::Hue: return u"'hue'"_s;
+    case QPsdBlend::Saturation: return u"'saturation'"_s;
+    case QPsdBlend::Color: return u"'color'"_s;
+    case QPsdBlend::Luminosity: return u"'luminosity'"_s;
+    default: return {};
+    }
+}
+
+// True when the layer and all its ancestors are shown by the export
+bool isShown(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
+{
+    for (QModelIndex i = index; i.isValid(); i = i.parent()) {
+        const auto hint = model->layerHint(i);
+        const auto *layer = model->layerItem(i);
+        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !layer || !layer->isVisible())
+            return false;
+    }
+    return true;
+}
+
+// A layer or group a child of which blends with something other than Normal
+bool hasBlendedDescendant(const QPsdExporterTreeItemModel *model, const QModelIndex &folder)
+{
+    for (int i = 0; i < model->rowCount(folder); ++i) {
+        const QModelIndex child = model->index(i, 0, folder);
+        const auto *item = model->layerItem(child);
+        if (!item || !item->isVisible())
+            continue;
+        if (!isPlainBlendMode(effectiveBlendMode(item)))
+            return true;
+        // blends inside a pass-through group reach this group's backdrop
+        if (item->type() == QPsdAbstractLayerItem::Folder
+            && groupBlendMode(item) == QPsdBlend::PassThrough
+            && hasBlendedDescendant(model, child))
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
 bool QPsdExporterReactNativePlugin::outputBase(const QModelIndex &index, Element *element, QRect rectBounds) const
 {
     QRect rect = computeBaseRect(index, rectBounds);
 
+    // A child of a top-level artboard is made relative to the folder's rect,
+    // but the artboard element sits at its artboard rect: move the child by
+    // the difference or it lands outside the artboard (and its clip)
+    if (rectBounds.isEmpty() && index.parent().isValid() && !index.parent().parent().isValid()) {
+        const auto *parentItem = model()->layerItem(index.parent());
+        const auto *parentFolder = dynamic_cast<const QPsdFolderLayerItem *>(parentItem);
+        if (parentFolder && parentFolder->artboardRect().isValid())
+            rect.translate(parentItem->rect().topLeft() - computeBaseRect(index.parent(), {}).topLeft());
+    }
+
     element->styles.append({"position"_L1, "'absolute'"_L1});
     outputRect(rect, element, true);
 
-    if (auto opac = displayOpacity(model()->layerItem(index)))
+    // A hidden layer or group stays in the tree but is not shown
+    const auto *item = model()->layerItem(index);
+    if (!model()->layerHint(index).visible || (item && !item->isVisible()))
+        element->styles.append({"display"_L1, "'none'"_L1});
+
+    if (auto opac = displayOpacity(item))
         element->styles.append({"opacity"_L1, *opac});
 
     return true;
@@ -137,6 +239,21 @@ bool QPsdExporterReactNativePlugin::outputFolder(const QModelIndex &folderIndex,
     if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent) {
         element->styles.append({"backgroundColor"_L1, colorValue(folder->artboardBackground())});
     }
+
+    // An artboard clips what lies outside it
+    if (folder->artboardRect().isValid())
+        element->styles.append({"overflow"_L1, "'hidden'"_L1});
+
+    // Pass-through emits nothing; other modes are native where React Native
+    // has one (the omission of the rest is reported by reportUnsupported)
+    const auto blend = groupBlendMode(folder);
+    if (const QString mix = mixBlendModeValue(blend); !mix.isEmpty())
+        element->styles.append({"mixBlendMode"_L1, mix});
+
+    // A group that composites on its own (not pass-through) and holds blended
+    // layers is its own blending backdrop
+    if (blend != QPsdBlend::PassThrough && hasBlendedDescendant(model(), folderIndex))
+        element->styles.append({"isolation"_L1, "'isolate'"_L1});
 
     for (int i = model()->rowCount(folderIndex) - 1; i >= 0; i--) {
         QModelIndex childIndex = model()->index(i, 0, folderIndex);
@@ -949,8 +1066,15 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     const auto decision = QPsdLayerBake::decide(model(), index, QPsdLayerBake::Capabilities {});
     if (decision.reasons.testFlag(QPsdLayerBake::Adjustment))
         reportOmitted(item, u"adjustment layer unsupported, omitted"_s);
-    if (decision.reasons.testAnyFlags(QPsdLayerBake::BlendMode | QPsdLayerBake::GroupBlendMode))
+    if (item->type() == QPsdAbstractLayerItem::Folder) {
+        // The group blend mode comes from the section divider; mixBlendMode
+        // is emitted by outputFolder()
+        const auto blend = groupBlendMode(item);
+        if (isShown(model(), index) && !isPlainBlendMode(blend) && mixBlendModeValue(blend).isEmpty())
+            reportOmitted(item, u"group blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(blend)));
+    } else if (decision.reasons.testFlag(QPsdLayerBake::BlendMode)) {
         reportOmitted(item, u"blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(item->record().blendMode())));
+    }
     if (decision.reasons.testFlag(QPsdLayerBake::Clipping))
         reportOmitted(item, u"clipping mask unsupported, drawn unclipped"_s);
     // saveLayerImage() applies the layer mask of an image layer
@@ -1500,6 +1624,9 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
     root.styles.append({"width"_L1, qRound(canvasSize().width() * horizontalScale)});
     root.styles.append({"height"_L1, qRound(canvasSize().height() * verticalScale)});
     root.styles.append({"backgroundColor"_L1, "'#FFFFFF'"_L1});
+    // The screen clips to the document and is the backdrop layers blend with
+    root.styles.append({"overflow"_L1, "'hidden'"_L1});
+    root.styles.append({"isolation"_L1, "'isolate'"_L1});
 
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
