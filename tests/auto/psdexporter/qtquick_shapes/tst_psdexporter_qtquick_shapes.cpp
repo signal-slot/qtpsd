@@ -188,9 +188,12 @@ void tst_QtQuickShapes::score_data()
 {
     QTest::addColumn<QString>("psd");
     QTest::addColumn<double>("floor");
-    // name, floor (percent). stroke_pattern_angle (15%) and pattern_fill_angle
-    // (60%) are weak: the pattern fill/stroke is not exported yet, so their
-    // floors only guard against getting worse.
+    // name, floor (percent). Every row is floored at 96.5-98.5, just under its
+    // measured score, so a regression shows up (the ellipse rows included).
+    // stroke_pattern_angle (about 15.4, floor 13.4) is the one weak row left:
+    // the pattern stroke on shape layers is not exported correctly yet, and
+    // qtquick-stroke-pattern-shape is fixing it. Its floor only guards against
+    // getting worse and should be raised once that fix lands.
     QTest::newRow("circle") << u"circle"_s << 98.0;
     QTest::newRow("ellipse") << u"ellipse"_s << 98.0;
     QTest::newRow("ellipse_tall") << u"ellipse_tall"_s << 98.5;
