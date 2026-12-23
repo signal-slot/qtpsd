@@ -39,6 +39,9 @@ using namespace Qt::Literals::StringLiterals;
 // about 2 points. The lower score is the correct result, not a regression.
 // color_overlay and pattern_overlay_angle show the layer without its
 // overlay: their floor only guards that the export renders at all.
+// saveLayerImage() no longer bakes satin, inner glow and gradient overlay
+// into the layer image either (docs/export_policy.md); those rows, also
+// marked "policy", guard the measured score minus about 2 points.
 struct Guard {
     const char *name;
     double minimum; // percent
@@ -54,10 +57,10 @@ static const Guard guards[] = {
     {"drop_shadow_noise", 98.0},
     {"drop_shadow_spread", 98.0},
     {"global_light", 98.0},
-    {"gradient_overlay", 98.0},
-    {"gradient_overlay2", 98.0},
-    {"inner_glow", 98.0},
-    {"inner_glow_center", 92.3},
+    {"gradient_overlay", 0.0}, // policy: gradient overlay omitted, see below
+    {"gradient_overlay2", 0.0}, // policy
+    {"inner_glow", 91.4}, // policy
+    {"inner_glow_center", 13.3}, // policy
     {"inner_shadow", 92.7},
     {"knockout_deep", 98.0},
     {"knockout_shallow", 98.0},
@@ -65,7 +68,7 @@ static const Guard guards[] = {
     {"multiple_styled_layers", 94.9},
     {"outer_glow", 98.0},
     {"outer_glow_spread", 98.0},
-    {"satin", 98.0},
+    {"satin", 10.8}, // policy
     {"scaled", 92.8},
     {"stroke_center", 97.5},
     {"stroke_effect", 98.0},
