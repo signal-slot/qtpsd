@@ -1,10 +1,11 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
-// The diamond gradient fill is a texture brush. The LVGL exporter must emit
-// it as an image of the layer, not as an lv_obj filled with the brush colour
-// (solid black). The image is compared with the Photoshop-merged Image Data
-// of the same file, the only ground truth used here.
+// The diamond gradient fill is a texture brush LVGL has no counterpart for.
+// What LVGL cannot express stays unsupported (owner, 2026-12-23): the layer
+// keeps its native lv_obj at its place without a fill (never one filled with
+// the brush colour, solid black), "diamond gradient fill" is reported, and
+// no image of the layer is generated. Fixtures: psd-zoo fill/gradient_*.psd.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -12,16 +13,16 @@
 
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
-#include <QtGui/QImage>
-#include <QtGui/QPainter>
 #include <QtTest/QtTest>
+
+using namespace Qt::StringLiterals;
 
 class tst_PsdExporterLvglDiamond : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase();
-    void diamondIsImage_data();
-    void diamondIsImage();
+    void diamondStaysNative_data();
+    void diamondStaysNative();
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
@@ -33,14 +34,14 @@ void tst_PsdExporterLvglDiamond::initTestCase()
         QSKIP("psd-zoo submodule is not available");
 }
 
-void tst_PsdExporterLvglDiamond::diamondIsImage_data()
+void tst_PsdExporterLvglDiamond::diamondStaysNative_data()
 {
     QTest::addColumn<QString>("psd");
     QTest::newRow("gradient_diamond") << "fill/gradient_diamond.psd";
     QTest::newRow("gradient_interp_perceptual_diamond") << "fill/gradient_interp_perceptual_diamond.psd";
 }
 
-void tst_PsdExporterLvglDiamond::diamondIsImage()
+void tst_PsdExporterLvglDiamond::diamondStaysNative()
 {
     QFETCH(QString, psd);
     QTemporaryDir tmp;
@@ -50,8 +51,19 @@ void tst_PsdExporterLvglDiamond::diamondIsImage()
     QPsdExporterTreeItemModel model;
     model.setSourceModel(&guiModel);
     model.load(zoo(psd));
-    const QImage truth = model.guiLayerTreeItemModel()->mergedImage();
-    QVERIFY(!truth.isNull());
+    QString fillName;
+    QRect fillRect;
+    int imageLayers = 0;
+    for (int i = 0; i < model.rowCount(); ++i) {
+        const auto *item = model.layerItem(model.index(i, 0));
+        if (item && item->type() == QPsdAbstractLayerItem::Shape) {
+            fillName = item->name();
+            fillRect = item->rect();
+        } else if (item && item->type() == QPsdAbstractLayerItem::Image) {
+            ++imageLayers;
+        }
+    }
+    QVERIFY2(!fillName.isEmpty(), "no gradient fill layer");
 
     auto exporter = QPsdExporterPlugin::plugin("LVGL");
     QVERIFY(exporter);
@@ -63,53 +75,27 @@ void tst_PsdExporterLvglDiamond::diamondIsImage()
     QVERIFY(f.open(QFile::ReadOnly));
     const QString code = QString::fromUtf8(f.readAll());
 
-    // The fill is an image ...
-    static const QRegularExpression srcRe("lv_image_set_src\\((\\w+), \"A:([^\"]+)\"\\)");
-    // The topmost image is the fill; the one below it is the background layer.
-    QRegularExpressionMatch m;
-    for (auto it = srcRe.globalMatch(code); it.hasNext();)
-        m = it.next();
-    QVERIFY2(m.hasMatch(), "the fill is not emitted as lv_image");
-    // ... and no lv_obj carries a black background
-    static const QRegularExpression blackRe(R"(lv_obj_set_style_bg_color\(\w+, lv_color_hex\(0x0{6}\), 0\))");
-    QVERIFY2(!blackRe.match(code).hasMatch(), "a solid black object is emitted for the fill");
-
-    static const QRegularExpression varRe("lv_obj_set_pos\\(%1, (-?\\d+), (-?\\d+)\\)");
-    const QString var = m.captured(1);
-    const auto pm = QRegularExpression(varRe.pattern().arg(var)).match(code);
-    QVERIFY(pm.hasMatch());
-    const QImage img(tmp.filePath(m.captured(2)));
-    QVERIFY(!img.isNull());
-    const QPoint origin(pm.captured(1).toInt(), pm.captured(2).toInt());
-
-    // Pixels of the written image inside the layer rect are compared with the
-    // merged composite flattened on white. A channel counts as equal within
-    // 16 of 255 (the layer image is rendered by Qt, Photoshop's gradient
-    // interpolation differs slightly); 90 % of pixels must match.
-    QImage flat(truth.size(), QImage::Format_RGB32);
-    flat.fill(Qt::white);
-    { QPainter p(&flat); p.drawImage(0, 0, truth); }
-    const QImage src = img.convertToFormat(QImage::Format_ARGB32);
-    qint64 good = 0, total = 0;
-    for (int y = 0; y < src.height(); ++y) {
-        for (int x = 0; x < src.width(); ++x) {
-            const QPoint p = origin + QPoint(x, y);
-            if (!flat.rect().contains(p))
-                continue;
-            const QRgb a = src.pixel(x, y);
-            const int al = qAlpha(a);
-            const QRgb b = flat.pixel(p);
-            auto ch = [al](int c) { return (c * al + 255 * (255 - al)) / 255; };
-            ++total;
-            if (qAbs(ch(qRed(a)) - qRed(b)) <= 16 && qAbs(ch(qGreen(a)) - qGreen(b)) <= 16
-                && qAbs(ch(qBlue(a)) - qBlue(b)) <= 16)
-                ++good;
-        }
+    // Kept: an lv_obj at the layer's place ...
+    static const QRegularExpression objRe("lv_obj_t \\* (\\w+) = lv_obj_create\\(");
+    QString var;
+    for (auto it = objRe.globalMatch(code); it.hasNext();) {
+        const QString v = it.next().captured(1);
+        const auto pm = QRegularExpression("lv_obj_set_pos\\(%1, (-?\\d+), (-?\\d+)\\)"_L1.arg(v)).match(code);
+        if (pm.hasMatch() && QPoint(pm.captured(1).toInt(), pm.captured(2).toInt()) == fillRect.topLeft())
+            var = v;
     }
-    QVERIFY(total > 0);
-    const qreal s = qreal(good) / total;
-    qInfo() << psd << "similarity to Image Data" << s;
-    QVERIFY2(s >= 0.9, qPrintable(QString::number(s)));
+    QVERIFY2(!var.isEmpty(), qPrintable(code));
+    // ... without a fill: no background colour, transparent
+    QVERIFY2(!code.contains("lv_obj_set_style_bg_color(%1,"_L1.arg(var)), qPrintable(code));
+    QVERIFY2(code.contains("lv_obj_set_style_bg_opa(%1, 0, 0);"_L1.arg(var)), qPrintable(code));
+
+    // No generated image: only the image layers have one
+    QCOMPARE(code.count("lv_image_create("), imageLayers);
+    QVERIFY(QDir(tmp.filePath("images")).entryList({ "*.png" }, QDir::Files).size() <= imageLayers);
+
+    // Reported
+    const QPsdExporterPlugin::UnsupportedAttribute expected { fillName, "diamond gradient fill" };
+    QVERIFY2(exporter->unsupportedAttributes().contains(expected), qPrintable(fillName));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglDiamond)
