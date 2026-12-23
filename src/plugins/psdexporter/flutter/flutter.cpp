@@ -103,6 +103,9 @@ private:
     static QString dartString(const QString &text);
     static qreal firstBaselineOffset(const QPsdTextLayerItem *text);
     static qreal textTopShift(const QPsdTextLayerItem *text);
+    // The column of vertical text in document pixels: the box the
+    // RotatedBox of outputText() turns the horizontal line into
+    static QRectF verticalTextBox(const QPsdTextLayerItem *text);
     bool outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const;
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
@@ -598,6 +601,32 @@ int rotatedFirstAlignment(const QPsdTextLayerItem *text)
     const auto runs = text->runs();
     return runs.isEmpty() ? int(Qt::AlignLeft) : int(runs.first().alignment & Qt::AlignHorizontal_Mask);
 }
+
+// Vertical point text (Photoshop's vertical type tool). Warped text is the
+// layer raster; vertical paragraph (box) text is not handled yet.
+bool isVerticalText(const QPsdTextLayerItem *text)
+{
+    return text->orientation() == Qt::Vertical && !text->isWarped()
+        && text->textType() != QPsdTextLayerItem::TextType::ParagraphText;
+}
+
+// Half the cap height of `font` at `pixelSize`: Photoshop centres the cap
+// height of vertical Latin text on the column's centre line, the text
+// origin's x (as QPsdTextItem draws psd-zoo text/vertical)
+qreal halfCapHeight(const QFont &font, qreal pixelSize)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (pixelSize <= 0 || !raw.isValid() || raw.unitsPerEm() <= 0)
+        return 0;
+    const QByteArray os2 = raw.fontTable("OS/2");
+    if (os2.size() >= 90 && qFromBigEndian<quint16>(os2.constData()) >= 2) {
+        const qint16 capHeight = qFromBigEndian<qint16>(os2.constData() + 88);
+        if (capHeight > 0)
+            return capHeight * pixelSize / raw.unitsPerEm() / 2;
+    }
+    raw.setPixelSize(pixelSize);
+    return raw.capHeight() / 2;
+}
 } // namespace
 
 bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &index, Element *element) const
@@ -632,6 +661,10 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
         default: rect.moveLeft(originX); break;
         }
     }
+    // Vertical text: the box of the column, with the horizontal line
+    // turned into it by a RotatedBox (see outputText)
+    if (isVerticalText(item))
+        rect = verticalTextBox(item);
     if (model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
         auto parentIndex = indexMergeMap.key(index);
         while (parentIndex.isValid()) {
@@ -895,6 +928,60 @@ qreal QPsdExporterFlutterPlugin::textTopShift(const QPsdTextLayerItem *text)
         return ascender > 0 ? ascender - ascent : 0;
     // and that of point text at the text origin
     return text->textOrigin().y() - ascent - computeTextBounds(text).y();
+}
+
+QRectF QPsdExporterFlutterPlugin::verticalTextBox(const QPsdTextLayerItem *text)
+{
+    // Photoshop sets each line as a column running down from the text
+    // origin, the Latin glyphs turned 90 degrees clockwise (their tops face
+    // right), the cap height centred on the origin's x. Further lines are
+    // further columns to the left, one leading apart. Left, centre and
+    // right alignment of the line are top, centre and bottom alignment of
+    // the column, about the origin's y.
+    const auto runs = text->runs();
+    QString fullText;
+    const QPsdTextLayerItem::Run *first = nullptr;
+    for (const auto &run : runs) {
+        fullText += run.text;
+        if (!first && !run.text.trimmed().isEmpty())
+            first = &run;
+    }
+    if (!first && !runs.isEmpty())
+        first = &runs.first();
+    if (!first)
+        return text->bounds();
+    const qreal size = first->font.pointSizeF();
+    const qreal ascent = std::max(0.0, firstBaselineOffset(text));
+    const int lineCount = fullText.trimmed().count(u'\n') + 1;
+    qreal leading = first->lineHeight;
+    if (leading <= 0)
+        leading = (first->autoLeading > 0 ? first->autoLeading : 1.2) * size;
+
+    // Baseline shift (positive = up, which is right in a column) when every
+    // run has the same
+    qreal shift = first->baselineShift;
+    for (const auto &run : runs) {
+        if (!qFuzzyCompare(run.baselineShift + 1, shift + 1))
+            shift = 0;
+    }
+    const QPointF origin = text->textOrigin();
+    const qreal baselineX = origin.x() - halfCapHeight(first->font, size) + shift;
+
+    // Along the column: Photoshop's extent of the text, the long side of
+    // its bounds
+    const QRectF bounds = text->bounds();
+    const qreal length = std::max(bounds.width(), bounds.height());
+    qreal top = origin.y();
+    switch (static_cast<Qt::Alignment>(first->alignment & Qt::AlignHorizontal_Mask)) {
+    case Qt::AlignHCenter: top -= length / 2.0; break;
+    case Qt::AlignRight: top -= length; break;
+    default: break;
+    }
+    // Across it: from the last column's baseline to the first column's
+    // ascent line. The descenders of the last column fall outside the box
+    // (the Text overflows it, as it does horizontally)
+    const qreal left = baselineX - (lineCount - 1) * leading;
+    return QRectF(left, top, baselineX + ascent - left, length);
 }
 
 // Extra stem width of Photoshop's Faux Bold, as a fraction of the font size
@@ -1216,6 +1303,43 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
             transform.properties.insert("child", QVariant::fromValue(*element));
             *element = transform;
         }
+    }
+
+    if (isVerticalText(text)) {
+        // Vertical text: the horizontal line turned 90 degrees clockwise
+        // into the column verticalTextBox() placed; the line's top faces
+        // right and further lines go to the left, as Photoshop sets Latin
+        // text in a column
+        Element turn;
+        turn.type = "RotatedBox";
+        turn.properties.insert("quarterTurns", 1);
+        turn.properties.insert("child", QVariant::fromValue(*element));
+        *element = turn;
+        if (isRotatedText(text)) {
+            qWarning().noquote() << u"flutter exporter: text layer '%1': the rotation of vertical text is not exported"_s
+                                        .arg(text->name());
+        }
+        // Photoshop keeps CJK glyphs upright in a column; turned with the
+        // line they lie on their side
+        const bool upright = std::any_of(spans.cbegin(), spans.cend(), [](const Span &span) {
+            return std::any_of(span.text.cbegin(), span.text.cend(), [](QChar c) {
+                switch (c.script()) {
+                case QChar::Script_Han:
+                case QChar::Script_Hiragana:
+                case QChar::Script_Katakana:
+                case QChar::Script_Hangul:
+                case QChar::Script_Bopomofo:
+                    return true;
+                default:
+                    return false;
+                }
+            });
+        });
+        if (upright) {
+            qWarning().noquote() << u"flutter exporter: text layer '%1': upright CJK glyphs of vertical text are not exported (they are turned with the line)"_s
+                                        .arg(text->name());
+        }
+        return true;
     }
 
     // Rotation of the text layer (Photoshop's transform, positive clockwise
