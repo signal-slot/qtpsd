@@ -664,6 +664,13 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     if (!shape->layerMask().isNull())
         return outputShapeImage(shape, shapeIndex, element);
 
+    // LVGL borders and lines are one colour: a stroke painted with a gradient
+    // or a texture is only in the layer image (fill and stroke together)
+    if (shape->pen().style() != Qt::NoPen
+        && (shape->pen().brush().gradient()
+            || shape->pen().brush().style() == Qt::TexturePattern))
+        return outputShapeImage(shape, shapeIndex, element);
+
     // A texture brush (the diamond gradient fill) or a hatch pattern is not a
     // colour lv_obj can show: reading its colour would draw solid black. The
     // layer image carries the fill.
