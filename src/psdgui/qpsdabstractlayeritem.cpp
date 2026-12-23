@@ -13,6 +13,8 @@
 #include <QtCore/QtMath>
 #include <QtCore/QSharedPointer>
 
+#include <algorithm>
+
 #include <QtGui/QLinearGradient>
 #include <QtGui/QRadialGradient>
 #include <QtGui/QConicalGradient>
@@ -87,6 +89,16 @@ QImage featherUserMask(const QImage &mask, QRect *rect, quint8 defaultColor, dou
     *rect = rect->adjusted(-pad, -pad, pad, pad);
     return result;
 }
+// The 'Clr ' of an effect descriptor when it is a CMYK colour (CMYK spec),
+// else an invalid QColor
+QColor cmykColorOf(const QHash<QByteArray, QVariant> &data)
+{
+    const QVariant clr = data.value("Clr ");
+    if (!clr.canConvert<QPsdDescriptor>())
+        return QColor();
+    return QtPsdGui::descriptorCmykColor(clr.value<QPsdDescriptor>());
+}
+
 } // namespace
 
 class QPsdAbstractLayerItem::Private
@@ -142,6 +154,18 @@ public:
         bool alignWithLayer = true;
         QPsdBlend::Mode blendMode = QPsdBlend::Normal;
     } gradientOverlay;
+
+    // Effect colours given in CMYK (kept in CMYK spec), converted through
+    // the document profile by setIccProfile(); invalid when not CMYK
+    struct CmykEffectColors {
+        QColor dropShadow;
+        QColor innerGlow;
+        QColor satin;
+        QColor colorOverlay;
+        qsizetype colorOverlayIndex = -1; // the lfx2 SoFi entry in effects
+        QColor border;                    // the top-most stroke (border)
+        QList<QColor> borders;            // parallel to borders
+    } cmyk;
 };
 
 QPsdAbstractLayerItem::QPsdAbstractLayerItem(int width, int height)
@@ -476,6 +500,7 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
             if (!shadowColor.isValid())
                 shadowColor = Qt::black;
             dropShadow.insert("color"_L1, shadowColor.name());
+            d->cmyk.dropShadow = cmykColorOf(drsh);
 
             const auto anta = drsh.value("AntA").toBool();
             dropShadow.insert("antialias"_L1, anta);
@@ -528,6 +553,8 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 effect.setOpacity(qRound(opct.value() / 100.0 * 255.0));
                 effect.setNativeColor(descriptorColor(sofi).name());
                 d->effects.append(QVariant::fromValue(effect));
+                d->cmyk.colorOverlay = cmykColorOf(sofi);
+                d->cmyk.colorOverlayIndex = d->effects.size() - 1;
             }
         }
 
@@ -544,6 +571,7 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 // Glow source: edge (SrcE, default) or center (SrcC)
                 glow.insert("center"_L1, irgl.value("glwS").value<QPsdEnum>().value() == "SrcC");
                 d->innerGlow = glow;
+                d->cmyk.innerGlow = cmykColorOf(irgl);
             }
         }
 
@@ -560,6 +588,7 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 satin.insert("size"_L1, chfx.value("blur").value<QPsdUnitFloat>().value());
                 satin.insert("invert"_L1, chfx.value("Invr").toBool());
                 d->satin = satin;
+                d->cmyk.satin = cmykColorOf(chfx);
             }
         }
 
@@ -603,9 +632,12 @@ QPsdAbstractLayerItem::QPsdAbstractLayerItem(const QPsdLayerRecord &record)
                 if (!frame.data().value("enab", false).toBool())
                     continue;
                 d->borders.append(QSharedPointer<QPsdBorder>::create(frame));
+                d->cmyk.borders.append(cmykColorOf(frame.data()));
                 // border() keeps returning the top-most stroke
-                if (!d->border)
+                if (!d->border) {
                     d->border.reset(new QPsdBorder(frame));
+                    d->cmyk.border = d->cmyk.borders.last();
+                }
             }
         }
     }
@@ -915,6 +947,47 @@ void QPsdAbstractLayerItem::setIccProfile(const QByteArray &iccProfile)
             d->image = d->image.convertedToColorSpace(QColorSpace(QColorSpace::SRgb));
         }
     }
+
+    // CMYK effect colours: through the document profile like the layer
+    // raster, instead of the plain CMYK->RGB formula they were decoded with
+    auto &cmyk = d->cmyk;
+    const bool anyCmyk = cmyk.dropShadow.isValid() || cmyk.innerGlow.isValid()
+        || cmyk.satin.isValid() || cmyk.colorOverlay.isValid() || cmyk.border.isValid()
+        || std::any_of(cmyk.borders.cbegin(), cmyk.borders.cend(),
+                       [](const QColor &c) { return c.isValid(); });
+    if (!anyCmyk || iccProfile.isEmpty())
+        return;
+    const QColorSpace profile = QColorSpace::fromIccProfile(iccProfile);
+    if (!profile.isValid())
+        return;
+    auto converted = [&](QColor &source) {
+        const QColor c = QtPsdGui::cmykColorThroughProfile(source, profile);
+        source = QColor();
+        return c;
+    };
+    auto updateMap = [&](QCborMap &map, QColor &source) {
+        const QColor c = converted(source);
+        if (c.isValid() && !map.isEmpty())
+            map.insert("color"_L1, c.name());
+    };
+    updateMap(d->dropShadow, cmyk.dropShadow);
+    updateMap(d->innerGlow, cmyk.innerGlow);
+    updateMap(d->satin, cmyk.satin);
+    if (const QColor c = converted(cmyk.colorOverlay); c.isValid()
+        && cmyk.colorOverlayIndex >= 0 && cmyk.colorOverlayIndex < d->effects.size()
+        && d->effects.at(cmyk.colorOverlayIndex).metaType() == QMetaType::fromType<QPsdSofiEffect>()) {
+        auto effect = d->effects.at(cmyk.colorOverlayIndex).value<QPsdSofiEffect>();
+        effect.setNativeColor(c.name());
+        d->effects[cmyk.colorOverlayIndex] = QVariant::fromValue(effect);
+    }
+    cmyk.colorOverlayIndex = -1;
+    if (const QColor c = converted(cmyk.border); c.isValid() && d->border)
+        d->border->setColor(c);
+    for (qsizetype i = 0; i < cmyk.borders.size() && i < d->borders.size(); ++i) {
+        if (const QColor c = converted(cmyk.borders[i]); c.isValid() && d->borders.at(i))
+            d->borders.at(i)->setColor(c);
+    }
+    cmyk.borders.clear();
 }
 
 void QPsdAbstractLayerItem::setId(quint32 id)

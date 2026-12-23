@@ -5,6 +5,7 @@
 
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtCore/QtMath>
+#include <QtGui/QImage>
 
 QT_BEGIN_NAMESPACE
 
@@ -127,6 +128,27 @@ QColor descriptorCmykColor(const QPsdDescriptor &descriptor)
     if (!d.contains("Cyn "))
         return QColor();
     return QColor::fromCmykF(pct(d, "Cyn "), pct(d, "Mgnt"), pct(d, "Ylw "), pct(d, "Blck"));
+}
+
+QColor cmykColorThroughProfile(const QColor &cmyk, const QColorSpace &profile)
+{
+    if (!cmyk.isValid() || cmyk.spec() != QColor::Cmyk || !profile.isValid()
+        || profile.colorModel() != QColorSpace::ColorModel::Cmyk)
+        return QColor();
+    QImage pixel(1, 1, QImage::Format_CMYK8888);
+    pixel.setColorSpace(profile);
+    // Written byte-wise: QImage::setPixelColor() does not store the channels
+    // of a CMYK colour in C, M, Y, K order
+    uchar *bits = pixel.bits();
+    bits[0] = uchar(qRound(cmyk.cyanF() * 255));
+    bits[1] = uchar(qRound(cmyk.magentaF() * 255));
+    bits[2] = uchar(qRound(cmyk.yellowF() * 255));
+    bits[3] = uchar(qRound(cmyk.blackF() * 255));
+    QColor converted = pixel.convertedToColorSpace(QColorSpace(QColorSpace::SRgb)).pixelColor(0, 0);
+    if (!converted.isValid())
+        return QColor();
+    converted.setAlphaF(cmyk.alphaF());
+    return converted;
 }
 
 QColor descriptorColor(const QPsdDescriptor &descriptor)

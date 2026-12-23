@@ -159,6 +159,11 @@ QPsdBorder::FillType QPsdBorder::fillType() const
     return d->fillType;
 }
 
+void QPsdBorder::setColor(const QColor &color)
+{
+    d->color = color;
+}
+
 QColor QPsdBorder::color() const
 {
     return d->color;

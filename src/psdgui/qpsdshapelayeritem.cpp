@@ -485,6 +485,7 @@ public:
     QPen pen = Qt::NoPen;
     QBrush brush = Qt::NoBrush;
     QColor cmykFill; // valid when the solid fill is a CMYK colour
+    QColor cmykStroke; // valid when the solid vector stroke is a CMYK colour
     QPsdShapeLayerItem::StrokeAlignment strokeAlignment = QPsdShapeLayerItem::StrokeCenter;
     QPsdAbstractLayerItem::PathInfo path;
     QString vscgPatternId;
@@ -538,6 +539,17 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
         const auto vstk = additionalLayerInformation.value("vstk").value<QPsdVectorStrokeData>();
         if (vstk.strokeEnabled()) {
             QColor color(vstk.strokeStyleContent());
+            // psdcore reads only RGB stroke colours (a CMYK one comes out
+            // black); keep the CMYK values for the document profile, and
+            // until it is set use the plain CMYK colour
+            {
+                const auto content = vstk.descriptor().data().value("strokeStyleContent").value<QPsdDescriptor>().data();
+                const QColor cmyk = QtPsdGui::descriptorCmykColor(content.value("Clr ").value<QPsdDescriptor>());
+                if (cmyk.isValid()) {
+                    d->cmykStroke = cmyk;
+                    color = cmyk.toRgb();
+                }
+            }
             color.setAlpha(vstk.strokeStyleOpacity().value() * 255 / 100);
             d->pen = QPen(color);
             // set the width first: a percent dash offset is relative to it
@@ -722,28 +734,30 @@ void QPsdShapeLayerItem::setPen(const QPen &pen)
 void QPsdShapeLayerItem::setIccProfile(const QByteArray &iccProfile)
 {
     QPsdAbstractLayerItem::setIccProfile(iccProfile);
-    if (!d->cmykFill.isValid() || iccProfile.isEmpty() || d->brush.style() != Qt::SolidPattern)
+    if ((!d->cmykFill.isValid() && !d->cmykStroke.isValid()) || iccProfile.isEmpty())
         return;
     const QColorSpace cmykSpace = QColorSpace::fromIccProfile(iccProfile);
     if (!cmykSpace.isValid())
         return;
     // Same path as the layer raster: a CMYK8888 pixel through the profile
-    QImage pixel(1, 1, QImage::Format_CMYK8888);
-    pixel.setColorSpace(cmykSpace);
-    // Written byte-wise: QImage::setPixelColor() does not store the channels of
-    // a CMYK colour in C, M, Y, K order
-    uchar *bits = pixel.bits();
-    bits[0] = uchar(qRound(d->cmykFill.cyanF() * 255));
-    bits[1] = uchar(qRound(d->cmykFill.magentaF() * 255));
-    bits[2] = uchar(qRound(d->cmykFill.yellowF() * 255));
-    bits[3] = uchar(qRound(d->cmykFill.blackF() * 255));
-    const QColor converted = pixel.convertedToColorSpace(QColorSpace(QColorSpace::SRgb)).pixelColor(0, 0);
-    if (converted.isValid()) {
-        QColor c = converted;
-        c.setAlphaF(d->brush.color().alphaF());
-        d->brush.setColor(c);
+    if (d->cmykFill.isValid() && d->brush.style() == Qt::SolidPattern) {
+        QColor c = QtPsdGui::cmykColorThroughProfile(d->cmykFill, cmykSpace);
+        if (c.isValid()) {
+            c.setAlphaF(d->brush.color().alphaF());
+            d->brush.setColor(c);
+        }
     }
     d->cmykFill = QColor();
+    // A gradient or pattern stroke keeps its own brush
+    if (d->cmykStroke.isValid() && d->pen.style() != Qt::NoPen
+        && d->pen.brush().style() == Qt::SolidPattern) {
+        QColor c = QtPsdGui::cmykColorThroughProfile(d->cmykStroke, cmykSpace);
+        if (c.isValid()) {
+            c.setAlphaF(d->pen.color().alphaF());
+            d->pen.setColor(c);
+        }
+    }
+    d->cmykStroke = QColor();
 }
 
 void QPsdShapeLayerItem::setBrush(const QBrush &brush)

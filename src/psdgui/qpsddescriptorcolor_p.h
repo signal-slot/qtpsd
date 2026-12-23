@@ -19,6 +19,7 @@
 #include <QtCore/QHash>
 #include <QtCore/QVariant>
 #include <QtGui/QColor>
+#include <QtGui/QColorSpace>
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdGui/qpsdguiglobal.h>
 
@@ -43,6 +44,10 @@ Q_PSDGUI_EXPORT QColor descriptorColor(const QByteArray &classId,
 // invalid QColor for any other colour class. For documents whose CMYK values
 // must be taken through the document ICC profile.
 Q_PSDGUI_EXPORT QColor descriptorCmykColor(const QPsdDescriptor &descriptor);
+// The sRGB colour of a CMYK-spec colour taken through a CMYK ICC profile (the
+// path the layer rasters of a CMYK document take), keeping its alpha. An
+// invalid QColor when the colour is not CMYK or the profile is not usable.
+Q_PSDGUI_EXPORT QColor cmykColorThroughProfile(const QColor &cmyk, const QColorSpace &profile);
 Q_PSDGUI_EXPORT QColor descriptorColor(const QPsdDescriptor &descriptor);
 // Accepts a QColor, a QPsdDescriptor, or a QVariantMap/QVariantHash.
 Q_PSDGUI_EXPORT QColor descriptorColor(const QVariant &value);

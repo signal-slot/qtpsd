@@ -42,6 +42,9 @@ public:
     };
     FillType fillType() const;
     QColor color() const;
+    // Replaces the solid colour, e.g. with a CMYK colour taken through the
+    // document profile
+    void setColor(const QColor &color);
     // Set when fillType() == Pattern
     const QPsdPatternFill *patternFill() const;
 
