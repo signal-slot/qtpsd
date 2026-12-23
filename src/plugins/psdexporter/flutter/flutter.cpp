@@ -1608,7 +1608,11 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     // Photoshop's layer raster carries the fill and the pattern stroke, and
     // traverseTree() composites the overlay over it (outputPatternOverlay).
     const bool patternContent = (!shape->strokePatternId().isEmpty() && shape->pen().style() != Qt::NoPen)
-        || !patternOverlayImage(shape).isNull();
+        || !patternOverlayImage(shape).isNull()
+        // A stroke painted with a gradient or texture is no solid Border colour
+        || (shape->pen().style() != Qt::NoPen
+            && (shape->pen().brush().gradient()
+                || shape->pen().brush().style() == Qt::TexturePattern));
     if (!effectiveGradient(shape) || patternContent) {
         const Qt::BrushStyle style = shape->brush().style();
         const bool inexpressible = !shape->vscgPatternId().isEmpty()
