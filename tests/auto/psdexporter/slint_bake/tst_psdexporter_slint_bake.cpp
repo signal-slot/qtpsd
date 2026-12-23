@@ -221,8 +221,8 @@ void tst_PsdExporterSlintBake::initTestCase()
 {
     plugin = QPsdExporterPlugin::plugin("Slint");
     QVERIFY2(plugin, "Slint exporter plugin not found");
-    QVERIFY2(QFile::exists(QFINDTESTDATA("../../3rdparty/psd-zoo/blend_mode/overlay.psd"_L1)),
-             "psd-zoo submodule is not checked out");
+    if (!QFile::exists(QFINDTESTDATA("../../3rdparty/psd-zoo/blend_mode/overlay.psd"_L1)))
+        QSKIP("psd-zoo submodule is not checked out");
 }
 
 void tst_PsdExporterSlintBake::exportBaked_data()
@@ -262,6 +262,11 @@ void tst_PsdExporterSlintBake::exportBaked_data()
     QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << 1;
     // Native features must stay native
     QTest::newRow("mask/mask") << u"mask/mask.psd"_s << 0;
+    QTest::newRow("mask/mask_inverted") << u"mask/mask_inverted.psd"_s << 0;
+    QTest::newRow("mask/multiple_layer_masks") << u"mask/multiple_layer_masks.psd"_s << 0;
+    QTest::newRow("mask/feather") << u"mask/feather.psd"_s << 0;
+    QTest::newRow("layer/hidden") << u"layer/hidden.psd"_s << 0;
+    QTest::newRow("effect/multiple_effects") << u"effect/multiple_effects.psd"_s << 0;
     QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << 0;
     QTest::newRow("effect/drop_shadow") << u"effect/drop_shadow.psd"_s << 0;
     QTest::newRow("blend_mode/normal group") << u"group/blend_normal.psd"_s << 0;
