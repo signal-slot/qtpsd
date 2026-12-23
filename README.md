@@ -47,6 +47,8 @@ $ cmake --build .
 $ ./src/apps/psdexporter/psdexporter
 ```
 
+Exporters never rasterize what a target cannot express natively; see [docs/export_policy.md](docs/export_policy.md).
+
 ### psd2png
 
 Command-line tool for rendering PSD files to PNG:
