@@ -1618,6 +1618,88 @@ private:
                 node.childIds.append(bgId);
             }
 
+            // Frame stroke. Figma paints a frame's stroke above the frame's
+            // content (children), so it goes into a separate synthetic shape
+            // '<name> stroke' that is the top-most child (front of the list).
+            // The shape has no brush; the frame fill stays in the background.
+            // Frames without a visible stroke get no extra node.
+            if (nodeType == "FRAME"_L1 || nodeType == "COMPONENT"_L1
+                || nodeType == "INSTANCE"_L1 || nodeType == "COMPONENT_SET"_L1) {
+                const auto fStrokes = nodeJson["strokes"_L1].toArray();
+                qreal fWeight = nodeJson["strokeWeight"_L1].toDouble(0);
+                const auto fIndiv = nodeJson["individualStrokeWeights"_L1].toObject();
+                if (!fIndiv.isEmpty()) {
+                    const qreal t = fIndiv.value("top"_L1).toDouble(fWeight);
+                    const qreal r = fIndiv.value("right"_L1).toDouble(fWeight);
+                    const qreal b = fIndiv.value("bottom"_L1).toDouble(fWeight);
+                    const qreal l = fIndiv.value("left"_L1).toDouble(fWeight);
+                    fWeight = std::max({t, r, b, l});
+                    if (!qFuzzyCompare(t, r) || !qFuzzyCompare(r, b) || !qFuzzyCompare(b, l)) {
+                        qWarning() << "Figma frame" << figmaId << "uses non-uniform"
+                                   << "individualStrokeWeights" << t << r << b << l
+                                   << "- emitting a uniform pen of width" << fWeight;
+                    }
+                }
+                QPen fPen(Qt::NoPen);
+                if (!fStrokes.isEmpty() && fWeight > 0) {
+                    const auto so = fStrokes.first().toObject();
+                    if (so.value("visible"_L1).toBool(true)) {
+                        const auto st = so["type"_L1].toString();
+                        if (st == "SOLID"_L1) {
+                            const auto color = so["color"_L1].toObject();
+                            fPen = QPen(QColor::fromRgbF(
+                                color["r"_L1].toDouble(), color["g"_L1].toDouble(),
+                                color["b"_L1].toDouble(),
+                                color.value("a"_L1).toDouble(1.0)
+                                    * so.value("opacity"_L1).toDouble(1.0)));
+                        } else if (st.startsWith("GRADIENT_"_L1)) {
+                            const QBrush sb = brushFromSingleFill(so, rect);
+                            if (sb.style() != Qt::NoBrush)
+                                fPen = QPen(sb, fWeight);
+                        }
+                    }
+                }
+                if (fPen.style() != Qt::NoPen) {
+                    fPen.setWidthF(fWeight);
+                    fPen.setJoinStyle(Qt::MiterJoin);
+
+                    quintptr stId = m_nextId++;
+                    Node stNode;
+                    stNode.id = stId;
+                    stNode.parentId = nodeId;
+                    stNode.figmaId = figmaId + "_stroke"_L1;
+                    stNode.name = name + " stroke"_L1;
+                    stNode.layerId = qHash(stNode.figmaId);
+                    const QRect stRect(0, 0, rect.width(), rect.height());
+                    stNode.rect = stRect;
+                    stNode.blendMode = QPsdBlend::Normal;
+
+                    auto *stShape = new QPsdShapeLayerItem();
+                    stShape->setId(stNode.layerId);
+                    stShape->setName(stNode.name);
+                    stShape->setVisible(true);
+                    stShape->setOpacity(1.0);
+                    stShape->setRect(stRect);
+                    stShape->setBrush(Qt::NoBrush);
+                    stShape->setPathInfo(buildFramePathInfo(rect.width(), rect.height()));
+                    stShape->setPen(fPen);
+                    const auto sa = nodeJson["strokeAlign"_L1].toString();
+                    if (sa == "INSIDE"_L1)
+                        stShape->setStrokeAlignment(QPsdShapeLayerItem::StrokeInside);
+                    else if (sa == "OUTSIDE"_L1)
+                        stShape->setStrokeAlignment(QPsdShapeLayerItem::StrokeOutside);
+                    else
+                        stShape->setStrokeAlignment(QPsdShapeLayerItem::StrokeCenter);
+
+                    stNode.layerItem = stShape;
+                    stNode.folderType = FolderType::NotFolder;
+                    m_nodes.insert(stId, stNode);
+                    m_nodeIdMap.insert(stNode.figmaId, stId);
+                    m_layerItems.append(stShape);
+                    node.childIds.prepend(stId);
+                }
+            }
+
             if (hasImageFill) {
                 // Extract imageRef from the first visible IMAGE fill
                 QString imgRef;
