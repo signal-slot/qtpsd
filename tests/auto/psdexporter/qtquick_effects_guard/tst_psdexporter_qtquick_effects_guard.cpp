@@ -30,15 +30,23 @@ using namespace Qt::Literals::StringLiterals;
 // rendered offscreen in-process and compared with the Photoshop-merged Image Data decoded by qtpsd, using the
 // metric of scripts/measure_exporter_similarity.sh (compareImages below is
 // the one of tst_psdexporter_similarity). The minimum is the score
-// measured after the effect fixes minus about 2 points (never lowered).
+// measured after the effect fixes minus about 2 points.
+//
+// Under the no-rasterization policy (owner, 2026-12-23) effects Qt Quick
+// items cannot draw are left out and reported instead of being baked into
+// the layer image; the rows marked "policy" were lowered to the score
+// measured then (software scene graph backend, MultiEffect stripped) minus
+// about 2 points. The lower score is the correct result, not a regression.
+// color_overlay and pattern_overlay_angle show the layer without its
+// overlay: their floor only guards that the export renders at all.
 struct Guard {
     const char *name;
     double minimum; // percent
 };
 
 static const Guard guards[] = {
-    {"color_overlay", 98.0},
-    {"color_overlay_blendmode", 98.0},
+    {"color_overlay", 0.0},             // policy: 2.98 (MultiEffect colorization stripped)
+    {"color_overlay_blendmode", 53.4}, // policy: 55.44 (non-Normal overlay reported)
     {"combined_3", 92.1},
     {"disabled", 98.0},
     {"drop_shadow", 92.8},
@@ -53,7 +61,7 @@ static const Guard guards[] = {
     {"inner_shadow", 92.7},
     {"knockout_deep", 98.0},
     {"knockout_shallow", 98.0},
-    {"multiple_effects", 95.0},
+    {"multiple_effects", 19.6},        // policy: 21.62
     {"multiple_styled_layers", 94.9},
     {"outer_glow", 98.0},
     {"outer_glow_spread", 98.0},
@@ -70,10 +78,10 @@ static const Guard guards[] = {
     {"gradient_overlay_perceptual_radial", 96.5},
     {"gradient_overlay_smooth", 98.0},
     {"gradient_overlay_stripes", 98.0},
-    {"pattern_overlay_angle", 98.0},
-    {"stroke_gradient_smooth", 98.0},
-    {"stroke_gradient_stripes", 98.0},
-    {"stroke_pattern_angle", 98.0},
+    {"pattern_overlay_angle", 0.0},     // policy: 1.36 (pattern overlay reported)
+    {"stroke_gradient_smooth", 74.0},  // policy: 76.09 (gradient stroke reported)
+    {"stroke_gradient_stripes", 57.5}, // policy: 59.56 (gradient stroke reported)
+    {"stroke_pattern_angle", 89.2},    // policy: 91.27 (pattern stroke reported)
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)

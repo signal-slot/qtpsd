@@ -42,9 +42,6 @@
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/qpsdborder.h>
 #include <QtPsdGui/private/qpsddescriptorcolor_p.h>
-#include <QtPsdGui/private/qpsdeffectraster_p.h>
-#include <QtPsdGui/private/qpsdpatternoverlay_p.h>
-#include <QtPsdGui/private/qpsdstrokerasterizer_p.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -84,16 +81,6 @@ QString QPsdQmlExporterPlugin::gradientStopColor(const QPsdAbstractLayerItem *it
 {
     return colorOrBinding(item, u"%1.stop%2"_s.arg(prefix).arg(stopIndex), fallback, imports);
 }
-
-namespace {
-// Raster layers in Dissolve mode are exported as a baked, thresholded image
-// (see outputImage()) and need no blend of their own.
-bool isDissolveBaked(const QPsdAbstractLayerItem *item)
-{
-    return item && item->type() == QPsdAbstractLayerItem::Image
-        && item->record().blendMode() == QPsdBlend::Dissolve;
-}
-} // namespace
 
 QString QPsdQmlExporterPlugin::blendModeString(QPsdBlend::Mode mode)
 {
@@ -156,7 +143,6 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_needsBlendShader = false;
     m_needsAdjustmentShader = false;
     m_usedControls = false;
-    m_pendingGlows.clear();
 
     onBeforeExport(config);
 
@@ -489,12 +475,7 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         element->properties.insert("opacity", *opac);
 
     if (effectMode() != NoGPU) {
-        // outputImage() bakes the color overlay of raster layers into the PNG;
-        // applying it again as a colorization would tint the baked pixels.
-        const bool overlayBaked = dynamic_cast<const QPsdImageLayerItem *>(item) != nullptr;
         for (const auto &effect : item->effects()) {
-            if (overlayBaked && effect.canConvert<QPsdSofiEffect>())
-                continue;
             if (effect.canConvert<QPsdSofiEffect>()) {
                 const auto sofi = effect.value<QPsdSofiEffect>();
                 QColor color(sofi.nativeColor());
@@ -2450,10 +2431,9 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
 }
 
 namespace {
-// Inner shadow (IrSh) and outer glow (OrGl) of a layer, decoded and
-// rasterized as QPsdView does (src/psdwidget/qpsdabstractitem.cpp), so the
-// exporter can bake them into the layer image: Qt Quick has no item for
-// either, and a bake also shows on the software scene graph backend.
+// Inner shadow (IrSh) and outer glow (OrGl) of a layer, decoded as QPsdView
+// does (src/psdwidget/qpsdabstractitem.cpp). Qt Quick has no item for
+// either: the exporter reports them as left out.
 struct ShadowGlowEffect
 {
     enum Kind { InnerShadow, OuterGlow };
@@ -2610,268 +2590,7 @@ bool hasShadowGlow(const QList<ShadowGlowEffect> &effects, ShadowGlowEffect::Kin
     });
 }
 
-// Float coverage plane (0-1)
-struct FxField
-{
-    int w = 0;
-    int h = 0;
-    QVector<float> v;
-
-    FxField() = default;
-    FxField(int width, int height, float fill = 0.0f)
-    {
-        const qsizetype n = qsizetype(width) * qsizetype(height);
-        if (width <= 0 || height <= 0 || n > std::numeric_limits<int>::max())
-            return;
-        w = width;
-        h = height;
-        v = QVector<float>(n, fill);
-    }
-    bool isEmpty() const { return v.isEmpty(); }
-    float at(int x, int y) const { return v[y * w + x]; }
-    float &at(int x, int y) { return v[y * w + x]; }
-    float sample(int x, int y, float outside) const
-    {
-        return (x < 0 || y < 0 || x >= w || y >= h) ? outside : v[y * w + x];
-    }
-};
-
-// Alpha of `image` placed `margin` pixels inside a field padded with `pad`
-FxField fxAlphaField(const QImage &image, int margin, float pad = 0.0f)
-{
-    const QImage img = image.convertToFormat(QImage::Format_ARGB32);
-    if (img.isNull() || margin < 0)
-        return {};
-    FxField f(img.width() + 2 * margin, img.height() + 2 * margin, pad);
-    if (f.isEmpty())
-        return {};
-    for (int y = 0; y < img.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(img.constScanLine(y));
-        for (int x = 0; x < img.width(); ++x)
-            f.at(x + margin, y + margin) = qAlpha(line[x]) / 255.0f;
-    }
-    return f;
-}
-
-// Separable Gaussian blur, edge samples repeated
-void fxGaussianBlur(FxField &f, qreal sigma)
-{
-    if (!qIsFinite(sigma) || sigma < 0.3 || f.isEmpty())
-        return;
-    const int radius = qMax(1, int(std::ceil(sigma * 3.0)));
-    QVector<float> kernel(2 * radius + 1);
-    float sum = 0.0f;
-    for (int i = -radius; i <= radius; ++i) {
-        kernel[i + radius] = float(std::exp(-(i * i) / (2.0 * sigma * sigma)));
-        sum += kernel[i + radius];
-    }
-    for (auto &k : kernel)
-        k /= sum;
-    QVector<float> tmp(f.v.size());
-    for (int y = 0; y < f.h; ++y) {
-        const float *row = f.v.constData() + y * f.w;
-        for (int x = 0; x < f.w; ++x) {
-            float acc = 0.0f;
-            for (int i = -radius; i <= radius; ++i)
-                acc += kernel[i + radius] * row[qBound(0, x + i, f.w - 1)];
-            tmp[y * f.w + x] = acc;
-        }
-    }
-    for (int x = 0; x < f.w; ++x) {
-        for (int y = 0; y < f.h; ++y) {
-            float acc = 0.0f;
-            for (int i = -radius; i <= radius; ++i)
-                acc += kernel[i + radius] * tmp[qBound(0, y + i, f.h - 1) * f.w + x];
-            f.v[y * f.w + x] = acc;
-        }
-    }
-}
-
-// Grow the covered area (coverage of at least one half) by `radius` pixels,
-// with a two-pass chamfer (3-4) distance
-void fxDilate(FxField &f, qreal radius)
-{
-    if (!qIsFinite(radius) || radius <= 0.0 || f.isEmpty())
-        return;
-    const int INF = 1 << 29;
-    QVector<int> d(f.v.size());
-    for (int i = 0; i < f.v.size(); ++i)
-        d[i] = f.v[i] >= 0.5f ? 0 : INF;
-    auto relax = [&](int i, int n, int cost) {
-        if (d[n] + cost < d[i])
-            d[i] = d[n] + cost;
-    };
-    for (int y = 0; y < f.h; ++y) {
-        for (int x = 0; x < f.w; ++x) {
-            const int i = y * f.w + x;
-            if (x > 0) relax(i, i - 1, 3);
-            if (y > 0) relax(i, i - f.w, 3);
-            if (x > 0 && y > 0) relax(i, i - f.w - 1, 4);
-            if (x < f.w - 1 && y > 0) relax(i, i - f.w + 1, 4);
-        }
-    }
-    for (int y = f.h - 1; y >= 0; --y) {
-        for (int x = f.w - 1; x >= 0; --x) {
-            const int i = y * f.w + x;
-            if (x < f.w - 1) relax(i, i + 1, 3);
-            if (y < f.h - 1) relax(i, i + f.w, 3);
-            if (x < f.w - 1 && y < f.h - 1) relax(i, i + f.w + 1, 4);
-            if (x > 0 && y < f.h - 1) relax(i, i + f.w - 1, 4);
-        }
-    }
-    for (int i = 0; i < f.v.size(); ++i) {
-        const float dist = d[i] >= INF ? 1e6f : d[i] / 3.0f;
-        f.v[i] = qMax(f.v[i], qBound(0.0f, float(radius + 0.5 - dist), 1.0f));
-    }
-}
-
-// Photoshop's effect "size" is the extent of the soft edge; a Gaussian whose
-// sigma is about a third of it fades out over the same distance
-constexpr qreal FxSizeToSigma = 1.0 / 3.0;
-
-QImage fxColorImage(const FxField &f, const QColor &color, qreal opacity)
-{
-    if (f.isEmpty())
-        return {};
-    QImage img(f.w, f.h, QImage::Format_ARGB32);
-    if (img.isNull())
-        return {};
-    for (int y = 0; y < f.h; ++y) {
-        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-        for (int x = 0; x < f.w; ++x) {
-            const int a = qRound(qBound(0.0f, f.at(x, y), 1.0f) * opacity * 255.0);
-            line[x] = qRgba(color.red(), color.green(), color.blue(), a);
-        }
-    }
-    return img;
-}
-
-// The inner shadows of `effects` blended into the layer pixels `content`
-// (layer coordinates), clipped to the content's own coverage: the area
-// outside the layer, shifted along the light direction, choked and blurred.
-QImage applyInnerShadows(const QImage &content, const QList<ShadowGlowEffect> &effects)
-{
-    if (content.isNull() || !hasShadowGlow(effects, ShadowGlowEffect::InnerShadow))
-        return content;
-    QImage work = content.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    const FxField coverage = fxAlphaField(work, 0);
-    if (work.isNull() || coverage.isEmpty())
-        return content;
-    const int w = coverage.w;
-    const int h = coverage.h;
-    for (const auto &e : effects) {
-        if (e.kind != ShadowGlowEffect::InnerShadow || e.opacity <= 0.0)
-            continue;
-        const qreal a = qDegreesToRadians(e.angle);
-        const QPoint shift = QPointF(-qCos(a) * e.distance, qSin(a) * e.distance).toPoint();
-        const int margin = qCeil(e.size + qAbs(shift.x()) + qAbs(shift.y()) + 2);
-        FxField outside(w + 2 * margin, h + 2 * margin, 1.0f);
-        if (outside.isEmpty())
-            continue;
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x)
-                outside.at(x + margin, y + margin) = 1.0f - coverage.sample(x - shift.x(), y - shift.y(), 0.0f);
-        const qreal chokePx = e.size * e.spread;
-        fxDilate(outside, chokePx);
-        fxGaussianBlur(outside, (e.size - chokePx) * FxSizeToSigma);
-        FxField fx(w, h);
-        if (fx.isEmpty())
-            continue;
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x)
-                fx.at(x, y) = outside.at(x + margin, y + margin) * coverage.at(x, y);
-        const QImage effectImage = fxColorImage(fx, e.color, e.opacity)
-                                       .convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        if (!effectImage.isNull())
-            QtPsdGui::customBlend(work, effectImage, e.blendMode, 1.0);
-    }
-    return work.convertToFormat(QImage::Format_ARGB32);
-}
-
-// The outer glow of `effects` around the layer pixels `content` (only the
-// glow, unclipped: the layer covers it when drawn on top), on a transparent
-// canvas grown by the glow. `offset` receives where the top-left pixel of
-// the result lies relative to the layer rect. Photoshop has one outer glow
-// per layer; the last enabled one is used.
-QImage outerGlowImage(const QImage &content, const ShadowGlowEffect &e, QPoint *offset)
-{
-    *offset = QPoint();
-    if (content.isNull() || e.kind != ShadowGlowEffect::OuterGlow || e.opacity <= 0.0)
-        return {};
-    const int margin = qCeil(e.size + 2);
-    FxField mask = fxAlphaField(content, margin);
-    if (mask.isEmpty())
-        return {};
-    const qreal spreadPx = e.size * e.spread;
-    fxDilate(mask, spreadPx);
-    fxGaussianBlur(mask, (e.size - spreadPx) * FxSizeToSigma);
-    if (e.range < 1.0) {
-        // The contour spans `range` of the glow: the inner part saturates
-        for (auto &v : mask.v)
-            v = qMin(1.0f, float(v / e.range));
-    }
-    *offset = QPoint(-margin, -margin);
-    return fxColorImage(mask, e.color, e.opacity);
-}
-
-std::optional<ShadowGlowEffect> outerGlowOf(const QList<ShadowGlowEffect> &effects)
-{
-    std::optional<ShadowGlowEffect> glow;
-    for (const auto &e : effects) {
-        if (e.kind == ShadowGlowEffect::OuterGlow && e.opacity > 0.0)
-            glow = e;
-    }
-    return glow;
-}
 } // namespace
-
-// Photoshop layer effects Qt Quick items cannot draw, composited over the
-// layer pixels `content` (placed at the layer rect): the pattern overlay
-// when `patternOverlay` is set, then the stroke effects (FrFX, any fill
-// type) as QPsdView paints them. `offset` receives where the top-left
-// pixel of the result lies relative to the layer rect: strokes outside
-// the content grow the image. Returns `content` unchanged when there is
-// nothing to composite.
-static QImage compositeLayerEffects(const QPsdAbstractLayerItem *item, const QImage &content,
-                                    const QPsdGuiLayerTreeItemModel *guiModel,
-                                    bool patternOverlay, QPoint *offset)
-{
-    *offset = QPoint();
-    if (content.isNull())
-        return content;
-    const QPoint layerOrigin = item->rect().topLeft();
-    QImage result = content;
-    if (patternOverlay && item->patternFill() && guiModel) {
-        const QImage pattern = guiModel->patternImage(item->patternFill()->patternID());
-        if (!pattern.isNull())
-            result = QtPsdGui::applyPatternOverlay(result, *item->patternFill(), pattern, layerOrigin);
-    }
-    const QPsdStrokeRasterizer::Strokes strokes(
-        result, QRect(QPoint(0, 0), result.size()), item->borders(), 1.0,
-        [guiModel](const QString &id) { return guiModel ? guiModel->patternImage(id) : QImage(); },
-        layerOrigin);
-    if (strokes.isEmpty())
-        return result;
-    QImage composite(strokes.behind(0).size(), QImage::Format_ARGB32_Premultiplied);
-    composite.fill(Qt::transparent);
-    QPainter painter(&composite);
-    painter.translate(-strokes.origin());
-    strokes.paintBehind(&painter, 1.0);
-    painter.drawImage(0, 0, result);
-    strokes.paintAbove(&painter, 1.0);
-    painter.end();
-    *offset = strokes.origin();
-    return composite.convertToFormat(QImage::Format_ARGB32);
-}
-
-// True when the layer has a stroke effect the rasterizer draws
-static bool hasStrokeEffect(const QPsdAbstractLayerItem *item)
-{
-    const auto borders = item->borders();
-    return std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *border) {
-        return border && border->isEnable() && border->size() > 0;
-    });
-}
 
 // True for a vector shape (with a path) whose own fill is a pattern (PtFl or
 // a vscg pattern). Qt Quick has no tiled, rotated image fill for a path.
@@ -2937,11 +2656,10 @@ static QImage renderPatternPathFill(const QPsdShapeLayerItem *shape, QImage patt
     return rendered.convertToFormat(QImage::Format_ARGB32);
 }
 
-// Shape layers whose stroke effects or pattern overlay Qt Quick items cannot
-// draw: export Photoshop's raster of the shape with the effects composited
-// as one Image. A vector shape filled with a pattern is painted from its
-// path instead; with a vector stroke as well, Photoshop's raster (which
-// carries the stroke) is used.
+// Vector shapes whose pattern fill or pattern stroke Qt Quick items cannot
+// draw: a vector shape filled with a pattern is painted from its path; with
+// a vector stroke as well, Photoshop's raster (which carries the stroke) is
+// used. Layer effects are not painted into it (reportUnsupportedEffects()).
 bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const QPsdAbstractLayerItem *shape = model()->layerItem(shapeIndex);
@@ -2956,54 +2674,88 @@ bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Elem
         content = shape->image().convertToFormat(QImage::Format_ARGB32);
     if (content.isNull())
         return false;
-    // The layer pixels are the bare fill: fill opacity and the inner
-    // effects apply on top, the layer opacity on the whole Image
+    // The layer pixels are the bare fill: fill opacity applies on top, the
+    // layer opacity on the whole Image
     if (shape->fillOpacity() < 1.0)
         applyFillOpacity(content, shape->fillOpacity());
-    if (!shape->satin().isEmpty() || !shape->innerGlow().isEmpty())
-        content = QtPsdGui::applyInnerEffects(content, shape->satin(), shape->innerGlow());
-    content = shape->applyGradient(content);
-    bool colorOverlayBaked = false;
-    for (const auto &effect : shape->effects()) {
-        if (!effect.canConvert<QPsdSofiEffect>())
-            continue;
-        const auto sofi = effect.value<QPsdSofiEffect>();
-        if (sofi.blendMode() != QPsdBlend::Mode::Normal)
-            continue;
-        const QColor color(sofi.nativeColor());
-        const qreal o = sofi.opacity();
-        for (int y = 0; y < content.height(); ++y) {
-            auto *line = reinterpret_cast<QRgb *>(content.scanLine(y));
-            for (int x = 0; x < content.width(); ++x) {
-                line[x] = qRgba(qRound(qRed(line[x]) * (1 - o) + color.red() * o),
-                                qRound(qGreen(line[x]) * (1 - o) + color.green() * o),
-                                qRound(qBlue(line[x]) * (1 - o) + color.blue() * o),
-                                qAlpha(line[x]));
-            }
-        }
-        colorOverlayBaked = true;
-    }
-    QPoint offset;
-    const QImage baked = compositeLayerEffects(shape, content, guiModel, true, &offset);
-    const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), baked, "PNG");
+    const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), content, "PNG");
     if (name.isEmpty())
         return false;
     element->type = "Image";
-    const QRect rect(shape->rect().topLeft() + offset, baked.size());
-    if (!outputBase(shapeIndex, element, imports, rect))
+    if (!outputBase(shapeIndex, element, imports, shape->rect()))
         return false;
     // Fill opacity is in the pixels already
     element->properties.remove("opacity");
     if (shape->opacity() < 1.0)
         element->properties.insert("opacity", shape->opacity());
-    if (colorOverlayBaked) {
-        element->layers.removeIf([](const Element &layer) {
-            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay";
-        });
-    }
     element->properties.insert("source", u"\"images/%1\""_s.arg(name));
     element->properties.insert("fillMode", "Image.PreserveAspectFit");
     return true;
+}
+
+// Layer effects of an image or shape layer that Qt Quick items do not draw
+// are left out of the export, never painted into an image (see
+// docs/export_policy.md). Natively drawn: color overlay (Normal) and drop
+// shadow as MultiEffect / Qt5Compat effects outside NoGPU, the top-most
+// solid stroke of an image layer as a Rectangle border, and a gradient
+// overlay of a shape layer as its fill gradient.
+void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const
+{
+    if (!item)
+        return;
+    const bool isImage = item->type() == QPsdAbstractLayerItem::Image;
+
+    const auto borders = item->borders();
+    bool first = true;
+    for (const QPsdBorder *b : borders) {
+        if (!b || !b->isEnable() || b->size() <= 0)
+            continue;
+        const bool nativeBorder = first && isImage && b->fillType() == QPsdBorder::Solid
+            && supportsRectangleBorder();
+        first = false;
+        if (nativeBorder)
+            continue;
+        switch (b->fillType()) {
+        case QPsdBorder::Gradient: reportUnsupported(item, u"gradient stroke effect"_s); break;
+        case QPsdBorder::Pattern:  reportUnsupported(item, u"pattern stroke effect"_s); break;
+        default:                   reportUnsupported(item, u"stroke effect"_s); break;
+        }
+    }
+
+    const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
+    const QList<ShadowGlowEffect> shadowGlows =
+        shadowGlowEffects(item, guiModel ? guiModel->globalLightAngle() : 120.0);
+    if (hasShadowGlow(shadowGlows, ShadowGlowEffect::InnerShadow))
+        reportUnsupported(item, u"inner shadow effect"_s);
+    if (hasShadowGlow(shadowGlows, ShadowGlowEffect::OuterGlow))
+        reportUnsupported(item, u"outer glow effect"_s);
+
+    for (const auto &effect : item->effects()) {
+        if (effect.metaType() != QMetaType::fromType<QPsdSofiEffect>())
+            continue;
+        const auto sofi = effect.value<QPsdSofiEffect>();
+        if (effectMode() == NoGPU || sofi.blendMode() != QPsdBlend::Mode::Normal)
+            reportUnsupported(item, u"color overlay effect"_s);
+    }
+
+    if (effectMode() == NoGPU && parseDropShadow(item->dropShadow()))
+        reportUnsupported(item, u"drop shadow effect"_s);
+
+    // A pattern overlay on a vector shape; a fill layer without a path
+    // draws it as its pattern fill image
+    if (!isImage && item->patternFill()) {
+        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+        if (shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None)
+            reportUnsupported(item, u"pattern overlay effect"_s);
+    }
+
+    // Image layers still get these through saveLayerImage()
+    if (!isImage) {
+        if (!item->satin().isEmpty())
+            reportUnsupported(item, u"satin effect"_s);
+        if (!item->innerGlow().isEmpty())
+            reportUnsupported(item, u"inner glow effect"_s);
+    }
 }
 
 // A vector stroke painted with a gradient: a QGradient, or the texture a
@@ -3203,12 +2955,12 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
 {
     const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
-    // Stroke effects, and a pattern overlay or pattern fill on a vector
-    // shape, have no Qt Quick item: bake them with the shape. Fill layers
-    // (no path) keep their own pattern handling below.
-    if (hasStrokeEffect(shape)
-        || (shape->patternFill() && path.type != QPsdAbstractLayerItem::PathInfo::None)
-        || hasPatternPathFill(shape) || hasPatternStroke(shape)) {
+    // Effects Qt Quick items do not draw (stroke effects, a pattern overlay
+    // on a vector shape, ...) are left out and reported
+    reportUnsupportedEffects(shape);
+    // A pattern fill or pattern stroke on a vector shape has no Qt Quick
+    // item. Fill layers (no path) keep their own pattern handling below.
+    if (hasPatternPathFill(shape) || hasPatternStroke(shape)) {
         if (outputBakedShape(shapeIndex, element, imports))
             return true;
     }
@@ -4436,190 +4188,21 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
     if (name.isEmpty())
         return true;  // Skip image layers with no image data
 
-    // Apply color overlay (SOFI) effect by baking it into the exported PNG
-    for (const auto &effect : image->effects()) {
-        if (effect.canConvert<QPsdSofiEffect>()) {
-            const auto sofi = effect.value<QPsdSofiEffect>();
-            const QString path = dir.absoluteFilePath("images/"_L1 + name);
-            QImage img(path);
-            if (img.isNull())
-                break;
-            img = img.convertToFormat(QImage::Format_ARGB32);
-            const QColor overlayColor(sofi.nativeColor());
-            const qreal opacity = sofi.opacity();
-
-            // Create overlay image: SOFI color masked by original alpha
-            QImage overlayImg(img.size(), QImage::Format_ARGB32);
-            overlayImg.fill(Qt::transparent);
-            for (int y = 0; y < img.height(); ++y) {
-                const QRgb *srcLine = reinterpret_cast<const QRgb *>(img.constScanLine(y));
-                QRgb *dstLine = reinterpret_cast<QRgb *>(overlayImg.scanLine(y));
-                for (int x = 0; x < img.width(); ++x) {
-                    const int a = qAlpha(srcLine[x]);
-                    if (a > 0)
-                        dstLine[x] = qRgba(overlayColor.red(), overlayColor.green(), overlayColor.blue(), a);
-                }
-            }
-
-            if (QtPsdGui::isCustomBlendMode(sofi.blendMode())) {
-                QtPsdGui::customBlend(img, overlayImg, sofi.blendMode(), opacity);
-            } else {
-                // Step 1: Apply blend at full strength
-                QImage blended;
-                if (sofi.blendMode() == QPsdBlend::Mode::Normal) {
-                    blended = overlayImg;
-                } else {
-                    blended = img;
-                    QPainter painter(&blended);
-                    painter.setCompositionMode(QtPsdGui::compositionMode(sofi.blendMode()));
-                    painter.drawImage(0, 0, overlayImg);
-                    painter.end();
-                }
-                // Step 2: Mix blended result with original using SOFI opacity
-                for (int y = 0; y < img.height(); ++y) {
-                    const QRgb *bLine = reinterpret_cast<const QRgb *>(blended.constScanLine(y));
-                    QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-                    for (int x = 0; x < img.width(); ++x) {
-                        const int a = qAlpha(line[x]);
-                        if (a == 0) continue;
-                        const int r = qRound(qRed(line[x]) * (1.0 - opacity) + qRed(bLine[x]) * opacity);
-                        const int g = qRound(qGreen(line[x]) * (1.0 - opacity) + qGreen(bLine[x]) * opacity);
-                        const int b = qRound(qBlue(line[x]) * (1.0 - opacity) + qBlue(bLine[x]) * opacity);
-                        line[x] = qRgba(r, g, b, a);
-                    }
-                }
-            }
-            img.save(path);
-        }
-    }
-
-    // Inner shadows shade the layer pixels on top of the overlays, under
-    // the strokes, as QPsdView paints them
-    const auto *shadowGlowModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
-    const QList<ShadowGlowEffect> shadowGlows = imageScaling
-        ? QList<ShadowGlowEffect>()
-        : shadowGlowEffects(image, shadowGlowModel ? shadowGlowModel->globalLightAngle() : 120.0);
-    if (hasShadowGlow(shadowGlows, ShadowGlowEffect::InnerShadow)) {
-        const QImage saved(dir.absoluteFilePath("images/"_L1 + name));
-        const QImage shaded = applyInnerShadows(saved, shadowGlows);
-        if (!shaded.isNull() && shaded != saved) {
-            const QString shadedName = imageStore.save(
-                imageFileName(image->name() + "_inner_shadow"_L1, "PNG"_L1), shaded, "PNG");
-            if (!shadedName.isEmpty())
-                name = shadedName;
-        }
-    }
-
-    // Gradient and pattern strokes have no Qt Quick item: composite them
-    // into the image, as QPsdView paints them. The image grows by the part
-    // of the strokes outside the layer.
-    QRect imageRect;
-    bool strokesBaked = false;
-    const auto borders = image->borders();
-    const bool rasterStrokes = !imageScaling
-        && std::any_of(borders.cbegin(), borders.cend(), [](const QPsdBorder *b) {
-               return b && b->isEnable() && b->size() > 0 && b->fillType() != QPsdBorder::Solid;
-           });
-    if (rasterStrokes) {
-        const QImage saved(dir.absoluteFilePath("images/"_L1 + name));
-        const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
-        QPoint offset;
-        const QImage baked = compositeLayerEffects(image, saved.convertToFormat(QImage::Format_ARGB32),
-                                                   guiModel, false, &offset);
-        if (!offset.isNull() || baked.size() != saved.size()) {
-            const QString bakedName = imageStore.save(imageFileName(image->name(), "PNG"_L1), baked, "PNG");
-            if (!bakedName.isEmpty()) {
-                name = bakedName;
-                imageRect = QRect(image->rect().topLeft() + offset, baked.size());
-                strokesBaked = true;
-            }
-        }
-    }
-
-    // Outer glows go behind the layer. A Normal one is baked under the
-    // layer pixels (the image grows by the glow); any other blend mode needs
-    // the backdrop, so the glow becomes its own Image with that blend mode,
-    // placed below the layer by traverseTree().
-    QPoint glowOffset;
-    if (const auto glow = outerGlowOf(shadowGlows)) {
-        const QImage saved = QImage(dir.absoluteFilePath("images/"_L1 + name)).convertToFormat(QImage::Format_ARGB32);
-        QPoint offset;
-        const QImage glowImage = outerGlowImage(saved, *glow, &offset);
-        const QRect base = imageRect.isNull() ? image->rect() : imageRect;
-        const QRect glowRect(base.topLeft() + offset, glowImage.size());
-        if (glowImage.isNull()) {
-            // nothing to draw
-        } else if (glow->blendMode == QPsdBlend::Normal) {
-            QImage composite(glowImage.size(), QImage::Format_ARGB32_Premultiplied);
-            composite.fill(Qt::transparent);
-            QPainter painter(&composite);
-            painter.drawImage(0, 0, glowImage);
-            painter.drawImage(-offset, saved);
-            painter.end();
-            const QString glowName = imageStore.save(
-                imageFileName(image->name() + "_outer_glow"_L1, "PNG"_L1),
-                composite.convertToFormat(QImage::Format_ARGB32), "PNG");
-            if (!glowName.isEmpty()) {
-                name = glowName;
-                imageRect = glowRect;
-                glowOffset = offset;
-            }
-        } else if (effectMode() != NoGPU) {
-            // NoGPU has no blend shader: such a glow is left out there
-            const QString modeStr = blendModeString(glow->blendMode);
-            const QString glowName = imageStore.save(
-                imageFileName(image->name() + "_outer_glow"_L1, "PNG"_L1), glowImage, "PNG");
-            if (!glowName.isEmpty() && !modeStr.isEmpty()) {
-                Element glowElement;
-                glowElement.type = "Image";
-                if (outputBase(imageIndex, &glowElement, imports, glowRect)) {
-                    // Only the layer opacity fades the glow; it draws no
-                    // other effect
-                    glowElement.layers.clear();
-                    glowElement.properties.remove("layer.enabled");
-                    glowElement.properties.remove("opacity");
-                    if (image->opacity() < 1.0)
-                        glowElement.properties.insert("opacity", image->opacity());
-                    glowElement.properties.insert("source", u"\"images/%1\""_s.arg(glowName));
-                    glowElement.properties.insert("fillMode", "Image.PreserveAspectFit");
-                    glowElement.properties.insert("layer.enabled", true);
-                    glowElement.properties.insert("property string blendMode", u"\"%1\""_s.arg(modeStr));
-                    m_pendingGlows.append(glowElement);
-                }
-            }
-        }
-    }
-
-    // Dissolve has no Qt Quick blend: Photoshop shows each pixel of the layer
-    // fully or not at all, with a random threshold against its effective
-    // alpha. Bake that into the image with the same dither QPsdView uses;
-    // the displayed opacity (layer opacity and fill) is folded into the
-    // threshold, so the layer is emitted at full opacity with Normal blending.
-    const bool dissolveBaked = isDissolveBaked(image);
-    if (dissolveBaked) {
-        const QImage saved(dir.absoluteFilePath("images/"_L1 + name));
-        if (!saved.isNull()) {
-            QImage dissolved(saved.size(), QImage::Format_ARGB32);
-            dissolved.fill(Qt::transparent);
-            QtPsdGui::customBlend(dissolved, saved.convertToFormat(QImage::Format_ARGB32_Premultiplied),
-                                  QPsdBlend::Dissolve, displayOpacity(image).value_or(1.0));
-            const QString dissolvedName = imageStore.save(
-                imageFileName(image->name() + "_dissolve"_L1, "PNG"_L1), dissolved, "PNG");
-            if (!dissolvedName.isEmpty())
-                name = dissolvedName;
-        }
-    }
+    // The layer image is exported as it is: effects Qt Quick items do not
+    // draw (inner shadow, outer glow, gradient and pattern strokes, ...) and
+    // Dissolve are left out and reported, not painted into the image
+    reportUnsupportedEffects(image);
 
     element->type = "Image";
-    if (!outputBase(imageIndex, element, imports, imageRect))
+    if (!outputBase(imageIndex, element, imports))
         return false;
     element->properties.insert("source", u"\"images/%1\""_s.arg(name));
     element->properties.insert("fillMode", "Image.PreserveAspectFit");
-    if (dissolveBaked)
-        element->properties.remove("opacity");
 
+    // A solid stroke is a native Rectangle border
     const auto *border = image->border();
-    if (border && border->isEnable() && supportsRectangleBorder() && !strokesBaked) {
+    if (border && border->isEnable() && border->fillType() == QPsdBorder::Solid
+        && supportsRectangleBorder()) {
         Element wrapper;
         wrapper.type = "Rectangle";
         const qreal bw = border->size() * unitScale;
@@ -4638,25 +4221,24 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
             // Position image inside wrapper at the expand offset
             element->properties.remove("x");
             element->properties.remove("y");
-            element->properties.insert("x", expand + glowOffset.x());
-            element->properties.insert("y", expand + glowOffset.y());
+            element->properties.insert("x", expand);
+            element->properties.insert("y", expand);
         } else {
             if (!outputBase(imageIndex, &wrapper, imports))
                 return false;
             element->properties.remove("x");
             element->properties.remove("y");
-            if (glowOffset.isNull()) {
-                element->properties.insert("anchors.fill", "parent");
-            } else {
-                // The baked outer glow extends the image past the layer
-                element->properties.insert("x", glowOffset.x());
-                element->properties.insert("y", glowOffset.y());
-            }
+            element->properties.insert("anchors.fill", "parent");
         }
         // The wrapper carries the layer's opacity and effects; keeping them on
-        // the image as well would apply a drop shadow or opacity twice.
+        // the image as well would apply a drop shadow or opacity twice. The
+        // color overlay colors the layer pixels only, not the stroke.
+        const auto isColorOverlay = [](const Element &layer) {
+            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay";
+        };
         element->properties.remove("opacity");
-        element->layers.clear();
+        element->layers.removeIf([&](const Element &layer) { return !isColorOverlay(layer); });
+        wrapper.layers.removeIf(isColorOverlay);
         wrapper.properties.insert("color", "\"transparent\"");
         wrapper.children.append(*element);
         if (expand > 0) {
@@ -4674,8 +4256,6 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
             wrapper.children.append(overlay);
         }
         *element = wrapper;
-        if (dissolveBaked)
-            element->properties.remove("opacity");
     }
 
     return true;
@@ -4799,14 +4379,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             generated = outputShape(index, &element, imports);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            m_pendingGlows.clear();
             generated = outputImage(index, &element, imports);
             break; }
         default:
             return true;
         }
-        // Outer glows outputImage() emitted as their own Image
-        const QList<Element> glowElements = std::exchange(m_pendingGlows, {});
         if (!generated)
             return false;
 
@@ -4915,8 +4492,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (item->type() != QPsdAbstractLayerItem::Folder) {
             QPsdBlend::Mode effectiveMode = QPsdBlend::Invalid;
             // Leaf's own blend mode takes priority
-            // A baked dissolve layer composites like a Normal one
-            const auto leafMode = isDissolveBaked(item) ? QPsdBlend::Normal : item->record().blendMode();
+            auto leafMode = item->record().blendMode();
+            if (leafMode == QPsdBlend::Dissolve) {
+                // Qt Quick has no Dissolve blend: the layer composites like
+                // a Normal one, with its own opacity
+                reportUnsupported(item, u"blend mode Dissolve"_s);
+                leafMode = QPsdBlend::Normal;
+            }
             if (leafMode != QPsdBlend::Normal && leafMode != QPsdBlend::PassThrough && leafMode != QPsdBlend::Invalid) {
                 effectiveMode = leafMode;
             } else if (groupBlendMode != QPsdBlend::PassThrough && groupBlendMode != QPsdBlend::Invalid) {
@@ -4935,13 +4517,6 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                                           || !element.layers.isEmpty();
         if (!hasRenderableContent)
             return true;
-
-        // The outer glow goes right below its layer, shown with it
-        for (Element glow : glowElements) {
-            if (element.properties.contains("visible"_L1))
-                glow.properties.insert("visible", element.properties.value("visible"_L1));
-            parent->children.append(glow);
-        }
 
         if (!id.isEmpty()) {
             if (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea) {
