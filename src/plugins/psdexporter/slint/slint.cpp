@@ -16,6 +16,7 @@
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 
+#include <array>
 #include <cmath>
 
 #include <QtPsdCore/QPsdSofiEffect>
@@ -557,6 +558,40 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
     return true;
 };
 
+// Photoshop blends text colors in gamma 1.45 (its Color Settings default), so
+// the edge pixels of dark text come out lighter than a linear alpha blend of
+// the layer raster. Slint blends linearly; bring the coverage of the dark
+// pixels of a saved text raster to the gamma-blended value (measured against
+// the merged Image Data of psd-zoo text/leading and text/multiline, where it
+// maps every anti-aliasing step exactly). Lighter pixels are left alone.
+static void slintApplyTextGamma(const QString &path)
+{
+    QImage image(path);
+    if (image.isNull())
+        return;
+    image = image.convertToFormat(QImage::Format_ARGB32);
+    static const auto lut = [] {
+        std::array<uchar, 256> t{};
+        for (int i = 0; i < 256; ++i)
+            t[i] = uchar(qRound(255.0 * (1.0 - std::pow(1.0 - i / 255.0, 1.0 / 1.45))));
+        return t;
+    }();
+    bool changed = false;
+    for (int y = 0; y < image.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb px = line[x];
+            const int a = qAlpha(px);
+            if (a == 0 || a == 255 || qGray(px) >= 128)
+                continue;
+            line[x] = qRgba(qRed(px), qGreen(px), qBlue(px), lut[a]);
+            changed = true;
+        }
+    }
+    if (changed)
+        image.save(path, "PNG");
+}
+
 // True when a Slint Text element cannot reproduce the text layer's runs.
 // Rotated, skewed or non-uniformly scaled text cannot be a plain Text either
 // (a uniform scale is already folded into the font size).
@@ -566,11 +601,36 @@ static bool slintCannotExpressText(const QPsdTextLayerItem *text)
     if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
         || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
         return true;
+    // Multi-line text with custom leading: Slint Text has no line spacing.
+    {
+        QString all;
+        bool customLeading = false;
+        for (const auto &run : text->runs()) {
+            all += run.text;
+            // Explicit leading, or an Auto leading ratio other than the
+            // default 120% that a Slint Text approximates.
+            if (run.lineHeight >= 0 || (run.autoLeading > 0 && qAbs(run.autoLeading - 1.2) > 0.05))
+                customLeading = true;
+        }
+        // Text with empty paragraphs (paragraph spacing) keeps the native
+        // Text: its blank line already matches Photoshop's paragraph gap
+        // better than the raster does (measured, text/paragraph_*).
+        const QString trimmed = all.trimmed();
+        if (customLeading && trimmed.contains(QRegularExpression(u"[\\r\\n\\x03]"_s))
+            && !trimmed.contains(QRegularExpression(u"[\\r\\n\\x03]\\s*[\\r\\n\\x03]"_s)))
+            return true;
+    }
+    // Vertical text: a Slint Text only lays out horizontally.
+    if (text->orientation() == Qt::Vertical)
+        return true;
     const auto isEmoji = [](char32_t c) {
         return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
     };
     for (const auto &run : text->runs()) {
         if (run.fauxBold || run.fauxItalic || run.fontCaps == 1)
+            return true;
+        // Underline and strikethrough lines are not drawn by the Text.
+        if (run.underline || run.strikethrough)
             return true;
         if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
             return true;
@@ -605,6 +665,7 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         imageStore = QPsdImageStore(dir, "images"_L1);
         const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
         if (!name.isEmpty()) {
+            slintApplyTextGamma(dir.filePath(u"images/"_s + name));
             element->type = "Image";
             if (!outputBase(textIndex, element, imports))
                 return false;
