@@ -779,62 +779,16 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"layer blur"_s);
 }
 
-// Separable Gaussian blur of an 8-bit coverage image (sigma in pixels)
-static void lvglBlurCoverage(QImage &coverage, double sigma)
-{
-    const int radius = qCeil(3.0 * sigma);
-    if (radius <= 0 || coverage.isNull())
-        return;
-    QList<float> kernel(2 * radius + 1);
-    float sum = 0;
-    for (int k = -radius; k <= radius; ++k) {
-        kernel[k + radius] = float(std::exp(-(k * k) / (2.0 * sigma * sigma)));
-        sum += kernel[k + radius];
-    }
-    for (float &k : kernel)
-        k /= sum;
-    const int w = coverage.width();
-    const int h = coverage.height();
-    QList<float> tmp(qsizetype(w) * h);
-    for (int y = 0; y < h; ++y) {
-        const uchar *src = coverage.constScanLine(y);
-        for (int x = 0; x < w; ++x) {
-            float acc = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                const int sx = x + k;
-                if (sx >= 0 && sx < w)
-                    acc += kernel[k + radius] * src[sx];
-            }
-            tmp[qsizetype(y) * w + x] = acc;
-        }
-    }
-    for (int y = 0; y < h; ++y) {
-        uchar *dst = coverage.scanLine(y);
-        for (int x = 0; x < w; ++x) {
-            float acc = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                const int sy = y + k;
-                if (sy >= 0 && sy < h)
-                    acc += kernel[k + radius] * tmp[qsizetype(sy) * w + x];
-            }
-            dst[x] = uchar(qBound(0, qRound(acc), 255));
-        }
-    }
-}
-
-// A vector mask below full density or with a feather has no LVGL
-// counterpart: an lv_obj (or the layer raster) only shows the hard mask
-// shape. Photoshop shows the layer outside the mask at (255 - density) / 255
-// and softens the mask edge with a Gaussian of sigma = feather, so the layer
-// is drawn into an lv_image with that alpha: a shape's fill over the whole
-// canvas (a fill layer fills the canvas; the vector mask is what limits it),
-// an image layer's pixels at its rect. The image is cropped to its non-empty
-// pixels and placed in canvas coordinates, like outputBase(); the layer and
-// fill opacity stay on style_opa.
+// LVGL has no vector mask density below full or feather: an lv_obj (or an
+// image layer's lv_image) only shows the hard mask shape, or none at all.
+// The layer is drawn natively without them: a shape as outputShape() draws
+// it, its vector mask being its geometry, and the density and the feather
+// are left out and reported; an image layer as outputImage() draws it, with
+// the whole vector mask left out and reported. Nothing is drawn into an
+// image to imitate the soft mask.
 //
-// Returns false, leaving element untouched, when the layer has no such mask
-// or its content cannot be drawn here (strokes, effects, raster masks): the
-// native output (outputShape / outputImage) is used then.
+// Returns false, leaving element untouched, when the layer has no such mask:
+// the caller's native output (outputShape / outputImage) is used then.
 bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Element *element) const
 {
     const auto *item = model()->layerItem(index);
@@ -845,121 +799,22 @@ bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Elem
     const double feather = item->vectorMaskFeather();
     if (vm.type == QPsdAbstractLayerItem::PathInfo::None || (density >= 255 && feather <= 0))
         return false;
-    if (!item->effects().isEmpty() || !item->dropShadow().isEmpty() || item->border()
-        || !item->layerMask().isNull())
-        return false;
 
-    QPainterPath maskPath;
-    switch (vm.type) {
-    case QPsdAbstractLayerItem::PathInfo::Rectangle:
-        maskPath.addRect(vm.rect);
-        break;
-    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
-        maskPath.addRoundedRect(vm.rect, vm.radius, vm.radius);
-        break;
-    default:
-        maskPath = vm.path;
-        break;
-    }
-    if (maskPath.isEmpty())
-        return false;
-
-    const QRect canvas(QPoint(0, 0), canvasSize());
-    const QPoint origin = item->rect().topLeft();
-    QImage content(canvas.size(), QImage::Format_ARGB32_Premultiplied);
-    if (content.isNull())
-        return false;
-    content.fill(Qt::transparent);
     switch (item->type()) {
-    case QPsdAbstractLayerItem::Shape: {
-        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
-        if (shape->pen().style() != Qt::NoPen)
-            return false;
-        const QGradient *gradient = effectiveGradient(shape);
-        const QBrush brush = gradient ? QBrush(*gradient) : shape->brush();
-        if (brush.style() == Qt::NoBrush)
-            return false;
-        QPainter p(&content);
-        p.translate(origin);
-        p.fillRect(QRectF(canvas.translated(-origin)), brush);
-        break; }
-    case QPsdAbstractLayerItem::Image: {
-        const QImage image = item->image();
-        if (image.isNull())
-            return false;
-        QPainter p(&content);
-        p.drawImage(origin, image);
-        break; }
+    case QPsdAbstractLayerItem::Shape:
+        if (density < 255)
+            reportUnsupported(item, u"vector mask density"_s);
+        if (feather > 0)
+            reportUnsupported(item, u"vector mask feather"_s);
+        outputShape(index, element);
+        break;
+    case QPsdAbstractLayerItem::Image:
+        reportUnsupported(item, u"vector mask"_s);
+        outputImage(index, element);
+        break;
     default:
         return false;
     }
-
-    QImage coverage(canvas.size(), QImage::Format_Grayscale8);
-    coverage.fill(0);
-    {
-        QImage paint(canvas.size(), QImage::Format_ARGB32_Premultiplied);
-        paint.fill(Qt::transparent);
-        QPainter p(&paint);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.translate(origin);
-        p.fillPath(maskPath, Qt::black);
-        p.end();
-        for (int y = 0; y < canvas.height(); ++y) {
-            const QRgb *in = reinterpret_cast<const QRgb *>(paint.constScanLine(y));
-            uchar *out = coverage.scanLine(y);
-            for (int x = 0; x < canvas.width(); ++x)
-                out[x] = uchar(qAlpha(in[x]));
-        }
-    }
-    if (feather > 0)
-        lvglBlurCoverage(coverage, feather);
-
-    // alpha = outside + (1 - outside) * coverage, outside = (255 - density) / 255
-    const int outside = 255 - density;
-    QImage out = content.convertToFormat(QImage::Format_ARGB32);
-    int left = canvas.width(), right = -1, top = canvas.height(), bottom = -1;
-    for (int y = 0; y < canvas.height(); ++y) {
-        const uchar *c = coverage.constScanLine(y);
-        QRgb *line = reinterpret_cast<QRgb *>(out.scanLine(y));
-        for (int x = 0; x < canvas.width(); ++x) {
-            const int m = outside + (255 - outside) * c[x] / 255;
-            const int a = (qAlpha(line[x]) * m + 127) / 255;
-            line[x] = qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]), a);
-            if (a) {
-                left = std::min(left, x);
-                right = std::max(right, x);
-                top = std::min(top, y);
-                bottom = std::max(bottom, y);
-            }
-        }
-    }
-    if (right < 0)
-        return false;
-    const QRect bounds(QPoint(left, top), QPoint(right, bottom));
-    QImage cropped = out.copy(bounds);
-    // Scaled like the other layer images (saveLayerImage)
-    if (imageScaling) {
-        const QSize scaledSize(qMax(1, qRound(bounds.width() * horizontalScale)),
-                               qMax(1, qRound(bounds.height() * verticalScale)));
-        if (cropped.size() != scaledSize)
-            cropped = cropped.scaled(scaledSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    }
-
-    imageStore = QPsdImageStore(dir, "images"_L1);
-    const QString name = imageStore.save(imageFileName(item->name(), "PNG"_L1), cropped, "PNG");
-    if (name.isEmpty())
-        return false;
-    const QFileInfo fi(name);
-    const QString imageName = fi.completeBaseName();
-    exportedImages.append(qMakePair(imageName, name));
-
-    Element image;
-    image.type = "lv_image";
-    image.id = element->id;
-    // Opacity as for the native element (layer and fill opacity)
-    outputBase(index, &image, bounds);
-    image.attributes.insert("src", imageName);
-    *element = image;
     return true;
 }
 
@@ -1161,29 +1016,68 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     return true;
 }
 
+// A shape layer is always a native lv_obj: a rectangle, a rounded rectangle
+// or, for what LVGL cannot draw, a placeholder at the layer's bounds. What
+// LVGL cannot draw of it is left out and reported, never drawn into an image
+// (owner, 2026-12-23):
+// - a stroke painted with a gradient, a diamond gradient or a pattern
+//   (LVGL borders are one solid color)
+// - a diamond gradient fill (a texture brush), a hatch fill or a pattern fill
+// - a layer mask (an lv_obj has no raster mask)
+// - the geometry of a non-square ellipse (lv_obj radius draws a stadium) and
+//   of any other custom vector path (an empty placeholder object stands at
+//   the layer's bounds, without fill and stroke)
 bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element *element) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
 
-    // Gradient strokes are left alone (no plain border)
-    const bool hasPen = shape->pen().style() != Qt::NoPen
-        && !(shape->pen().brush().gradient());
+    bool hasPen = shape->pen().style() != Qt::NoPen;
+    if (hasPen) {
+        const QBrush penBrush = shape->pen().brush();
+        QString omitted;
+        if (penBrush.gradient())
+            omitted = u"gradient stroke"_s;
+        else if (penBrush.style() == Qt::TexturePattern)
+            omitted = u"diamond gradient stroke"_s;
+        else if (!shape->strokePatternId().isEmpty())
+            omitted = u"pattern stroke"_s;
+        else if (penBrush.style() != Qt::SolidPattern)
+            omitted = u"stroke"_s;
+        if (!omitted.isEmpty()) {
+            reportUnsupported(shape, omitted);
+            hasPen = false;
+        }
+    }
+
+    const QGradient *gradient = effectiveGradient(shape);
+    bool hasFill = gradient || shape->brush().style() == Qt::SolidPattern;
+    if (!gradient) {
+        const Qt::BrushStyle bs = shape->brush().style();
+        if (bs == Qt::TexturePattern)
+            reportUnsupported(shape, u"diamond gradient fill"_s);
+        else if (bs != Qt::NoBrush && bs != Qt::SolidPattern)
+            reportUnsupported(shape, u"fill"_s);
+        else if (bs == Qt::NoBrush && !shape->vscgPatternId().isEmpty())
+            reportUnsupported(shape, u"pattern fill"_s);
+    }
+
+    if (!shape->layerMask().isNull())
+        reportUnsupported(shape, u"layer mask"_s);
 
     auto outputGradientOrSolid = [&](Element *el) {
-        const QGradient *g = effectiveGradient(shape);
-        if (g) {
+        if (gradient) {
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
-            exportedGradients.append(makeGradientDef(gradName, g));
+            exportedGradients.append(makeGradientDef(gradName, gradient));
             el->attributes.insert("style_bg_grad", gradName);
-        } else if (shape->brush() != Qt::NoBrush) {
+        } else if (hasFill) {
             QColor color = shape->brush().color();
             el->attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
             el->attributes.insert("style_bg_opa", QString::number(color.alpha()));
-        }
-        else
+        } else {
             el->attributes.insert("style_bg_opa", "0");
+        }
         // Remove default LVGL theme border unless the shape has a pen
         if (hasPen) {
             const qreal bw = computeStrokeWidth(shape->pen(), unitScale);
@@ -1196,51 +1090,26 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         }
     };
 
-    // A layer mask cannot be expressed with a plain filled object
-    if (!shape->layerMask().isNull())
-        return outputShapeImage(shape, shapeIndex, element);
+    // A non-square ellipse is a custom path of the ellipse in path.rect
+    // (QPsdAbstractLayerItem::vectorMask); lv_obj draws it as a stadium, the
+    // nearest shape it has
+    const bool isEllipse = [&] {
+        if (path.type != QPsdAbstractLayerItem::PathInfo::Path || path.rect.isEmpty())
+            return false;
+        QPainterPath ellipse;
+        ellipse.addEllipse(path.rect);
+        return ellipse == path.path;
+    }();
 
-    // LVGL borders and lines are one colour: a stroke painted with a gradient
-    // or a texture is only in the layer image (fill and stroke together)
-    if (shape->pen().style() != Qt::NoPen
-        && (shape->pen().brush().gradient()
-            || shape->pen().brush().style() == Qt::TexturePattern))
-        return outputShapeImage(shape, shapeIndex, element);
-
-    // A texture brush (the diamond gradient fill) or a hatch pattern is not a
-    // colour lv_obj can show: reading its colour would draw solid black. The
-    // layer image carries the fill.
-    if (!effectiveGradient(shape)) {
-        const Qt::BrushStyle bs = shape->brush().style();
-        if (bs != Qt::NoBrush && bs != Qt::SolidPattern)
-            return outputShapeImage(shape, shapeIndex, element);
-    }
-
-    switch (path.type) {
-    case QPsdAbstractLayerItem::PathInfo::None: {
-        const QGradient *g = effectiveGradient(shape);
-        if (g || shape->brush() != Qt::NoBrush) {
-            element->type = "lv_obj";
-            if (!outputBase(shapeIndex, element))
-                return false;
-            outputGradientOrSolid(element);
-        } else {
-            // No gradient and no brush — fall back to image
-            outputShapeImage(shape, shapeIndex, element);
-        }
-        break; }
-    case QPsdAbstractLayerItem::PathInfo::Rectangle:
-    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: {
-        // A non-square ellipse is detected as a rounded rectangle whose radius
-        // reaches half the smaller side; lv_obj radius would draw a stadium,
-        // so use the layer raster instead.
-        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
-            && path.radius * 2 >= qMin(path.rect.width(), path.rect.height())
-            && path.rect.width() != path.rect.height()) {
-            if (!outputShapeImage(shape, shapeIndex, element))
-                return false;
-            break;
-        }
+    if (path.type == QPsdAbstractLayerItem::PathInfo::None) {
+        element->type = "lv_obj";
+        if (!outputBase(shapeIndex, element))
+            return false;
+        outputGradientOrSolid(element);
+    } else if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+               || path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle || isEllipse) {
+        if (isEllipse)
+            reportUnsupported(shape, u"ellipse geometry"_s);
         element->type = "lv_obj";
         QRect outer;
         if (hasPen) {
@@ -1254,20 +1123,26 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
 
         outputGradientOrSolid(element);
 
-        if (path.radius > 0)
-            element->attributes.insert("style_radius", QString::number(qRound(path.radius)));
-
-        break; }
-    case QPsdAbstractLayerItem::PathInfo::Path:
-    default: {
-        // For complex paths, export as image
-        if (!outputShapeImage(shape, shapeIndex, element))
+        const qreal radius = isEllipse ? qMin(path.rect.width(), path.rect.height()) / 2 : path.radius;
+        if (radius > 0)
+            element->attributes.insert("style_radius", QString::number(qRound(radius)));
+    } else {
+        // LVGL draws no custom vector path: an empty object keeps the
+        // layer's place, its id and its opacity
+        reportUnsupported(shape, u"path geometry"_s);
+        element->type = "lv_obj";
+        if (!outputBase(shapeIndex, element))
             return false;
-        break; }
+        element->attributes.insert("style_bg_opa", "0");
+        element->attributes.insert("style_border_width", "0");
     }
     return true;
 }
 
+// The shape layer's raster as an lv_image. Nothing calls it: a shape is
+// never drawn as an image to imitate Photoshop (owner, 2026-12-23). It is
+// kept only as the output of a shape a person marks for image export with an
+// export hint, which this exporter does not handle yet.
 bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const
 {
     if (shape->image().isNull())

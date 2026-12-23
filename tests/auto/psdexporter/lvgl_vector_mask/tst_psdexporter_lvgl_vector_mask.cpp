@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include <QtTest/QtTest>
-#include <QtGui/QImage>
-#include <QtGui/QPainter>
-#include <QtPsdCore/QPsdParser>
 #include <QtPsdGui/QtPsdGui>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdExporter/QPsdExporterPlugin>
@@ -13,19 +10,18 @@
 using namespace Qt::StringLiterals;
 
 // Vector masks below full density (psd-zoo mask/vector_mask_density) or with
-// a feather (mask/vector_mask_feather): an lv_obj or the layer raster only
-// shows the hard mask shape, so the LVGL exporter draws such a layer into an
-// lv_image whose alpha holds the outside density and the feathered edge.
-// Checks the generated main_screen.c and composes the exported images as
-// LVGL places them, comparing the result with the Photoshop-merged Image
-// Data over the whole canvas. Hard vector masks keep their native object.
+// a feather (mask/vector_mask_feather) have no LVGL counterpart. What LVGL
+// cannot express stays unsupported (owner, 2026-12-23): the shape keeps its
+// native filled lv_obj with the hard mask shape, the density and the feather
+// are left out and reported, and no image is drawn for the layer. Hard
+// vector masks keep their native object without any report.
 class tst_PsdExporterLvglVectorMask : public QObject
 {
     Q_OBJECT
 private slots:
     void initTestCase();
-    void softMask_data();
-    void softMask();
+    void softMaskStaysNative_data();
+    void softMaskStaysNative();
     void hardMaskStaysNative_data();
     void hardMaskStaysNative();
 
@@ -40,6 +36,7 @@ private:
         bool hasBgColor = false;
     };
     QList<Object> exportFile(const QString &file, QTemporaryDir *dir);
+    QString shapeName(const QString &file) const;
     QPsdExporterPlugin *plugin = nullptr;
 };
 
@@ -98,104 +95,65 @@ QList<tst_PsdExporterLvglVectorMask::Object> tst_PsdExporterLvglVectorMask::expo
     return objects;
 }
 
-void tst_PsdExporterLvglVectorMask::softMask_data()
+// The name of the file's only shape layer
+QString tst_PsdExporterLvglVectorMask::shapeName(const QString &file) const
 {
-    QTest::addColumn<QString>("file");
-    QTest::addColumn<QString>("layerImage");
-    QTest::addColumn<double>("maxMean");
-    QTest::addColumn<int>("maxDiff");
-    // Measured against the Image Data: density 0.00 mean / 0 max, feather
-    // 0.60 mean / 4 max (Gaussian edge rounding). The hard lv_obj this
-    // replaces scored 66.72 % (density: the fill outside the mask was
-    // missing) and 92.38 % (feather: a hard edge) in the similarity metric.
-    QTest::newRow("vector_mask_density") << u"mask/vector_mask_density.psd"_s
-                                         << u"density_vector.png"_s << 0.5 << 4;
-    QTest::newRow("vector_mask_feather") << u"mask/vector_mask_feather.psd"_s
-                                         << u"feathered_vector.png"_s << 1.0 << 8;
+    QPsdGuiLayerTreeItemModel gui;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&gui);
+    model.load(QFINDTESTDATA("../../3rdparty/psd-zoo/"_L1 + file));
+    for (int i = 0; i < model.rowCount(); ++i) {
+        const auto *item = model.layerItem(model.index(i, 0));
+        if (item && item->type() == QPsdAbstractLayerItem::Shape)
+            return item->name();
+    }
+    return {};
 }
 
-void tst_PsdExporterLvglVectorMask::softMask()
+void tst_PsdExporterLvglVectorMask::softMaskStaysNative_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QStringList>("attributes");
+    QTest::newRow("vector_mask_density") << u"mask/vector_mask_density.psd"_s
+                                         << QStringList { u"vector mask density"_s };
+    QTest::newRow("vector_mask_feather") << u"mask/vector_mask_feather.psd"_s
+                                         << QStringList { u"vector mask feather"_s };
+}
+
+void tst_PsdExporterLvglVectorMask::softMaskStaysNative()
 {
     QFETCH(QString, file);
-    QFETCH(QString, layerImage);
-    QFETCH(double, maxMean);
-    QFETCH(int, maxDiff);
+    QFETCH(QStringList, attributes);
+
+    const QString name = shapeName(file);
+    QVERIFY2(!name.isEmpty(), qPrintable(file + u": no shape layer"_s));
 
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const auto objects = exportFile(file, &dir);
     QVERIFY2(!objects.isEmpty(), qPrintable(file + u": export failed"_s));
 
-    // The masked layer is an lv_image, not a hard-edged filled lv_obj; the
-    // root view, the background and the masked layer
-    QStringList sources;
+    // Kept: the shape is a filled lv_obj with the hard mask shape; the only
+    // image is the background layer
+    int images = 0;
+    int filled = 0;
     for (const auto &o : objects) {
-        QVERIFY2(!o.hasBgColor, qPrintable(file + u" should draw its soft vector mask as an image"_s));
         if (o.type == "lv_image"_L1)
-            sources.append(o.src);
+            ++images;
+        if (o.type == "lv_obj"_L1 && o.hasBgColor)
+            ++filled;
     }
-    QCOMPARE(sources.size(), 2);
-    QVERIFY2(sources.contains(layerImage), qPrintable(sources.join(u", "_s)));
+    QCOMPARE(images, 1);
+    QCOMPARE(filled, 1);
+    QCOMPARE(QDir(dir.filePath(u"images"_s)).entryList({ u"*.png"_s }, QDir::Files).size(), 1);
 
-    const QString psdPath = QFINDTESTDATA("../../3rdparty/psd-zoo/"_L1 + file);
-    QPsdParser parser;
-    parser.load(psdPath);
-    const QImage truth = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
-                                                    parser.colorModeData(), parser.iccProfile())
-                             .convertToFormat(QImage::Format_ARGB32);
-    QVERIFY(!truth.isNull());
-
-    // Compose the images as LVGL places them (children of the root view at
-    // their position and size, style_opa applied)
-    QImage canvas(truth.size(), QImage::Format_ARGB32);
-    canvas.fill(Qt::white);
-    QPainter painter(&canvas);
-    for (const auto &o : objects) {
-        if (o.type != "lv_image"_L1)
-            continue;
-        QCOMPARE(o.parent, u"root"_s);
-        const QImage img(dir.filePath(u"images/"_s + o.src));
-        QVERIFY2(!img.isNull(), qPrintable(o.src));
-        QCOMPARE(img.size(), o.size);
-        painter.setOpacity(o.opa / 255.0);
-        painter.drawImage(o.pos, img);
+    // Reported, once each, and nothing else for this layer
+    QStringList reported;
+    for (const auto &u : plugin->unsupportedAttributes()) {
+        if (u.layerName == name)
+            reported.append(u.attribute);
     }
-    painter.end();
-
-    // The masked layer's image carries partial alpha (outside density or
-    // feathered edge), not only 0 and 255
-    {
-        const QImage layer = QImage(dir.filePath(u"images/"_s + layerImage)).convertToFormat(QImage::Format_ARGB32);
-        bool partial = false;
-        for (int y = 0; y < layer.height() && !partial; ++y) {
-            const QRgb *line = reinterpret_cast<const QRgb *>(layer.constScanLine(y));
-            for (int x = 0; x < layer.width(); ++x) {
-                if (qAlpha(line[x]) > 0 && qAlpha(line[x]) < 255) {
-                    partial = true;
-                    break;
-                }
-            }
-        }
-        QVERIFY2(partial, qPrintable(layerImage + u" has no partial alpha"_s));
-    }
-
-    qint64 diff = 0;
-    int worst = 0;
-    for (int y = 0; y < truth.height(); ++y) {
-        const QRgb *a = reinterpret_cast<const QRgb *>(truth.constScanLine(y));
-        const QRgb *b = reinterpret_cast<const QRgb *>(canvas.constScanLine(y));
-        for (int x = 0; x < truth.width(); ++x) {
-            for (const int d : { qAbs(qRed(a[x]) - qRed(b[x])), qAbs(qGreen(a[x]) - qGreen(b[x])),
-                                 qAbs(qBlue(a[x]) - qBlue(b[x])) }) {
-                diff += d;
-                worst = std::max(worst, d);
-            }
-        }
-    }
-    const double mean = double(diff) / (3.0 * truth.width() * truth.height());
-    qDebug() << file << "mean abs diff" << mean << "max" << worst;
-    QVERIFY2(mean < maxMean && worst <= maxDiff,
-             qPrintable(u"%1: mean abs difference %2, max %3"_s.arg(file).arg(mean).arg(worst)));
+    QCOMPARE(reported, attributes);
 }
 
 void tst_PsdExporterLvglVectorMask::hardMaskStaysNative_data()
@@ -207,8 +165,8 @@ void tst_PsdExporterLvglVectorMask::hardMaskStaysNative_data()
     QTest::newRow("vector_mask_disabled") << u"mask/vector_mask_disabled.psd"_s;
 }
 
-// Full density without feather: the native filled lv_obj stays, and the
-// only image is the background
+// Full density without feather: the native filled lv_obj stays, the only
+// image is the background, and nothing is reported
 void tst_PsdExporterLvglVectorMask::hardMaskStaysNative()
 {
     QFETCH(QString, file);
@@ -226,6 +184,8 @@ void tst_PsdExporterLvglVectorMask::hardMaskStaysNative()
     }
     QCOMPARE(images, 1);
     QCOMPARE(filled, 1);
+    for (const auto &u : plugin->unsupportedAttributes())
+        QVERIFY2(!u.attribute.startsWith(u"vector mask"_s), qPrintable(u.layerName + u": "_s + u.attribute));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglVectorMask)
