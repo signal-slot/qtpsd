@@ -6,12 +6,13 @@ const MainScreen: React.FC = () => {
   return (
     <View style={styles.root}>
       <View style={styles.style0}>
-        <Svg width={131} height={93} style={styles.style1}>
+        <Svg width={153} height={114} style={styles.style1}>
           <Path
             d="M 76.7117 11.0005 C 76.7117 11.0005 129.154 29.6605 129.154 29.6605 C 129.154 29.6605 141.937 71.1084 141.937 71.1084 C 141.937 71.1084 105.436 104.133 105.436 104.133 C 105.436 104.133 47.1361 103.866 47.1361 103.866 C 47.1361 103.866 10.9386 70.5087 10.9386 70.5087 C 10.9386 70.5087 24.101 29.1796 24.101 29.1796 C 24.101 29.1796 76.7117 11.0005 76.7117 11.0005 Z"
             fill="#5A6F0E"
             stroke="#E5FC14"
-            strokeWidth={17}
+            strokeWidth={17.25}
+            strokeMiterlimit={100}
           />
         </Svg>
         <Svg width={131} height={93} style={styles.style3}>
