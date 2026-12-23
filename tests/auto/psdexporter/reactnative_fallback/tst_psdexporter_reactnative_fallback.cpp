@@ -55,7 +55,9 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << u"baked"_s << 98.0;
     QTest::newRow("group/passthrough") << u"group/passthrough.psd"_s << u"baked"_s << 98.0;
     QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << u"baked"_s << 98.0;
+    // A Normal colour overlay at full opacity is native (reactnative_effects);
+    // other blend modes are baked
+    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"baked"_s << 98.0;
     QTest::newRow("effect/multiple_effects") << u"effect/multiple_effects.psd"_s << u"baked"_s << 98.0;
     QTest::newRow("text/with_effect") << u"text/with_effect.psd"_s << u"baked"_s << 98.0;
     // A document without layers: the whole merged.png. Not rendered here,
