@@ -15,11 +15,11 @@ using namespace Qt::StringLiterals;
 // Exports psd-zoo files through the LVGL plugin into the build tree and
 // checks the per-layer bake: every layer LVGL cannot express (blend modes
 // other than Multiply, Linear Dodge, Subtract and Difference, group blend
-// modes, adjustments, clipping, satin, inner glow, overlays with a non-Normal
-// blend mode) is an lv_image showing images/<name>_baked.png at the layer's
-// own place, the four native blend modes stay native, every other layer keeps
-// its own object, and no layered document falls back to the whole-document
-// merged.png.
+// modes, adjustments, clipping, overlays with a non-Normal blend mode, and
+// every effect other than a color or gradient overlay) is an lv_image showing
+// images/<name>_baked.png at the layer's own place, the four native blend
+// modes stay native, every other layer keeps its own object, and no layered
+// document falls back to the whole-document merged.png.
 //
 // Ground truth is only the Photoshop-merged Image Data inside the psd-zoo
 // files (QPsdGuiLayerTreeItemModel::mergedImage()).
@@ -35,7 +35,8 @@ Caps lvglCapabilities()
     caps.blendModes = { QPsdBlend::Mode::Multiply, QPsdBlend::Mode::LinearDodge,
                         QPsdBlend::Mode::Subtract, QPsdBlend::Mode::Difference };
     caps.layerMasks = true;
-    caps.effects = Caps::Effects(Caps::AllEffects) & ~Caps::Effects(Caps::Satin | Caps::InnerGlow);
+    // Only the color overlay and the gradient overlay are drawn on the layer image
+    caps.effects = Caps::ColorOverlay | Caps::GradientOverlay;
     return caps;
 }
 
@@ -284,10 +285,11 @@ void tst_PsdExporterLvglBake::exportBaked_data()
     QTest::newRow("effect/satin") << u"effect/satin.psd"_s << 1;
     QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << 1;
     QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << 1;
+    QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << 1;
     // Native features stay native
     QTest::newRow("mask/mask") << u"mask/mask.psd"_s << 0;
     QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << 0;
-    QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << 0;
+    QTest::newRow("effect/gradient_overlay") << u"effect/gradient_overlay.psd"_s << 0;
     QTest::newRow("group/blend_normal") << u"group/blend_normal.psd"_s << 0;
 }
 
