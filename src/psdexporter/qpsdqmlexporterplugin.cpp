@@ -1811,6 +1811,69 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         element->properties.insert("color", "\"#000000\"");
         return true;
     }
+    // List items: the geometry of the markers and the text of each list,
+    // and the marker of an item run drawn as a child of the Text of the
+    // item's first line, which sits on the line's first baseline
+    const bool hasList = supportsFontFamily()
+        && std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listId >= 0; });
+    const QHash<int, ListGeometry> geometries = hasList ? listGeometries(runs) : QHash<int, ListGeometry>();
+    auto appendListMarker = [&](Element *textElement, const QPsdTextLayerItem::Run &run, qreal markerX) {
+        const QString color = colorOrBinding(textLayer, u"fill"_s, run.color, imports);
+                const QFont markerFont = listMarkerPixelFont(run);
+        QtPsdGui::BulletShape shape;
+        if (run.listBullet) {
+            const bool bold = run.fauxBold || run.font.bold()
+                || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
+            shape = QtPsdGui::bulletShape(run.listMarker.at(0), run.listMarkerFont.pointSizeF(), bold);
+        }
+        Element marker;
+        if (shape.kind != QtPsdGui::BulletShapeKind::None) {
+            // Photoshop's bullet shapes, centred in the marker column at
+            // a fixed height over the baseline
+            const qreal bulletAdvance = QFontMetricsF(markerFont).horizontalAdvance(QChar(0x2022));
+            const qreal size = shape.size * fontScaleFactor;
+            marker.type = "Rectangle";
+            marker.properties.insert("x", markerX + (bulletAdvance / 2 + shape.dx) * horizontalScale - size / 2);
+            marker.properties.insert("y", u"parent.baselineOffset + %1"_s
+                .arg(shape.dy * verticalScale - size / 2));
+            marker.properties.insert("width", size);
+            marker.properties.insert("height", size);
+            marker.properties.insert("antialiasing", true);
+            if (shape.kind != QtPsdGui::BulletShapeKind::Square)
+                marker.properties.insert("radius", size / 2);
+            if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
+                marker.properties.insert("color", "\"transparent\""_L1);
+                marker.properties.insert("border.width", shape.stroke * fontScaleFactor);
+                marker.properties.insert("border.color", color);
+            } else {
+                marker.properties.insert("color", color);
+            }
+        } else {
+            qreal pixelSize = markerFont.pixelSize();
+            if (run.listBullet) {
+                // A bullet glyph wider than "•" is drawn smaller
+                const QFontMetricsF mfm(markerFont);
+                const qreal advance = mfm.horizontalAdvance(run.listMarker);
+                const qreal bulletAdvance = mfm.horizontalAdvance(QChar(0x2022));
+                if (advance > bulletAdvance && bulletAdvance > 0)
+                    pixelSize *= bulletAdvance / advance;
+            }
+            marker.type = "Text";
+            marker.properties.insert("renderType", "Text.NativeRendering"_L1);
+            marker.properties.insert("text", u"\"%1\""_s.arg(qmlString(run.listMarker)));
+            marker.properties.insert("font.family", u"\"%1\""_s.arg(markerFont.family()));
+            marker.properties.insert("font.pixelSize", std::round(pixelSize * fontScaleFactor));
+            if (markerFont.bold())
+                marker.properties.insert("font.bold", true);
+            if (markerFont.italic())
+                marker.properties.insert("font.italic", true);
+            marker.properties.insert("color", color);
+            marker.properties.insert("x", markerX);
+            marker.properties.insert("y", "parent.baselineOffset - baselineOffset"_L1);
+        }
+        textElement->children.append(marker);
+    };
+
     // Qt Quick point text: lay it out as Photoshop does. Qt for MCUs, whose
     // Text has no font.family (nor renderType, style, transforms or fixed
     // line heights), and paragraph text keep the layout below.
@@ -1940,7 +2003,12 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         const Qt::Alignment hAlign = firstRun.alignment & Qt::AlignHorizontal_Mask;
         const QRectF bounds = text->bounds();
 
-        if (spans.size() == 1) {
+        // Left aligned list items of point text get their markers and
+        // hanging indents in the multi-run layout below
+        const bool pointList = hasList && hAlign != Qt::AlignRight && hAlign != Qt::AlignHCenter
+            && text->orientation() != Qt::Vertical;
+
+        if (spans.size() == 1 && !pointList) {
             const auto &span = spans.first();
             const auto &run = span.run;
             const RunMetrics fm = runMetrics(run);
@@ -2079,6 +2147,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             qreal leading = 0;
             qreal ascent = 0;
             qreal descent = 0;
+            // The line starts a list item: its marker is drawn on it
+            bool marker = false;
         };
         QList<Line> lines(1);
         for (const auto &span : std::as_const(spans)) {
@@ -2091,8 +2161,11 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 line.leading = std::max(line.leading, runLeading(span.run));
                 line.ascent = std::max(line.ascent, fm.ascent());
                 line.descent = std::max(line.descent, fm.descent());
-                if (!pieces.at(i).isEmpty())
+                if (!pieces.at(i).isEmpty()) {
+                    if (line.spans.isEmpty())
+                        line.marker = i == 0 && pointList && !span.run.listMarker.isEmpty();
                     line.spans.append({ span.run, span.tracking, pieces.at(i) });
+                }
             }
         }
         // Baseline of each line below the first one
@@ -2130,6 +2203,16 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             }
             if (baselines.at(i) != 0)
                 row.properties.insert("y", baselines.at(i) * verticalScale);
+            // Every line of a list item starts at the text after the marker
+            const auto &listRun = line.spans.first().run;
+            const ListGeometry listGeometry = pointList && listRun.listId >= 0
+                ? geometries.value(listRun.listId) : ListGeometry();
+            // Native text rounds a fractional x to the nearest pixel, which
+            // lands it right of Photoshop's unhinted glyphs
+            const qreal listTextX = std::floor(listGeometry.textX * horizontalScale);
+            if (listTextX > 0)
+                row.properties.insert("x", listTextX);
+            bool markerPending = line.marker && listRun.listId >= 0;
             for (const auto &span : line.spans) {
                 Element textElement;
                 textElement.type = "Text";
@@ -2143,6 +2226,11 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 if (hs != 1.0)
                     textElement.properties.insert("width", u"implicitWidth * %1"_s.arg(hs));
                 applySpan(&textElement, span, 0, runMetrics(span.run).ascent());
+                if (markerPending) {
+                    markerPending = false;
+                    appendListMarker(&textElement, listRun,
+                        std::round(listGeometry.markerX * horizontalScale) - listTextX);
+                }
                 row.children.append(textElement);
             }
             element->children.append(row);
@@ -2242,7 +2330,6 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         // the marker (a hanging indent), and the marker is drawn on the
         // first line, as a child of the line's Text sitting on its first
         // baseline. `rowStart` tells whether the Text starts its line.
-        const QHash<int, ListGeometry> geometries = paragraphList ? listGeometries(runs) : QHash<int, ListGeometry>();
         auto addListMarker = [&](Element *textElement, const QPsdTextLayerItem::Run &run,
                                  bool rowStart, bool *markerPending) {
             if (!rowStart)
@@ -2253,61 +2340,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             if (!*markerPending)
                 return;
             *markerPending = false;
-            const QString color = colorOrBinding(textLayer, u"fill"_s, run.color, imports);
-            const qreal markerX = (g.markerX - g.textX) * horizontalScale;
-            const QFont markerFont = listMarkerPixelFont(run);
-            QtPsdGui::BulletShape shape;
-            if (run.listBullet) {
-                const bool bold = run.fauxBold || run.font.bold()
-                    || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
-                shape = QtPsdGui::bulletShape(run.listMarker.at(0), run.listMarkerFont.pointSizeF(), bold);
-            }
-            Element marker;
-            if (shape.kind != QtPsdGui::BulletShapeKind::None) {
-                // Photoshop's bullet shapes, centred in the marker column at
-                // a fixed height over the baseline
-                const qreal bulletAdvance = QFontMetricsF(markerFont).horizontalAdvance(QChar(0x2022));
-                const qreal size = shape.size * fontScaleFactor;
-                marker.type = "Rectangle";
-                marker.properties.insert("x", markerX + (bulletAdvance / 2 + shape.dx) * horizontalScale - size / 2);
-                marker.properties.insert("y", u"parent.baselineOffset + %1"_s
-                    .arg(shape.dy * verticalScale - size / 2));
-                marker.properties.insert("width", size);
-                marker.properties.insert("height", size);
-                marker.properties.insert("antialiasing", true);
-                if (shape.kind != QtPsdGui::BulletShapeKind::Square)
-                    marker.properties.insert("radius", size / 2);
-                if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
-                    marker.properties.insert("color", "\"transparent\""_L1);
-                    marker.properties.insert("border.width", shape.stroke * fontScaleFactor);
-                    marker.properties.insert("border.color", color);
-                } else {
-                    marker.properties.insert("color", color);
-                }
-            } else {
-                qreal pixelSize = markerFont.pixelSize();
-                if (run.listBullet) {
-                    // A bullet glyph wider than "•" is drawn smaller
-                    const QFontMetricsF mfm(markerFont);
-                    const qreal advance = mfm.horizontalAdvance(run.listMarker);
-                    const qreal bulletAdvance = mfm.horizontalAdvance(QChar(0x2022));
-                    if (advance > bulletAdvance && bulletAdvance > 0)
-                        pixelSize *= bulletAdvance / advance;
-                }
-                marker.type = "Text";
-                marker.properties.insert("renderType", "Text.NativeRendering"_L1);
-                marker.properties.insert("text", u"\"%1\""_s.arg(qmlString(run.listMarker)));
-                marker.properties.insert("font.family", u"\"%1\""_s.arg(markerFont.family()));
-                marker.properties.insert("font.pixelSize", std::round(pixelSize * fontScaleFactor));
-                if (markerFont.bold())
-                    marker.properties.insert("font.bold", true);
-                if (markerFont.italic())
-                    marker.properties.insert("font.italic", true);
-                marker.properties.insert("color", color);
-                marker.properties.insert("x", markerX);
-                marker.properties.insert("y", "parent.baselineOffset - baselineOffset"_L1);
-            }
-            textElement->children.append(marker);
+            appendListMarker(textElement, run, (g.markerX - g.textX) * horizontalScale);
         };
 
         for (qsizetype r = 0; r < runs.size(); ++r) {
