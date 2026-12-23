@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "reactnativecapture.h"
+#include "reactnativereport.h"
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
-#include <QtCore/QMutex>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
@@ -16,8 +16,10 @@ using namespace Qt::StringLiterals;
 // express (the owner's rule of 2026-12-23): layers React Native cannot draw
 // (adjustment layers, non-Normal layer and group blend modes, clipping, layer
 // effects) keep their own native element, only the attribute is left out,
-// and every omission is reported as a warning
-// "reactnative exporter: layer '<name>': <attribute>". No *_baked.* raster of
+// and every omission is reported through QPsdExporterPlugin::reportUnsupported()
+// (a warning, unsupportedAttributes() and unsupported_attributes.txt, read
+// as "layer '<name>': <attribute>"). An adjustment layer has no element and
+// is only reported. No *_baked.* raster of
 // the Photoshop-merged composite is written for a document with layers; only
 // a document without layers is its merged image (assets/images/merged.png).
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
@@ -49,7 +51,7 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     QTest::addColumn<QString>("file");
     // true: a document without layers, exported as merged.png
     QTest::addColumn<bool>("layerless");
-    // Warnings the export must print, each "layer '<name>': <attribute>"
+    // Omissions the export must report, each "layer '<name>': <attribute>"
     QTest::addColumn<QStringList>("omissions");
     QTest::addColumn<double>("floorScore");
 
@@ -60,35 +62,35 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         QTest::newRow(file) << QString::fromLatin1(file) << false << omissions << floorScore;
     };
     row("adjustment/brightness.psd", 47.0,  // 49.02
-        { u"layer 'Brightness/Contrast 1': adjustment layer unsupported"_s });
+        { u"layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast"_s });
     row("adjustment/curves.psd", 98.0,  // 100.00
-        { u"layer 'Curves 1': adjustment layer unsupported"_s });
+        { u"layer 'Curves 1': adjustment layer Curves"_s });
     row("adjustment/hue_saturation.psd", 98.0,  // 100.00
-        { u"layer 'Hue/Saturation 1': adjustment layer unsupported"_s });
+        { u"layer 'Hue/Saturation 1': adjustment layer Hue/Saturation"_s });
     // The gradient is a native LinearGradient (reactnative_fills); the
     // omitted Invert leaves it uninverted, Photoshop's composite is inverted
     row("psb/gradient_and_adjustment.psb", 0.0,  // 0.01
-        { u"layer 'Invert 1': adjustment layer unsupported"_s });
+        { u"layer 'Invert 1': adjustment layer Invert"_s });
     row("blend_mode/screen.psd", 0.0,  // 0.00
-        { u"layer 'Screen Layer': blend mode Screen unsupported"_s });
+        { u"layer 'Screen Layer': blend mode Screen"_s });
     row("blend_mode/color.psd", 0.0,  // 0.00
-        { u"layer 'Color Layer': blend mode Color unsupported"_s });
+        { u"layer 'Color Layer': blend mode Color"_s });
     // A group's Multiply is a native mixBlendMode (reactnative_groups)
     row("group/blend_multiply.psd", 98.0,  // 100.00
         {});
     row("group/passthrough.psd", 49.0,  // 51.00
-        { u"layer 'Content': blend mode Multiply unsupported"_s });
+        { u"layer 'Content': blend mode Multiply"_s });
     row("mask/clipping_chain.psd", 35.0,  // 37.21
-        { u"layer 'Clipped 1': clipping mask unsupported"_s,
-          u"layer 'Clipped 2': clipping mask unsupported"_s });
+        { u"layer 'Clipped 1': clipping mask"_s,
+          u"layer 'Clipped 2': clipping mask"_s });
     // A Normal colour overlay at full opacity is native (reactnative_effects)
     row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
-        { u"layer 'ColorOverlayBlend': effect color overlay unsupported"_s });
+        { u"layer 'ColorOverlayBlend': color overlay effect"_s });
     row("effect/multiple_effects.psd", 19.5,  // 21.62
-        { u"layer 'MultiEffect': effect color overlay unsupported"_s,
-          u"layer 'MultiEffect': effect drop shadow unsupported"_s });
+        { u"layer 'MultiEffect': color overlay effect"_s,
+          u"layer 'MultiEffect': drop shadow effect"_s });
     row("text/with_effect.psd", 77.5,  // 79.57
-        { u"layer 'STYLED': effect drop shadow unsupported"_s });
+        { u"layer 'STYLED': drop shadow effect"_s });
     // A document without layers: the whole merged.png. Not rendered here,
     // ReactNativeCapture::exportAndCapture() refuses models without rows
     // (scripts/measure_exporter_similarity.sh measures it: 100.00)
@@ -97,20 +99,6 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     // Formerly invalid exports: an empty layer gave require('../assets/images/')
     row("layer/empty.psd", 98.0, {});         // 100.00
     row("canvas/transparent.psd", 98.0, {});  // 100.00
-}
-
-// The omissions the exporter reports while exporting
-static QMutex reportsMutex;
-static QStringList reports;
-static QtMessageHandler previousHandler = nullptr;
-static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
-{
-    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
-        QMutexLocker locker(&reportsMutex);
-        reports.append(message);
-    }
-    if (previousHandler)
-        previousHandler(type, context, message);
 }
 
 static QString readComponents(const QString &exportDir)
@@ -123,6 +111,26 @@ static QString readComponents(const QString &exportDir)
             all += QString::fromUtf8(f.readAll());
     }
     return all;
+}
+
+// Layers the export must keep as their own element: every layer except an
+// adjustment layer (React Native has no element for one) and an image layer
+// without pixels
+static int keptLayers(const QPsdExporterTreeItemModel &model, const QModelIndex &parent = {})
+{
+    int ret = 0;
+    for (int i = 0; i < model.rowCount(parent); ++i) {
+        const QModelIndex index = model.index(i, 0, parent);
+        const auto *item = model.layerItem(index);
+        if (!item || item->type() == QPsdAbstractLayerItem::Adjustment)
+            continue;
+        if (item->type() == QPsdAbstractLayerItem::Image && (item->rect().isEmpty() || item->image().isNull()))
+            continue;
+        ++ret;
+        if (item->type() == QPsdAbstractLayerItem::Folder)
+            ret += keptLayers(model, index);
+    }
+    return ret;
 }
 
 void tst_ReactNativeFallback::structure()
@@ -144,16 +152,17 @@ void tst_ReactNativeFallback::structure()
     config.targetSize = model.size();
     QTemporaryDir out;
     QVERIFY(out.isValid());
-    {
-        QMutexLocker locker(&reportsMutex);
-        reports.clear();
-    }
-    previousHandler = qInstallMessageHandler(collectReports);
-    const bool exported = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config);
-    qInstallMessageHandler(previousHandler);
-    previousHandler = nullptr;
-    QVERIFY(exported);
-    const QString reported = reports.join(u'\n');
+    auto *plugin = QPsdExporterPlugin::plugin("ReactNative");
+    QVERIFY(plugin->exportTo(&model, out.path(), config));
+    // Each omission is reported once (warning, unsupportedAttributes()) and
+    // written to unsupported_attributes.txt, which exists only when
+    // something was left out
+    const QString reported = ReactNativeReport::reported(plugin);
+    const QString reportFile = ReactNativeReport::reportFile(out.path());
+    QCOMPARE(reportFile.isNull(), reported.isEmpty());
+    QCOMPARE(reportFile, reported);
+    // Nothing is rasterized from the Photoshop-merged composite
+    QCOMPARE(ReactNativeReport::compositeRasters(out.path(), layerless), QStringList());
 
     const QString tsx = readComponents(out.path());
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
@@ -182,8 +191,18 @@ void tst_ReactNativeFallback::structure()
     QCOMPARE(wroteMerged, layerless);
     QCOMPARE(referencesMerged, layerless);
 
+    // A layer with an omitted attribute keeps its element: one element per
+    // kept layer besides the root View
+    if (!layerless) {
+        static const QRegularExpression elementRe(u"<(View|Image|Text|Svg|TouchableOpacity)\\b"_s);
+        int elements = -1;
+        for (auto m = elementRe.globalMatch(tsx); m.hasNext(); m.next())
+            ++elements;
+        QCOMPARE(elements, keptLayers(model));
+    }
+
     for (const QString &omission : omissions) {
-        QVERIFY2(reported.contains(u"reactnative exporter: "_s + omission),
+        QVERIFY2(reported.split(u'\n').contains(omission),
                  qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     }
     if (omissions.isEmpty())

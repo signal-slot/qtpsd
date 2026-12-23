@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include "reactnativecapture.h"
+#include "reactnativereport.h"
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
-#include <QtCore/QMutex>
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QFontDatabase>
 #include <QtTest/QtTest>
@@ -21,8 +21,9 @@ using namespace Qt::StringLiterals;
 //    small caps, newlines as a JS string, style runs as nested <Text> spans;
 //  - text React Native cannot draw like Photoshop (warped, vertical,
 //    rotated, faux bold/italic, scaled glyphs, list markers, emoji) keeps
-//    its native <Text>; the attribute it leaves out is reported as a warning
-//    "reactnative exporter: layer '<name>': <attribute>" and nothing is
+//    its native <Text>; the attribute it leaves out is reported through
+//    QPsdExporterPlugin::reportUnsupported() (unsupported_attributes.txt,
+//    read as "layer '<name>': <attribute>") and nothing is
 //    rasterized. Those rows score lower than Photoshop, which is expected.
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
 // against the file's Photoshop Image Data (the only ground truth) with the
@@ -96,28 +97,15 @@ void tst_ReactNativeText::addRows()
     omitted("text/italic.psd", "layer 'Italic': faux italic", 76.5);                       // 78.54
     omitted("text/rotated.psd", "layer 'Rotated': text transform", 61.5);                  // 63.50
     omitted("text/vertical.psd", "layer 'Vertical': vertical text", 89.5);                 // 91.52
-    omitted("text/emoji.psd", "colour emoji", 34.0);                                        // 36.18
+    // The layer name is the three emoji U+1F600 U+1F680 U+2764 (UTF-8)
+    omitted("text/emoji.psd", "layer '\xF0\x9F\x98\x80\xF0\x9F\x9A\x80\xE2\x9D\xA4': color emoji glyphs", 34.0);                                        // 36.18
     omitted("text/horizontal_scale.psd", "layer 'HScale': glyph scale", 73.0);             // 75.02
     omitted("text/vertical_scale.psd", "layer 'VScale': glyph scale", 75.0);               // 76.92
-    omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list markers", 91.0);     // 93.07
-    omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list markers", 84.0); // 86.03
+    omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list marker", 91.0);     // 93.07
+    omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list marker", 84.0); // 86.03
     omitted("text_warp/arc.psd", "layer 'WarpArc': text warp", 65.0);                      // 66.98
     omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp", 47.0);                // 48.99
     omitted("text_warp/twist.psd", "layer 'TWIST': text warp", 72.5);                      // 74.81
-}
-
-// The omissions the exporter reports while exporting
-static QMutex reportsMutex;
-static QStringList reports;
-static QtMessageHandler previousHandler = nullptr;
-static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
-{
-    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
-        QMutexLocker locker(&reportsMutex);
-        reports.append(message);
-    }
-    if (previousHandler)
-        previousHandler(type, context, message);
 }
 
 static QString readComponents(const QString &exportDir)
@@ -150,16 +138,17 @@ void tst_ReactNativeText::structure()
     config.targetSize = model.size();
     QTemporaryDir out;
     QVERIFY(out.isValid());
-    {
-        QMutexLocker locker(&reportsMutex);
-        reports.clear();
-    }
-    previousHandler = qInstallMessageHandler(collectReports);
-    const bool exported = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config);
-    qInstallMessageHandler(previousHandler);
-    previousHandler = nullptr;
-    QVERIFY(exported);
-    const QString reported = reports.join(u'\n');
+    auto *plugin = QPsdExporterPlugin::plugin("ReactNative");
+    QVERIFY(plugin->exportTo(&model, out.path(), config));
+    // Each omission is reported once (warning, unsupportedAttributes()) and
+    // written to unsupported_attributes.txt, which exists only when
+    // something was left out
+    const QString reported = ReactNativeReport::reported(plugin);
+    const QString reportFile = ReactNativeReport::reportFile(out.path());
+    QCOMPARE(reportFile.isNull(), reported.isEmpty());
+    QCOMPARE(reportFile, reported);
+    // Nothing is rasterized from the Photoshop-merged composite
+    QCOMPARE(ReactNativeReport::compositeRasters(out.path()), QStringList());
 
     const QString tsx = readComponents(out.path());
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
@@ -187,7 +176,7 @@ void tst_ReactNativeText::structure()
     if (omission.isEmpty())
         QVERIFY2(reported.isEmpty(), qPrintable(u"unexpected omission: "_s + reported));
     else
-        QVERIFY2(reported.contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
+        QVERIFY2(reported.split(u'\n').contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     for (const QString &expect : expects)
         QVERIFY2(tsx.contains(expect), qPrintable(u"missing in the export: "_s + expect));
 }
