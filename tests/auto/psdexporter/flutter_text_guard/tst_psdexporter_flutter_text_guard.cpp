@@ -8,6 +8,7 @@
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdTextLayerItem>
 #include <QtPsdGui/qpsdguiglobal.h>
+#include <QtPsdGui/qpsdlistmarker.h>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -212,6 +213,12 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
             runText.remove(QRegularExpression(u"\\s"_s));
             if (runText.isEmpty() && !(e.text.isEmpty() && &run == &runs.last() && e.sizes.isEmpty()))
                 continue;
+            // A list marker is drawn as text of its own (bullets Photoshop
+            // draws as shapes are not text)
+            if (!run.listMarker.isEmpty()
+                && !(run.listBullet && QtPsdGui::bulletShape(run.listMarker.at(0), run.listMarkerFont.pointSizeF()).kind
+                                           != QtPsdGui::BulletShapeKind::None))
+                e.text += QString(run.listMarker).remove(QRegularExpression(u"\\s"_s));
             e.text += runText;
             const QString size = QString::number(run.font.pointSizeF(), 'f', 2);
             const QString color = u"Color.fromARGB(%1, %2, %3, %4)"_s
