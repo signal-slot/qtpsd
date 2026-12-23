@@ -55,6 +55,7 @@
 #include "fig_archive.h"
 #include "fig_kiwi.h"
 #include "fig_to_rest.h"
+#include "figma_geometry.h"
 
 using namespace Qt::StringLiterals;
 
@@ -418,6 +419,36 @@ static QPsdAbstractLayerItem::PathInfo pathInfoFromCornerRadii(
         pi.type = QPsdAbstractLayerItem::PathInfo::Rectangle;
     }
     return pi;
+}
+
+// The rotation/scale of a node: true when relativeTransform has a
+// non-identity linear part and the node has its own (unrotated) `size`.
+// *linear receives that linear part without the translation.
+static bool figmaNodeLinearTransform(const QJsonObject &nodeJson, QTransform *linear, QSizeF *size)
+{
+    const QTransform rt = figmaRelativeTransform(nodeJson["relativeTransform"_L1].toArray());
+    if (isIdentityLinear(rt))
+        return false;
+    const auto sizeObj = nodeJson["size"_L1].toObject();
+    const QSizeF s(sizeObj["x"_L1].toDouble(), sizeObj["y"_L1].toDouble());
+    if (s.width() <= 0 || s.height() <= 0)
+        return false;
+    *linear = QTransform(rt.m11(), rt.m12(), rt.m21(), rt.m22(), 0, 0);
+    *size = s;
+    return true;
+}
+
+// Text space -> document transform of a rotated node: the node's own box
+// (0,0,size) mapped by `linear`, translated so that its bounding rect starts
+// at the node's absoluteBoundingBox (canvas-normalized, unrounded).
+static QTransform figmaNodeToDocument(const QJsonObject &nodeJson, const QTransform &linear,
+                                      QSizeF size, QPoint canvasOrigin)
+{
+    const auto bbox = nodeJson["absoluteBoundingBox"_L1].toObject();
+    const QRectF mapped = linear.mapRect(QRectF(QPointF(0, 0), size));
+    const qreal dx = bbox["x"_L1].toDouble() - canvasOrigin.x() - mapped.x();
+    const qreal dy = bbox["y"_L1].toDouble() - canvasOrigin.y() - mapped.y();
+    return linear * QTransform::fromTranslate(dx, dy);
 }
 
 static QPainterPath parseSvgPath(const QString &pathData)
@@ -1382,6 +1413,33 @@ private:
                                                 absY + halfLeading + fm.ascent()));
             }
 
+            // Rotated text (relativeTransform with a non-identity linear
+            // part): like a PSD TySh text, transform() maps text space to
+            // the document and textOrigin() is its translation. Text space
+            // is the node's own unrotated box (0,0,size) moved so that its
+            // origin is the anchor PSD uses: the first baseline anchor for
+            // point text, the box's top-left for paragraph text. bounds()
+            // is that box in text space; rect() and textFrame() stay the
+            // rotated bounding box in document coordinates, as for PSD.
+            // Unrotated text gets none of this and keeps its model as is.
+            QTransform textLinear;
+            QSizeF textSize;
+            if (figmaNodeLinearTransform(nodeJson, &textLinear, &textSize)) {
+                const QTransform boxToDoc = figmaNodeToDocument(nodeJson, textLinear, textSize, m_canvasOrigin);
+                QPointF anchor(0, 0);
+                if (textItem->textType() == QPsdTextLayerItem::TextType::PointText) {
+                    const auto hAlign = alignmentFromStyle(style) & Qt::AlignHorizontal_Mask;
+                    qreal ax = 0;
+                    if (hAlign == Qt::AlignHCenter)
+                        ax = textSize.width() / 2.0;
+                    else if (hAlign == Qt::AlignRight)
+                        ax = textSize.width();
+                    anchor = QPointF(ax, halfLeading + fm.ascent());
+                }
+                textItem->setTransform(QTransform::fromTranslate(anchor.x(), anchor.y()) * boxToDoc);
+                textItem->setBounds(QRectF(-anchor, textSize));
+            }
+
             node.layerItem = textItem;
             node.folderType = FolderType::NotFolder;
 
@@ -1835,7 +1893,52 @@ private:
                 return pp;
             };
 
-            if (nodeType == "RECTANGLE"_L1) {
+            // Rotated RECTANGLE / plain ELLIPSE: absoluteBoundingBox is the
+            // rotated bounds, so build the unrotated shape from the node's
+            // own size, rotate it by relativeTransform and place its bounding
+            // rect at the node's rect (a Path; the generic transform step
+            // below is skipped for it).
+            QTransform shapeLinear;
+            QSizeF shapeSize;
+            const bool shapeRotated = figmaNodeLinearTransform(nodeJson, &shapeLinear, &shapeSize);
+            bool rotationApplied = false;
+            auto isPlainEllipse = [&]() {
+                if (!nodeJson.contains("arcData"_L1))
+                    return true;
+                const auto arc = nodeJson["arcData"_L1].toObject();
+                const qreal sweep = arc["endingAngle"_L1].toDouble(2 * M_PI)
+                        - arc["startingAngle"_L1].toDouble(0);
+                return qAbs(sweep) >= 2 * M_PI - 1e-6 && arc["innerRadius"_L1].toDouble(0) <= 0;
+            };
+
+            if (nodeType == "RECTANGLE"_L1 && shapeRotated) {
+                const auto radiiArray = nodeJson["rectangleCornerRadii"_L1].toArray();
+                const qreal uniform = nodeJson["cornerRadius"_L1].toDouble(0);
+                qreal tl = uniform, tr = uniform, br = uniform, bl = uniform;
+                if (radiiArray.size() == 4) {
+                    tl = radiiArray[0].toDouble();
+                    tr = radiiArray[1].toDouble();
+                    br = radiiArray[2].toDouble();
+                    bl = radiiArray[3].toDouble();
+                    // CSS-style proportional scaling, as pathInfoFromCornerRadii
+                    const qreal sw = shapeSize.width(), sh = shapeSize.height();
+                    qreal scale = 1.0;
+                    if (tl + tr > 0) scale = qMin(scale, sw / (tl + tr));
+                    if (tr + br > 0) scale = qMin(scale, sh / (tr + br));
+                    if (br + bl > 0) scale = qMin(scale, sw / (br + bl));
+                    if (bl + tl > 0) scale = qMin(scale, sh / (bl + tl));
+                    tl *= scale; tr *= scale; br *= scale; bl *= scale;
+                }
+                pathInfo.type = QPsdAbstractLayerItem::PathInfo::Path;
+                pathInfo.path = figmaRotatedRectPath(shapeSize, tl, tr, br, bl, shapeLinear);
+                pathInfo.rect = QRectF(QPointF(0, 0), pathInfo.path.boundingRect().size());
+                rotationApplied = true;
+            } else if (nodeType == "ELLIPSE"_L1 && shapeRotated && isPlainEllipse()) {
+                pathInfo.type = QPsdAbstractLayerItem::PathInfo::Path;
+                pathInfo.path = figmaRotatedEllipsePath(shapeSize, shapeLinear);
+                pathInfo.rect = QRectF(QPointF(0, 0), pathInfo.path.boundingRect().size());
+                rotationApplied = true;
+            } else if (nodeType == "RECTANGLE"_L1) {
                 const auto radiiArray = nodeJson["rectangleCornerRadii"_L1].toArray();
                 const auto cornerRadius = nodeJson["cornerRadius"_L1].toDouble(0);
                 if (radiiArray.size() == 4) {
@@ -1879,26 +1982,14 @@ private:
             // Figma's fillGeometry/strokeGeometry paths are in the node's local
             // coordinate space (pre-transform), but absoluteBoundingBox gives
             // post-transform bounds. Transform the path to match.
-            if (pathInfo.type == QPsdAbstractLayerItem::PathInfo::Path) {
-                const auto transform = nodeJson["relativeTransform"_L1].toArray();
-                if (transform.size() == 2) {
-                    const auto row0 = transform[0].toArray();
-                    const auto row1 = transform[1].toArray();
-                    if (row0.size() >= 2 && row1.size() >= 2) {
-                        const qreal a = row0[0].toDouble();
-                        const qreal b = row0[1].toDouble();
-                        const qreal c = row1[0].toDouble();
-                        const qreal d = row1[1].toDouble();
-                        // Check for non-identity rotation/scale
-                        if (qAbs(a - 1.0) > 1e-4 || qAbs(d - 1.0) > 1e-4
-                            || qAbs(b) > 1e-4 || qAbs(c) > 1e-4) {
-                            QTransform xform(a, c, b, d, 0, 0);
-                            pathInfo.path = xform.map(pathInfo.path);
-                            const QRectF bounds = pathInfo.path.boundingRect();
-                            if (!bounds.isNull())
-                                pathInfo.path.translate(-bounds.x(), -bounds.y());
-                        }
-                    }
+            if (pathInfo.type == QPsdAbstractLayerItem::PathInfo::Path && !rotationApplied) {
+                const QTransform rt = figmaRelativeTransform(nodeJson["relativeTransform"_L1].toArray());
+                if (!isIdentityLinear(rt)) {
+                    const QTransform xform(rt.m11(), rt.m12(), rt.m21(), rt.m22(), 0, 0);
+                    pathInfo.path = xform.map(pathInfo.path);
+                    const QRectF bounds = pathInfo.path.boundingRect();
+                    if (!bounds.isNull())
+                        pathInfo.path.translate(-bounds.x(), -bounds.y());
                 }
             }
 
@@ -2300,6 +2391,11 @@ static QPsdAbstractLayerItem *cloneLayerItem(const QPsdAbstractLayerItem *src, c
         d->setRuns(s->runs());
         d->setTextType(s->textType());
         d->setTextFrame(s->textFrame());
+        // setTransform() also sets textOrigin, so the origin is copied after it
+        if (!s->transform().isIdentity())
+            d->setTransform(s->transform());
+        if (!s->bounds().isNull())
+            d->setBounds(s->bounds());
         d->setTextOrigin(s->textOrigin());
         d->setDropShadow(s->dropShadow());
         d->setInnerShadow(s->innerShadow());
