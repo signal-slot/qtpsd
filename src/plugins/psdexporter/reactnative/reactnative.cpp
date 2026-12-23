@@ -3,6 +3,7 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
+#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -17,6 +18,25 @@
 #include <QtPsdGui/QPsdBorder>
 
 QT_BEGIN_NAMESPACE
+
+// What React Native draws natively. Everything else falls back to a raster of
+// the layer's region of the Photoshop-merged composite (QPsdLayerBake), the
+// same way the Slint and LVGL exporters do: React Native has only Normal
+// blending (no mixBlendMode on native platforms), no adjustment layers, no
+// clipping masks and none of the layer effects in this exporter. Layer masks
+// are applied to the exported layer PNGs (saveLayerImage), and vector masks
+// of non-shape layers are left to the masks/shapes work, so both stay native.
+// The feature-family work extends this as it makes features native.
+static const QPsdLayerBake::Capabilities &reactNativeBakeCapabilities()
+{
+    static const QPsdLayerBake::Capabilities caps = [] {
+        QPsdLayerBake::Capabilities c;
+        c.layerMasks = true;
+        c.vectorMasks = true;
+        return c;
+    }();
+    return caps;
+}
 
 class QPsdExporterReactNativePlugin : public QPsdExporterPlugin
 {
@@ -68,6 +88,8 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    QPsdLayerBake::Decision needsRasterFallback(const QModelIndex &index) const;
+    bool outputRasterFallback(const QModelIndex &index, Element *element) const;
     QString outputPathData(const QPainterPath &path) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
@@ -339,6 +361,9 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
     QString name = saveLayerImage(image);
+    // An empty layer has no image to show (an empty require() breaks the bundle)
+    if (name.isEmpty())
+        return true;
 
     element->type = "Image"_L1;
     if (!outputBase(imageIndex, element))
@@ -352,6 +377,55 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         element->styles.append({"borderColor"_L1, colorValue(border->color())});
     }
 
+    return true;
+}
+
+// Should the layer at index be drawn as a raster of the merged composite
+// instead of native elements, and why. The single place that decides it;
+// the feature-family work narrows it as React Native output gets native
+// support (through reactNativeBakeCapabilities()).
+QPsdLayerBake::Decision QPsdExporterReactNativePlugin::needsRasterFallback(const QModelIndex &index) const
+{
+    return QPsdLayerBake::decide(model(), index, reactNativeBakeCapabilities());
+}
+
+// Emit an <Image> of the layer's region of the Photoshop-merged composite
+// (assets/images/<name>_baked.png) with opacity 1 and without masks or
+// effects (they are part of the composite). A baked folder becomes that
+// single Image and its subtree is not emitted. An adjustment layer's region
+// covers what lies below it (up to the nearest isolated group), which stays
+// native underneath. Returns false, leaving element untouched, when there is
+// nothing to bake (no merged image of canvas size, or no coverage).
+bool QPsdExporterReactNativePlugin::outputRasterFallback(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return false;
+    const auto result = QPsdLayerBake::bake(model(), index, reactNativeBakeCapabilities());
+    if (result.isNull())
+        return false;
+
+    const QSize scaledSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
+                           qMax(1, qRound(result.rect.height() * verticalScale)));
+    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
+    if (name.isEmpty())
+        return false;
+
+    // Parent-relative position, the same convention as computeBaseRect()
+    QRect rect = result.rect;
+    if (index.parent().isValid()) {
+        if (const auto *parentItem = model()->layerItem(index.parent()))
+            rect.translate(-parentItem->rect().topLeft());
+    }
+
+    Element image;
+    image.type = "Image"_L1;
+    image.id = element->id;
+    image.styles.append({"position"_L1, "'absolute'"_L1});
+    outputRect(rect, &image);
+    image.props.insert("source"_L1, imagePath(name));
+    image.props.insert("resizeMode"_L1, "'stretch'"_L1);
+    *element = image;
     return true;
 }
 
@@ -375,7 +449,10 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         Element element;
         element.id = id;
 
-        switch (item->type()) {
+        // Layers React Native cannot express are drawn from the merged
+        // composite; the layer keeps its own element at its own z-position
+        const bool fallback = needsRasterFallback(index).bake && outputRasterFallback(index, &element);
+        if (!fallback) switch (item->type()) {
         case QPsdAbstractLayerItem::Folder:
             outputFolder(index, &element, imports, exports);
             break;
@@ -391,6 +468,11 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         default:
             break;
         }
+
+        // Nothing React Native can show (an adjustment layer without a bake,
+        // an empty layer): emitting it would give an invalid "< />"
+        if (element.type.isEmpty())
+            return true;
 
         if (!id.isEmpty() && hint.interactive) {
             Element touchable;
@@ -456,7 +538,8 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
                     case QPsdAbstractLayerItem::Image: {
                         Element imageElem;
                         outputImage(mergedIndex, &imageElem, imports);
-                        element.children.append(imageElem);
+                        if (!imageElem.type.isEmpty())
+                            element.children.append(imageElem);
                         break;
                     }
                     case QPsdAbstractLayerItem::Shape: {
@@ -812,6 +895,23 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
         if (!traverseTree(childIndex, &root, &imports, &exports, std::nullopt))
             return false;
+    }
+
+    // Flattened PSD fallback: if no layers were produced, use the merged image
+    if (root.children.isEmpty()) {
+        const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
+        if (!merged.isNull()) {
+            const QString name = imageStore.save("merged.png"_L1, merged, "PNG");
+            if (!name.isEmpty()) {
+                Element image;
+                image.type = "Image"_L1;
+                image.styles.append({"position"_L1, "'absolute'"_L1});
+                outputRect(QRect { QPoint { 0, 0 }, canvasSize() }, &image);
+                image.props.insert("source"_L1, imagePath(name));
+                image.props.insert("resizeMode"_L1, "'stretch'"_L1);
+                root.children.append(image);
+            }
+        }
     }
 
     return saveTo("MainScreen", &root, imports, exports);
