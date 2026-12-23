@@ -566,6 +566,25 @@ static bool slintCannotExpressText(const QPsdTextLayerItem *text)
     if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
         || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
         return true;
+    // Multi-line text with custom leading: Slint Text has no line spacing.
+    {
+        QString all;
+        bool customLeading = false;
+        for (const auto &run : text->runs()) {
+            all += run.text;
+            // Explicit leading, or an Auto leading ratio other than the
+            // default 120% that a Slint Text approximates.
+            if (run.lineHeight >= 0 || (run.autoLeading > 0 && qAbs(run.autoLeading - 1.2) > 0.05))
+                customLeading = true;
+        }
+        // Text with empty paragraphs (paragraph spacing) keeps the native
+        // Text: its blank line already matches Photoshop's paragraph gap
+        // better than the raster does (measured, text/paragraph_*).
+        const QString trimmed = all.trimmed();
+        if (customLeading && trimmed.contains(QRegularExpression(u"[\\r\\n\\x03]"_s))
+            && !trimmed.contains(QRegularExpression(u"[\\r\\n\\x03]\\s*[\\r\\n\\x03]"_s)))
+            return true;
+    }
     const auto isEmoji = [](char32_t c) {
         return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
     };
