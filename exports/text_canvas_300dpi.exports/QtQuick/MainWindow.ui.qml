@@ -19,10 +19,14 @@ Item {
         Text {
             color: "#ffffffff"
             font.family: "Source Han Sans"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
-            height: 72
+            height: 81
             horizontalAlignment: Text.AlignHCenter
+            renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "12pt"
             verticalAlignment: Text.AlignVCenter
             width: 120
@@ -32,15 +36,19 @@ Item {
         Text {
             color: "#ffffffff"
             font.family: "Source Han Sans"
+            font.letterSpacing: 15
             font.pixelSize: 150
             font.weight: 500
-            height: 217
+            height: 242
             horizontalAlignment: Text.AlignHCenter
+            renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "150px"
             verticalAlignment: Text.AlignVCenter
             width: 478
             x: 150
-            y: 18
+            y: 19
         }
     }
 }

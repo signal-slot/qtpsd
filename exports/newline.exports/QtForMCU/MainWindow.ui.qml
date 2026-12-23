@@ -20,6 +20,7 @@ Item {
         Text {
             anchors.fill: parent
             color: "#ffeac3c3"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             horizontalAlignment: Text.AlignHCenter
@@ -28,9 +29,10 @@ Item {
         }
         Text {
             color: "#ffeac3c3"
+            font.letterSpacing: 3
             font.pixelSize: 30
             font.weight: 500
-            height: 88
+            height: 98
             horizontalAlignment: Text.AlignHCenter
             text: "文字列中に\n改行"
             verticalAlignment: Text.AlignVCenter
@@ -39,7 +41,7 @@ Item {
             y: 1
         }
         Item {
-            height: 88
+            height: 98
             width: 144
             x: 169
             y: 1
@@ -51,6 +53,7 @@ Item {
                     Text {
                         Layout.fillHeight: true
                         color: "#ffeac3c3"
+                        font.letterSpacing: 3
                         font.pixelSize: 30
                         horizontalAlignment: Text.AlignHCenter
                         text: "文字列"
@@ -59,6 +62,7 @@ Item {
                     Text {
                         Layout.fillHeight: true
                         color: "#ffeac3c3"
+                        font.letterSpacing: 1.59375
                         font.pixelSize: 16
                         horizontalAlignment: Text.AlignHCenter
                         text: "中"
@@ -67,6 +71,7 @@ Item {
                     Text {
                         Layout.fillHeight: true
                         color: "#ffeac3c3"
+                        font.letterSpacing: 3
                         font.pixelSize: 30
                         horizontalAlignment: Text.AlignHCenter
                         text: "に"
@@ -79,6 +84,7 @@ Item {
                     Text {
                         Layout.fillHeight: true
                         color: "#ffeac3c3"
+                        font.letterSpacing: 3
                         font.pixelSize: 30
                         horizontalAlignment: Text.AlignHCenter
                         text: "別"
@@ -87,6 +93,7 @@ Item {
                     Text {
                         Layout.fillHeight: true
                         color: "#ffeac3c3"
+                        font.letterSpacing: 1.79688
                         font.pixelSize: 18
                         font.weight: 500
                         horizontalAlignment: Text.AlignHCenter
@@ -98,8 +105,9 @@ Item {
         }
         Text {
             color: "#ffeac3c3"
+            font.letterSpacing: 3
             font.pixelSize: 30
-            height: 88
+            height: 98
             horizontalAlignment: Text.AlignHCenter
             text: "Shift\n+改行"
             verticalAlignment: Text.AlignVCenter
@@ -109,6 +117,7 @@ Item {
         }
         Text {
             color: "#ffeac3c3"
+            font.letterSpacing: 2.39063
             font.pixelSize: 24
             height: 116
             horizontalAlignment: Text.AlignHCenter

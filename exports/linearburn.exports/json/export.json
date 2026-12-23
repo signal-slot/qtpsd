@@ -1,0 +1,32 @@
+{
+    "layers": [
+        {
+            "fillOpacity": 1,
+            "id": "2",
+            "name": "Linear Burn Layer",
+            "opacity": 1,
+            "rect": {
+                "height": 200,
+                "width": 200,
+                "x": 0,
+                "y": 0
+            },
+            "type": "Image",
+            "visible": true
+        },
+        {
+            "fillOpacity": 1,
+            "id": "1",
+            "name": "Background",
+            "opacity": 1,
+            "rect": {
+                "height": 200,
+                "width": 200,
+                "x": 0,
+                "y": 0
+            },
+            "type": "Image",
+            "visible": true
+        }
+    ]
+}

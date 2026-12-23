@@ -19,6 +19,7 @@ Item {
         Text {
             anchors.fill: parent
             color: "#ff000000"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             horizontalAlignment: Text.AlignHCenter
@@ -53,6 +54,7 @@ Item {
         }
         Text {
             color: "#ff000000"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             height: 12

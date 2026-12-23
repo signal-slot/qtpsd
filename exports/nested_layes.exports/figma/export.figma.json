@@ -149,6 +149,7 @@
                                             "fontFamily": "SourceHanSans-Medium",
                                             "fontSize": 29.999999999999996,
                                             "fontWeight": 500,
+                                            "letterSpacing": 3,
                                             "textAlignHorizontal": "CENTER",
                                             "textAlignVertical": "CENTER",
                                             "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -171,7 +172,8 @@
                                                 ],
                                                 "fontFamily": "SourceHanSans-Medium",
                                                 "fontSize": 29.999999999999996,
-                                                "fontWeight": 500
+                                                "fontWeight": 500,
+                                                "letterSpacing": 3
                                             }
                                         ],
                                         "type": "TEXT",
@@ -320,6 +322,7 @@
                                             "fontFamily": "SourceHanSans-Medium",
                                             "fontSize": 29.999999999999996,
                                             "fontWeight": 500,
+                                            "letterSpacing": 3,
                                             "textAlignHorizontal": "CENTER",
                                             "textAlignVertical": "CENTER",
                                             "textAutoResize": "WIDTH_AND_HEIGHT"
@@ -342,7 +345,8 @@
                                                 ],
                                                 "fontFamily": "SourceHanSans-Medium",
                                                 "fontSize": 29.999999999999996,
-                                                "fontWeight": 500
+                                                "fontWeight": 500,
+                                                "letterSpacing": 3
                                             }
                                         ],
                                         "type": "TEXT",

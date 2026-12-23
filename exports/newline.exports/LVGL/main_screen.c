@@ -23,48 +23,38 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 0, 0);
-        lv_obj_set_size(obj_1, 0, 0);
+        lv_obj_set_pos(obj_1, 38, 46);
+        lv_obj_set_size(obj_1, 0, 52);
+        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);
+        lv_obj_set_style_text_letter_space(obj_1, 5, 0);
         lv_label_set_text(obj_1, "");
     }
     {
-        lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 2, 1);
-        lv_obj_set_size(obj_2, 160, 88);
-        lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_2, lv_color_hex(0xeac3c3), 0);
-        lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_30, 0);
-        lv_label_set_text(obj_2, "文字列中に\n改行");
+        lv_obj_t * obj_2 = lv_image_create(root);
+        lv_obj_set_pos(obj_2, 2, 10);
+        lv_obj_set_size(obj_2, 157, 82);
+        lv_image_set_src(obj_2, "A:images/fcb0f0a0956c3f6d.png");
     }
     {
-        lv_obj_t * obj_3 = lv_label_create(root);
-        lv_obj_set_pos(obj_3, 169, 1);
-        lv_obj_set_size(obj_3, 144, 88);
-        lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_3, lv_color_hex(0xeac3c3), 0);
-        lv_obj_set_style_text_font(obj_3, &lv_font_montserrat_30, 0);
-        lv_label_set_text(obj_3, "文字列中に\n別フォント");
+        lv_obj_t * obj_3 = lv_image_create(root);
+        lv_obj_set_pos(obj_3, 170, 10);
+        lv_obj_set_size(obj_3, 141, 82);
+        lv_image_set_src(obj_3, "A:images/4beb81a176ce2747.png");
     }
     {
-        lv_obj_t * obj_4 = lv_label_create(root);
-        lv_obj_set_pos(obj_4, 25, 101);
-        lv_obj_set_size(obj_4, 86, 88);
-        lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_4, lv_color_hex(0xeac3c3), 0);
-        lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_30, 0);
-        lv_label_set_text(obj_4, "Shift\n+改行");
+        lv_obj_t * obj_4 = lv_image_create(root);
+        lv_obj_set_pos(obj_4, 26, 112);
+        lv_obj_set_size(obj_4, 84, 80);
+        lv_image_set_src(obj_4, "A:images/f46b2f6f02ec82d9.png");
     }
     {
-        lv_obj_t * obj_5 = lv_label_create(root);
-        lv_obj_set_pos(obj_5, 160, 110);
-        lv_obj_set_size(obj_5, 158, 116);
-        lv_obj_set_style_text_align(obj_5, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_5, lv_color_hex(0xeac3c3), 0);
-        lv_obj_set_style_text_font(obj_5, &lv_font_montserrat_24, 0);
-        lv_label_set_text(obj_5, "段落テキストは折り返される");
+        lv_obj_t * obj_5 = lv_image_create(root);
+        lv_obj_set_pos(obj_5, 167, 110);
+        lv_obj_set_size(obj_5, 146, 107);
+        lv_image_set_src(obj_5, "A:images/cea43522b47e00f0.png");
     }
     return root;
 }

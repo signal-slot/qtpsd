@@ -22,13 +22,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_bg_opa(obj_0, 255, 0);
     }
     {
-        lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 125, 71);
-        lv_obj_set_size(obj_1, 9, 44);
-        lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_30, 0);
-        lv_label_set_text(obj_1, ".");
+        lv_obj_t * obj_1 = lv_image_create(root);
+        lv_obj_set_pos(obj_1, 127, 101);
+        lv_obj_set_size(obj_1, 5, 5);
+        lv_image_set_src(obj_1, "A:images/.png");
     }
     return root;
 }

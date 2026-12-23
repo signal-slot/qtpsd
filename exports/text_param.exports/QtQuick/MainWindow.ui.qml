@@ -20,9 +20,13 @@ Item {
             anchors.fill: parent
             color: "#ff000000"
             font.family: "Source Han Sans"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             horizontalAlignment: Text.AlignHCenter
+            renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: ""
             verticalAlignment: Text.AlignVCenter
         }
@@ -55,11 +59,14 @@ Item {
         Text {
             color: "#ff000000"
             font.family: "Source Han Sans"
+            font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
             height: 12
             horizontalAlignment: Text.AlignHCenter
-            lineHeight: 0.24
+            renderType: Text.NativeRendering
+            style: Text.Raised
+            styleColor: "transparent"
             text: "shooting"
             verticalAlignment: Text.AlignVCenter
             width: 239
