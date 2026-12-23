@@ -6,8 +6,8 @@
 // Exports the file with the LVGL exporter, checks that every written image is
 // an 8-bit PNG, then composites the images the way the generated
 // main_screen.c places them and compares the result with the
-// Photoshop-merged Image Data. Baked images (images/*_baked.png,
-// images/merged.png) are also compared with their own Image Data region.
+// Photoshop-merged Image Data. A merged.png (a document without layers) is
+// also compared with its own Image Data region; nothing else is baked.
 // Only the psd-zoo file and its Image Data are used.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
@@ -174,10 +174,10 @@ void tst_PsdExporterLvglDepth16::depth16Layers()
     QVERIFY2(holes == 0, qPrintable(u"%1 opaque Image Data pixels are left uncovered"_s.arg(holes)));
     QVERIFY2(compositeError < 1.0, qPrintable(u"composite mean error %1"_s.arg(compositeError)));
 
-    // Baked images match their own region of the Image Data.
+    // The merged image of a document without layers matches the Image Data.
     for (const QString &var : std::as_const(order)) {
         const Placed &o = placed[var];
-        if (!o.src.endsWith("_baked.png"_L1) && o.src != "images/merged.png"_L1)
+        if (o.src != "images/merged.png"_L1)
             continue;
         const double e = meanError(truth, images[o.src].convertToFormat(QImage::Format_ARGB32), o.pos, nullptr);
         QVERIFY2(e < 1.0, qPrintable(u"%1 mean error %2"_s.arg(o.src).arg(e)));

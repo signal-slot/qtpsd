@@ -3,14 +3,13 @@
 
 // Font and screen size of the LVGL export of the psd-zoo canvas files whose
 // only text is set in a font LVGL does not ship (Roboto at 48 px and more).
-// Exporting that text as an lv_label replaced the font with
-// lv_font_montserrat_48 and cost these files 30 to 50 points against the
-// Photoshop-merged Image Data. The export must instead:
+// The export must:
 //   - declare a screen of the document's size,
-//   - keep the text out of lv_label (no Montserrat stand-in), and
-//   - reproduce the Image Data over the whole screen when its objects are
-//     composed the way LVGL draws them (sRGB source-over, in creation order).
-// The Image Data inside each file is the only ground truth used here.
+//   - keep the text a native lv_label (owner, 2026-12-23: never an image of
+//     the text), drawn with the nearest built-in Montserrat, and
+//   - report what the label leaves out: the font family, and the size when
+//     it is above the largest built-in Montserrat (48 px).
+// A lower similarity score from the Montserrat stand-in is correct.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -81,30 +80,6 @@ const QPsdTextLayerItem *findText(const QPsdExporterTreeItemModel &model, const 
     return nullptr;
 }
 
-struct Score {
-    qreal within = 0; // fraction of the pixels within the tolerance
-    int maxDiff = 0;  // largest channel difference, in levels
-};
-
-Score compare(const QImage &a, const QImage &b, const QRect &area, int tolerance)
-{
-    Score s;
-    qint64 good = 0;
-    for (int y = area.top(); y <= area.bottom(); ++y) {
-        const QRgb *l1 = reinterpret_cast<const QRgb *>(a.constScanLine(y));
-        const QRgb *l2 = reinterpret_cast<const QRgb *>(b.constScanLine(y));
-        for (int x = area.left(); x <= area.right(); ++x) {
-            const int d = qMax(qAbs(qRed(l1[x]) - qRed(l2[x])),
-                               qMax(qAbs(qGreen(l1[x]) - qGreen(l2[x])), qAbs(qBlue(l1[x]) - qBlue(l2[x]))));
-            s.maxDiff = qMax(s.maxDiff, d);
-            if (d <= tolerance)
-                ++good;
-        }
-    }
-    s.within = qreal(good) / qMax<qint64>(1, qint64(area.width()) * area.height());
-    return s;
-}
-
 } // namespace
 
 class tst_PsdExporterLvglCanvasFont : public QObject {
@@ -171,44 +146,38 @@ void tst_PsdExporterLvglCanvasFont::canvasFont()
     QVERIFY2(code.contains(u"lv_obj_set_size(root, %1, %2)"_s.arg(model.size().width()).arg(model.size().height())),
              "root size");
 
-    // No label and no Montserrat stand-in for the document's font
-    QVERIFY2(!code.contains("lv_label_create"_L1), "the text must not become an lv_label");
-    QVERIFY2(!code.contains("lv_font_montserrat"_L1), "no Montserrat font may stand in for the text");
-
-    // The text is an lv_image at its layer's rect
-    const QList<Obj> objs = parseC(code);
-    bool textImage = false;
-    for (const Obj &o : objs)
-        textImage = textImage || (o.type == "lv_image"_L1 && QRect(o.x, o.y, o.width, o.height) == text->rect());
-    QVERIFY2(textImage, "the text must become an lv_image at the layer's rect");
-
-    // Compose the screen as LVGL draws these exports (only lv_image objects
-    // here) and compare it with the Image Data
-    QImage screen(model.size(), QImage::Format_ARGB32_Premultiplied);
-    screen.fill(Qt::transparent);
-    {
-        QPainter p(&screen);
-        for (const Obj &o : objs) {
-            QVERIFY2(o.type == "lv_image"_L1, qPrintable(u"unexpected object "_s + o.type));
-            const QImage img(dir.filePath(o.src));
-            QVERIFY2(!img.isNull(), qPrintable(o.src));
-            QCOMPARE(img.size(), QSize(o.width, o.height));
-            p.drawImage(QPoint(o.x, o.y), img);
-        }
+    // One label with a built-in Montserrat; no image of the text
+    QCOMPARE(code.count("lv_label_create("_L1), 1);
+    static const QRegularExpression anyFont(uR"(lv_font_montserrat_(\d+))"_s);
+    bool hasFont = false;
+    for (auto it = anyFont.globalMatch(code); it.hasNext();) {
+        const int size = it.next().captured(1).toInt();
+        QVERIFY2(size >= 8 && size <= 48 && size % 2 == 0, qPrintable(QString::number(size)));
+        hasFont = true;
     }
-    const QImage composed = screen.convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(hasFont);
+    const QList<Obj> objs = parseC(code);
+    for (const Obj &o : objs) {
+        if (o.type == "lv_image"_L1)
+            QVERIFY2(QRect(o.x, o.y, o.width, o.height) != text->rect(), qPrintable(o.src));
+    }
+    QVERIFY(!code.contains("_baked"_L1));
 
-    // Measured: both comparisons are pixel identical (0 levels) on all three
-    // files. 2 levels leave room for the per-pixel text gamma remap; a
-    // Montserrat label scored 46 to 63% on these files in the psd-zoo report.
-    constexpr int Tolerance = 2;
-    const Score whole = compare(composed, truth, truth.rect(), Tolerance);
-    const Score inText = compare(composed, truth, text->rect().intersected(truth.rect()), Tolerance);
-    qInfo().noquote() << psd << u"within %1 levels: screen %2 (max %3), text rect %4 (max %5)"_s
-                                     .arg(Tolerance).arg(whole.within, 0, 'f', 4).arg(whole.maxDiff)
-                                     .arg(inText.within, 0, 'f', 4).arg(inText.maxDiff);
-    QVERIFY2(whole.within >= 1.0, qPrintable(QString::number(whole.within)));
-    QVERIFY2(inText.maxDiff <= Tolerance, qPrintable(QString::number(inText.maxDiff)));
+    // The font is reported, and so is a size LVGL does not ship
+    QStringList reported;
+    for (const auto &u : QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes()) {
+        QCOMPARE(u.layerName, text->name());
+        reported << u.attribute;
+    }
+    bool family = false;
+    bool size = false;
+    for (const QString &r : std::as_const(reported)) {
+        family |= r.startsWith("font family "_L1);
+        size |= r.startsWith("font size "_L1);
+    }
+    QVERIFY2(family, qPrintable(reported.join(u", "_s)));
+    if (font.pointSizeF() > 48)
+        QVERIFY2(size, qPrintable(reported.join(u", "_s)));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglCanvasFont)

@@ -3,7 +3,6 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
-#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include "lvglgradientstops.h"
 
@@ -25,34 +24,255 @@
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
 
+#include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/qpsdbevleffect.h>
+#include <QtPsdCore/qpsdiglweffect.h>
+#include <QtPsdCore/qpsdoglweffect.h>
+#include <QtPsdCore/qpsdshadoweffect.h>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 
 QT_BEGIN_NAMESPACE
 
-// What LVGL draws natively. Everything else is baked per layer from the
-// Photoshop-merged composite (QPsdLayerBake): LVGL blends with Multiply,
-// Additive (Linear Dodge), Subtractive and Difference only, and has no
-// adjustment layers, no clipping and no isolated group blending. Of the layer
-// effects only the color overlay (Normal blending, bakeColorOverlay) and the
-// gradient overlay (applyGradient in saveLayerImage) are applied to the layer
-// image. Drop and inner shadows, glows, bevel and emboss, satin, pattern
-// overlays and strokes are not drawn (wrapBorder only frames the layer's
-// bounding box), so layers with them are baked. Layer masks are applied to
-// the exported layer images.
-static const QPsdLayerBake::Capabilities &lvglBakeCapabilities()
+// What LVGL draws natively: blend modes Multiply, Additive (Linear Dodge),
+// Subtractive and Difference, on layers and groups (a group with a blend
+// mode is rendered into a layer of its own). LVGL has no adjustment layers,
+// no clipping masks, no masks on labels or groups and no layer effects. What
+// it cannot draw stays unsupported: the layer keeps its native object, only
+// the attribute is left out and reported (reportUnsupported). Nothing is
+// baked from the Photoshop-merged composite.
+
+namespace {
+
+// One enabled layer effect of a layer
+enum class LvglEffect {
+    DropShadow, InnerShadow, OuterGlow, InnerGlow, BevelEmboss, Satin,
+    ColorOverlay, GradientOverlay, PatternOverlay, Stroke,
+};
+
+QString lvglEffectName(LvglEffect effect)
 {
-    static const QPsdLayerBake::Capabilities caps = [] {
-        using Caps = QPsdLayerBake::Capabilities;
-        Caps c;
-        c.blendModes = { QPsdBlend::Mode::Multiply, QPsdBlend::Mode::LinearDodge,
-                         QPsdBlend::Mode::Subtract, QPsdBlend::Mode::Difference };
-        c.layerMasks = true;
-        c.effects = Caps::ColorOverlay | Caps::GradientOverlay;
-        return c;
-    }();
-    return caps;
+    switch (effect) {
+    case LvglEffect::DropShadow: return u"drop shadow effect"_s;
+    case LvglEffect::InnerShadow: return u"inner shadow effect"_s;
+    case LvglEffect::OuterGlow: return u"outer glow effect"_s;
+    case LvglEffect::InnerGlow: return u"inner glow effect"_s;
+    case LvglEffect::BevelEmboss: return u"bevel and emboss effect"_s;
+    case LvglEffect::Satin: return u"satin effect"_s;
+    case LvglEffect::ColorOverlay: return u"color overlay effect"_s;
+    case LvglEffect::GradientOverlay: return u"gradient overlay effect"_s;
+    case LvglEffect::PatternOverlay: return u"pattern overlay effect"_s;
+    case LvglEffect::Stroke: return u"stroke effect"_s;
+    }
+    return {};
 }
+
+// The enabled layer effects (lmfx, lfx2 or the legacy lrFX), each kind once,
+// in Photoshop's panel order. The parsed effect values of the layer item are
+// added too, for layers that do not come from a PSD file.
+QList<LvglEffect> lvglLayerEffects(const QPsdAbstractLayerItem *item)
+{
+    QList<LvglEffect> ret;
+    if (!item)
+        return ret;
+    const auto add = [&ret](LvglEffect e) {
+        if (!ret.contains(e))
+            ret.append(e);
+    };
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    if (info.contains("lmfx"))
+        key = "lmfx";
+    else if (info.contains("lfx2"))
+        key = "lfx2";
+    bool effectsVisible = true;
+    if (!key.isEmpty()) {
+        const QVariant v = info.value(key);
+        const auto fx = v.canConvert<QPsdDescriptor>() ? v.value<QPsdDescriptor>().data()
+                                                       : QHash<QByteArray, QVariant>();
+        effectsVisible = fx.value("masterFXSwitch", true).toBool();
+        if (key == "lmfx"_ba && info.contains("lfx2")) {
+            const QVariant l = info.value("lfx2");
+            if (l.canConvert<QPsdDescriptor>()
+                && !l.value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+                effectsVisible = false;
+        }
+        struct Kind {
+            const char *single;
+            const char *multi;
+            LvglEffect effect;
+            bool enabledByDefault;
+        };
+        static const Kind kinds[] = {
+            { "DrSh", "dropShadowMulti", LvglEffect::DropShadow, true },
+            { "IrSh", "innerShadowMulti", LvglEffect::InnerShadow, false },
+            { "OrGl", nullptr, LvglEffect::OuterGlow, false },
+            { "IrGl", nullptr, LvglEffect::InnerGlow, false },
+            { "ebbl", nullptr, LvglEffect::BevelEmboss, false },
+            { "ChFX", nullptr, LvglEffect::Satin, false },
+            { "SoFi", "solidFillMulti", LvglEffect::ColorOverlay, false },
+            { "GrFl", "gradientFillMulti", LvglEffect::GradientOverlay, false },
+            { "patternFill", nullptr, LvglEffect::PatternOverlay, false },
+            { "FrFX", "frameFXMulti", LvglEffect::Stroke, false },
+        };
+        if (effectsVisible) {
+            for (const auto &kind : kinds) {
+                QList<QHash<QByteArray, QVariant>> descriptors;
+                if (kind.multi && fx.contains(kind.multi)) {
+                    for (const auto &d : fx.value(kind.multi).toList()) {
+                        if (d.canConvert<QPsdDescriptor>())
+                            descriptors.append(d.value<QPsdDescriptor>().data());
+                    }
+                }
+                if (descriptors.isEmpty() && fx.contains(kind.single)) {
+                    const QVariant d = fx.value(kind.single);
+                    if (d.canConvert<QPsdDescriptor>())
+                        descriptors.append(d.value<QPsdDescriptor>().data());
+                }
+                for (const auto &data : descriptors) {
+                    if (data.value("enab", kind.enabledByDefault).toBool())
+                        add(kind.effect);
+                }
+            }
+        }
+    }
+    if (!effectsVisible)
+        return ret;
+    // The legacy lrFX effects count only without lfx2/lmfx, which supersede them
+    if (key.isEmpty()) for (const QVariant &v : item->effects()) {
+        if (v.metaType() == QMetaType::fromType<QPsdShadowEffect>()) {
+            const auto e = v.value<QPsdShadowEffect>();
+            if (e.isEnabled())
+                add(e.type() == QPsdAbstractEffect::InnerShadow ? LvglEffect::InnerShadow : LvglEffect::DropShadow);
+        } else if (v.metaType() == QMetaType::fromType<QPsdIglwEffect>()) {
+            if (v.value<QPsdIglwEffect>().isEnabled())
+                add(LvglEffect::InnerGlow);
+        } else if (v.metaType() == QMetaType::fromType<QPsdOglwEffect>()) {
+            if (v.value<QPsdOglwEffect>().isEnabled())
+                add(LvglEffect::OuterGlow);
+        } else if (v.metaType() == QMetaType::fromType<QPsdBevlEffect>()) {
+            if (v.value<QPsdBevlEffect>().isEnabled())
+                add(LvglEffect::BevelEmboss);
+        } else if (v.metaType() == QMetaType::fromType<QPsdSofiEffect>()) {
+            if (v.value<QPsdSofiEffect>().isEnabled())
+                add(LvglEffect::ColorOverlay);
+        }
+    }
+    if (!item->dropShadow().isEmpty())
+        add(LvglEffect::DropShadow);
+    if (!item->innerShadow().isEmpty())
+        add(LvglEffect::InnerShadow);
+    if (!item->innerGlow().isEmpty())
+        add(LvglEffect::InnerGlow);
+    if (!item->satin().isEmpty())
+        add(LvglEffect::Satin);
+    if (item->hasGradientOverlay())
+        add(LvglEffect::GradientOverlay);
+    if (item->patternFill())
+        add(LvglEffect::PatternOverlay);
+    if (!item->borders().isEmpty())
+        add(LvglEffect::Stroke);
+    return ret;
+}
+
+// The top-most enabled Normal color overlay, which LVGL can draw as a
+// recolor (images) or a mixed text color (labels)
+// The color overlays of item->effects() that Photoshop draws: with lfx2 or
+// lmfx, the entries QPsdAbstractLayerItem parsed from it (it adds enabled
+// ones only, and leaves the enabled flag unset); otherwise the enabled
+// legacy lrFX entries
+QList<QPsdSofiEffect> lvglColorOverlays(const QPsdAbstractLayerItem *item)
+{
+    QList<QPsdSofiEffect> ret;
+    const auto info = item->record().additionalLayerInformation();
+    const bool descriptors = info.contains("lfx2") || info.contains("lmfx");
+    if (descriptors && !lvglLayerEffects(item).contains(LvglEffect::ColorOverlay))
+        return ret;
+    for (const auto &effect : item->effects()) {
+        if (effect.metaType() != QMetaType::fromType<QPsdSofiEffect>())
+            continue;
+        const auto sofi = effect.value<QPsdSofiEffect>();
+        if (descriptors || sofi.isEnabled())
+            ret.append(sofi);
+    }
+    return ret;
+}
+
+std::optional<QPsdSofiEffect> lvglNormalColorOverlay(const QPsdAbstractLayerItem *item)
+{
+    const auto overlays = lvglColorOverlays(item);
+    if (overlays.size() == 1
+        && (overlays.first().blendMode() == QPsdBlend::Mode::Normal || overlays.first().blendMode() == QPsdBlend::Mode::Invalid))
+        return overlays.first();
+    return std::nullopt;
+}
+
+// Does the layer have more than one color overlay (solidFillMulti)?
+bool lvglHasSeveralColorOverlays(const QPsdAbstractLayerItem *item)
+{
+    return lvglColorOverlays(item).size() > 1;
+}
+
+QString lvglBlendName(QPsdBlend::Mode mode)
+{
+    // Photoshop's names, as in its Layers panel
+    switch (mode) {
+    case QPsdBlend::Dissolve: return u"Dissolve"_s;
+    case QPsdBlend::Darken: return u"Darken"_s;
+    case QPsdBlend::Multiply: return u"Multiply"_s;
+    case QPsdBlend::ColorBurn: return u"Color Burn"_s;
+    case QPsdBlend::LinearBurn: return u"Linear Burn"_s;
+    case QPsdBlend::DarkerColor: return u"Darker Color"_s;
+    case QPsdBlend::Lighten: return u"Lighten"_s;
+    case QPsdBlend::Screen: return u"Screen"_s;
+    case QPsdBlend::ColorDodge: return u"Color Dodge"_s;
+    case QPsdBlend::LinearDodge: return u"Linear Dodge"_s;
+    case QPsdBlend::LighterColor: return u"Lighter Color"_s;
+    case QPsdBlend::Overlay: return u"Overlay"_s;
+    case QPsdBlend::SoftLight: return u"Soft Light"_s;
+    case QPsdBlend::HardLight: return u"Hard Light"_s;
+    case QPsdBlend::VividLight: return u"Vivid Light"_s;
+    case QPsdBlend::LinearLight: return u"Linear Light"_s;
+    case QPsdBlend::PinLight: return u"Pin Light"_s;
+    case QPsdBlend::HardMix: return u"Hard Mix"_s;
+    case QPsdBlend::Difference: return u"Difference"_s;
+    case QPsdBlend::Exclusion: return u"Exclusion"_s;
+    case QPsdBlend::Subtract: return u"Subtract"_s;
+    case QPsdBlend::Divide: return u"Divide"_s;
+    case QPsdBlend::Hue: return u"Hue"_s;
+    case QPsdBlend::Saturation: return u"Saturation"_s;
+    case QPsdBlend::Color: return u"Color"_s;
+    case QPsdBlend::Luminosity: return u"Luminosity"_s;
+    default: break;
+    }
+    return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
+}
+
+bool lvglIsPlainBlend(QPsdBlend::Mode mode)
+{
+    return mode == QPsdBlend::Normal || mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid;
+}
+
+// Photoshop's name of an adjustment layer kind (additional layer information key)
+QString lvglAdjustmentName(const QByteArray &key)
+{
+    static const QHash<QByteArray, QString> names = {
+        { "brit", u"Brightness/Contrast"_s }, { "CgEd", u"Brightness/Contrast"_s },
+        { "levl", u"Levels"_s }, { "curv", u"Curves"_s }, { "expA", u"Exposure"_s },
+        { "vibA", u"Vibrance"_s }, { "hue ", u"Hue/Saturation"_s }, { "hue2", u"Hue/Saturation"_s },
+        { "blnc", u"Color Balance"_s }, { "blwh", u"Black & White"_s }, { "phfl", u"Photo Filter"_s },
+        { "mixr", u"Channel Mixer"_s }, { "clrL", u"Color Lookup"_s }, { "nvrt", u"Invert"_s },
+        { "post", u"Posterize"_s }, { "thrs", u"Threshold"_s }, { "grdm", u"Gradient Map"_s },
+        { "selc", u"Selective Color"_s },
+    };
+    const auto it = names.constFind(key);
+    if (it != names.constEnd())
+        return *it;
+    return QString::fromLatin1(key).trimmed();
+}
+
+} // namespace
 
 // Generates plain C code against the MIT-licensed LVGL C API.
 // The LVGL XML format is intentionally not used: since LVGL 9.5 the XML
@@ -111,9 +331,19 @@ private:
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
-    bool outputBaked(const QModelIndex &index, Element *element) const;
-    void bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const;
-    void matchTextGamma(const QModelIndex &textIndex, const QString &name) const;
+    // What the output functions drew of the current layer's attributes,
+    // reset by traverseTree() for every layer it emits
+    struct Drawn {
+        bool layerImage = false;   // the layer image of saveLayerImage
+        bool colorOverlay = false; // the Normal color overlay as recolor or text color
+        bool stroke = false;       // the stroke effect as a border (wrapBorder)
+        bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
+    };
+    mutable Drawn drawn;
+    void reportOmissions(const QModelIndex &index) const;
+    void reportTextOmissions(const QPsdTextLayerItem *text) const;
+    // The Normal color overlay of a layer image as LVGL's image recolor
+    void recolorImage(const QPsdAbstractLayerItem *item, Element *element) const;
     void wrapBorder(const QPsdBorder *border, Element *element) const;
 
     QString generateGradientName(const QString &layerName) const;
@@ -343,11 +573,11 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         element.id = id;
         outputBase(index, &element);
         QRect groupRect;
-        // Layers LVGL cannot express are baked from the merged composite;
-        // the layer keeps its own object at its own z-position
-        const bool baked = outputBaked(index, &element);
-        if (!baked) switch (item->type()) {
+        drawn = {};
+        switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
+            // Reported before the children, which reset drawn
+            reportOmissions(index);
             // A group needs a container of its own as soon as its opacity,
             // its visibility or an id has to reach the generated code
             if (!id.isEmpty() || displayOpacity(item).has_value() || !hint.visible || !item->isVisible()) {
@@ -361,16 +591,25 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             outputText(index, &element);
             break; }
         case QPsdAbstractLayerItem::Shape: {
-            if (!outputSoftVectorMask(index, &element))
+            if (outputSoftVectorMask(index, &element))
+                drawn.softVectorMask = true;
+            else
                 outputShape(index, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputSoftVectorMask(index, &element))
+            if (outputSoftVectorMask(index, &element))
+                drawn.softVectorMask = true;
+            else
                 outputImage(index, &element);
             break; }
         default:
             break;
         }
+
+        // What LVGL cannot draw of the layer is left out and reported; an
+        // adjustment layer has no output at all
+        if (item->type() != QPsdAbstractLayerItem::Folder)
+            reportOmissions(index);
 
         if (element.type.isEmpty())
             return true;
@@ -378,7 +617,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
 
-        const QString lvBlend = baked ? QString() : lvglBlendMode(item->record().blendMode());
+        const QString lvBlend = lvglBlendMode(item->record().blendMode());
         if (!lvBlend.isEmpty())
             element.attributes.insert("blend_mode", lvBlend);
 
@@ -400,12 +639,6 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
                 touchArea.attributes.insert("style_border_width", "0");
                 touchArea.attributes.insert("style_shadow_width", "0");
                 touchArea.attributes.insert("style_pad_all", "0"); // Important: no padding to avoid child clipping
-                if (baked) {
-                    // The baked raster has its own rect and is drawn as it is
-                    touchArea.attributes.remove("style_opa");
-                    for (const char *key : { "x", "y", "width", "height" })
-                        touchArea.attributes.insert(QString::fromLatin1(key), element.attributes.value(QString::fromLatin1(key)));
-                }
                 if (!hint.visible || !item->isVisible())
                     touchArea.attributes.insert("hidden", "true");
                 element.id = QString();
@@ -430,8 +663,10 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         Element element;
         element.id = id;
         outputBase(index, &element);
-        if (!outputBaked(index, &element)) switch (item->type()) {
+        drawn = {};
+        switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
+            reportOmissions(index);
             // Native and Component folders are groups like any other: their
             // opacity and visibility apply to the group as a whole
             outputGroup(index, hint, &element, exports);
@@ -440,22 +675,31 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             outputText(index, &element);
             break; }
         case QPsdAbstractLayerItem::Shape: {
-            if (!outputSoftVectorMask(index, &element))
+            if (outputSoftVectorMask(index, &element))
+                drawn.softVectorMask = true;
+            else
                 outputShape(index, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputSoftVectorMask(index, &element))
+            if (outputSoftVectorMask(index, &element))
+                drawn.softVectorMask = true;
+            else
                 outputImage(index, &element);
             break; }
         default:
             break;
         }
 
+        if (item->type() != QPsdAbstractLayerItem::Folder)
+            reportOmissions(index);
+
         if (element.type.isEmpty())
             return true;
 
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
+        if (const QString lvBlend = lvglBlendMode(item->record().blendMode()); !lvBlend.isEmpty())
+            element.attributes.insert("blend_mode", lvBlend);
         if (!id.isEmpty() && hint.properties.contains("visible"))
             exports->append({id, "bool"});
         parent->children.append(element);
@@ -465,6 +709,74 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         return true;
     }
     return true;
+}
+
+// Reports what LVGL cannot draw of the layer at index and the exporter has
+// therefore left out: blend modes other than the four native ones,
+// adjustment layers (which emit nothing), clipping, masks LVGL cannot show
+// and every layer effect the output functions did not draw (see Drawn).
+// Text attributes are reported by outputText.
+void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return;
+    const auto type = item->type();
+    if (type == QPsdAbstractLayerItem::Adjustment) {
+        const auto *adjustment = static_cast<const QPsdAdjustmentLayerItem *>(item);
+        reportUnsupported(item, u"adjustment layer %1"_s.arg(lvglAdjustmentName(adjustment->adjustmentKey())));
+        return;
+    }
+
+    const auto blendMode = item->record().blendMode();
+    if (!lvglIsPlainBlend(blendMode) && lvglBlendMode(blendMode).isEmpty()) {
+        reportUnsupported(item, (type == QPsdAbstractLayerItem::Folder ? u"group blend mode %1"_s
+                                                                       : u"blend mode %1"_s)
+                                    .arg(lvglBlendName(blendMode)));
+    }
+
+    // A clipped layer needs a base layer below it in the same group
+    if (item->record().clipping() == QPsdLayerRecord::NonBase
+        && index.row() + 1 < model()->rowCount(index.parent())) {
+        reportUnsupported(item, u"clipping mask"_s);
+    }
+
+    // Layer masks are applied to the images of image and shape layers;
+    // labels and groups have none
+    if (!item->layerMask().isNull()
+        && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder)) {
+        reportUnsupported(item, u"layer mask"_s);
+    }
+    // A shape's vector mask is its geometry
+    if (type != QPsdAbstractLayerItem::Shape && !drawn.softVectorMask
+        && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
+        reportUnsupported(item, u"vector mask"_s);
+    }
+
+    const auto effects = lvglLayerEffects(item);
+    for (const LvglEffect effect : effects) {
+        bool isDrawn = false;
+        switch (effect) {
+        case LvglEffect::InnerGlow:
+        case LvglEffect::Satin:
+        case LvglEffect::GradientOverlay:
+            // Painted into the layer image by saveLayerImage
+            isDrawn = drawn.layerImage;
+            break;
+        case LvglEffect::ColorOverlay:
+            isDrawn = drawn.colorOverlay && !lvglHasSeveralColorOverlays(item);
+            break;
+        case LvglEffect::Stroke:
+            isDrawn = drawn.stroke && item->borders().size() <= 1;
+            break;
+        default:
+            break;
+        }
+        if (!isDrawn)
+            reportUnsupported(item, lvglEffectName(effect));
+    }
+    if (item->layerBlur() > 0)
+        reportUnsupported(item, u"layer blur"_s);
 }
 
 // Separable Gaussian blur of an 8-bit coverage image (sigma in pixels)
@@ -651,65 +963,92 @@ bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Elem
     return true;
 }
 
-// True when lv_label with a built-in Montserrat cannot reproduce the runs:
-// a font other than Montserrat at an even size of 8..48 px, runs of
-// different sizes or colors, tracking, underline, strikethrough, bold or
-// italic (no such fonts are bundled), faux styles, small caps, scaling,
-// baseline shift, emoji, no or Strong anti-aliasing, or effects on the text
-// layer. The layer transform (rotation) is not exposed by QPsdTextLayerItem.
-static bool lvglCannotExpressText(const QPsdTextLayerItem *text)
+// lv_label draws one font, one color, one letter space and one text
+// decoration with a built-in Montserrat (even sizes 8..48 px) and LVGL's
+// 4 bpp anti-aliasing. Every other text attribute is left out of the label
+// and reported; the text itself is never drawn as an image.
+void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) const
 {
     const auto isEmoji = [](char32_t c) {
         return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
     };
-    if (!text->effects().isEmpty() || !text->dropShadow().isEmpty())
-        return true;
-    // lv_label draws with LVGL's 4 bpp anti-aliasing: no aliased glyphs and
-    // no Strong emboldening
+    QStringList omitted;
+    const auto omit = [&omitted](const QString &attribute) {
+        if (!omitted.contains(attribute))
+            omitted.append(attribute);
+    };
+    if (text->isWarped())
+        omit(u"text warp"_s);
+    if (!text->textPath().isEmpty())
+        omit(u"text on path"_s);
+    if (text->orientation() == Qt::Vertical)
+        omit(u"vertical text"_s);
+    {
+        const QTransform t = text->transform();
+        if (qAbs(text->rotationAngle()) > 0.01)
+            omit(u"text transform rotation"_s);
+        else if (qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001
+                 || qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001)
+            omit(u"text transform"_s);
+    }
     const auto aa = text->antiAliasMethod();
-    if (aa == QPsdTextLayerItem::AntiAliasMethod::None || aa == QPsdTextLayerItem::AntiAliasMethod::Strong)
-        return true;
+    if (aa == QPsdTextLayerItem::AntiAliasMethod::None)
+        omit(u"anti-aliasing None"_s);
+    else if (aa == QPsdTextLayerItem::AntiAliasMethod::Strong)
+        omit(u"anti-aliasing Strong"_s);
+
     const auto runs = text->runs();
+    if (runs.isEmpty()) {
+        for (const QString &attribute : std::as_const(omitted))
+            reportUnsupported(text, attribute);
+        return;
+    }
+    const auto &first = runs.first();
     for (const auto &run : runs) {
-        // Only the built-in Montserrat fonts (even sizes 8..48) are drawn as
-        // the document draws them; any other family or size would be
-        // replaced by the nearest Montserrat. The PSD's own font name counts
-        // too, for hosts where Montserrat is not installed.
+        // Only the built-in Montserrat fonts are bundled; any other family
+        // is drawn with Montserrat. The PSD's own font name counts too, for
+        // hosts where Montserrat is not installed.
         if (run.font.family().compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
             && run.originalFontName.compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
-            && !run.originalFontName.startsWith("Montserrat-"_L1, Qt::CaseInsensitive))
-            return true;
+            && !run.originalFontName.startsWith("Montserrat-"_L1, Qt::CaseInsensitive)) {
+            omit(u"font family %1"_s.arg(run.originalFontName.isEmpty() ? run.font.family() : run.originalFontName));
+        }
         const qreal size = run.font.pointSizeF();
         const int whole = qRound(size);
-        if (qAbs(size - whole) > 0.001 || whole % 2 != 0 || whole < 8 || whole > 48)
-            return true;
-        // One label has a single font, color and letter space, and no
-        // underline, strikethrough or Photoshop tracking
-        if (run.underline || run.strikethrough)
-            return true;
-        const QFont &f = run.font;
-        const qreal ls = f.letterSpacing();
-        const bool tracked = f.letterSpacingType() == QFont::AbsoluteSpacing
-            ? qAbs(ls) > 0.01
-            : (ls > 0.01 && qAbs(ls - 100.0) > 0.01);
-        if (tracked)
-            return true;
-        const auto &first = runs.first();
-        if (run.font.pointSizeF() != first.font.pointSizeF() || run.color != first.color)
-            return true;
-    }
-    for (const auto &run : runs) {
-        if (run.font.bold() || run.font.italic() || run.fauxBold || run.fauxItalic || run.fontCaps == 1)
-            return true;
+        if (qAbs(size - whole) > 0.001 || whole % 2 != 0 || whole < 8 || whole > maxMontserratSize)
+            omit(u"font size %1"_s.arg(size));
+        if (run.font.bold())
+            omit(u"font weight bold"_s);
+        if (run.font.italic())
+            omit(u"font style italic"_s);
+        if (run.fauxBold)
+            omit(u"faux bold"_s);
+        if (run.fauxItalic)
+            omit(u"faux italic"_s);
+        if (run.fontCaps == 1)
+            omit(u"small caps"_s);
         if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
-            return true;
+            omit(u"glyph scale"_s);
         if (qAbs(run.baselineShift) > 0.001)
-            return true;
-        for (const char32_t c : run.text.toUcs4())
-            if (isEmoji(c))
-                return true;
+            omit(u"baseline shift"_s);
+        if (!run.listMarker.isEmpty())
+            omit(u"list marker"_s);
+        for (const char32_t c : run.text.toUcs4()) {
+            if (isEmoji(c)) {
+                omit(u"color emoji glyphs"_s);
+                break;
+            }
+        }
+        // One label: the first run's size, color, letter space and decoration
+        if (run.font.pointSizeF() != first.font.pointSizeF() || run.color != first.color
+            || run.font.letterSpacing() != first.font.letterSpacing()
+            || run.font.letterSpacingType() != first.font.letterSpacingType()
+            || run.underline != first.underline || run.strikethrough != first.strikethrough) {
+            omit(u"mixed run styles"_s);
+        }
     }
-    return false;
+    for (const QString &attribute : std::as_const(omitted))
+        reportUnsupported(text, attribute);
 }
 
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
@@ -717,31 +1056,7 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     const auto runs = text->runs();
 
-    // The largest Montserrat size any run would need
-    int largestFont = 0;
-    for (const auto &run : runs)
-        largestFont = qMax(largestFont, montserratSize(qRound(run.font.pointSizeF())));
-
-    // Warped text: the layer raster contains Photoshop's warped rendering,
-    // which lv_label cannot reproduce. Text larger than the biggest built-in
-    // Montserrat would be drawn too small, so it uses the raster as well.
-    // The raster is Photoshop's own rendering of the layer; its mask, fill
-    // opacity and inner effects are applied like for any layer image.
-    if ((text->isWarped() || lvglCannotExpressText(text) || largestFont > maxMontserratSize) && !text->image().isNull()) {
-        imageStore = QPsdImageStore(dir, "images"_L1);
-        const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
-        if (!name.isEmpty()) {
-            bakeColorOverlay(text, name);
-            matchTextGamma(textIndex, name);
-            QFileInfo fi(name);
-            exportedImages.append(qMakePair(fi.completeBaseName(), name));
-            element->type = "lv_image";
-            if (!outputBase(textIndex, element))
-                return false;
-            element->attributes.insert("src", fi.completeBaseName());
-            return true;
-        }
-    }
+    reportTextOmissions(text);
 
     if (runs.isEmpty())
         return true;
@@ -759,7 +1074,37 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
 
     const auto &firstRun = runs.first();
     QColor color = firstRun.color;
+    // With effects, the fill opacity applies to the glyphs only, not to
+    // style_opa (displayOpacity)
+    const qreal fill = computeEffectiveOpacity(text).hasEffects ? qBound(0.0, text->fillOpacity(), 1.0) : 1.0;
+    qreal textAlpha = fill;
+    // A Normal color overlay paints the glyph shapes with its color at its
+    // opacity, over the glyphs at the fill opacity: for one text color that
+    // is one color and one opacity
+    if (const auto overlay = lvglNormalColorOverlay(text)) {
+        const QColor c(overlay->nativeColor());
+        const qreal o = qBound(0.0, overlay->opacity(), 1.0);
+        textAlpha = o + fill * (1.0 - o);
+        if (textAlpha > 0) {
+            const auto mix = [&](int t, int v) {
+                return qBound(0, qRound((v * o + t * fill * (1.0 - o)) / textAlpha), 255);
+            };
+            color = QColor(mix(color.red(), c.red()), mix(color.green(), c.green()), mix(color.blue(), c.blue()));
+        }
+        drawn.colorOverlay = true;
+    }
     element->attributes.insert("style_text_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+    if (textAlpha < 1.0)
+        element->attributes.insert("style_text_opa", QString::number(qRound(textAlpha * 255)));
+
+    if (firstRun.underline || firstRun.strikethrough) {
+        QStringList decor;
+        if (firstRun.underline)
+            decor << u"LV_TEXT_DECOR_UNDERLINE"_s;
+        if (firstRun.strikethrough)
+            decor << u"LV_TEXT_DECOR_STRIKETHROUGH"_s;
+        element->attributes.insert("style_text_decor", decor.join(" | "_L1));
+    }
 
     int fontSize = qRound(firstRun.font.pointSizeF());
     element->attributes.insert("style_text_font", u"montserrat %1"_s.arg(fontSize));
@@ -931,6 +1276,7 @@ bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, c
     const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
     if (name.isEmpty())
         return true;
+    drawn.layerImage = true;
     const QFileInfo fi(name);
     const QString imageName = fi.completeBaseName();
     exportedImages.append(qMakePair(imageName, name));
@@ -938,88 +1284,19 @@ bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, c
     if (!outputBase(index, element))
         return false;
     element->attributes.insert("src", imageName);
-    return true;
-}
-
-// What LVGL draws for a text layer. A text layer with any effect is drawn
-// from its layer raster (lvglCannotExpressText), never as an lv_label, and
-// that raster only gets the color overlay (bakeColorOverlay), the gradient
-// overlay, satin and inner glow (saveLayerImage). Shadows, glows, bevels,
-// pattern overlays and strokes on text are therefore baked from the
-// Photoshop-merged composite, whatever lvglBakeCapabilities() says LVGL draws
-// for other layers (psd-zoo text/with_effect: stroke and drop shadow).
-static const QPsdLayerBake::Capabilities &lvglTextBakeCapabilities()
-{
-    static const QPsdLayerBake::Capabilities caps = [] {
-        using Caps = QPsdLayerBake::Capabilities;
-        Caps c = lvglBakeCapabilities();
-        c.effects &= Caps::ColorOverlay | Caps::GradientOverlay | Caps::Satin | Caps::InnerGlow;
-        return c;
-    }();
-    return caps;
-}
-
-// Emit a layer QPsdLayerBake decides to bake as an lv_image showing the
-// layer's region of the Photoshop-merged composite (images/<name>_baked.png),
-// with full opacity, Normal blending and without masks or effects (they are
-// part of the composite). A baked folder becomes that single image; its
-// children are not emitted, like the Merged export hint. An adjustment
-// layer's region covers what lies below it, which stays native underneath.
-//
-// Returns false, leaving element untouched, when the layer is exported
-// natively: LVGL expresses it, or the bake would not reproduce the
-// composite (then a warning tells why).
-bool QPsdExporterLvglPlugin::outputBaked(const QModelIndex &index, Element *element) const
-{
-    const auto *layer = model()->layerItem(index);
-    const auto &caps = layer && layer->type() == QPsdAbstractLayerItem::Text
-        ? lvglTextBakeCapabilities() : lvglBakeCapabilities();
-    const auto decision = QPsdLayerBake::decide(model(), index, caps);
-    if (!decision.bake)
-        return false;
-    const auto *item = model()->layerItem(index);
-    const auto result = QPsdLayerBake::bake(model(), index, caps);
-    if (!item || result.isNull())
-        return false;
-    if (!result.exact) {
-        qWarning().noquote() << u"lvgl exporter: layer '%1' (%2) is exported natively; its bake is not exact: %3"_s
-                                    .arg(item->name(), decision.why, result.inexactReason);
-        return false;
-    }
-
-    imageStore = QPsdImageStore(dir, "images"_L1);
-    // Scaled like the other layer images (saveLayerImage)
-    QSize scaledSize;
-    if (imageScaling)
-        scaledSize = QSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
-                           qMax(1, qRound(result.rect.height() * verticalScale)));
-    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
-    if (name.isEmpty())
-        return false;
-    const QFileInfo fi(name);
-    const QString imageName = fi.completeBaseName();
-    exportedImages.append(qMakePair(imageName, name));
-
-    Element image;
-    image.type = "lv_image";
-    image.id = element->id;
-    // Canvas coordinates, the same convention as outputBase()
-    outputRect(result.rect, &image);
-    image.attributes.insert("src", imageName);
-    *element = image;
+    recolorImage(shape, element);
     return true;
 }
 
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
-    // Bakes the layer mask, gradient and fill opacity into the image
+    // The layer image with its layer mask, gradient and fill opacity
     imageStore = QPsdImageStore(dir, "images"_L1);
     const QString name = saveLayerImage(image);
     if (name.isEmpty())
         return true;
-
-    bakeColorOverlay(image, name);
+    drawn.layerImage = true;
 
     const QFileInfo fi(name);
     const QString imageName = fi.completeBaseName();
@@ -1029,135 +1306,26 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
     if (!outputBase(imageIndex, element))
         return false;
     element->attributes.insert("src", imageName);
+    recolorImage(image, element);
 
+    drawn.stroke = image->border() && image->border()->isEnable();
     wrapBorder(image->border(), element);
     return true;
 }
 
-// Photoshop's Color Overlay (normal blend) is applied to the exported PNG
-void QPsdExporterLvglPlugin::bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const
+// Photoshop's Normal Color Overlay over a layer image is LVGL's image
+// recolor: every pixel's color mixed with the overlay color at its opacity,
+// the alpha kept
+void QPsdExporterLvglPlugin::recolorImage(const QPsdAbstractLayerItem *item, Element *element) const
 {
-    for (const auto &effect : item->effects()) {
-        if (!effect.canConvert<QPsdSofiEffect>())
-            continue;
-        const auto sofi = effect.value<QPsdSofiEffect>();
-        if (sofi.blendMode() != QPsdBlend::Mode::Normal)
-            continue;
-        const QString path = dir.absoluteFilePath("images/"_L1 + name);
-        QImage img(path);
-        if (img.isNull())
-            continue;
-        img = img.convertToFormat(QImage::Format_ARGB32);
-        const QColor color(sofi.nativeColor());
-        const qreal opacity = sofi.opacity();
-        for (int y = 0; y < img.height(); ++y) {
-            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-            for (int x = 0; x < img.width(); ++x) {
-                const int a = qAlpha(line[x]);
-                if (a == 0)
-                    continue;
-                line[x] = qRgba(qRound(qRed(line[x]) * (1.0 - opacity) + color.red() * opacity),
-                                qRound(qGreen(line[x]) * (1.0 - opacity) + color.green() * opacity),
-                                qRound(qBlue(line[x]) * (1.0 - opacity) + color.blue() * opacity), a);
-            }
-        }
-        img.save(path, "PNG");
-    }
-}
-
-// Photoshop composites text in a gamma 1.45 space of linear light ("Blend
-// Text Colors Using Gamma: 1.45" in its Color Settings, on by default), while
-// LVGL blends images in sRGB values, so the text layer's raster drawn as it is
-// comes out too heavy for dark text on a light background (psd-zoo
-// text/small_font: a glyph pixel of alpha 187 shows as 68 instead of the
-// Image Data's 107). The coverage of every partly covered pixel of the saved
-// raster (images/<name>) is remapped so that sRGB blending over the backdrop
-// gives the Photoshop-merged composite: the backdrop is recovered from the
-// Image Data by undoing the gamma blend, and the new alpha is the least
-// squares solution of merged = a * text + (1 - a) * backdrop. Fully covered
-// and empty pixels, and the colors, stay as they are.
-//
-// Only done when the merged composite at the layer is the plain text over an
-// opaque backdrop: the layer is visible, has Normal blending, full opacity and
-// no effects, and QPsdLayerBake finds nothing above it or around it that
-// changes those pixels again. Otherwise the raster is left untouched.
-void QPsdExporterLvglPlugin::matchTextGamma(const QModelIndex &textIndex, const QString &name) const
-{
-    const auto *text = model()->layerItem(textIndex);
-    if (!text || imageScaling)
+    const auto overlay = lvglNormalColorOverlay(item);
+    if (!overlay)
         return;
-    for (QModelIndex i = textIndex; i.isValid(); i = i.parent()) {
-        const auto *it = model()->layerItem(i);
-        if (!it || !it->isVisible())
-            return;
-    }
-    if (!text->effects().isEmpty() || !text->dropShadow().isEmpty() || text->border()
-        || text->opacity() < 1.0 || text->fillOpacity() < 1.0
-        || text->record().blendMode() != QPsdBlend::Mode::Normal)
-        return;
-    const QImage merged = model()->guiLayerTreeItemModel()->mergedImage().convertToFormat(QImage::Format_ARGB32);
-    if (merged.isNull() || merged.size() != canvasSize())
-        return;
-    const auto bake = QPsdLayerBake::bake(model(), textIndex, lvglBakeCapabilities());
-    if (bake.isNull() || !bake.exact)
-        return;
-
-    const QString path = dir.absoluteFilePath("images/"_L1 + name);
-    QImage img(path);
-    if (img.isNull() || img.size() != text->rect().size())
-        return;
-    img = img.convertToFormat(QImage::Format_ARGB32);
-
-    constexpr qreal gamma = 1.45;
-    static const auto toBlend = [] {
-        std::array<qreal, 256> t {};
-        for (int v = 0; v < 256; ++v) {
-            const qreal s = v / 255.0;
-            const qreal linear = s <= 0.04045 ? s / 12.92 : qPow((s + 0.055) / 1.055, 2.4);
-            t[v] = qPow(linear, 1.0 / gamma);
-        }
-        return t;
-    }();
-    const auto fromBlend = [](qreal e) {
-        const qreal linear = qPow(qBound(0.0, e, 1.0), gamma);
-        const qreal s = linear <= 0.0031308 ? linear * 12.92 : 1.055 * qPow(linear, 1.0 / 2.4) - 0.055;
-        return s * 255.0;
-    };
-
-    const QPoint origin = text->rect().topLeft();
-    bool changed = false;
-    for (int y = 0; y < img.height(); ++y) {
-        const int cy = origin.y() + y;
-        if (cy < 0 || cy >= merged.height())
-            continue;
-        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-        const QRgb *mline = reinterpret_cast<const QRgb *>(merged.constScanLine(cy));
-        for (int x = 0; x < img.width(); ++x) {
-            const int cx = origin.x() + x;
-            const int sa = qAlpha(line[x]);
-            if (sa == 0 || sa == 255 || cx < 0 || cx >= merged.width() || qAlpha(mline[cx]) != 255)
-                continue;
-            const qreal a = sa / 255.0;
-            const int s[3] = { qRed(line[x]), qGreen(line[x]), qBlue(line[x]) };
-            const int m[3] = { qRed(mline[cx]), qGreen(mline[cx]), qBlue(mline[cx]) };
-            qreal num = 0, den = 0;
-            for (int c = 0; c < 3; ++c) {
-                const qreal b = fromBlend((toBlend[m[c]] - a * toBlend[s[c]]) / (1.0 - a));
-                num += (b - s[c]) * (b - m[c]);
-                den += (b - s[c]) * (b - s[c]);
-            }
-            // Text and backdrop of about the same color: any alpha fits
-            if (den < 3 * 4.0 * 4.0)
-                continue;
-            const int na = qBound(1, qRound(qBound(0.0, num / den, 1.0) * 255), 255);
-            if (na != sa) {
-                line[x] = qRgba(s[0], s[1], s[2], na);
-                changed = true;
-            }
-        }
-    }
-    if (changed)
-        img.save(path, "PNG");
+    const QColor color(overlay->nativeColor());
+    element->attributes.insert("style_image_recolor", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+    element->attributes.insert("style_image_recolor_opa",
+                               QString::number(qRound(qBound(0.0, overlay->opacity(), 1.0) * 255)));
+    drawn.colorOverlay = true;
 }
 
 // Turns element into a bordered container around itself. LVGL lays children
@@ -1451,6 +1619,14 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_text_color(" << var << ", lv_color_hex(" << value << "), 0);\n";
         } else if (key == "style_text_font"_L1) {
             out << ipad << "lv_obj_set_style_text_font(" << var << ", " << fontExpression(value) << ", 0);\n";
+        } else if (key == "style_text_opa"_L1) {
+            out << ipad << "lv_obj_set_style_text_opa(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_text_decor"_L1) {
+            out << ipad << "lv_obj_set_style_text_decor(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_image_recolor"_L1) {
+            out << ipad << "lv_obj_set_style_image_recolor(" << var << ", lv_color_hex(" << value << "), 0);\n";
+        } else if (key == "style_image_recolor_opa"_L1) {
+            out << ipad << "lv_obj_set_style_image_recolor_opa(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_text_letter_space"_L1) {
             out << ipad << "lv_obj_set_style_text_letter_space(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_text_line_space"_L1) {

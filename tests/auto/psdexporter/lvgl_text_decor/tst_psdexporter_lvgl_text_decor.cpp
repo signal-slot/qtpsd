@@ -1,16 +1,13 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
-// Underlined and tracked text in the LVGL exporter. lv_label has a
-// letter_space and an underline decoration, but they do not follow
-// Photoshop's tracking units, underline position and thickness, and the
-// label could only draw the built-in Montserrat anyway, so such text is
-// exported as an lv_image of the text layer's raster (lvglCannotExpressText()
-// in lvgl.cpp). This suite checks that decision in the generated C for
-// text/underline and text/tracking of psd-zoo, and that the exported images,
-// composed the way LVGL draws them, reproduce the Photoshop-merged Image Data
-// of the whole canvas, the underline stroke included. The Image Data is the
-// only ground truth used here.
+// Underlined and tracked text in the LVGL exporter. lv_label has an
+// underline decoration and a letter space, so such text is a native label
+// with LV_TEXT_DECOR_UNDERLINE and lv_obj_set_style_text_letter_space, not
+// an image of the text layer (owner, 2026-12-23: no raster fallbacks). The
+// decoration and the tracking are not reported; LVGL draws them with its own
+// underline position and thickness, and with Montserrat instead of the PSD
+// font, which is reported.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -80,18 +77,13 @@ const QPsdTextLayerItem *findText(const QPsdExporterTreeItemModel &model, const 
     return found;
 }
 
-// Same rule as lvglCannotExpressText(): tracking set on the run's font
+// Tracking set on the run's font
 bool tracked(const QFont &f)
 {
     const qreal ls = f.letterSpacing();
     return f.letterSpacingType() == QFont::AbsoluteSpacing
         ? qAbs(ls) > 0.01
         : (ls > 0.01 && qAbs(ls - 100.0) > 0.01);
-}
-
-int channelDiff(QRgb a, QRgb b)
-{
-    return qMax(qAbs(qRed(a) - qRed(b)), qMax(qAbs(qGreen(a) - qGreen(b)), qAbs(qBlue(a) - qBlue(b))));
 }
 
 } // namespace
@@ -159,82 +151,27 @@ void tst_PsdExporterLvglTextDecor::decor()
     QVERIFY(file.open(QFile::ReadOnly));
     const QString code = QString::fromUtf8(file.readAll());
 
-    // The image fallback, not a label with LVGL's own decoration or letter
-    // spacing
-    QVERIFY2(!code.contains("lv_label_create"_L1), "the text must not become an lv_label");
-    QVERIFY(!code.contains("text_decor"_L1));
-    QVERIFY(!code.contains("LV_TEXT_DECOR"_L1));
-    QVERIFY(!code.contains("letter_space"_L1));
+    // A label with LVGL's own decoration or letter spacing; no image of the text
+    QCOMPARE(code.count("lv_label_create("_L1), 1);
+    if (underline)
+        QVERIFY(code.contains("lv_obj_set_style_text_decor("_L1) && code.contains("LV_TEXT_DECOR_UNDERLINE"_L1));
+    else
+        QVERIFY(code.contains("lv_obj_set_style_text_letter_space("_L1));
     const QList<Obj> objs = parseC(code);
-    const Obj *image = nullptr;
     for (const Obj &o : objs) {
-        if (o.type == "lv_image"_L1 && QRect(o.x, o.y, o.width, o.height) == textRect)
-            image = &o;
+        if (o.type == "lv_image"_L1)
+            QVERIFY2(QRect(o.x, o.y, o.width, o.height) != textRect, qPrintable(o.src));
     }
-    QVERIFY2(image, "the text must become an lv_image at the layer's rect");
-    QVERIFY(image->src.startsWith("images/"_L1));
-    const QImage png(dir.filePath(image->src));
-    QCOMPARE(png.size(), textRect.size());
+    QVERIFY(!code.contains("_baked"_L1));
 
-    // Compose every lv_image in paint order, as LVGL blends them (sRGB
-    // source-over); the other objects of these files draw nothing
-    QImage canvas(model.size(), QImage::Format_ARGB32_Premultiplied);
-    canvas.fill(Qt::transparent);
-    {
-        QPainter p(&canvas);
-        for (const Obj &o : objs) {
-            if (o.type != "lv_image"_L1)
-                continue;
-            const QImage img(dir.filePath(o.src));
-            QVERIFY2(!img.isNull(), qPrintable(o.src));
-            p.drawImage(QPoint(o.x, o.y), img);
-        }
+    // Decoration and tracking are drawn; the font is left out and reported
+    bool font = false;
+    for (const auto &u : QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes()) {
+        QCOMPARE(u.layerName, text->name());
+        QVERIFY2(u.attribute != "underline"_L1 && u.attribute != "tracking"_L1, qPrintable(u.attribute));
+        font |= u.attribute.startsWith("font family "_L1);
     }
-    const QImage exported = canvas.convertToFormat(QImage::Format_ARGB32);
-
-    // Every pixel of the canvas within 2 levels of the Image Data (measured:
-    // 0 on both files). A label instead of the image fails this.
-    constexpr int Tolerance = 2;
-    int maxDiff = 0;
-    QPoint worst;
-    for (int y = 0; y < truth.height(); ++y) {
-        const QRgb *t = reinterpret_cast<const QRgb *>(truth.constScanLine(y));
-        const QRgb *e = reinterpret_cast<const QRgb *>(exported.constScanLine(y));
-        for (int x = 0; x < truth.width(); ++x) {
-            QVERIFY2(qAlpha(t[x]) == 255, "the Image Data must be opaque");
-            const int d = channelDiff(t[x], e[x]);
-            if (d > maxDiff) {
-                maxDiff = d;
-                worst = QPoint(x, y);
-            }
-        }
-    }
-    qInfo().noquote() << psd << u"largest difference to the Image Data: %1 levels at %2,%3"_s
-                                     .arg(maxDiff).arg(worst.x()).arg(worst.y());
-    QVERIFY2(maxDiff <= Tolerance, qPrintable(u"%1 levels at %2,%3"_s.arg(maxDiff).arg(worst.x()).arg(worst.y())));
-
-    if (underline) {
-        // The Image Data has the underline: a row in the text's rect that
-        // differs from the backdrop over most of the text's width without a
-        // gap, which glyph rows never do. The export has the same row.
-        const QRgb backdrop = truth.pixel(textRect.left() > 0 ? textRect.left() - 1 : textRect.right() + 1,
-                                          textRect.center().y());
-        auto longestRun = [&](const QImage &img, int y) {
-            int longest = 0, current = 0;
-            for (int x = textRect.left(); x <= textRect.right(); ++x) {
-                current = channelDiff(img.pixel(x, y), backdrop) > 64 ? current + 1 : 0;
-                longest = qMax(longest, current);
-            }
-            return longest;
-        };
-        int stroke = -1;
-        for (int y = textRect.top(); y <= textRect.bottom() && stroke < 0; ++y) {
-            if (longestRun(truth, y) >= textRect.width() * 3 / 4)
-                stroke = y;
-        }
-        QVERIFY2(stroke >= 0, "no underline stroke in the Image Data");
-        QVERIFY(longestRun(exported, stroke) >= textRect.width() * 3 / 4);
-    }
+    QVERIFY(font);
 }
 
 QTEST_MAIN(tst_PsdExporterLvglTextDecor)

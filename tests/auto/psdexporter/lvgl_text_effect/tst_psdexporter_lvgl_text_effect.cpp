@@ -1,16 +1,16 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
-// LVGL draws a text layer that has layer effects from the layer's own raster
-// (never as an lv_label), and that raster only gets the overlays, satin and
-// inner glow. Strokes, shadows, glows and bevels on text are therefore baked:
-// the text becomes an lv_image of its region of the Photoshop-merged
-// composite (images/<name>_baked.png). Composed the way LVGL draws, the
-// exported images must reproduce the Photoshop-merged Image Data of the same
-// file over that region. The Image Data is the only ground truth used here.
+// LVGL draws a text layer with layer effects as a native lv_label and leaves
+// out the effects lv_label cannot draw (owner, 2026-12-23: what LVGL cannot
+// express stays unsupported). Strokes, shadows, glows and bevels on text
+// used to be baked from the Photoshop-merged composite; now the label is
+// kept, each effect is reported as "layer name + attribute", and no image of
+// the text is written (no *_baked.png, no layer raster).
 //
-// Text without effects keeps its own path: an lv_label where LVGL can draw
-// it, the (not baked) layer raster otherwise.
+// Text without effects is an lv_label as well and reports no effect.
+
+#include "policyfixtures.h"
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -103,38 +103,13 @@ void collectTextLayers(const QPsdExporterTreeItemModel &model, const QModelIndex
     }
 }
 
-struct Score {
-    qreal within = 0; // fraction of the pixels within the tolerance
-    int maxDiff = 0;  // largest channel difference, in levels
-};
-
-// Per channel difference of two opaque images over area
-Score compare(const QImage &a, const QImage &b, const QRect &area, int tolerance)
-{
-    Score s;
-    qint64 good = 0;
-    for (int y = area.top(); y <= area.bottom(); ++y) {
-        const QRgb *l1 = reinterpret_cast<const QRgb *>(a.constScanLine(y));
-        const QRgb *l2 = reinterpret_cast<const QRgb *>(b.constScanLine(y));
-        for (int x = area.left(); x <= area.right(); ++x) {
-            const int d = qMax(qAbs(qRed(l1[x]) - qRed(l2[x])),
-                               qMax(qAbs(qGreen(l1[x]) - qGreen(l2[x])), qAbs(qBlue(l1[x]) - qBlue(l2[x]))));
-            s.maxDiff = qMax(s.maxDiff, d);
-            if (d <= tolerance)
-                ++good;
-        }
-    }
-    s.within = qreal(good) / qMax<qint64>(1, qint64(area.width()) * area.height());
-    return s;
-}
-
 struct Export {
     QTemporaryDir tmp;
     QString code;
     QList<Obj> objs;
 };
 
-bool exportLvgl(QPsdExporterTreeItemModel &model, Export *out)
+bool exportLvgl(const QPsdExporterTreeItemModel &model, Export *out)
 {
     out->tmp.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
     if (!out->tmp.isValid())
@@ -152,6 +127,36 @@ bool exportLvgl(QPsdExporterTreeItemModel &model, Export *out)
     return true;
 }
 
+// The text is a label, reports effect and has no image
+void checkText(const QPsdExporterTreeItemModel &model, const TextLayer &text, const QString &effect)
+{
+    Export ex;
+    QVERIFY(exportLvgl(model, &ex));
+    const QDir dir(ex.tmp.path());
+
+    // The text is an lv_label; no image shows it
+    QCOMPARE(ex.code.count("lv_label_create("_L1), 1);
+    QVERIFY(ex.code.contains(u"lv_label_set_text("_s));
+    QVERIFY(!ex.code.contains("_baked"_L1));
+    for (const Obj &o : ex.objs) {
+        if (o.type != "lv_image"_L1)
+            continue;
+        QVERIFY2(QRect(o.x, o.y, o.width, o.height) != text.rect, qPrintable(o.src));
+        QVERIFY2(QImage(dir.filePath(o.src)).convertToFormat(QImage::Format_ARGB32) != text.image,
+                 qPrintable(o.src + u" is the text raster"_s));
+    }
+
+    // The effect is reported for the text layer, in the warning and the report file
+    const auto omitted = QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes();
+    bool found = false;
+    for (const auto &u : omitted)
+        found |= u.layerName == text.name && u.attribute == effect;
+    QVERIFY2(found, qPrintable(u"'%1' is not reported for '%2'"_s.arg(effect, text.name)));
+    QFile report(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QVERIFY(report.open(QIODevice::ReadOnly | QIODevice::Text));
+    QVERIFY(QString::fromUtf8(report.readAll()).contains(text.name + u'\t' + effect));
+}
+
 } // namespace
 
 class tst_PsdExporterLvglTextEffect : public QObject {
@@ -160,6 +165,7 @@ private slots:
     void initTestCase();
     void textEffect_data();
     void textEffect();
+    void textStrokeFixture();
     void textWithoutEffect_data();
     void textWithoutEffect();
 
@@ -177,130 +183,59 @@ void tst_PsdExporterLvglTextEffect::initTestCase()
 void tst_PsdExporterLvglTextEffect::textEffect_data()
 {
     QTest::addColumn<QString>("psd");
-    // Stroke and drop shadow on the text
-    QTest::newRow("text/with_effect") << u"text/with_effect.psd"_s;
+    QTest::addColumn<QString>("effect");
+    // Drop shadow on the text (its stroke is disabled in the file)
+    QTest::newRow("text/with_effect") << u"text/with_effect.psd"_s << u"drop shadow effect"_s;
     // A bulleted list with effects
-    QTest::newRow("text/list_bullet_with_effect") << u"text/list_bullet_with_effect.psd"_s;
+    QTest::newRow("text/list_bullet_with_effect") << u"text/list_bullet_with_effect.psd"_s << u"drop shadow effect"_s;
     // A drop shadow on the text
-    QTest::newRow("text/drop_shadow") << u"text/drop_shadow.psd"_s;
+    QTest::newRow("text/drop_shadow") << u"text/drop_shadow.psd"_s << u"drop shadow effect"_s;
 }
 
 void tst_PsdExporterLvglTextEffect::textEffect()
 {
     QFETCH(QString, psd);
+    QFETCH(QString, effect);
 
     QPsdGuiLayerTreeItemModel guiModel;
     QPsdExporterTreeItemModel model;
     model.setSourceModel(&guiModel);
     model.load(zoo(psd));
-    const QImage truth = guiModel.mergedImage().convertToFormat(QImage::Format_ARGB32);
-    QVERIFY2(!truth.isNull(), "the file has no Image Data");
-    QCOMPARE(truth.size(), model.size());
-    for (int y = 0; y < truth.height(); ++y) {
-        const QRgb *l = reinterpret_cast<const QRgb *>(truth.constScanLine(y));
-        for (int x = 0; x < truth.width(); ++x)
-            QVERIFY2(qAlpha(l[x]) == 255, "the Image Data must be opaque");
-    }
     QList<TextLayer> texts;
     collectTextLayers(model, {}, &texts);
     QCOMPARE(texts.size(), 1);
-    const TextLayer &text = texts.first();
-    QVERIFY(!text.image.isNull());
+    checkText(model, texts.first(), effect);
+}
 
-    Export ex;
-    QVERIFY(exportLvgl(model, &ex));
-    const QDir dir(ex.tmp.path());
-
-    // The text is an lv_image of its baked region, drawn as it is
-    QVERIFY2(!ex.code.contains("lv_label_create"_L1), "the text must not become an lv_label");
-    const Obj *baked = nullptr;
-    for (const Obj &o : ex.objs) {
-        if (o.type == "lv_image"_L1 && o.src.endsWith("_baked.png"_L1)) {
-            QVERIFY2(!baked, "only the text layer is baked");
-            baked = &o;
-        }
-    }
-    QVERIFY2(baked, "the text must become a baked lv_image");
-    const QRect bakedRect(baked->x, baked->y, baked->width, baked->height);
-    QVERIFY2(bakedRect.contains(text.rect.intersected(truth.rect())),
-             qPrintable(u"baked rect does not cover the text"_s));
-    QCOMPARE(baked->opa, 255);
-    QVERIFY(!baked->blend);
-    QCOMPARE(QImage(dir.filePath(baked->src)).size(), bakedRect.size());
-
-    // Compose the images and the plain filled rectangles in paint order the
-    // way LVGL draws them (sRGB source-over), once as exported and once with
-    // the text layer's raw raster at its own rect in place of the bake
-    auto compose = [&](bool raw) {
-        QImage canvas(model.size(), QImage::Format_ARGB32_Premultiplied);
-        canvas.fill(Qt::transparent);
-        QPainter p(&canvas);
-        for (const Obj &o : ex.objs) {
-            if (o.type == "lv_obj"_L1 && o.bgOpa > 0 && o.radius == 0) {
-                QColor c = QColor::fromRgb(o.bgColor);
-                c.setAlpha(o.bgOpa);
-                p.fillRect(QRect(o.x, o.y, o.width, o.height), c);
-                continue;
-            }
-            if (o.type != "lv_image"_L1)
-                continue;
-            if (raw && &o == baked) {
-                p.drawImage(text.rect.topLeft(), text.image);
-                continue;
-            }
-            const QImage img(dir.filePath(o.src));
-            if (img.isNull())
-                return QImage();
-            p.setOpacity(o.opa / 255.0);
-            p.drawImage(QPoint(o.x, o.y), img);
-            p.setOpacity(1.0);
-        }
-        p.end();
-        return canvas.convertToFormat(QImage::Format_ARGB32);
-    };
-    const QImage exported = compose(false);
-    const QImage rawRaster = compose(true);
-    QVERIFY(!exported.isNull());
-    QVERIFY(!rawRaster.isNull());
-
-    // Tolerance: 2 levels per channel. The bake copies the Image Data, so
-    // measured, every pixel of the baked region and of the whole canvas is
-    // exact on these files (max difference 0). The text layer's raw raster
-    // in its place, which is what was exported before the bake, misses the
-    // effects: measured 0.63 (with_effect), 0.67 (list_bullet_with_effect)
-    // and 0.69 (drop_shadow) of the region within the tolerance.
-    constexpr int Tolerance = 2;
-    const QRect area = bakedRect.intersected(truth.rect());
-    QVERIFY(!area.isEmpty());
-    const Score s = compare(exported, truth, area, Tolerance);
-    const Score whole = compare(exported, truth, truth.rect(), Tolerance);
-    const Score raw = compare(rawRaster, truth, area, Tolerance);
-    qInfo().noquote() << psd << u"within %1 levels over %2: exported %3 (max %4), raw layer raster %5 (max %6); whole canvas %7 (max %8)"_s
-                                     .arg(Tolerance).arg(u"%1x%2+%3+%4"_s.arg(area.width()).arg(area.height()).arg(area.x()).arg(area.y()))
-                                     .arg(s.within, 0, 'f', 4).arg(s.maxDiff)
-                                     .arg(raw.within, 0, 'f', 4).arg(raw.maxDiff)
-                                     .arg(whole.within, 0, 'f', 4).arg(whole.maxDiff);
-    QVERIFY2(s.within >= 0.999, qPrintable(QString::number(s.within)));
-    QVERIFY2(whole.within >= 0.999, qPrintable(QString::number(whole.within)));
-    // The effects are what the raw raster misses
-    QVERIFY2(raw.within < 0.9,
-             qPrintable(u"raw %1 (max %2)"_s.arg(raw.within).arg(raw.maxDiff)));
+// A PsdWriter-made text layer with a stroke effect (tests/auto/psdexporter/
+// shared/policyfixtures.h): the label is kept, the stroke is reported
+void tst_PsdExporterLvglTextEffect::textStrokeFixture()
+{
+    QTemporaryDir tmp;
+    QString error;
+    const QString path = PolicyFixtures::writeTextStroke(tmp.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(path);
+    QList<TextLayer> texts;
+    collectTextLayers(model, {}, &texts);
+    QCOMPARE(texts.size(), 1);
+    QCOMPARE(texts.first().name, QString::fromLatin1(PolicyFixtures::TextLayerName));
+    checkText(model, texts.first(), u"stroke effect"_s);
 }
 
 void tst_PsdExporterLvglTextEffect::textWithoutEffect_data()
 {
     QTest::addColumn<QString>("psd");
-    QTest::addColumn<bool>("label");
-    // Montserrat at a size LVGL has: an lv_label
-    QTest::newRow("text/nobreak") << u"text/nobreak.psd"_s << true;
-    // Not drawable by lv_label: the layer raster, not a bake
-    QTest::newRow("text/small_font") << u"text/small_font.psd"_s << false;
+    QTest::newRow("text/nobreak") << u"text/nobreak.psd"_s;
+    QTest::newRow("text/small_font") << u"text/small_font.psd"_s;
 }
 
 void tst_PsdExporterLvglTextEffect::textWithoutEffect()
 {
     QFETCH(QString, psd);
-    QFETCH(bool, label);
 
     QPsdGuiLayerTreeItemModel guiModel;
     QPsdExporterTreeItemModel model;
@@ -313,7 +248,9 @@ void tst_PsdExporterLvglTextEffect::textWithoutEffect()
     Export ex;
     QVERIFY(exportLvgl(model, &ex));
     QVERIFY2(!ex.code.contains("_baked"_L1), "text without effects is not baked");
-    QCOMPARE(ex.code.contains("lv_label_create"_L1), label);
+    QCOMPARE(ex.code.count("lv_label_create("_L1), 1);
+    for (const auto &u : QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes())
+        QVERIFY2(!u.attribute.endsWith(" effect"_L1), qPrintable(u.attribute));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglTextEffect)
