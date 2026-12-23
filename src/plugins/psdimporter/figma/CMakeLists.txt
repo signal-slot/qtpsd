@@ -36,6 +36,7 @@ qt_internal_add_plugin(QPsdImporterFigmaPlugin
     PLUGIN_TYPE psdimporter
     SOURCES
         figma.cpp
+        figma_geometry.cpp figma_geometry.h
         fig_archive.cpp fig_archive.h
         fig_kiwi.cpp fig_kiwi.h
         fig_to_rest.cpp fig_to_rest.h

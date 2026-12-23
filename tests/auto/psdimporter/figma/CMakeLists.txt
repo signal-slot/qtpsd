@@ -21,3 +21,15 @@ qt_internal_add_test(tst_psdimporter_figma
         Qt::PsdExporter
         Qt::PsdImporter
 )
+
+qt_internal_add_test(tst_psdimporter_figma_geometry
+    SOURCES
+        tst_psdimporter_figma_geometry.cpp
+        ../../../../src/plugins/psdimporter/figma/figma_geometry.cpp
+        ../../../../src/plugins/psdimporter/figma/figma_geometry.h
+    INCLUDE_DIRECTORIES
+        ../../../../src/plugins/psdimporter/figma
+    LIBRARIES
+        Qt::Test
+        Qt::Gui
+)
