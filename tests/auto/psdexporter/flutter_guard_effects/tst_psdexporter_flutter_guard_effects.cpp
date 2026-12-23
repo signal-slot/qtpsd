@@ -178,7 +178,7 @@ void tst_FlutterGuardEffects::strokeBorder()
             continue;
         ++checked;
         QVERIFY2(r.dart.contains("Border.all("), "stroke is not emitted");
-        const QString block = r.dart.mid(r.dart.indexOf("Border.all("), 160);
+        const QString block = r.dart.mid(r.dart.indexOf("Border.all("), 240);
         QVERIFY2(block.contains(color(border->color())),
                  qPrintable(u"stroke colour %1 not found in: %2"_s.arg(color(border->color()), block)));
         QVERIFY2(block.contains(u"width: %1,"_s.arg(border->size())),
