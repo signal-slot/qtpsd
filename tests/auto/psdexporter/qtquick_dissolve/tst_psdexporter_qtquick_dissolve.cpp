@@ -23,19 +23,19 @@
 
 using namespace Qt::StringLiterals;
 
-// Percent; set from the measured score after the bake
-static constexpr double minimumScore = 95.0;
+// Percent. With Dissolve left out the layer is drawn half transparent:
+// 67.79 measured (68.33 in measure_exporter_similarity.sh before the bake
+// that was removed). A floor against regressions, not a goal.
+static constexpr double minimumScore = 65.0;
 
-// Regression test for the Dissolve blend mode in the QtQuick export.
-// Photoshop's Dissolve shows each pixel of the layer either fully or not at
-// all, with a random threshold against the pixel's effective alpha (layer
-// opacity and fill included). Qt Quick has no such blend, so the exporter
-// bakes the dissolved pixels into the layer image and emits the layer with
-// Normal blending at full opacity. Photoshop's random pattern cannot be
-// matched pixel for pixel; the test checks the baked image is binary, that
-// its opaque fraction matches the effective alpha decoded by qtpsd from the
-// Photoshop-authored psd-zoo file, that its colors are the layer's, and that
-// the rendered export is close to the Photoshop-merged Image Data.
+// The Dissolve blend mode in the QtQuick export, under the no-rasterization
+// policy (owner, 2026-12-23). Photoshop's Dissolve shows each pixel of the
+// layer either fully or not at all, with a random threshold against the
+// pixel's effective alpha. Qt Quick has no such blend, so the exporter
+// leaves the blend out and reports it: the layer is emitted with its own
+// pixels unchanged (no thresholded image is generated), its own opacity and
+// Normal blending. The Photoshop-authored psd-zoo file gives the facts; the
+// render is compared with its Photoshop-merged Image Data only as a floor.
 
 // Same metric as tests/auto/psdexporter/similarity (percent).
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -256,18 +256,9 @@ void tst_QtQuickDissolve::dissolve()
     QVERIFY2(effectiveOpacity > 0.05 && effectiveOpacity < 0.95,
              qPrintable(QString::number(effectiveOpacity)));
 
-    // Expected opaque fraction: the mean effective alpha of the layer
     const QImage layerImage = layer->image().convertToFormat(QImage::Format_ARGB32);
     QVERIFY(!layerImage.isNull());
     QCOMPARE(layerImage.size(), layer->rect().size());
-    double alphaSum = 0.0;
-    for (int y = 0; y < layerImage.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(layerImage.constScanLine(y));
-        for (int x = 0; x < layerImage.width(); ++x)
-            alphaSum += qAlpha(line[x]) / 255.0;
-    }
-    const qint64 layerPixels = qint64(layerImage.width()) * layerImage.height();
-    const double expectedFraction = alphaSum * effectiveOpacity / layerPixels;
 
     // Export
     QTemporaryDir out;
@@ -289,6 +280,20 @@ void tst_QtQuickDissolve::dissolve()
     QVERIFY2(!qml.contains("ShaderEffect"_L1), qPrintable(qml));
     QVERIFY2(!qml.contains("\"dissolve\""_L1), qPrintable(qml));
 
+    // The omitted blend is reported with the layer name, and only that
+    using Unsupported = QPsdExporterPlugin::UnsupportedAttribute;
+    QCOMPARE(exporter->unsupportedAttributes(),
+             QList<Unsupported>({ Unsupported{layer->name(), u"blend mode Dissolve"_s} }));
+    QFile report(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QVERIFY(report.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(report.readAll()), layer->name() + u"\tblend mode Dissolve\n"_s);
+
+    // No image is generated for the blend: one image per raster layer
+    const QStringList pngs = QDir(dir + "/images").entryList({ u"*.png"_s }, QDir::Files);
+    QCOMPARE(pngs.size(), imageLayers);
+    for (const QString &png : pngs)
+        QVERIFY2(!png.endsWith("_dissolve.png"_L1), qPrintable(png));
+
     QQuickView view;
     view.setSource(QUrl::fromLocalFile(dir + "/MainWindow.ui.qml"));
     if (view.status() != QQuickView::Ready)
@@ -302,41 +307,31 @@ void tst_QtQuickDissolve::dissolve()
     QQuickItem *dissolveItem = images.last();
     QCOMPARE(QRectF(dissolveItem->x(), dissolveItem->y(), dissolveItem->width(), dissolveItem->height()),
              QRectF(layer->rect()));
-    // Opacity and fill are folded into the threshold
-    QCOMPARE(cumulativeOpacity(dissolveItem), 1.0);
+    // The layer keeps its own opacity
+    QVERIFY2(qAbs(cumulativeOpacity(dissolveItem) - effectiveOpacity) < 0.01,
+             qPrintable(QString::number(cumulativeOpacity(dissolveItem))));
 
+    // The image is the layer's own pixels: nothing dropped, no threshold
     const QUrl source = dissolveItem->property("source").toUrl();
     const QString sourcePath = source.isLocalFile() ? source.toLocalFile()
                                                     : QDir(dir).filePath(source.toString());
-    const QImage baked = QImage(sourcePath).convertToFormat(QImage::Format_ARGB32);
-    QVERIFY2(!baked.isNull(), qPrintable(sourcePath));
-    QCOMPARE(baked.size(), layerImage.size());
-
-    // Only fully shown or fully dropped pixels, in the layer's own colors,
-    // and only where the layer has content
-    qint64 opaque = 0;
-    for (int y = 0; y < baked.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(baked.constScanLine(y));
+    const QImage exported = QImage(sourcePath).convertToFormat(QImage::Format_ARGB32);
+    QVERIFY2(!exported.isNull(), qPrintable(sourcePath));
+    QCOMPARE(exported.size(), layerImage.size());
+    for (int y = 0; y < exported.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(exported.constScanLine(y));
         const QRgb *layerLine = reinterpret_cast<const QRgb *>(layerImage.constScanLine(y));
-        for (int x = 0; x < baked.width(); ++x) {
-            const int a = qAlpha(line[x]);
-            QVERIFY2(a == 0 || a == 255,
-                     qPrintable(QStringLiteral("alpha %1 at %2,%3").arg(a).arg(x).arg(y)));
-            if (a == 0)
+        for (int x = 0; x < exported.width(); ++x) {
+            QVERIFY2(qAbs(qAlpha(line[x]) - qAlpha(layerLine[x])) <= 1,
+                     qPrintable(QStringLiteral("alpha at %1,%2").arg(x).arg(y)));
+            if (qAlpha(line[x]) == 0)
                 continue;
-            ++opaque;
-            QVERIFY(qAlpha(layerLine[x]) > 0);
             QVERIFY2(qAbs(qRed(line[x]) - qRed(layerLine[x])) <= 1
                          && qAbs(qGreen(line[x]) - qGreen(layerLine[x])) <= 1
                          && qAbs(qBlue(line[x]) - qBlue(layerLine[x])) <= 1,
                      qPrintable(QStringLiteral("color at %1,%2").arg(x).arg(y)));
         }
     }
-    const double fraction = double(opaque) / layerPixels;
-    qInfo() << "effective opacity" << effectiveOpacity << "expected opaque fraction" << expectedFraction
-            << "baked" << fraction;
-    QVERIFY2(qAbs(fraction - expectedFraction) <= 0.02,
-             qPrintable(QStringLiteral("%1 vs %2").arg(fraction).arg(expectedFraction)));
 
     // Rendered export against the Photoshop-merged Image Data
     view.setColor(Qt::white);
@@ -358,8 +353,6 @@ void tst_QtQuickDissolve::dissolve()
 
     const double score = compareImages(truth, rendered);
     qInfo() << "dissolve score" << score;
-    // Before the bake: 68.33 in measure_exporter_similarity.sh (the layer was
-    // drawn half transparent); after: 99.99
     QVERIFY2(score >= minimumScore, qPrintable(QStringLiteral("%1 < %2").arg(score).arg(minimumScore)));
 }
 

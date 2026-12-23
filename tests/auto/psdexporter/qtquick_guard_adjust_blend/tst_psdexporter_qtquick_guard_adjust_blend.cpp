@@ -100,7 +100,10 @@ static const Guard guards[] = {
     {"blend_mode", "darken", NeedsGl, 99.0},
     {"blend_mode", "darkercolor", NeedsGl, 99.0},
     {"blend_mode", "difference", NeedsGl, 99.0},
-    {"blend_mode", "dissolve", 99.0, 99.0},
+    // Dissolve is left out and reported (no-rasterization policy, owner
+    // 2026-12-23): the layer is drawn Normal at its opacity, 67.79 measured
+    // on the software backend; no ShaderEffect, so GL draws the same.
+    {"blend_mode", "dissolve", 66.7, 66.7},
     {"blend_mode", "divide", 99.0, 99.0},
     {"blend_mode", "exclusion", NeedsGl, 99.0},
     {"blend_mode", "hardlight", NeedsGl, 99.0},

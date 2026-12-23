@@ -24,30 +24,31 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-// Inner shadow (IrSh) and outer glow (OrGl) in the QtQuick export. Qt Quick
-// has no item for either: the exporter bakes the inner shadow into the layer
-// image with the raster QPsdView uses, and draws the outer glow as an image
-// below the layer (baked under it when its blend mode is Normal, otherwise
-// its own Image with the glow's blend mode). Each export is rendered
-// offscreen in-process and compared with the Photoshop-merged Image Data
-// decoded by qtpsd, using the metric of scripts/measure_exporter_similarity.sh
-// (compareImages below is the one of tst_psdexporter_similarity).
+// Inner shadow (IrSh) and outer glow (OrGl) in the QtQuick export, under
+// the no-rasterization policy (owner, 2026-12-23). Qt Quick has no item for
+// either, so the exporter leaves them out and reports them as layer name +
+// attribute: the layer keeps its own image, and no image is generated for
+// the effect (no "_inner_shadow" / "_outer_glow" PNG, no glow Image). Each
+// export is rendered offscreen in-process and compared with the
+// Photoshop-merged Image Data decoded by qtpsd, using the metric of
+// scripts/measure_exporter_similarity.sh (compareImages below is the one of
+// tst_psdexporter_similarity), as a floor against regressions.
 //
-// Scores with the software scene graph backend (MultiEffect stripped), before
-// -> after the bake: inner_shadow 94.73 -> 99.89, outer_glow 100.00 -> 100.00
-// (the Screen glow over the white backdrop is white in Photoshop too),
-// combined_3 94.11 -> 95.08 (the rest is its drop shadow, a MultiEffect).
-// The minimum is the score after the bake minus about 2 points, kept above
-// the score before it.
+// Scores with the software scene graph backend (MultiEffect stripped),
+// with the effects left out: inner_shadow 94.73, outer_glow 100.00 (the
+// Screen glow over the white backdrop is white in Photoshop too),
+// combined_3 94.11. The minimum is that score minus about 2 points; the
+// lower score than with the former bake is the correct result.
 struct Guard {
     const char *name;
     double minimum; // percent
+    const char *reported[2]; // attributes reported for the effect layer
 };
 
 static const Guard guards[] = {
-    {"inner_shadow", 97.9},
-    {"outer_glow", 98.0},
-    {"combined_3", 94.6},
+    {"inner_shadow", 92.7, {"inner shadow effect", nullptr}},
+    {"outer_glow", 98.0, {"outer glow effect", nullptr}},
+    {"combined_3", 92.1, {"inner shadow effect", "outer glow effect"}},
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -212,14 +213,22 @@ void tst_QtQuickInnerEffects::similarity_data()
 {
     QTest::addColumn<QString>("name");
     QTest::addColumn<double>("minimum");
-    for (const Guard &g : guards)
-        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.minimum;
+    QTest::addColumn<QStringList>("reported");
+    for (const Guard &g : guards) {
+        QStringList reported;
+        for (const char *attribute : g.reported) {
+            if (attribute)
+                reported.append(QString::fromLatin1(attribute));
+        }
+        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.minimum << reported;
+    }
 }
 
 void tst_QtQuickInnerEffects::similarity()
 {
     QFETCH(QString, name);
     QFETCH(double, minimum);
+    QFETCH(QStringList, reported);
 
     // Photoshop's merged composite, decoded by qtpsd.
     const QString psd = m_zoo + "/" + name + ".psd";
@@ -245,6 +254,33 @@ void tst_QtQuickInnerEffects::similarity()
     QDir().mkpath(dir);
     exporter->exportTo(&model, dir, config);
     const QString qmlPath = dir + "/MainWindow.ui.qml";
+
+    // The effects are reported, for one layer, and nothing else is
+    QStringList attributes;
+    QSet<QString> layers;
+    for (const auto &u : exporter->unsupportedAttributes()) {
+        attributes.append(u.attribute);
+        layers.insert(u.layerName);
+    }
+    QCOMPARE(attributes, reported);
+    QCOMPARE(layers.size(), 1);
+    QVERIFY(QFileInfo::exists(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName())));
+
+    // No image is generated for the effects: every PNG is a layer's own
+    // image, used by exactly one Image
+    QString qmlText;
+    {
+        QFile file(qmlPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        qmlText = QString::fromUtf8(file.readAll());
+    }
+    const QStringList pngs = QDir(dir + "/images").entryList({ u"*.png"_s }, QDir::Files);
+    for (const QString &png : pngs) {
+        QVERIFY2(!png.endsWith("_inner_shadow.png"_L1) && !png.endsWith("_outer_glow.png"_L1),
+                 qPrintable(png));
+    }
+    QCOMPARE(qmlText.count(QRegularExpression(u"\\bImage\\s*\\{"_s)), pngs.size());
+    QVERIFY2(!qmlText.contains("blendMode"_L1), qPrintable(qmlText));
 
     // The software scene graph backend (the only one on a headless machine)
     // cannot run MultiEffect; it drops the layer it is attached to. Render

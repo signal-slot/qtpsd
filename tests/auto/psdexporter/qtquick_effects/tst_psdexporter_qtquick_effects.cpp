@@ -25,10 +25,14 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-// Color overlay and combined effects on raster layers: the overlay is baked
-// into the layer PNG, so the QML must not colorize it a second time, and a
-// layer with a stroke must not apply its effects to both the wrapper and
-// the image inside.
+// Layer effects in the QtQuick export under the no-rasterization policy
+// (owner, 2026-12-23). Effects Qt Quick draws natively stay native: the
+// color overlay of a raster layer is a MultiEffect colorization of its own,
+// unchanged PNG, and a layer with a solid stroke applies its effects once
+// (shadow on the wrapper, colorization on the image). Effects it cannot
+// draw (gradient and pattern stroke effects, a pattern overlay on a vector
+// shape) are left out and reported; the shape stays a native shape and no
+// image is generated for it.
 class tst_QtQuickEffects : public QObject
 {
     Q_OBJECT
@@ -52,11 +56,20 @@ private:
     QImage imageData(const QString &name) const;
     void compareWithImageData(const QString &name, double minimum, QImage *rendered, QImage *truth);
     QString exportPsd(const QString &name, QTemporaryDir &out);
+    void checkShapeKept(const QString &name, const QPsdAbstractLayerItem *layer,
+                        const QString &attribute);
     static QString readQml(const QString &dir);
     static double similarity(const QImage &a, const QImage &b);
-    void compareRender(const QString &dir, const QString &name, double minimum);
 
     QString m_zoo;
+    QList<QPsdExporterPlugin::UnsupportedAttribute> m_reported;
+    QString reportedText() const
+    {
+        QStringList lines;
+        for (const auto &u : m_reported)
+            lines.append(u.layerName + u": "_s + u.attribute);
+        return lines.isEmpty() ? u"nothing reported"_s : lines.join(u"; "_s);
+    }
 };
 
 void tst_QtQuickEffects::initTestCase()
@@ -80,6 +93,7 @@ QString tst_QtQuickEffects::exportPsd(const QString &name, QTemporaryDir &out)
     const QString to = out.filePath(name);
     QDir().mkpath(to);
     exporter->exportTo(&model, to, config);
+    m_reported = exporter->unsupportedAttributes();
     return to;
 }
 
@@ -175,27 +189,6 @@ QImage tst_QtQuickEffects::imageData(const QString &name) const
                                       parser.colorModeData(), parser.iccProfile());
 }
 
-// Render the exported QML offscreen and compare it with the Photoshop
-// merged image (the PNG next to each psd-zoo file).
-void tst_QtQuickEffects::compareRender(const QString &dir, const QString &name, double minimum)
-{
-    stripEffectsForSoftware(dir);
-    if (QTest::currentTestFailed())
-        return;
-    const QImage truth(m_zoo + "/" + name + ".png");
-    QVERIFY(!truth.isNull());
-    QString skipReason;
-    const QImage rendered = render(dir, truth.size(), &skipReason);
-    if (rendered.isNull())
-        QSKIP(qPrintable(skipReason));
-    const QImage flat = overWhite(truth);
-    if (qEnvironmentVariableIsSet("QTPSD_TEST_DUMP"))
-        rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/" + name + ".png");
-    const double s = similarity(rendered, flat);
-    qInfo() << name << "similarity" << s;
-    QVERIFY2(s > minimum, qPrintable(QString::number(s)));
-}
-
 // Export `name`, render it and compare it with Photoshop's Image Data,
 // decoded from the same file. `rendered` and `truth` receive both images
 // over white.
@@ -255,76 +248,35 @@ static bool isNear(const QColor &a, const QColor &b, int tolerance)
         && qAbs(a.blue() - b.blue()) <= tolerance;
 }
 
-// The stroke band of a layer with rect `rect`: inside the rect for an
-// inner stroke, around it for an outer one, both halves for a center one
-static QRegion strokeBand(const QRect &rect, const QPsdBorder &border)
-{
-    const int size = border.size();
-    switch (border.position()) {
-    case QPsdBorder::Inner:
-        return QRegion(rect).subtracted(rect.adjusted(size, size, -size, -size));
-    case QPsdBorder::Outer:
-        return QRegion(rect.adjusted(-size, -size, size, size)).subtracted(rect);
-    case QPsdBorder::Center:
-        break;
-    }
-    const int half = size / 2;
-    return QRegion(rect.adjusted(-half, -half, half, half))
-            .subtracted(rect.adjusted(half, half, -half, -half));
-}
-
-// Similarity of two images over a region only, same metric as similarity()
-static double regionSimilarity(const QImage &a, const QImage &b, const QRegion &region)
-{
-    double diff = 0;
-    qint64 count = 0;
-    for (const QRect &r : region) {
-        const QRect clipped = r.intersected(a.rect()).intersected(b.rect());
-        for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
-            for (int x = clipped.left(); x <= clipped.right(); ++x) {
-                const QRgb p = a.pixel(x, y);
-                const QRgb q = b.pixel(x, y);
-                diff += qAbs(qRed(p) - qRed(q)) + qAbs(qGreen(p) - qGreen(q)) + qAbs(qBlue(p) - qBlue(q));
-                ++count;
-            }
-        }
-    }
-    return count ? 1.0 - diff / (3.0 * 255.0 * count) : 0.0;
-}
-
-// Number of pixels of a region near `color`
-static int countNear(const QImage &image, const QRegion &region, const QColor &color, int tolerance)
-{
-    int count = 0;
-    for (const QRect &r : region) {
-        const QRect clipped = r.intersected(image.rect());
-        for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
-            for (int x = clipped.left(); x <= clipped.right(); ++x) {
-                if (isNear(image.pixelColor(x, y), color, tolerance))
-                    ++count;
-            }
-        }
-    }
-    return count;
-}
-
 void tst_QtQuickEffects::colorOverlay()
 {
+    QPsdGuiLayerTreeItemModel model;
+    model.load(m_zoo + "/color_overlay.psd");
+    const auto *layer = findLayer(model, [](const QPsdAbstractLayerItem *item) {
+        return item->type() == QPsdAbstractLayerItem::Image && !item->effects().isEmpty();
+    });
+    QVERIFY(layer);
+
     QTemporaryDir out;
     QVERIFY(out.isValid());
     const QString dir = exportPsd("color_overlay", out);
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
-    // The overlay is baked into the PNG; no colorization on top of it.
-    QVERIFY(!qml.contains("colorization"));
+    // The overlay is a native colorization of the layer image
+    QCOMPARE(qml.count("colorization: 1"), 1);
+    QVERIFY2(qml.contains("colorizationColor: \"#ffff0080\""), qPrintable(qml));
     QVERIFY(qml.contains("images/color_overlay_layer.png"));
+    QVERIFY2(m_reported.isEmpty(), qPrintable(reportedText()));
 
-    // The baked pixels are the overlay color.
-    const QImage layer(dir + "/images/color_overlay_layer.png");
-    QVERIFY(!layer.isNull());
-    QCOMPARE(layer.pixelColor(layer.width() / 2, layer.height() / 2).rgb(), QColor(0xff, 0x00, 0x80).rgb());
-
-    compareRender(dir, "color_overlay", 0.99);
+    // The PNG is the layer's own pixels, not painted with the overlay color
+    const QImage png(dir + "/images/color_overlay_layer.png");
+    QVERIFY(!png.isNull());
+    QCOMPARE(png.size(), layer->image().size());
+    const QPoint center(png.width() / 2, png.height() / 2);
+    QCOMPARE(png.pixelColor(center).rgb(), layer->image().pixelColor(center).rgb());
+    QVERIFY(png.pixelColor(center).rgb() != QColor(0xff, 0x00, 0x80).rgb());
+    // No render comparison: MultiEffect colorization is not Photoshop's color
+    // overlay, and the software backend cannot run MultiEffect at all.
 }
 
 void tst_QtQuickEffects::multipleEffects()
@@ -334,32 +286,92 @@ void tst_QtQuickEffects::multipleEffects()
     const QString dir = exportPsd("multiple_effects", out);
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
-    QVERIFY(!qml.contains("colorization"));
-    // The stroke wrapper carries the shadow exactly once.
+    // Drop shadow, color overlay and solid stroke are all native
+    QVERIFY2(m_reported.isEmpty(), qPrintable(reportedText()));
+    // The stroke wrapper carries the shadow exactly once, the image inside
+    // it the colorization exactly once.
     QCOMPARE(qml.count("shadowEnabled: true"), 1);
-    QCOMPARE(qml.count("opacity:"), 0);
+    QCOMPARE(qml.count("colorization: 1"), 1);
+    const qsizetype wrapper = qml.indexOf("Rectangle {"_L1);
+    const qsizetype image = qml.indexOf("source: \"images/multi_effect.png\""_L1);
+    QVERIFY(wrapper >= 0 && image > wrapper);
+    // layer.effect is written after the children: the colorization inside
+    // the Image block, the shadow after it, in the wrapper's block
+    const qsizetype colorization = qml.indexOf("colorization: 1"_L1);
+    QVERIFY2(colorization > image && qml.indexOf("shadowEnabled: true"_L1) > colorization,
+             qPrintable(qml));
+    QVERIFY2(qml.indexOf("}"_L1, image) > colorization, qPrintable(qml));
     QVERIFY(qml.contains("border.width: 2"));
     QVERIFY(qml.contains("border.color: \"#ffffff00\""));
+}
 
-    compareRender(dir, "multiple_effects", 0.95);
+// The shape layer `layer` of psd-zoo file `name` is exported as a native
+// shape with its fill: `attribute` is reported for it, no image is generated
+// for it, and the inside of the shape shows Photoshop's fill there.
+void tst_QtQuickEffects::checkShapeKept(const QString &name, const QPsdAbstractLayerItem *layer,
+                                        const QString &attribute)
+{
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    const QString dir = exportPsd(name, out);
+    const QString qml = readQml(dir);
+    QVERIFY(!qml.isEmpty());
+
+    using Unsupported = QPsdExporterPlugin::UnsupportedAttribute;
+    QVERIFY2(m_reported.contains(Unsupported{layer->name(), attribute}),
+             qPrintable(reportedText()));
+    QFile report(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QVERIFY(report.open(QIODevice::ReadOnly));
+    QVERIFY(QString::fromUtf8(report.readAll()).contains(layer->name() + u'\t' + attribute + u'\n'));
+
+    // Only the other (raster) layers have images; none is the shape's
+    const QStringList pngs = QDir(dir + "/images").entryList({ u"*.png"_s }, QDir::Files);
+    int rasterLayers = 0;
+    {
+        QPsdGuiLayerTreeItemModel model;
+        model.load(m_zoo + "/" + name + ".psd");
+        findLayer(model, [&](const QPsdAbstractLayerItem *item) {
+            if (item->type() == QPsdAbstractLayerItem::Image && !item->image().isNull())
+                ++rasterLayers;
+            return false;
+        });
+    }
+    QVERIFY2(pngs.size() <= rasterLayers, qPrintable(pngs.join(u", "_s)));
+    QVERIFY2(qml.contains("Shape {"_L1) || qml.contains("Rectangle {"_L1), qPrintable(qml));
+
+    // Inside the shape, clear of its edges, the export shows the fill
+    stripEffectsForSoftware(dir);
+    if (QTest::currentTestFailed())
+        return;
+    const QImage decoded = imageData(name);
+    QVERIFY(!decoded.isNull());
+    QString skipReason;
+    const QImage rendered = render(dir, decoded.size(), &skipReason);
+    if (rendered.isNull())
+        QSKIP(qPrintable(skipReason));
+    if (qEnvironmentVariableIsSet("QTPSD_TEST_DUMP"))
+        rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/" + name + ".png");
+    const QColor fill = static_cast<const QPsdShapeLayerItem *>(layer)->brush().color();
+    const QColor center = rendered.pixelColor(layer->rect().center());
+    QVERIFY2(isNear(center, fill, 8), qPrintable(center.name() + u" vs "_s + fill.name()));
 }
 
 // Photoshop stroke effects (FrFX) on shape layers: Qt Quick has no item for
-// gradient and pattern strokes, so the exporter composites them into the
-// shape. Before, they were dropped and only the fill was exported.
+// gradient and pattern strokes. The stroke is left out and reported; the
+// shape and its fill stay native.
 void tst_QtQuickEffects::shapeFrfxStroke_data()
 {
     QTest::addColumn<QString>("name");
-    QTest::addColumn<bool>("redStripes");
-    QTest::newRow("stroke_gradient_stripes") << u"stroke_gradient_stripes"_s << true;
-    QTest::newRow("stroke_gradient_smooth") << u"stroke_gradient_smooth"_s << false;
-    QTest::newRow("stroke_pattern_angle") << u"stroke_pattern_angle"_s << false;
+    QTest::addColumn<QString>("attribute");
+    QTest::newRow("stroke_gradient_stripes") << u"stroke_gradient_stripes"_s << u"gradient stroke effect"_s;
+    QTest::newRow("stroke_gradient_smooth") << u"stroke_gradient_smooth"_s << u"gradient stroke effect"_s;
+    QTest::newRow("stroke_pattern_angle") << u"stroke_pattern_angle"_s << u"pattern stroke effect"_s;
 }
 
 void tst_QtQuickEffects::shapeFrfxStroke()
 {
     QFETCH(QString, name);
-    QFETCH(bool, redStripes);
+    QFETCH(QString, attribute);
 
     // Facts decoded from the Photoshop file: a shape layer whose only
     // stroke is a layer-effect stroke (no vector stroke)
@@ -369,32 +381,15 @@ void tst_QtQuickEffects::shapeFrfxStroke()
         return item->type() == QPsdAbstractLayerItem::Shape && firstStroke(item);
     });
     QVERIFY(layer);
-    const QPsdBorder *border = firstStroke(layer);
-    QVERIFY(border->fillType() != QPsdBorder::Solid);
+    QVERIFY(firstStroke(layer)->fillType() != QPsdBorder::Solid);
     QCOMPARE(static_cast<const QPsdShapeLayerItem *>(layer)->pen().style(), Qt::NoPen);
-    const QRegion band = strokeBand(layer->rect(), *border);
 
-    QImage rendered, truth;
-    compareWithImageData(name, 0.90, &rendered, &truth);
-    if (QTest::currentTestResolved())
-        return;
-
-    // The stroke band looks like Photoshop's
-    const double bandScore = regionSimilarity(rendered, truth, band);
-    qInfo() << name << "stroke band similarity" << bandScore;
-    QVERIFY2(bandScore >= 0.90, qPrintable(QString::number(bandScore)));
-
-    if (redStripes) {
-        // The red stripes of the gradient are in Photoshop's stroke band
-        // and in the export
-        const QColor red(0xff, 0x00, 0x00);
-        QVERIFY(countNear(truth, band, red, 40) > 0);
-        QVERIFY2(countNear(rendered, band, red, 40) > 0, "no red stripe in the stroke band");
-    }
+    checkShapeKept(name, layer, attribute);
 }
 
-// A pattern overlay on a vector shape: exported with the pattern, not as
-// the plain #808080 fill.
+// A pattern overlay on a vector shape: Qt Quick has no tiled image fill for
+// a path. The overlay is left out and reported; the shape keeps its plain
+// fill.
 void tst_QtQuickEffects::shapePatternOverlay()
 {
     const QString name = u"pattern_overlay_angle"_s;
@@ -406,49 +401,8 @@ void tst_QtQuickEffects::shapePatternOverlay()
     QVERIFY(layer);
     QVERIFY(static_cast<const QPsdShapeLayerItem *>(layer)->pathInfo().type
             != QPsdAbstractLayerItem::PathInfo::None);
-    // Inside the shape, clear of its edges
-    const QRect inner = layer->rect().adjusted(8, 8, -8, -8);
 
-    QImage rendered, truth;
-    compareWithImageData(name, 0.90, &rendered, &truth);
-    if (QTest::currentTestResolved())
-        return;
-
-    // Share of the pixels inside the shape that are the pattern's red,
-    // its blue, and the plain #808080 of the shape fill
-    struct Shares { double red = 0; double blue = 0; double gray = 0; };
-    const auto shares = [&inner](const QImage &image) {
-        Shares s;
-        int count = 0;
-        for (int y = inner.top(); y <= inner.bottom(); ++y) {
-            for (int x = inner.left(); x <= inner.right(); ++x) {
-                const QColor c = image.pixelColor(x, y);
-                if (c.red() > c.green() + 80 && c.red() > c.blue() + 80)
-                    s.red += 1;
-                else if (c.blue() > c.red() + 80 && c.blue() > c.green() + 80)
-                    s.blue += 1;
-                else if (isNear(c, QColor(0x80, 0x80, 0x80), 8))
-                    s.gray += 1;
-                ++count;
-            }
-        }
-        s.red /= count;
-        s.blue /= count;
-        s.gray /= count;
-        return s;
-    };
-    // Photoshop shows a red and blue pattern there ...
-    const Shares expected = shares(truth);
-    QVERIFY2(expected.red > 0.2 && expected.blue > 0.2, qPrintable(u"red %1 blue %2"_s.arg(expected.red).arg(expected.blue)));
-    // ... and so must the export, not the plain shape fill
-    const Shares exported = shares(rendered);
-    QVERIFY2(exported.gray < 0.05, qPrintable(QString::number(exported.gray)));
-    QVERIFY2(exported.red > 0.2 && exported.blue > 0.2, qPrintable(u"red %1 blue %2"_s.arg(exported.red).arg(exported.blue)));
-    // The center pixel is one of Photoshop's pattern colors
-    const QColor center = rendered.pixelColor(layer->rect().center());
-    QVERIFY2(isNear(center, QColor(0xdc, 0x28, 0x28), 48) || isNear(center, QColor(0x28, 0x28, 0xdc), 48)
-             || isNear(center, truth.pixelColor(layer->rect().center()), 24),
-             qPrintable(center.name()));
+    checkShapeKept(name, layer, u"pattern overlay effect"_s);
 }
 
 // An inside stroke on a raster layer covers the layer pixels: it must be

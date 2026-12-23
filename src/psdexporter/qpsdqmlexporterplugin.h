@@ -101,9 +101,12 @@ protected:
     void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
-    // A shape layer exported as Photoshop's raster with the effects Qt Quick
-    // items cannot draw (stroke effects, pattern overlay) composited
+    // A vector shape whose pattern fill or pattern stroke Qt Quick cannot
+    // draw, exported from its pattern or Photoshop's raster (no effects)
     bool outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    // Reports the layer effects of an image or shape layer that Qt Quick
+    // items do not draw in the current effect mode (they are left out)
+    void reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt, QPsdBlend::Mode groupBlendMode = QPsdBlend::PassThrough) const;
 
@@ -153,10 +156,6 @@ protected:
     // True once any saved QML file imports QtQuick.Controls. Lets the Qt for
     // MCUs subclass emit `MCU.qulModules: ["Controls"]` only when needed.
     mutable bool m_usedControls = false;
-    // Outer glows with a blend mode other than Normal, emitted by
-    // outputImage() as their own Image: traverseTree() places it right
-    // below the layer so the blend mode composites it with the backdrop.
-    mutable QList<Element> m_pendingGlows;
 };
 
 QT_END_NAMESPACE
