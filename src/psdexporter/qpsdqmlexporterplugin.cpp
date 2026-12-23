@@ -2003,10 +2003,9 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         const Qt::Alignment hAlign = firstRun.alignment & Qt::AlignHorizontal_Mask;
         const QRectF bounds = text->bounds();
 
-        // Left aligned list items of point text get their markers and
-        // hanging indents in the multi-run layout below
-        const bool pointList = hasList && hAlign != Qt::AlignRight && hAlign != Qt::AlignHCenter
-            && text->orientation() != Qt::Vertical;
+        // List items of point text get their markers and hanging indents in
+        // the multi-run layout below, whatever their alignment
+        const bool pointList = hasList && text->orientation() != Qt::Vertical;
 
         if (spans.size() == 1 && !pointList) {
             const auto &span = spans.first();
@@ -2191,7 +2190,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 continue;
             Element row;
             row.type = "Row";
-            switch (line.spans.first().run.alignment & Qt::AlignHorizontal_Mask) {
+            const Qt::Alignment lineAlign = line.spans.first().run.alignment & Qt::AlignHorizontal_Mask;
+            switch (lineAlign) {
             case Qt::AlignRight:
                 row.properties.insert("anchors.right", "parent.right"_L1);
                 break;
@@ -2207,11 +2207,25 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             const auto &listRun = line.spans.first().run;
             const ListGeometry listGeometry = pointList && listRun.listId >= 0
                 ? geometries.value(listRun.listId) : ListGeometry();
-            // Native text rounds a fractional x to the nearest pixel, which
-            // lands it right of Photoshop's unhinted glyphs
-            const qreal listTextX = std::floor(listGeometry.textX * horizontalScale);
-            if (listTextX > 0)
-                row.properties.insert("x", listTextX);
+            // Where the marker goes, relative to the start of the line's text
+            qreal markerOffset = 0;
+            if (lineAlign == Qt::AlignHCenter || lineAlign == Qt::AlignRight) {
+                // Photoshop aligns the whole item line, the marker column
+                // and the gap included: a centred line's text moves right
+                // by half the text column, a right-aligned line's text keeps
+                // its right edge. The marker keeps its place before the text.
+                const qreal listTextX = listGeometry.textX * horizontalScale;
+                if (lineAlign == Qt::AlignHCenter && listTextX > 0)
+                    row.properties.insert("anchors.horizontalCenterOffset", listTextX / 2);
+                markerOffset = (listGeometry.markerX - listGeometry.textX) * horizontalScale;
+            } else {
+                // Native text rounds a fractional x to the nearest pixel, which
+                // lands it right of Photoshop's unhinted glyphs
+                const qreal listTextX = std::floor(listGeometry.textX * horizontalScale);
+                if (listTextX > 0)
+                    row.properties.insert("x", listTextX);
+                markerOffset = std::round(listGeometry.markerX * horizontalScale) - listTextX;
+            }
             bool markerPending = line.marker && listRun.listId >= 0;
             for (const auto &span : line.spans) {
                 Element textElement;
@@ -2228,8 +2242,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 applySpan(&textElement, span, 0, runMetrics(span.run).ascent());
                 if (markerPending) {
                     markerPending = false;
-                    appendListMarker(&textElement, listRun,
-                        std::round(listGeometry.markerX * horizontalScale) - listTextX);
+                    appendListMarker(&textElement, listRun, markerOffset);
                 }
                 row.children.append(textElement);
             }
