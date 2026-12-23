@@ -32,6 +32,8 @@ const styles = StyleSheet.create({
     width: 320,
     height: 240,
     backgroundColor: '#FFFFFF',
+    overflow: 'hidden',
+    isolation: 'isolate',
   },
   style0: {
     position: 'absolute',
@@ -40,6 +42,7 @@ const styles = StyleSheet.create({
     width: 320,
     height: 240,
     backgroundColor: '#8FC5F3',
+    overflow: 'hidden',
   },
   style1: {
     position: 'absolute',
