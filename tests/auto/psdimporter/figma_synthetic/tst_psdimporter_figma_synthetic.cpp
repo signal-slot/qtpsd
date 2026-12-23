@@ -17,6 +17,7 @@ private slots:
     void framePositions();
     void roundedClipAndBackground();
     void hiddenInstanceChildIsDropped();
+    void frameStroke();
 
 private:
     QString m_json;
@@ -76,6 +77,38 @@ void tst_PsdImporterFigmaSynthetic::hiddenInstanceChildIsDropped()
     // 'Dot' is visible, 'Hidden' has visible=false in the instance.
     QVERIFY(FigmaSynthetic::findLayer(&m_model, u"Dot"_s).isValid());
     QVERIFY(!FigmaSynthetic::findLayer(&m_model, u"Hidden"_s).isValid());
+}
+
+void tst_PsdImporterFigmaSynthetic::frameStroke()
+{
+    const auto card = FigmaSynthetic::findLayer(&m_model, u"Card"_s);
+    QVERIFY(card.isValid());
+    const auto st = FigmaSynthetic::findLayer(&m_model, u"Card stroke"_s, card);
+    QVERIFY(st.isValid());
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(st));
+    QVERIFY(shape);
+    QCOMPARE(shape->brush().style(), Qt::NoBrush);
+    QCOMPARE(shape->pen().widthF(), 1.5);
+    QCOMPARE(shape->pen().color().rgb(), QColor(Qt::white).rgb());
+    QCOMPARE(shape->strokeAlignment(), QPsdShapeLayerItem::StrokeInside);
+    const auto path = shape->pathInfo();
+    QCOMPARE(path.type, QPsdAbstractLayerItem::PathInfo::RoundedRectangle);
+    QCOMPARE(path.radius, 206.0);
+    QCOMPARE(path.rect.size(), QSizeF(412, 412));
+    // Stroke is the top-most child, above 'Inner'.
+    QCOMPARE(m_model.parent(st), card);
+    QCOMPARE(st.row(), 0);
+    const auto inner = FigmaSynthetic::findLayer(&m_model, u"Inner"_s, card);
+    QVERIFY(inner.isValid());
+    QVERIFY(inner.row() > st.row());
+
+    // Frames without a stroke keep their model: no stroke node.
+    for (const auto &name : { u"Frame A"_s, u"Frame B"_s }) {
+        const auto f = FigmaSynthetic::findLayer(&m_model, name);
+        QVERIFY(f.isValid());
+        QVERIFY(!FigmaSynthetic::findLayer(&m_model, name + u" stroke"_s, f).isValid());
+        QVERIFY(FigmaSynthetic::findLayer(&m_model, name + u" background"_s, f).isValid());
+    }
 }
 
 QTEST_MAIN(tst_PsdImporterFigmaSynthetic)
