@@ -654,11 +654,6 @@ bool QPsdExporterFlutterPlugin::outputFolder(const QModelIndex &folderIndex, Ele
 {
     const auto *folder = dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(folderIndex));
     element->type = "Container";
-    if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent) {
-        element->properties.insert("color", colorValue(folder->artboardBackground()));
-        if (!outputRectProp(folder->artboardRect(), element))
-            return false;
-    }
 
     //TODO don't need Stack widget if chidlen.size() == 1
     Element stackElement;
@@ -669,7 +664,61 @@ bool QPsdExporterFlutterPlugin::outputFolder(const QModelIndex &folderIndex, Ele
             return false;
     }
 
-    element->properties.insert("child", QVariant::fromValue(stackElement));
+    const QRect artboard = folder->artboardRect();
+    if (artboard.isEmpty()) {
+        element->properties.insert("child", QVariant::fromValue(stackElement));
+        return true;
+    }
+
+    // An artboard is a rectangle of the canvas: Photoshop paints its
+    // background there, under its contents, and clips the contents to it
+    // (as QPsdFolderItem/QPsdScene do). The children stay in canvas
+    // coordinates, so the artboard box draws a canvas-sized Stack shifted
+    // back by the artboard's position:
+    //   Container > Stack > Positioned(artboard) > ClipRect
+    //     > Container(background) > Transform.translate(-artboard origin)
+    //     > OverflowBox(canvas) > Stack(children)
+    // The folder element itself stays a non-positioned Container so the
+    // Opacity/Visibility wrappers of traverseTree() can enclose it.
+    const QSize canvas = canvasSize();
+    stackElement.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+
+    Element overflow;
+    overflow.type = "OverflowBox"_L1;
+    overflow.properties.insert("alignment"_L1, "Alignment.topLeft"_L1);
+    overflow.properties.insert("minWidth"_L1, canvas.width() * horizontalScale);
+    overflow.properties.insert("maxWidth"_L1, canvas.width() * horizontalScale);
+    overflow.properties.insert("minHeight"_L1, canvas.height() * verticalScale);
+    overflow.properties.insert("maxHeight"_L1, canvas.height() * verticalScale);
+    overflow.properties.insert("child"_L1, QVariant::fromValue(stackElement));
+
+    Element translate;
+    translate.type = "Transform.translate"_L1;
+    translate.properties.insert("offset"_L1, u"Offset(%1, %2)"_s
+                                                .arg(-artboard.x() * horizontalScale)
+                                                .arg(-artboard.y() * verticalScale));
+    translate.properties.insert("child"_L1, QVariant::fromValue(overflow));
+
+    Element background;
+    background.type = "Container"_L1;
+    if (folder->artboardBackground().isValid() && folder->artboardBackground().alpha() > 0)
+        background.properties.insert("color"_L1, colorValue(folder->artboardBackground()));
+    background.properties.insert("child"_L1, QVariant::fromValue(translate));
+
+    Element clip;
+    clip.type = "ClipRect"_L1;
+    clip.properties.insert("child"_L1, QVariant::fromValue(background));
+
+    Element positioned;
+    positioned.type = "Positioned"_L1;
+    outputRectProp(artboard, &positioned, false, true);
+    positioned.properties.insert("child"_L1, QVariant::fromValue(clip));
+
+    Element board;
+    board.type = "Stack"_L1;
+    board.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    board.children.append(positioned);
+    element->properties.insert("child", QVariant::fromValue(board));
 
     return true;
 }
