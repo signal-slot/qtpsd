@@ -19,16 +19,16 @@ using namespace Qt::StringLiterals;
 // of the path rect), the stroke of a path an SVG stroke (an inside one
 // clipped to the path, an outside one under the opaque fill or masked by
 // the path). What React Native cannot draw is left out of the stroke only
-// and reported as "layer '<name>': <attribute>": a gradient stroke is drawn
-// in its average colour, a pattern stroke is omitted; the shape and its fill
-// stay native, nothing is rasterized. Those files score lower than
-// Photoshop, which is expected.
+// and reported as "layer '<name>': <attribute>": a gradient or pattern
+// stroke is omitted; the shape and its fill stay native.
 //
 // A Normal colour overlay at full opacity on a pixel layer is a native
-// <Image> tintColor. The other layer effects (shadows, glows, bevel, satin,
-// gradient/pattern overlays, the stroke effect) still come from the
-// composite raster fallback of rn-fallback (*_baked.png); these rows only
-// guard that it keeps working.
+// <Image> tintColor, and a one-colour stroke effect of a pixel layer a View
+// border around the layer box, grown by the part of the stroke outside the
+// pixels. Every other layer effect (shadows, glows, bevel, satin,
+// gradient/pattern overlays, other strokes) is left out and reported, never
+// rasterized from the composite (the owner's rule of 2026-12-23). Those
+// files score lower than Photoshop, which is expected.
 //
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
 // against the file's Photoshop Image Data (the only ground truth) with the
@@ -53,50 +53,58 @@ void tst_ReactNativeEffects::addRows()
 {
     QTest::addColumn<QString>("file");
     // What the export must contain:
-    //  "stroke"   a native stroke (View border or SVG stroke), no raster
-    //             besides the document background, nothing reported
-    //  "approx"   a native one-colour stroke, no raster, and the gradient
-    //             stroke reported as unsupported
-    //  "omitted"  no stroke, no raster, and the pattern stroke reported
-    //  "tint"     an <Image> tintColor for the colour overlay, no bake
-    //  "baked"    a *_baked.png of the composite (rn-fallback)
-    //  ""         only a valid export without a bake
+    //  "stroke"   a native shape stroke (View border or SVG stroke),
+    //             nothing reported
+    //  "omitted"  no shape stroke, and the gradient or pattern stroke
+    //             reported
+    //  "tint"     an <Image> tintColor for the colour overlay
+    //  "border"   a View border for the stroke effect of a pixel layer,
+    //             nothing reported
+    //  "effect"   the layer effect left out and reported
+    //  ""         nothing reported
+    // No row may write a raster of the composite (*_baked.*, merged.png)
     QTest::addColumn<QString>("expect");
+    // The omission that must be reported ("layer '<name>': <attribute>")
+    QTest::addColumn<QString>("omission");
     QTest::addColumn<double>("floorScore");
 
-    // Floors: the scores measured with this exporter minus about two
-    // points. Before this change the shape strokes scored 81.69 (no_fill),
-    // 93.90 (vector_stroke), 82.46 (stroke_gradient), 59.79
-    // (stroke_gradient_perceptual) and 32.29 (stroke_pattern_angle).
-    QTest::newRow("shape/no_fill") << u"shape/no_fill.psd"_s << u"stroke"_s << 98.0;              // 100.00
-    QTest::newRow("shape/vector_stroke") << u"shape/vector_stroke.psd"_s << u"stroke"_s << 98.0;  // 100.00
-    QTest::newRow("shape/stroke_gradient") << u"shape/stroke_gradient.psd"_s << u"approx"_s << 87.5; // 89.62
-    QTest::newRow("shape/stroke_gradient_perceptual") << u"shape/stroke_gradient_perceptual.psd"_s << u"approx"_s << 72.5; // 74.46
-    QTest::newRow("shape/stroke_pattern_angle") << u"shape/stroke_pattern_angle.psd"_s << u"omitted"_s << 87.5; // 89.45
+    // Floors: the native-only scores measured with this exporter minus about
+    // two points. Every "effect" row and the "border" rows scored 100.00
+    // with the composite raster fallback this replaces.
+    const auto row = [](const char *file, const char *expect, double floorScore, const char *omission = "") {
+        QTest::newRow(file) << QString::fromLatin1(file) << QString::fromLatin1(expect)
+                            << QString::fromLatin1(omission) << floorScore;
+    };
+    row("shape/no_fill.psd", "stroke", 98.0);                 // 100.00
+    row("shape/vector_stroke.psd", "stroke", 98.0);           // 100.00
+    // Drawn in its average colour before: 89.62 and 74.46
+    row("shape/stroke_gradient.psd", "omitted", 88.5, "gradient stroke unsupported");             // 90.88
+    row("shape/stroke_gradient_perceptual.psd", "omitted", 71.5, "gradient stroke unsupported");  // 73.54
+    row("shape/stroke_pattern_angle.psd", "omitted", 87.5, "pattern stroke unsupported");         // 89.45
 
-    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << u"tint"_s << 98.0; // 100.00
+    row("effect/color_overlay.psd", "tint", 98.0);            // 100.00
 
-    // Composite raster fallback (all measured 100.00)
-    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/multiple_effects") << u"effect/multiple_effects.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/stroke_center") << u"effect/stroke_center.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/stroke_outside") << u"effect/stroke_outside.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/stroke_gradient") << u"effect/stroke_gradient.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/stroke_pattern_angle") << u"effect/stroke_pattern_angle.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/drop_shadow") << u"effect/drop_shadow.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/drop_shadow_spread") << u"effect/drop_shadow_spread.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/inner_shadow") << u"effect/inner_shadow.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/outer_glow") << u"effect/outer_glow.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/inner_glow") << u"effect/inner_glow.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/gradient_overlay_linear") << u"effect/gradient_overlay_linear.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/pattern_overlay_angle") << u"effect/pattern_overlay_angle.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/combined_3") << u"effect/combined_3.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("bevel/emboss") << u"bevel/emboss.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("bevel/stroke_emboss") << u"bevel/stroke_emboss.psd"_s << u"baked"_s << 98.0;
-    // Disabled effects are not drawn, so nothing is baked
-    QTest::newRow("effect/disabled") << u"effect/disabled.psd"_s << QString() << 98.0;
+    row("effect/stroke_inside.psd", "border", 98.0);          // 100.00
+    row("effect/stroke_center.psd", "border", 98.0);          // 100.00
+    row("effect/stroke_outside.psd", "border", 98.0);         // 100.00
+
+    row("effect/color_overlay_blendmode.psd", "effect", 53.0, "layer 'ColorOverlayBlend': effect color overlay unsupported"); // 55.44
+    row("effect/multiple_effects.psd", "effect", 19.5, "layer 'MultiEffect': effect drop shadow unsupported");               // 21.62
+    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': effect stroke unsupported");                     // 100.00
+    row("effect/stroke_pattern_angle.psd", "effect", 89.0, "layer 'Ellipse 1': effect stroke unsupported");                  // 91.42
+    row("effect/drop_shadow.psd", "effect", 92.5, "layer 'Drop Shadow Layer': effect drop shadow unsupported");             // 94.76
+    row("effect/drop_shadow_spread.psd", "effect", 98.0, "layer 'Spread': effect drop shadow unsupported");                 // 100.00
+    row("effect/inner_shadow.psd", "effect", 92.5, "layer 'Inner Shadow Layer': effect inner shadow unsupported");          // 94.73
+    row("effect/outer_glow.psd", "effect", 98.0, "layer 'Outer Glow Layer': effect outer glow unsupported");                // 100.00
+    row("effect/inner_glow.psd", "effect", 98.0, "layer 'Inner Glow Layer': effect inner glow unsupported");                // 100.00
+    row("effect/satin.psd", "effect", 98.0, "layer 'Satin': effect satin unsupported");                                     // 99.95
+    row("effect/gradient_overlay_linear.psd", "effect", 33.5, "layer 'Rectangle 1': effect gradient overlay unsupported, drawn in one colour"); // 35.76
+    row("effect/pattern_overlay_angle.psd", "effect", 0.5, "layer 'Rectangle 1': effect pattern overlay unsupported");      // 2.80
+    row("effect/combined_3.psd", "effect", 92.0, "layer 'Multi Effects': effect outer glow unsupported");                   // 94.11
+    row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': effect bevel and emboss unsupported");                    // 95.93
+    row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': effect bevel and emboss unsupported");            // 100.00
+    // Disabled effects are not drawn, so nothing is reported
+    row("effect/disabled.psd", "", 98.0);                     // 100.00
 }
 
 static QString readComponents(const QString &exportDir)
@@ -129,6 +137,7 @@ void tst_ReactNativeEffects::structure()
 {
     QFETCH(QString, file);
     QFETCH(QString, expect);
+    QFETCH(QString, omission);
     if (!QFileInfo::exists(QStringLiteral(PSD_ZOO_DIR) + u'/' + file))
         QSKIP("psd-zoo submodule is not checked out");
     if (!QPsdExporterPlugin::keys().contains("ReactNative"))
@@ -159,42 +168,42 @@ void tst_ReactNativeEffects::structure()
 
     static const QRegularExpression requireRe(u"require\\('\\.\\./assets/images/([^']+)'\\)"_s);
     auto it = requireRe.globalMatch(tsx);
-    int baked = 0;
     int layerImages = 0;
     while (it.hasNext()) {
         const QString name = it.next().captured(1);
         QVERIFY2(QFileInfo::exists(out.filePath(u"assets/images/"_s + name)), qPrintable(name));
-        if (name.endsWith(u"_baked.png"_s))
-            ++baked;
-        else if (name != u"background.png"_s)
+        if (name != u"background.png"_s)
             ++layerImages;
     }
+    // Nothing is rasterized from the composite
+    QDirIterator images(out.filePath(u"assets/images"_s), QDir::Files);
+    while (images.hasNext()) {
+        const QString name = QFileInfo(images.next()).fileName();
+        QVERIFY2(!name.contains(u"_baked."_s) && name != u"merged.png"_s,
+                 qPrintable(u"composite raster written: "_s + name));
+    }
+
     const bool hasStroke = tsx.contains(u"borderWidth:"_s) || tsx.contains(u"stroke=\""_s);
     if (expect == u"stroke"_s) {
         QVERIFY2(hasStroke, "no native stroke for the shape");
-        QCOMPARE(baked, 0);
         QCOMPARE(layerImages, 0);
         QVERIFY2(reported.isEmpty(), qPrintable(reported));
-    } else if (expect == u"approx"_s) {
-        // The shape, its fill and a one-colour stroke stay native; only the
-        // gradient is left out, and that is reported
-        QVERIFY2(hasStroke, "the gradient stroke was dropped instead of drawn in one colour");
-        QVERIFY2(tsx.contains(u"backgroundColor:"_s) || tsx.contains(u"fill=\"#"_s), "the shape's fill was dropped");
-        QCOMPARE(baked, 0);
-        QCOMPARE(layerImages, 0);
-        QVERIFY2(reported.contains(u"gradient stroke unsupported"_s), qPrintable(u"not reported: "_s + reported));
     } else if (expect == u"omitted"_s) {
-        QVERIFY2(!hasStroke, "pattern stroke exported as a one-colour stroke");
-        QCOMPARE(baked, 0);
+        // The shape and its fill stay native; only the stroke is left out
+        QVERIFY2(!hasStroke, "gradient or pattern stroke exported as a one-colour stroke");
+        QVERIFY2(tsx.contains(u"backgroundColor:"_s) || tsx.contains(u"fill=\"#"_s), "the shape's fill was dropped");
         QCOMPARE(layerImages, 0);
-        QVERIFY2(reported.contains(u"pattern stroke unsupported"_s), qPrintable(u"not reported: "_s + reported));
+        QVERIFY2(reported.contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     } else if (expect == u"tint"_s) {
         QVERIFY2(tsx.contains(u"tintColor:"_s), "no native tintColor for the colour overlay");
-        QCOMPARE(baked, 0);
-    } else if (expect == u"baked"_s) {
-        QVERIFY2(baked > 0, "no *_baked.png raster fallback for the effect");
+        QVERIFY2(reported.isEmpty(), qPrintable(reported));
+    } else if (expect == u"border"_s) {
+        QVERIFY2(tsx.contains(u"borderWidth:"_s), "no native border for the stroke effect");
+        QVERIFY2(reported.isEmpty(), qPrintable(reported));
+    } else if (expect == u"effect"_s) {
+        QVERIFY2(reported.contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     } else {
-        QCOMPARE(baked, 0);
+        QVERIFY2(reported.isEmpty(), qPrintable(reported));
     }
 }
 

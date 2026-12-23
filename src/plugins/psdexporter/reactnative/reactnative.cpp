@@ -23,24 +23,13 @@
 
 QT_BEGIN_NAMESPACE
 
-// What React Native draws natively. Everything else falls back to a raster of
-// the layer's region of the Photoshop-merged composite (QPsdLayerBake), the
-// same way the Slint and LVGL exporters do: React Native has only Normal
-// blending (no mixBlendMode on native platforms), no adjustment layers, no
-// clipping masks and none of the layer effects in this exporter. Layer masks
-// are applied to the exported layer PNGs (saveLayerImage), and vector masks
-// of non-shape layers are left to the masks/shapes work, so both stay native.
-// The feature-family work extends this as it makes features native.
-static const QPsdLayerBake::Capabilities &reactNativeBakeCapabilities()
-{
-    static const QPsdLayerBake::Capabilities caps = [] {
-        QPsdLayerBake::Capabilities c;
-        c.layerMasks = true;
-        c.vectorMasks = true;
-        return c;
-    }();
-    return caps;
-}
+// What React Native cannot draw stays unsupported: the layer keeps its own
+// native element and only the attribute is left out, reported as a warning
+// "reactnative exporter: layer '<name>': <attribute>" (reportOmitted).
+// Nothing is rasterized from the Photoshop-merged composite; the only raster
+// of the composite is the whole merged image of a document without layers.
+// QPsdLayerBake::decide() is used as a read-only query of what a layer has
+// beyond Normal blending (reportUnsupported); nothing is baked or saved.
 
 class QPsdExporterReactNativePlugin : public QPsdExporterPlugin
 {
@@ -93,8 +82,7 @@ private:
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
-    QPsdLayerBake::Decision needsRasterFallback(const QModelIndex &index) const;
-    bool outputRasterFallback(const QModelIndex &index, Element *element) const;
+    void reportUnsupported(const QModelIndex &index) const;
     QString outputPathData(const QPainterPath &path) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
@@ -165,45 +153,58 @@ bool isEmojiCodePoint(char32_t c)
     return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
 }
 
-// Why a text layer cannot be drawn by a React Native <Text> close to
-// Photoshop (it then falls back to its region of the merged composite), or
-// an empty string when it can. React Native has no warp, no vertical writing
-// mode, no glyph scaling, no faux styles, no list markers and no colour emoji
-// font fallback in a style; rotated and skewed text is left to the fallback
-// as well.
-QString reactNativeCannotExpressText(const QPsdTextLayerItem *text)
+// The attributes of a text layer a React Native <Text> leaves out or cannot
+// draw like Photoshop, one entry each (empty when it draws them all). The
+// text keeps its native <Text>; these are only reported. React Native has no
+// warp, no vertical writing mode, no transform of the text, no glyph scaling,
+// no faux bold, no list markers and no colour emoji font in a style; faux
+// italic is drawn with the family's italic face, whose glyphs differ from
+// Photoshop's slanted regular face, and only the first run's baseline shift
+// is applied.
+QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
 {
+    QStringList ret;
     if (text->isWarped())
-        return u"warped text"_s;
+        ret << u"text warp (drawn unwarped)"_s;
     if (text->orientation() == Qt::Vertical)
-        return u"vertical text"_s;
+        ret << u"vertical text (drawn horizontal)"_s;
     const QTransform t = text->transform();
     if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
         || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001)
-        return u"transformed text"_s;
+        ret << u"text transform (rotation, scale or skew omitted)"_s;
     const auto runs = text->runs();
     if (runs.isEmpty())
-        return {};
+        return ret;
     const qreal shift = runs.first().baselineShift;
+    bool fauxBold = false, fauxItalic = false, scaled = false, mixedShift = false, list = false, emoji = false;
     for (const auto &run : runs) {
-        if (run.fauxBold)
-            return u"faux bold"_s;
-        // Photoshop slants the regular face; React Native picks the
-        // family's italic face, whose glyphs differ
-        if (run.fauxItalic)
-            return u"faux italic"_s;
-        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
-            return u"scaled glyphs"_s;
-        if (qAbs(run.baselineShift - shift) > 0.001)
-            return u"mixed baseline shift"_s;
-        if (run.listLevel >= 0)
-            return u"list item"_s;
-        for (const char32_t c : run.text.toUcs4()) {
-            if (isEmojiCodePoint(c))
-                return u"emoji"_s;
+        fauxBold = fauxBold || run.fauxBold;
+        fauxItalic = fauxItalic || run.fauxItalic;
+        scaled = scaled || qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001;
+        mixedShift = mixedShift || qAbs(run.baselineShift - shift) > 0.001;
+        list = list || run.listLevel >= 0;
+        if (!emoji) {
+            for (const char32_t c : run.text.toUcs4()) {
+                if (isEmojiCodePoint(c)) {
+                    emoji = true;
+                    break;
+                }
+            }
         }
     }
-    return {};
+    if (fauxBold)
+        ret << u"faux bold (omitted)"_s;
+    if (fauxItalic)
+        ret << u"faux italic (drawn with the italic face)"_s;
+    if (scaled)
+        ret << u"glyph scale (omitted)"_s;
+    if (mixedShift)
+        ret << u"mixed baseline shift (only the first run's applied)"_s;
+    if (list)
+        ret << u"list markers (omitted)"_s;
+    if (emoji)
+        ret << u"colour emoji (left to the platform's emoji font)"_s;
+    return ret;
 }
 
 // Ascent and descent the way a browser engine (Blink/Skia) and React Native
@@ -417,7 +418,8 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
             left = origin.x();
         baseline = origin.y();
     }
-    // Baseline shift (positive = up); mixed shifts go to the raster fallback
+    // Baseline shift (positive = up); only the first run's (mixed shifts are
+    // reported by reactNativeTextOmissions)
     baseline -= firstRun.baselineShift;
 
     // Parent-relative position, the same convention as computeBaseRect()
@@ -552,48 +554,41 @@ QColor withColorOverlay(const QPsdAbstractLayerItem *item, QColor color)
                             color.alphaF());
 }
 
-// The average of a brush's colours: its gradient stops or its texture
-QColor averageColor(const QBrush &brush)
+// One warning per layer and attribute React Native leaves out
+void reportOmitted(const QPsdAbstractLayerItem *item, const QString &attribute)
 {
-    if (const QGradient *g = brush.gradient()) {
-        const auto stops = g->stops();
-        if (stops.isEmpty())
-            return {};
-        // Each stop weighted by the span of the ramp it is nearest to
-        qreal r = 0, gr = 0, b = 0, a = 0, total = 0;
-        for (qsizetype i = 0; i < stops.size(); ++i) {
-            const qreal from = i == 0 ? 0 : (stops.at(i - 1).first + stops.at(i).first) / 2;
-            const qreal to = i == stops.size() - 1 ? 1 : (stops.at(i).first + stops.at(i + 1).first) / 2;
-            const qreal w = std::max(to - from, 0.0) + 1e-6;
-            const QColor &c = stops.at(i).second;
-            r += c.redF() * w; gr += c.greenF() * w; b += c.blueF() * w; a += c.alphaF() * w;
-            total += w;
-        }
-        return QColor::fromRgbF(r / total, gr / total, b / total, a / total);
-    }
-    if (brush.style() == Qt::TexturePattern) {
-        const QImage image = brush.textureImage().convertToFormat(QImage::Format_ARGB32);
-        if (image.isNull())
-            return {};
-        double r = 0, g = 0, b = 0, a = 0;
-        for (int y = 0; y < image.height(); ++y) {
-            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-            for (int x = 0; x < image.width(); ++x) {
-                const qreal pa = qAlpha(line[x]) / 255.0;
-                r += qRed(line[x]) * pa; g += qGreen(line[x]) * pa; b += qBlue(line[x]) * pa; a += pa;
-            }
-        }
-        if (a <= 0)
-            return {};
-        return QColor::fromRgbF(r / a / 255.0, g / a / 255.0, b / a / 255.0,
-                                a / (qreal(image.width()) * image.height()));
-    }
-    return brush.color();
+    qWarning().noquote() << u"reactnative exporter: layer '%1': %2"_s.arg(item->name(), attribute);
 }
 
-void reportOmission(const QPsdAbstractLayerItem *item, const QString &what)
+// The stroke effect of an image layer React Native draws as a View border:
+// one enabled stroke (several in lfx2 are not read) filled with one colour.
+// The border follows the layer's box, not its pixels' outline.
+const QPsdBorder *nativeImageBorder(const QPsdAbstractLayerItem *item)
 {
-    qWarning().noquote() << u"reactnative exporter: layer '%1': %2"_s.arg(item->name(), what);
+    if (!item || item->type() != QPsdAbstractLayerItem::Image
+        || !QPsdLayerBake::layerEffects(item).testFlag(QPsdLayerBake::Capabilities::Stroke))
+        return nullptr;
+    const auto *border = item->border();
+    if (!border || !border->isEnable() || border->fillType() != QPsdBorder::Solid || border->size() <= 0
+        || item->borders().size() > 1)
+        return nullptr;
+    return border;
+}
+
+// "Multiply", "Overlay", ...
+QString blendModeName(QPsdBlend::Mode mode)
+{
+    static const char *const names[] = {
+        "Invalid", "PassThrough", "Normal", "Dissolve", "Darken", "Multiply", "ColorBurn",
+        "LinearBurn", "DarkerColor", "Lighten", "Screen", "ColorDodge", "LinearDodge",
+        "LighterColor", "Overlay", "SoftLight", "HardLight", "VividLight", "LinearLight",
+        "PinLight", "HardMix", "Difference", "Exclusion", "Subtract", "Divide", "Hue",
+        "Saturation", "Color", "Luminosity",
+    };
+    static_assert(std::size(names) == QPsdBlend::Luminosity + 1);
+    if (mode >= 0 && mode < int(std::size(names)))
+        return QString::fromLatin1(names[mode]);
+    return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
 }
 
 } // namespace
@@ -604,21 +599,24 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     const auto path = shape->pathInfo();
 
     // The stroke React Native draws: one colour (a View border, an SVG
-    // stroke). A gradient or texture stroke is drawn in its average colour
-    // and a pattern stroke is left out; both are reported. The fill and the
-    // shape stay native either way.
+    // stroke). A gradient or pattern stroke is left out and reported; the
+    // fill and the shape stay native either way.
     const QPen pen = shape->pen();
     bool hasStroke = pen.style() != Qt::NoPen;
     QColor strokeColor = pen.color();
     if (hasStroke && !shape->strokePatternId().isEmpty()) {
-        reportOmission(shape, u"pattern stroke unsupported, stroke omitted"_s);
+        reportOmitted(shape, u"pattern stroke unsupported, stroke omitted"_s);
         hasStroke = false;
     } else if (hasStroke && (pen.brush().gradient() || pen.brush().style() == Qt::TexturePattern)) {
-        strokeColor = averageColor(pen.brush());
-        reportOmission(shape, u"gradient stroke unsupported, drawn in its average colour"_s);
-        if (!strokeColor.isValid())
-            hasStroke = false;
+        reportOmitted(shape, u"gradient stroke unsupported, stroke omitted"_s);
+        hasStroke = false;
     }
+    // A gradient fill, or the gradient overlay that replaces it
+    // (QPsdAbstractLayerItem::gradient()), is drawn in one colour of it
+    if (shape->gradient())
+        reportOmitted(shape, u"effect gradient overlay unsupported, drawn in one colour"_s);
+    else if (effectiveGradient(shape))
+        reportOmitted(shape, u"gradient fill unsupported, drawn in one colour"_s);
     strokeColor = withColorOverlay(shape, strokeColor);
     const auto fillColor = [&](const QColor &c) { return withColorOverlay(shape, c); };
 
@@ -692,8 +690,8 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         // Background color
         const QGradient *g = effectiveGradient(shape);
         if (g) {
-            // React Native doesn't support gradients natively
-            // Use first color as fallback
+            // React Native has no gradient backgrounds: the first colour
+            // (reported above)
             if (!g->stops().isEmpty()) {
                 element->styles.append({"backgroundColor"_L1, colorValue(fillColor(g->stops().first().second))});
             }
@@ -709,7 +707,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             element->styles.append({"borderColor"_L1, colorValue(strokeColor)});
             if (pen.style() == Qt::CustomDashLine && !pen.dashPattern().isEmpty()) {
                 // A View border has only React Native's own dash pattern
-                reportOmission(shape, u"dash pattern unsupported on a rectangle border, drawn solid"_s);
+                reportOmitted(shape, u"dash pattern unsupported on a rectangle border, drawn solid"_s);
             }
         }
 
@@ -878,104 +876,136 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         return true;
 
     element->type = "Image"_L1;
-    if (!outputBase(imageIndex, element))
-        return false;
+    const auto *border = nativeImageBorder(image);
+    if (!border) {
+        if (!outputBase(imageIndex, element))
+            return false;
+    } else {
+        // A React Native border lies inside the box: grow the layer rect by
+        // how far Photoshop's stroke reaches out of the pixels (all of it
+        // outside, half of it centred, nothing inside). Fractional positions
+        // keep a centred odd-width stroke on Photoshop's pixels.
+        const qreal size = border->size();
+        qreal out = 0;
+        switch (border->position()) {
+        case QPsdBorder::Outer: out = size; break;
+        case QPsdBorder::Center: out = size / 2; break;
+        case QPsdBorder::Inner: break;
+        }
+        QRectF box(image->rect());
+        box.adjust(-out, -out, out, out);
+        if (imageIndex.parent().isValid()) {
+            if (const auto *parentItem = model()->layerItem(imageIndex.parent()))
+                box.translate(-QPointF(parentItem->rect().topLeft()));
+        }
+        const QRect alignedBox = box.toAlignedRect();
+        if (!outputBase(imageIndex, element, alignedBox))
+            return false;
+        // outputBase() works in whole pixels (and may move a merged layer);
+        // keep its offset but give the exact box
+        const QPointF shift = QPointF(computeBaseRect(imageIndex, alignedBox).topLeft() - alignedBox.topLeft());
+        const QRectF exact = box.translated(shift);
+        const auto px = [](qreal v) { return qRound(v * 100) / 100.0; };
+        for (auto &style : element->styles) {
+            if (style.name == "left"_L1)
+                style.value = px(exact.x() * horizontalScale);
+            else if (style.name == "top"_L1)
+                style.value = px(exact.y() * verticalScale);
+            else if (style.name == "width"_L1)
+                style.value = px(exact.width() * horizontalScale);
+            else if (style.name == "height"_L1)
+                style.value = px(exact.height() * verticalScale);
+        }
+    }
     element->props.insert("source"_L1, imagePath(name));
     element->props.insert("resizeMode"_L1, "'contain'"_L1);
 
-    // A colour overlay needsRasterFallback() left native
+    // A Normal colour overlay at full opacity (imageTintColor)
     const QColor tint = imageTintColor(image);
     if (tint.isValid())
         element->styles.append({"tintColor"_L1, colorValue(tint)});
 
-    const auto *border = image->border();
-    if (border && border->isEnable()) {
-        element->styles.append({"borderWidth"_L1, qRound(border->size() * unitScale)});
-        element->styles.append({"borderColor"_L1, colorValue(border->color())});
+    if (border) {
+        QColor color = border->color();
+        color.setAlphaF(color.alphaF() * std::clamp(border->opacity(), 0.0, 1.0));
+        element->styles.append({"borderWidth"_L1, qRound(border->size() * unitScale * 100) / 100.0});
+        element->styles.append({"borderColor"_L1, colorValue(color)});
+        if (border->blendMode() != QPsdBlend::Normal && border->blendMode() != QPsdBlend::Invalid)
+            reportOmitted(image, u"stroke effect blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(border->blendMode())));
     }
 
     return true;
 }
 
-// Should the layer at index be drawn as a raster of the merged composite
-// instead of native elements, and why. The single place that decides it;
-// the feature-family work narrows it as React Native output gets native
-// support (through reactNativeBakeCapabilities()).
-QPsdLayerBake::Decision QPsdExporterReactNativePlugin::needsRasterFallback(const QModelIndex &index) const
-{
-    auto ret = QPsdLayerBake::decide(model(), index, reactNativeBakeCapabilities());
-    if (ret.bake) {
-        // Normal colour overlays are native on shape layers (they only
-        // change the solid fill and stroke colours, withColorOverlay()) and,
-        // at full opacity, on image layers (an <Image> tintColor paints
-        // every pixel in the colour and keeps its alpha)
-        const auto *item = model()->layerItem(index);
-        if (item && (item->type() == QPsdAbstractLayerItem::Shape || imageTintColor(item).isValid())
-            && ret.effects.testFlag(QPsdLayerBake::Capabilities::ColorOverlay)
-            && nativeColorOverlay(item)) {
-            auto caps = reactNativeBakeCapabilities();
-            caps.effects |= QPsdLayerBake::Capabilities::ColorOverlay;
-            return QPsdLayerBake::decide(model(), index, caps);
-        }
-        return ret;
-    }
-    // Text a React Native <Text> cannot draw like Photoshop (see
-    // reactNativeCannotExpressText), when the layer is shown at all
-    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
-    if (!text || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged)
-        return ret;
-    for (QModelIndex i = index; i.isValid(); i = i.parent()) {
-        const auto hint = model()->layerHint(i);
-        const auto *item = model()->layerItem(i);
-        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !item || !item->isVisible())
-            return ret;
-    }
-    const QString why = reactNativeCannotExpressText(text);
-    if (!why.isEmpty()) {
-        ret.bake = true;
-        ret.why = why;
-    }
-    return ret;
-}
-
-// Emit an <Image> of the layer's region of the Photoshop-merged composite
-// (assets/images/<name>_baked.png) with opacity 1 and without masks or
-// effects (they are part of the composite). A baked folder becomes that
-// single Image and its subtree is not emitted. An adjustment layer's region
-// covers what lies below it (up to the nearest isolated group), which stays
-// native underneath. Returns false, leaving element untouched, when there is
-// nothing to bake (no merged image of canvas size, or no coverage).
-bool QPsdExporterReactNativePlugin::outputRasterFallback(const QModelIndex &index, Element *element) const
+// Report what React Native leaves out of the layer at index (a layer the
+// export shows: hidden, skipped and Merged-hint layers are not reported).
+// QPsdLayerBake::decide() with no capabilities lists what the layer has
+// beyond Normal blending; what this exporter draws natively is filtered out.
+void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) const
 {
     const auto *item = model()->layerItem(index);
     if (!item)
-        return false;
-    const auto result = QPsdLayerBake::bake(model(), index, reactNativeBakeCapabilities());
-    if (result.isNull())
-        return false;
-
-    const QSize scaledSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
-                           qMax(1, qRound(result.rect.height() * verticalScale)));
-    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
-    if (name.isEmpty())
-        return false;
-
-    // Parent-relative position, the same convention as computeBaseRect()
-    QRect rect = result.rect;
-    if (index.parent().isValid()) {
-        if (const auto *parentItem = model()->layerItem(index.parent()))
-            rect.translate(-parentItem->rect().topLeft());
+        return;
+    const auto decision = QPsdLayerBake::decide(model(), index, QPsdLayerBake::Capabilities {});
+    if (decision.reasons.testFlag(QPsdLayerBake::Adjustment))
+        reportOmitted(item, u"adjustment layer unsupported, omitted"_s);
+    if (decision.reasons.testAnyFlags(QPsdLayerBake::BlendMode | QPsdLayerBake::GroupBlendMode))
+        reportOmitted(item, u"blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(item->record().blendMode())));
+    if (decision.reasons.testFlag(QPsdLayerBake::Clipping))
+        reportOmitted(item, u"clipping mask unsupported, drawn unclipped"_s);
+    // saveLayerImage() applies the layer mask of an image layer
+    if (decision.reasons.testFlag(QPsdLayerBake::LayerMask) && item->type() != QPsdAbstractLayerItem::Image)
+        reportOmitted(item, u"layer mask unsupported, omitted"_s);
+    if (decision.reasons.testFlag(QPsdLayerBake::VectorMask))
+        reportOmitted(item, u"vector mask unsupported, omitted"_s);
+    if (decision.reasons.testFlag(QPsdLayerBake::Effect)) {
+        static const std::pair<QPsdLayerBake::Capabilities::Effect, const char *> names[] = {
+            { QPsdLayerBake::Capabilities::DropShadow, "drop shadow" },
+            { QPsdLayerBake::Capabilities::InnerShadow, "inner shadow" },
+            { QPsdLayerBake::Capabilities::OuterGlow, "outer glow" },
+            { QPsdLayerBake::Capabilities::InnerGlow, "inner glow" },
+            { QPsdLayerBake::Capabilities::BevelEmboss, "bevel and emboss" },
+            { QPsdLayerBake::Capabilities::Satin, "satin" },
+            { QPsdLayerBake::Capabilities::ColorOverlay, "color overlay" },
+            { QPsdLayerBake::Capabilities::GradientOverlay, "gradient overlay" },
+            { QPsdLayerBake::Capabilities::PatternOverlay, "pattern overlay" },
+            { QPsdLayerBake::Capabilities::Stroke, "stroke" },
+        };
+        for (const auto &[effect, name] : names) {
+            if (!decision.effects.testFlag(effect))
+                continue;
+            // Normal colour overlays are native on shape layers (the solid
+            // fill and stroke colours, withColorOverlay()) and, at full
+            // opacity, on image layers (an <Image> tintColor)
+            if (effect == QPsdLayerBake::Capabilities::ColorOverlay
+                && ((item->type() == QPsdAbstractLayerItem::Shape && nativeColorOverlay(item))
+                    || imageTintColor(item).isValid()))
+                continue;
+            // The gradient overlay of a shape layer gives its fill colour
+            // (outputShape() reports it)
+            if (effect == QPsdLayerBake::Capabilities::GradientOverlay
+                && item->type() == QPsdAbstractLayerItem::Shape && item->gradient())
+                continue;
+            // A one-colour stroke effect of an image layer is a View border
+            if (effect == QPsdLayerBake::Capabilities::Stroke && nativeImageBorder(item))
+                continue;
+            reportOmitted(item, u"effect %1 unsupported, omitted"_s.arg(QLatin1StringView(name)));
+        }
     }
 
-    Element image;
-    image.type = "Image"_L1;
-    image.id = element->id;
-    image.styles.append({"position"_L1, "'absolute'"_L1});
-    outputRect(rect, &image);
-    image.props.insert("source"_L1, imagePath(name));
-    image.props.insert("resizeMode"_L1, "'stretch'"_L1);
-    *element = image;
-    return true;
+    // Text a React Native <Text> draws differently from Photoshop, when the
+    // layer is shown at all
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item);
+    if (!text || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged)
+        return;
+    for (QModelIndex i = index; i.isValid(); i = i.parent()) {
+        const auto hint = model()->layerHint(i);
+        const auto *layer = model()->layerItem(i);
+        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !layer || !layer->isVisible())
+            return;
+    }
+    for (const QString &attribute : reactNativeTextOmissions(text))
+        reportOmitted(item, attribute);
 }
 
 bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
@@ -998,10 +1028,10 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         Element element;
         element.id = id;
 
-        // Layers React Native cannot express are drawn from the merged
-        // composite; the layer keeps its own element at its own z-position
-        const bool fallback = needsRasterFallback(index).bake && outputRasterFallback(index, &element);
-        if (!fallback) switch (item->type()) {
+        // What React Native cannot draw is left out of the native element
+        // and reported, never rasterized
+        reportUnsupported(index);
+        switch (item->type()) {
         case QPsdAbstractLayerItem::Folder:
             outputFolder(index, &element, imports, exports);
             break;
@@ -1018,8 +1048,8 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             break;
         }
 
-        // Nothing React Native can show (an adjustment layer without a bake,
-        // an empty layer): emitting it would give an invalid "< />"
+        // Nothing React Native can show (an adjustment layer, an empty
+        // layer): emitting it would give an invalid "< />"
         if (element.type.isEmpty())
             return true;
 
@@ -1477,8 +1507,9 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
             return false;
     }
 
-    // Flattened PSD fallback: if no layers were produced, use the merged image
-    if (root.children.isEmpty()) {
+    // A document without layers is its merged image (the only raster of the
+    // composite this exporter writes)
+    if (model->rowCount(QModelIndex {}) == 0) {
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (!merged.isNull()) {
             const QString name = imageStore.save("merged.png"_L1, merged, "PNG");

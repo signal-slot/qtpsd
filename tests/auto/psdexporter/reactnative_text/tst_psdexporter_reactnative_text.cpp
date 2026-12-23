@@ -5,6 +5,7 @@
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
+#include <QtCore/QMutex>
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QFontDatabase>
 #include <QtTest/QtTest>
@@ -19,15 +20,17 @@ using namespace Qt::StringLiterals;
 //    from the tracking, numeric font weights, one textDecorationLine, all /
 //    small caps, newlines as a JS string, style runs as nested <Text> spans;
 //  - text React Native cannot draw like Photoshop (warped, vertical,
-//    rotated, faux bold/italic, scaled glyphs, list markers, emoji) goes to
-//    the composite raster fallback (an *_baked.png <Image>, no <Text>).
+//    rotated, faux bold/italic, scaled glyphs, list markers, emoji) keeps
+//    its native <Text>; the attribute it leaves out is reported as a warning
+//    "reactnative exporter: layer '<name>': <attribute>" and nothing is
+//    rasterized. Those rows score lower than Photoshop, which is expected.
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
 // against the file's Photoshop Image Data (the only ground truth) with the
 // metric of tst_psdexporter_similarity.
 //
 // structure() needs no toolchain. render() QSKIPs without the capture
 // toolchain (tools/reactnative_capture, found via
-// $CONNECTED_DEPS_DIR/reactnative_capture), and native rows QSKIP when the
+// $CONNECTED_DEPS_DIR/reactnative_capture), and rows QSKIP when the
 // host has no Roboto (the font of the psd-zoo text files; the renderer would
 // substitute another face). QTPSD_REACTNATIVE_REPORT=1 prints the scores
 // instead of asserting the floors.
@@ -47,8 +50,9 @@ private:
 void tst_ReactNativeText::addRows()
 {
     QTest::addColumn<QString>("file");
-    // true: drawn as a <Text>; false: drawn by the composite raster fallback
-    QTest::addColumn<bool>("native");
+    // The omission the export must report ("layer '<name>': <attribute>"),
+    // empty when it must report none
+    QTest::addColumn<QString>("omission");
     // Fragments the export must contain
     QTest::addColumn<QStringList>("expects");
     QTest::addColumn<double>("floorScore");
@@ -56,7 +60,7 @@ void tst_ReactNativeText::addRows()
     // Floors: the scores measured with this exporter (Chromium's text
     // rasterization on a host with fonts-roboto) minus about two points
     const auto native = [](const char *name, double floorScore, const QStringList &expects = {}) {
-        QTest::newRow(name) << u"text/%1.psd"_s.arg(QLatin1StringView(name)) << true << expects << floorScore;
+        QTest::newRow(name) << u"text/%1.psd"_s.arg(QLatin1StringView(name)) << QString() << expects << floorScore;
     };
     native("single_text_layer", 89.0);       // 91.20
     native("align_left", 91.5);              // 93.63
@@ -81,22 +85,39 @@ void tst_ReactNativeText::addRows()
     native("long_content", 94.0);            // 96.30
     native("multiple_text_layers", 94.0);    // 96.18
 
-    // Raster fallback: measured 100.00 each
-    const auto raster = [](const char *file) {
-        QTest::newRow(file) << QString::fromLatin1(file) << false << QStringList() << 98.0;
+    // Native <Text> with the attribute React Native cannot draw left out and
+    // reported. These were the composite raster fallback (100.00 each)
+    // before the owner's rule of 2026-12-23; the lower native-only scores
+    // are correct.
+    const auto omitted = [](const char *file, const char *omission, double floorScore) {
+        QTest::newRow(file) << QString::fromLatin1(file) << QString::fromUtf8(omission) << QStringList() << floorScore;
     };
-    raster("text/bold.psd");                 // faux bold
-    raster("text/italic.psd");               // faux italic
-    raster("text/rotated.psd");
-    raster("text/vertical.psd");
-    raster("text/emoji.psd");
-    raster("text/horizontal_scale.psd");
-    raster("text/vertical_scale.psd");
-    raster("text/list_bullet.psd");
-    raster("text/list_numbered_mixed_fonts.psd");
-    raster("text_warp/arc.psd");
-    raster("text_warp/negative.psd");
-    raster("text_warp/twist.psd");
+    omitted("text/bold.psd", "layer 'Bold': faux bold", 84.5);                            // 86.49
+    omitted("text/italic.psd", "layer 'Italic': faux italic", 76.5);                       // 78.54
+    omitted("text/rotated.psd", "layer 'Rotated': text transform", 61.5);                  // 63.50
+    omitted("text/vertical.psd", "layer 'Vertical': vertical text", 89.5);                 // 91.52
+    omitted("text/emoji.psd", "colour emoji", 34.0);                                        // 36.18
+    omitted("text/horizontal_scale.psd", "layer 'HScale': glyph scale", 73.0);             // 75.02
+    omitted("text/vertical_scale.psd", "layer 'VScale': glyph scale", 75.0);               // 76.92
+    omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list markers", 91.0);     // 93.07
+    omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list markers", 84.0); // 86.03
+    omitted("text_warp/arc.psd", "layer 'WarpArc': text warp", 65.0);                      // 66.98
+    omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp", 47.0);                // 48.99
+    omitted("text_warp/twist.psd", "layer 'TWIST': text warp", 72.5);                      // 74.81
+}
+
+// The omissions the exporter reports while exporting
+static QMutex reportsMutex;
+static QStringList reports;
+static QtMessageHandler previousHandler = nullptr;
+static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
+        QMutexLocker locker(&reportsMutex);
+        reports.append(message);
+    }
+    if (previousHandler)
+        previousHandler(type, context, message);
 }
 
 static QString readComponents(const QString &exportDir)
@@ -114,7 +135,7 @@ static QString readComponents(const QString &exportDir)
 void tst_ReactNativeText::structure()
 {
     QFETCH(QString, file);
-    QFETCH(bool, native);
+    QFETCH(QString, omission);
     QFETCH(QStringList, expects);
     if (!QFileInfo::exists(QStringLiteral(PSD_ZOO_DIR) + u'/' + file))
         QSKIP("psd-zoo submodule is not checked out");
@@ -129,28 +150,44 @@ void tst_ReactNativeText::structure()
     config.targetSize = model.size();
     QTemporaryDir out;
     QVERIFY(out.isValid());
-    QVERIFY(QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config));
+    {
+        QMutexLocker locker(&reportsMutex);
+        reports.clear();
+    }
+    previousHandler = qInstallMessageHandler(collectReports);
+    const bool exported = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config);
+    qInstallMessageHandler(previousHandler);
+    previousHandler = nullptr;
+    QVERIFY(exported);
+    const QString reported = reports.join(u'\n');
 
     const QString tsx = readComponents(out.path());
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
     QVERIFY2(!tsx.contains(u"< />"_s), "invalid empty element in the export");
 
-    if (native) {
-        QVERIFY2(tsx.contains(u"<Text"_s), "no <Text> in the export");
-        // Text content is a JS string expression, so "\n" is a line break
-        // and not the two characters a JSX text child would show
-        static const QRegularExpression rawText(u"<Text[^>]*>[^{<\\s]"_s);
-        QVERIFY2(!rawText.match(tsx).hasMatch(), "text content is not a JS string expression");
-        QVERIFY2(!tsx.contains(u"_baked.png"_s), "native text was baked");
-        // One textDecorationLine per style (a duplicate key is invalid TS)
-        static const QRegularExpression styleBlock(u"\\n  \\w+: \\{([^}]*)\\}"_s);
-        auto it = styleBlock.globalMatch(tsx);
-        while (it.hasNext())
-            QVERIFY(it.next().captured(1).count(u"textDecorationLine"_s) <= 1);
-    } else {
-        QVERIFY2(!tsx.contains(u"<Text"_s), "text that React Native cannot express was emitted as <Text>");
-        QVERIFY2(tsx.contains(u"_baked.png"_s), "no *_baked.png raster fallback in the export");
+    // Every text stays a native <Text>, nothing is rasterized
+    QVERIFY2(tsx.contains(u"<Text"_s), "no <Text> in the export");
+    QVERIFY2(!tsx.contains(u"_baked."_s), "text was baked");
+    QDirIterator images(out.filePath(u"assets/images"_s), QDir::Files);
+    while (images.hasNext()) {
+        const QString name = QFileInfo(images.next()).fileName();
+        QVERIFY2(!name.contains(u"_baked."_s) && name != u"merged.png"_s,
+                 qPrintable(u"composite raster written: "_s + name));
     }
+    // Text content is a JS string expression, so "\n" is a line break
+    // and not the two characters a JSX text child would show
+    static const QRegularExpression rawText(u"<Text[^>]*>[^{<\\s]"_s);
+    QVERIFY2(!rawText.match(tsx).hasMatch(), "text content is not a JS string expression");
+    // One textDecorationLine per style (a duplicate key is invalid TS)
+    static const QRegularExpression styleBlock(u"\\n  \\w+: \\{([^}]*)\\}"_s);
+    auto it = styleBlock.globalMatch(tsx);
+    while (it.hasNext())
+        QVERIFY(it.next().captured(1).count(u"textDecorationLine"_s) <= 1);
+
+    if (omission.isEmpty())
+        QVERIFY2(reported.isEmpty(), qPrintable(u"unexpected omission: "_s + reported));
+    else
+        QVERIFY2(reported.contains(omission), qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
     for (const QString &expect : expects)
         QVERIFY2(tsx.contains(expect), qPrintable(u"missing in the export: "_s + expect));
 }
@@ -158,12 +195,11 @@ void tst_ReactNativeText::structure()
 void tst_ReactNativeText::render()
 {
     QFETCH(QString, file);
-    QFETCH(bool, native);
     QFETCH(double, floorScore);
     QString reason;
     if (!ReactNativeCapture::toolchainAvailable(&reason))
         QSKIP(qPrintable(reason));
-    if (native && !QFontDatabase::hasFamily(u"Roboto"_s))
+    if (!QFontDatabase::hasFamily(u"Roboto"_s))
         QSKIP("Roboto is not installed; the renderer would substitute another face");
 
     const QImage imageData = ReactNativeCapture::decodeImageData(QStringLiteral(PSD_ZOO_DIR) + u'/' + file);

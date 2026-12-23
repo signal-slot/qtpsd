@@ -5,25 +5,32 @@
 
 #include <QtCore/QDirIterator>
 #include <QtCore/QFile>
+#include <QtCore/QMutex>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
 using namespace Qt::StringLiterals;
 
-// Guard of the React Native exporter's composite raster fallback: layers
-// React Native cannot express (adjustment layers, non-Normal layer and group
-// blend modes, clipping, layer effects) are exported as an <Image> of their
-// region of the Photoshop-merged composite (assets/images/*_baked.png), and a
-// document without layers as assets/images/merged.png. Each file is exported,
-// rendered with scripts/reactnative2png.sh and scored against the file's
-// Photoshop Image Data (the only ground truth) with the metric of
-// tst_psdexporter_similarity.
+// Guard that the React Native exporter never rasterizes what it cannot
+// express (the owner's rule of 2026-12-23): layers React Native cannot draw
+// (adjustment layers, non-Normal layer and group blend modes, clipping, layer
+// effects) keep their own native element, only the attribute is left out,
+// and every omission is reported as a warning
+// "reactnative exporter: layer '<name>': <attribute>". No *_baked.* raster of
+// the Photoshop-merged composite is written for a document with layers; only
+// a document without layers is its merged image (assets/images/merged.png).
+// Each file is exported, rendered with scripts/reactnative2png.sh and scored
+// against the file's Photoshop Image Data (the only ground truth) with the
+// metric of tst_psdexporter_similarity. The floors are the native-only
+// scores, lower than Photoshop where an attribute is omitted; that is
+// expected.
 //
-// structure() needs no toolchain: it checks the export itself (the fallback
-// raster is referenced, no invalid "< />" fragment, no empty require()).
-// render() QSKIPs without the capture toolchain (tools/reactnative_capture,
-// found via $CONNECTED_DEPS_DIR/reactnative_capture). QTPSD_REACTNATIVE_REPORT=1
-// prints the scores instead of asserting the floors.
+// structure() needs no toolchain: it checks the export itself (no composite
+// raster, the omissions reported, no invalid "< />" fragment, no empty
+// require()). render() QSKIPs without the capture toolchain
+// (tools/reactnative_capture, found via $CONNECTED_DEPS_DIR/reactnative_capture).
+// QTPSD_REACTNATIVE_REPORT=1 prints the scores instead of asserting the floors.
 class tst_ReactNativeFallback : public QObject
 {
     Q_OBJECT
@@ -40,34 +47,68 @@ private:
 void tst_ReactNativeFallback::addRows(bool withLayerless)
 {
     QTest::addColumn<QString>("file");
-    // Raster the export must reference: "baked" (a *_baked.png), "merged"
-    // (merged.png) or "" (no fallback, only a valid export)
-    QTest::addColumn<QString>("raster");
+    // true: a document without layers, exported as merged.png
+    QTest::addColumn<bool>("layerless");
+    // Warnings the export must print, each "layer '<name>': <attribute>"
+    QTest::addColumn<QStringList>("omissions");
     QTest::addColumn<double>("floorScore");
 
-    // Floors: measured scores (all 100.00) minus two points
-    QTest::newRow("adjustment/brightness") << u"adjustment/brightness.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("adjustment/curves") << u"adjustment/curves.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("adjustment/hue_saturation") << u"adjustment/hue_saturation.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("psb/gradient_and_adjustment") << u"psb/gradient_and_adjustment.psb"_s << u"baked"_s << 98.0;
-    QTest::newRow("blend_mode/screen") << u"blend_mode/screen.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("blend_mode/color") << u"blend_mode/color.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("group/passthrough") << u"group/passthrough.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"baked"_s << 98.0;
-    // A Normal colour overlay at full opacity is native (reactnative_effects);
-    // other blend modes are baked
-    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("effect/multiple_effects") << u"effect/multiple_effects.psd"_s << u"baked"_s << 98.0;
-    QTest::newRow("text/with_effect") << u"text/with_effect.psd"_s << u"baked"_s << 98.0;
+    // Floors: the native-only scores measured with this exporter minus about
+    // two points (0 where the omission leaves nothing of Photoshop's look).
+    // Before the fallback was removed every row scored 100.00.
+    const auto row = [](const char *file, double floorScore, const QStringList &omissions) {
+        QTest::newRow(file) << QString::fromLatin1(file) << false << omissions << floorScore;
+    };
+    row("adjustment/brightness.psd", 47.0,  // 49.02
+        { u"layer 'Brightness/Contrast 1': adjustment layer unsupported"_s });
+    row("adjustment/curves.psd", 98.0,  // 100.00
+        { u"layer 'Curves 1': adjustment layer unsupported"_s });
+    row("adjustment/hue_saturation.psd", 98.0,  // 100.00
+        { u"layer 'Hue/Saturation 1': adjustment layer unsupported"_s });
+    row("psb/gradient_and_adjustment.psb", 12.5,  // 14.78
+        { u"layer 'Invert 1': adjustment layer unsupported"_s,
+          u"layer 'Gradient Fill 1': gradient fill unsupported"_s });
+    row("blend_mode/screen.psd", 0.0,  // 0.00
+        { u"layer 'Screen Layer': blend mode Screen unsupported"_s });
+    row("blend_mode/color.psd", 0.0,  // 0.00
+        { u"layer 'Color Layer': blend mode Color unsupported"_s });
+    row("group/blend_multiply.psd", 0.0,  // 0.00
+        { u"layer 'Multiply Group': blend mode Multiply unsupported"_s });
+    row("group/passthrough.psd", 49.0,  // 51.00
+        { u"layer 'Content': blend mode Multiply unsupported"_s });
+    row("mask/clipping_chain.psd", 35.0,  // 37.21
+        { u"layer 'Clipped 1': clipping mask unsupported"_s,
+          u"layer 'Clipped 2': clipping mask unsupported"_s });
+    // A Normal colour overlay at full opacity is native (reactnative_effects)
+    row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
+        { u"layer 'ColorOverlayBlend': effect color overlay unsupported"_s });
+    row("effect/multiple_effects.psd", 19.5,  // 21.62
+        { u"layer 'MultiEffect': effect color overlay unsupported"_s,
+          u"layer 'MultiEffect': effect drop shadow unsupported"_s });
+    row("text/with_effect.psd", 77.5,  // 79.57
+        { u"layer 'STYLED': effect drop shadow unsupported"_s });
     // A document without layers: the whole merged.png. Not rendered here,
     // ReactNativeCapture::exportAndCapture() refuses models without rows
     // (scripts/measure_exporter_similarity.sh measures it: 100.00)
     if (withLayerless)
-        QTest::newRow("document/flattened") << u"document/flattened.psd"_s << u"merged"_s << 98.0;
+        QTest::newRow("document/flattened.psd") << u"document/flattened.psd"_s << true << QStringList() << 98.0;
     // Formerly invalid exports: an empty layer gave require('../assets/images/')
-    QTest::newRow("layer/empty") << u"layer/empty.psd"_s << QString() << 98.0;
-    QTest::newRow("canvas/transparent") << u"canvas/transparent.psd"_s << QString() << 98.0;
+    row("layer/empty.psd", 98.0, {});         // 100.00
+    row("canvas/transparent.psd", 98.0, {});  // 100.00
+}
+
+// The omissions the exporter reports while exporting
+static QMutex reportsMutex;
+static QStringList reports;
+static QtMessageHandler previousHandler = nullptr;
+static void collectReports(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+    if (type == QtWarningMsg && message.startsWith(u"reactnative exporter: layer '"_s)) {
+        QMutexLocker locker(&reportsMutex);
+        reports.append(message);
+    }
+    if (previousHandler)
+        previousHandler(type, context, message);
 }
 
 static QString readComponents(const QString &exportDir)
@@ -85,7 +126,8 @@ static QString readComponents(const QString &exportDir)
 void tst_ReactNativeFallback::structure()
 {
     QFETCH(QString, file);
-    QFETCH(QString, raster);
+    QFETCH(bool, layerless);
+    QFETCH(QStringList, omissions);
     if (!QFileInfo::exists(QStringLiteral(PSD_ZOO_DIR) + u'/' + file))
         QSKIP("psd-zoo submodule is not checked out");
     if (!QPsdExporterPlugin::keys().contains("ReactNative"))
@@ -95,11 +137,21 @@ void tst_ReactNativeFallback::structure()
     QPsdExporterTreeItemModel model;
     model.setSourceModel(&guiModel);
     model.load(QStringLiteral(PSD_ZOO_DIR) + u'/' + file);
+    QCOMPARE(model.rowCount() == 0, layerless);
     QPsdExporterPlugin::ExportConfig config;
     config.targetSize = model.size();
     QTemporaryDir out;
     QVERIFY(out.isValid());
-    QVERIFY(QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config));
+    {
+        QMutexLocker locker(&reportsMutex);
+        reports.clear();
+    }
+    previousHandler = qInstallMessageHandler(collectReports);
+    const bool exported = QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config);
+    qInstallMessageHandler(previousHandler);
+    previousHandler = nullptr;
+    QVERIFY(exported);
+    const QString reported = reports.join(u'\n');
 
     const QString tsx = readComponents(out.path());
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
@@ -109,18 +161,31 @@ void tst_ReactNativeFallback::structure()
     // Every referenced image exists
     static const QRegularExpression requireRe(u"require\\('\\.\\./assets/images/([^']+)'\\)"_s);
     auto it = requireRe.globalMatch(tsx);
-    bool hasBaked = false;
-    bool hasMerged = false;
+    bool referencesMerged = false;
     while (it.hasNext()) {
         const QString name = it.next().captured(1);
         QVERIFY2(QFileInfo::exists(out.filePath(u"assets/images/"_s + name)), qPrintable(name));
-        hasBaked = hasBaked || name.endsWith(u"_baked.png"_s);
-        hasMerged = hasMerged || name == u"merged.png"_s;
+        referencesMerged = referencesMerged || name == u"merged.png"_s;
     }
-    if (raster == u"baked"_s)
-        QVERIFY2(hasBaked, "no *_baked.png raster fallback in the export");
-    else if (raster == u"merged"_s)
-        QVERIFY2(hasMerged, "no merged.png fallback in the export");
+
+    // No raster of the composite is written, besides the merged image of a
+    // document without layers
+    QDirIterator images(out.filePath(u"assets/images"_s), QDir::Files, QDirIterator::Subdirectories);
+    bool wroteMerged = false;
+    while (images.hasNext()) {
+        const QString name = QFileInfo(images.next()).fileName();
+        QVERIFY2(!name.contains(u"_baked."_s), qPrintable(u"composite raster written: "_s + name));
+        wroteMerged = wroteMerged || name == u"merged.png"_s;
+    }
+    QCOMPARE(wroteMerged, layerless);
+    QCOMPARE(referencesMerged, layerless);
+
+    for (const QString &omission : omissions) {
+        QVERIFY2(reported.contains(u"reactnative exporter: "_s + omission),
+                 qPrintable(u"not reported: "_s + omission + u"\nreported:\n"_s + reported));
+    }
+    if (omissions.isEmpty())
+        QVERIFY2(reported.isEmpty(), qPrintable(reported));
 }
 
 void tst_ReactNativeFallback::render()
