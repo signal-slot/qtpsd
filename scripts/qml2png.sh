@@ -119,7 +119,8 @@ QML
   <policy domain="resource" name="disk" value="8GiB"/>
 </policymap>
 XML
-    "${viewer_bin}" "${work_dir}/capture.qml" >"${work_dir}/log" 2>&1 || true
+    # Force xcb: an inherited QT_QPA_PLATFORM=offscreen shows no window.
+    QT_QPA_PLATFORM=xcb "${viewer_bin}" "${work_dir}/capture.qml" >"${work_dir}/log" 2>&1 || true
     cols=$(( (root_w + strip_px - 1) / strip_px ))
     rows=$(( (root_h + strip_px - 1) / strip_px ))
     row_files=()
@@ -139,7 +140,8 @@ XML
 fi
 
 log_file="${TMPDIR:-/tmp}/qml-preview-$$.log"
-"${viewer_bin}" "${input_qml}" >"${log_file}" 2>&1 &
+# Force xcb: an inherited QT_QPA_PLATFORM=offscreen shows no window.
+QT_QPA_PLATFORM=xcb "${viewer_bin}" "${input_qml}" >"${log_file}" 2>&1 &
 viewer_pid=$!
 
 cleanup() {
