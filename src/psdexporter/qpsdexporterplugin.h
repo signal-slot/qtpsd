@@ -71,6 +71,32 @@ public:
     }
 
     static QString toUpperCamelCase(const QString &str, const QString &separator = QString());
+
+    // A layer attribute the export target cannot express natively. The
+    // exporter keeps the layer and omits only this attribute.
+    struct Q_PSDEXPORTER_EXPORT UnsupportedAttribute {
+        QString layerName;
+        QString attribute;
+
+        friend bool operator==(const UnsupportedAttribute &a, const UnsupportedAttribute &b) noexcept
+        {
+            return a.layerName == b.layerName && a.attribute == b.attribute;
+        }
+        friend bool operator!=(const UnsupportedAttribute &a, const UnsupportedAttribute &b) noexcept
+        {
+            return !(a == b);
+        }
+    };
+
+    // Report an attribute that was omitted because the target cannot
+    // express it. Emits a warning, records the (layer, attribute) pair once
+    // and appends it to unsupportedReportFileName() in the export root.
+    void reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const;
+    void reportUnsupported(const QString &layerName, const QString &attribute) const;
+    // What the last export reported, in report order, without duplicates.
+    QList<UnsupportedAttribute> unsupportedAttributes() const;
+    static QString unsupportedReportFileName();
+
 protected:
     static QString toLowerCamelCase(const QString &str);
     static QString toSnakeCase(const QString &str);
@@ -78,6 +104,11 @@ protected:
 
     static QString imageFileName(const QString &name, const QString &format, const QByteArray &uniqueId = {});
     bool generateMaps() const;
+
+    // Clears the unsupported-attribute list and removes a stale report file
+    // from reportDir. An empty reportDir keeps the report in memory only
+    // (file exporters). initializeExport() calls this with its 'to'.
+    void beginUnsupportedReport(const QString &reportDir) const;
 
     bool initializeExport(const QPsdExporterTreeItemModel *model,
                           const QString &to,

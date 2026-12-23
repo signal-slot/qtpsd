@@ -28,6 +28,7 @@ public:
 
 bool QPsdExporterImagesPlugin::exportTo(const QPsdExporterTreeItemModel *model, const QString &to, const ExportConfig &config) const
 {
+    beginUnsupportedReport(to);
     const auto imageScaling = config.imageScaling;
     std::function<void(const QModelIndex &, QDir *)> traverseTree;
     traverseTree = [&](const QModelIndex &index, QDir *directory) {

@@ -650,6 +650,7 @@ bool QPsdExporterFigmaPlugin::exportTo(const QPsdExporterTreeItemModel *model,
                                         const ExportConfig &config) const
 {
     Q_UNUSED(config)
+    beginUnsupportedReport({}); // file export: no export root for the report file
 
     QJsonObject images;
 
