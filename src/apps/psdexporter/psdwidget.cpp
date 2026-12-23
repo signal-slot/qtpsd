@@ -1265,11 +1265,20 @@ void PsdWidget::exportTo(QPsdExporterPlugin *exporter, QSettings *settings)
         return;
     }
 
+    // Lines "layer: attribute" the exporter left out; empty when nothing was omitted.
+    QStringList unsupportedLines;
+    for (const auto &u : exporter->unsupportedAttributes())
+        unsupportedLines << tr("%1: %2").arg(u.layerName, u.attribute);
+
     if (exporter->exportType() == QPsdExporterPlugin::File) {
         QMessageBox msgBox(this);
         msgBox.setIcon(QMessageBox::Information);
         msgBox.setWindowTitle(tr("Export Complete"));
         msgBox.setText(tr("Exported successfully to:\n%1").arg(to));
+        if (!unsupportedLines.isEmpty()) {
+            msgBox.setInformativeText(tr("%n attribute(s) are not supported by this target and were left out.", nullptr, unsupportedLines.size()));
+            msgBox.setDetailedText(unsupportedLines.join(u'\n'));
+        }
 
         QPushButton *saveFigmaPluginBtn = nullptr;
         if (exporter->key() == "figma") {
@@ -1290,6 +1299,16 @@ void PsdWidget::exportTo(QPsdExporterPlugin *exporter, QSettings *settings)
             QDesktopServices::openUrl(
                 QUrl::fromLocalFile(QFileInfo(to).absolutePath()));
         }
+    } else if (!unsupportedLines.isEmpty()) {
+        // Non-modal and dismissable: the export itself already succeeded.
+        auto *box = new QMessageBox(QMessageBox::Warning, tr("Export Complete"),
+            tr("Exported to %1.\n%n attribute(s) are not supported by this target and were left out (also listed in %2).", nullptr, unsupportedLines.size())
+                .arg(to, QPsdExporterPlugin::unsupportedReportFileName()),
+            QMessageBox::Ok, this);
+        box->setDetailedText(unsupportedLines.join(u'\n'));
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowModality(Qt::NonModal);
+        box->show();
     }
 }
 
