@@ -65,9 +65,10 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         { u"layer 'Curves 1': adjustment layer unsupported"_s });
     row("adjustment/hue_saturation.psd", 98.0,  // 100.00
         { u"layer 'Hue/Saturation 1': adjustment layer unsupported"_s });
-    row("psb/gradient_and_adjustment.psb", 12.5,  // 14.78
-        { u"layer 'Invert 1': adjustment layer unsupported"_s,
-          u"layer 'Gradient Fill 1': gradient fill unsupported"_s });
+    // The gradient is a native LinearGradient (reactnative_fills); the
+    // omitted Invert leaves it uninverted, Photoshop's composite is inverted
+    row("psb/gradient_and_adjustment.psb", 0.0,  // 0.01
+        { u"layer 'Invert 1': adjustment layer unsupported"_s });
     row("blend_mode/screen.psd", 0.0,  // 0.00
         { u"layer 'Screen Layer': blend mode Screen unsupported"_s });
     row("blend_mode/color.psd", 0.0,  // 0.00
