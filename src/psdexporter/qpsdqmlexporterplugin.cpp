@@ -217,7 +217,10 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     // Expose artboard children as property aliases for external control (z, visible, etc.)
     // Only generate aliases for top-level artboard folders (identified by clip:true from outputFolder)
     for (const auto &child : std::as_const(window.children)) {
-        if (!child.id.isEmpty() && child.properties.value("clip"_L1) == QVariant(true))
+        // An id from an export hint is already exported (aliased by saveTo());
+        // a second alias of the same name does not load.
+        if (!child.id.isEmpty() && !exports.contains(child.id)
+            && child.properties.value("clip"_L1) == QVariant(true))
             window.properties.insert(u"property alias %1"_s.arg(child.id), child.id);
     }
 
@@ -794,10 +797,19 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
 
     // Top-level artboard folders: use clip: true instead of MultiEffect mask.
     // MultiEffect mask + layer.enabled + blend ShaderEffects inside = blank rendering.
-    // Artboard corner radii are Figma frame decorations, not visible in the exported app.
+    // A rounded or path clip (a Figma frame or component with clipsContent
+    // and a corner radius, e.g. a circle) is part of the design though: keep
+    // its mask so the content is cut to the outline, and clip to the box too
+    // (clip: true also marks the artboard for the property aliases of
+    // exportTo()).
     if (!folderIndex.parent().isValid() && folder && folder->artboardRect().isValid()) {
         if (!element->layers.isEmpty()) {
-            element->layers.clear();
+            const auto mask = item->vectorMask();
+            const bool shapedClip =
+                (mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && mask.radius > 0)
+                || mask.type == QPsdAbstractLayerItem::PathInfo::Path;
+            if (!shapedClip)
+                element->layers.clear();
             if (!element->properties.contains("clip"_L1))
                 element->properties.insert("clip"_L1, true);
         }
@@ -870,11 +882,26 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     }
     }
 
+    // Which elements each child row produced (for Auto Layout below)
+    struct RowSpan { int row; qsizetype first; qsizetype count; };
+    QList<RowSpan> rowSpans;
     for (int i = model()->rowCount(folderIndex) - 1; i >= 0; i--) {
         QModelIndex childIndex = model()->index(i, 0, folderIndex);
+        const qsizetype before = element->children.size();
         if (!traverseTree(childIndex, element, imports, exports, std::nullopt, nextGroupBlendMode))
             return false;
+        rowSpans.append({ i, before, element->children.size() - before });
     }
+    // The spans stay valid only while the blend and mask handling below
+    // leaves the list of children as it is.
+    const auto childSignature = [](const QList<Element> &children) {
+        QStringList signature;
+        for (const auto &c : children)
+            signature.append(c.type + u'#' + c.id);
+        return signature;
+    };
+    const QStringList traversedChildren = folder && folder->autoLayout().isValid()
+        ? childSignature(element->children) : QStringList();
     // The children of an inlined pass-through group are blended by the
     // parent (traverseTree() does the inlining for embedded folders only)
     const bool inlined = effectMode() != NoGPU
@@ -989,19 +1016,52 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     if (autoLayout.isValid() && supportsFlexbox()) {
         using AL = QPsdAbstractLayerItem::AutoLayout;
         QList<Element> participants;
+        QList<std::optional<QPsdAbstractLayerItem::AutoLayoutChild>> participantLayout;
         QList<Element> retained;
         const int rowCount = model()->rowCount(folderIndex);
-        for (auto &c : element->children) {
-            const bool synthetic =
-                c.id.startsWith(u"_blend_"_s)
-                || c.id.startsWith(u"_mask_"_s)
-                || (c.id.isEmpty() && (c.type == u"Rectangle"_s || c.type == u"Image"_s)
-                    && c.properties.contains(u"color"_s) == false
-                    && !c.properties.contains(u"radius"_s));
-            if (synthetic)
-                retained.append(c);
-            else
-                participants.append(c);
+        // The importer marks every child the layout places (autoLayoutChild
+        // is set); the frame's synthetic fill layers ("<frame> background")
+        // are not, and stay behind the layout at their own geometry.
+        // traverseTree() went from the last row to the first, which is the
+        // Figma children[] order, i.e. the layout order.
+        bool anyLaidOut = false;
+        for (const auto &span : std::as_const(rowSpans)) {
+            const auto *childItem = model()->layerItem(model()->index(span.row, 0, folderIndex));
+            anyLaidOut = anyLaidOut || (childItem && childItem->autoLayoutChild().set);
+        }
+        if (anyLaidOut && childSignature(element->children) == traversedChildren) {
+            qsizetype next = 0;
+            for (const auto &span : std::as_const(rowSpans)) {
+                for (; next < span.first; ++next)
+                    retained.append(element->children.at(next));
+                const auto *childItem = model()->layerItem(model()->index(span.row, 0, folderIndex));
+                const bool laidOut = childItem && childItem->autoLayoutChild().set;
+                for (qsizetype k = 0; k < span.count; ++k, ++next) {
+                    if (laidOut) {
+                        participants.append(element->children.at(next));
+                        participantLayout.append(childItem->autoLayoutChild());
+                    } else {
+                        retained.append(element->children.at(next));
+                    }
+                }
+            }
+            for (; next < element->children.size(); ++next)
+                retained.append(element->children.at(next));
+        } else {
+            for (auto &c : element->children) {
+                const bool synthetic =
+                    c.id.startsWith(u"_blend_"_s)
+                    || c.id.startsWith(u"_mask_"_s)
+                    || (c.id.isEmpty() && (c.type == u"Rectangle"_s || c.type == u"Image"_s)
+                        && c.properties.contains(u"color"_s) == false
+                        && !c.properties.contains(u"radius"_s));
+                if (synthetic) {
+                    retained.append(c);
+                } else {
+                    participants.append(c);
+                    participantLayout.append(std::nullopt);
+                }
+            }
         }
         // If nothing was classified as a participant the heuristic missed; do
         // not wrap to avoid losing children.
@@ -1047,12 +1107,9 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
             if (autoLayout.counterAxisAlign != AL::Min)
                 flex.properties.insert(u"alignItems"_s, alignString(autoLayout.counterAxisAlign));
 
-            // traverseTree appends in reverse model order to honour QML's
-            // back-to-front stacking. FlexboxLayout instead lays children out
-            // visually, which matches Figma's children[] order. Reverse the
-            // collected participants so the visual order matches the design.
-            std::reverse(participants.begin(), participants.end());
-
+            // traverseTree() appended the children from the last model row
+            // to the first: the importer stores Figma's children[] reversed,
+            // so this already is the layout order (no reversal).
             for (int idx = 0; idx < participants.size(); ++idx) {
                 auto &c = participants[idx];
                 static const QStringList stripped = {
@@ -1069,7 +1126,9 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
 
                 QPsdAbstractLayerItem::AutoLayoutChild alc;
                 const QModelIndex childIndex = model()->index(rowCount - 1 - idx, 0, folderIndex);
-                if (childIndex.isValid()) {
+                if (participantLayout.value(idx).has_value()) {
+                    alc = *participantLayout.at(idx);
+                } else if (childIndex.isValid()) {
                     if (const auto *childItem = model()->layerItem(childIndex))
                         alc = childItem->autoLayoutChild();
                 }
