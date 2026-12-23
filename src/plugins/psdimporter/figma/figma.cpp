@@ -172,6 +172,13 @@ private:
 
 // ─── FigmaImageCache ──────────────────────────────────────────────────────
 
+static QString sanitizeImageName(QString id)
+{
+    id.replace(u':', u'_');
+    id.replace(u'/', u'_');
+    return id;
+}
+
 class FigmaImageCache
 {
 public:
@@ -2530,7 +2537,8 @@ public:
         // Local .fig file (URL or bare path)
         const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
         return path.endsWith(".fig"_L1, Qt::CaseInsensitive)
-            || path.endsWith(".figjam"_L1, Qt::CaseInsensitive);
+            || path.endsWith(".figjam"_L1, Qt::CaseInsensitive)
+            || path.endsWith(".json"_L1, Qt::CaseInsensitive);
     }
 
     QVariantMap optionsFromUrl(const QUrl &url) const override {
@@ -2985,6 +2993,66 @@ public:
         const bool isLocalFig = !localPath.isEmpty()
             && (localPath.endsWith(".fig"_L1, Qt::CaseInsensitive)
                 || localPath.endsWith(".figjam"_L1, Qt::CaseInsensitive));
+
+        // --- Local REST JSON file (GET /v1/files/<key> response), offline ---
+        // Optional "imagesDir": <imageRef>.png for IMAGE fills and
+        // <sanitized nodeId>.png for rendered image nodes. Default is the
+        // sibling directory "<jsonbasename>_images".
+        const bool isLocalJson = !localPath.isEmpty()
+            && localPath.endsWith(".json"_L1, Qt::CaseInsensitive)
+            && QFile::exists(localPath);
+        if (isLocalJson) {
+            QFile jsonFile(localPath);
+            if (!jsonFile.open(QIODevice::ReadOnly)) {
+                setErrorMessage(tr("Cannot read JSON file: %1").arg(jsonFile.errorString()));
+                return false;
+            }
+            QJsonParseError parseError;
+            const auto jsonDoc = QJsonDocument::fromJson(jsonFile.readAll(), &parseError);
+            if (!jsonDoc.isObject()) {
+                setErrorMessage(tr("Invalid Figma JSON: %1").arg(parseError.errorString()));
+                return false;
+            }
+            const QJsonObject fileJson = jsonDoc.object();
+            const QFileInfo jsonInfo(localPath);
+            QString imagesDir = options.value("imagesDir"_L1).toString();
+            if (imagesDir.isEmpty())
+                imagesDir = jsonInfo.absoluteDir().filePath(jsonInfo.completeBaseName() + u"_images"_s);
+
+            FigmaLayerTreeItemModel figmaModel;
+            figmaModel.buildFromFigmaJson(fileJson, {}, pageIndex);
+
+            const auto fillRefs = figmaModel.imageFillRefs();
+            for (auto it = fillRefs.cbegin(); it != fillRefs.cend(); ++it) {
+                const QImage img(QDir(imagesDir).filePath(sanitizeImageName(it.key()) + u".png"_s));
+                if (img.isNull()) continue;
+                for (const auto &figmaId : it.value())
+                    figmaModel.setNodeImage(figmaId, img);
+            }
+            const auto imgIds = figmaModel.imageNodeIds();
+            for (const auto &figmaId : imgIds) {
+                const QImage img(QDir(imagesDir).filePath(sanitizeImageName(figmaId) + u".png"_s));
+                if (!img.isNull())
+                    figmaModel.setNodeImage(figmaId, img);
+            }
+
+            auto *widgetModel = buildQPsdModel(&figmaModel, model);
+            model->setSourceModel(widgetModel);
+            model->setSize(figmaModel.size());
+            model->setCanvasColor(figmaModel.canvasColor());
+
+            const auto pages = fileJson["document"_L1].toObject()["children"_L1].toArray();
+            const auto fileName = fileJson["name"_L1].toString();
+            if (pages.size() > 1 && pageIndex < pages.size())
+                model->setFileName(u"%1 - %2"_s.arg(fileName, pages[pageIndex].toObject()["name"_L1].toString()));
+            else
+                model->setFileName(fileName);
+
+            const auto hintFile = options.value("hintFile"_L1).toString();
+            if (!hintFile.isEmpty())
+                model->loadHints(hintFile);
+            return true;
+        }
 
         if (isLocalFig) {
             QJsonObject fileJson;
