@@ -11,7 +11,7 @@ const MainScreen: React.FC = () => {
             <View style={styles.style4} />
             <View style={styles.style5} />
           </View>
-          <Text style={styles.style6}>Example1</Text>
+          <Text style={styles.style6}>{'Example1'}</Text>
         </View>
         <View style={styles.style7}>
           <View style={styles.style8} />
@@ -19,7 +19,7 @@ const MainScreen: React.FC = () => {
             <View style={styles.style10} />
             <View style={styles.style11} />
           </View>
-          <Text style={styles.style12}>Example1</Text>
+          <Text style={styles.style12}>{'Example1'}</Text>
         </View>
       </View>
     </View>
@@ -64,14 +64,17 @@ const styles = StyleSheet.create({
   },
   style12: {
     position: 'absolute',
-    left: 50,
-    top: 134,
-    width: 160,
-    height: 49,
+    left: 0,
+    top: 133,
+    width: 260,
     fontFamily: 'Source Han Sans',
     fontSize: 30,
     color: '#000000',
+    fontWeight: '500',
+    letterSpacing: 3,
+    lineHeight: 52.5,
     textAlign: 'center',
+    includeFontPadding: false,
   },
   style2: {
     position: 'absolute',
@@ -105,14 +108,17 @@ const styles = StyleSheet.create({
   },
   style6: {
     position: 'absolute',
-    left: 50,
-    top: 54,
-    width: 160,
-    height: 49,
+    left: 0,
+    top: 53,
+    width: 260,
     fontFamily: 'Source Han Sans',
     fontSize: 30,
     color: '#000000',
+    fontWeight: '500',
+    letterSpacing: 3,
+    lineHeight: 52.5,
     textAlign: 'center',
+    includeFontPadding: false,
   },
   style7: {
     position: 'absolute',
