@@ -98,7 +98,8 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
-    bool outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports) const;
+    bool outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports,
+                     const QPsdLayerBake::Capabilities &caps = slintBakeCapabilities()) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element, ImportData *imports) const;
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
@@ -602,6 +603,15 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
     // text layer's own raster (never the merged composite). The @tr
     // translatable hint is lost for raster text.
     if (text->isWarped() || slintCannotExpressText(text)) {
+        // The layer raster has no layer effects (drop shadow, stroke, ...):
+        // a fallback text with effects shows its region of the
+        // Photoshop-merged composite instead, widened by the effects' reach
+        if (QPsdLayerBake::layerEffects(text)) {
+            QPsdLayerBake::Capabilities caps = slintBakeCapabilities();
+            caps.effects = QPsdLayerBake::Capabilities::NoEffect;
+            if (outputBaked(textIndex, element, imports, nullptr, caps))
+                return true;
+        }
         imageStore = QPsdImageStore(dir, "images"_L1);
         const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
         if (!name.isEmpty()) {
@@ -1217,10 +1227,11 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
 //   everything below it up to the nearest isolated group (the whole canvas
 //   at top level), so its baked Image covers the layers below it with the
 //   adjusted result; those layers stay as native elements underneath.
-bool QPsdExporterSlintPlugin::outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports) const
+bool QPsdExporterSlintPlugin::outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports,
+                                          const QPsdLayerBake::Capabilities &caps) const
 {
     const auto *item = model()->layerItem(index);
-    const auto result = QPsdLayerBake::bake(model(), index, slintBakeCapabilities());
+    const auto result = QPsdLayerBake::bake(model(), index, caps);
     if (!item || result.isNull())
         return false;
 
