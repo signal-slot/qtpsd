@@ -4,6 +4,7 @@
 #include "figmasynthetic.h"
 
 #include <QtTest/QtTest>
+#include <QRegularExpression>
 
 using namespace Qt::StringLiterals;
 
@@ -16,6 +17,7 @@ private slots:
     void initTestCase();
     void exportWithoutHints();
     void exportWithFolderIds();
+    void positionsWithoutHints();
 
 private:
     QString m_json;
@@ -50,6 +52,111 @@ void tst_PsdExporterFigmaSlint::exportWithFolderIds()
     QVERIFY(out.isValid());
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QVERIFY(!QDir(out.path()).entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty());
+}
+
+namespace {
+struct SlintElement {
+    QString type;
+    QMap<QString, double> props; // x, y, width, height in px
+    QPointF abs;                 // sum of x/y along the ancestors
+    QList<int> children;
+    int parent = -1;
+};
+
+// Minimal reader for the generated .slint: elements are `Type {` ... `}` blocks,
+// properties are `name: 12.5px;`. Absolute position = sum of the ancestors' x/y.
+QList<SlintElement> parseSlint(const QString &text)
+{
+    QList<SlintElement> els;
+    QList<int> stack;
+    static const QRegularExpression open(u"(?:^|\\s)([A-Z][A-Za-z0-9]*)\\s*(?:[a-z0-9-]+\\s*:=\\s*)?\\{\\s*$"_s);
+    static const QRegularExpression openId(u"([a-z0-9-]+)\\s*:=\\s*([A-Z][A-Za-z0-9]*)\\s*\\{\\s*$"_s);
+    static const QRegularExpression prop(u"^\\s*(x|y|width|height)\\s*:\\s*(-?[0-9.]+)px;"_s);
+    for (const QString &raw : text.split(u'\n')) {
+        const QString line = raw.trimmed();
+        if (line == "}"_L1 || line == "};"_L1) {
+            if (!stack.isEmpty())
+                stack.removeLast();
+            continue;
+        }
+        QString type;
+        if (auto m = openId.match(line); m.hasMatch())
+            type = m.captured(2);
+        else if (auto m2 = open.match(line); m2.hasMatch() && !line.contains(u':'))
+            type = m2.captured(1);
+        if (!type.isEmpty()) {
+            SlintElement e;
+            e.type = type;
+            e.parent = stack.isEmpty() ? -1 : stack.last();
+            els.append(e);
+            if (e.parent >= 0)
+                els[e.parent].children.append(els.size() - 1);
+            stack.append(els.size() - 1);
+            continue;
+        }
+        if (auto m = prop.match(line); m.hasMatch() && !stack.isEmpty())
+            els[stack.last()].props.insert(m.captured(1), m.captured(2).toDouble());
+    }
+    for (int i = 0; i < els.size(); ++i) {
+        const int p = els[i].parent;
+        const QPointF base = p >= 0 ? els[p].abs : QPointF();
+        els[i].abs = base + QPointF(els[i].props.value("x"_L1), els[i].props.value("y"_L1));
+    }
+    return els;
+}
+
+QList<int> findBySize(const QList<SlintElement> &els, double w, double h)
+{
+    QList<int> r;
+    for (int i = 0; i < els.size(); ++i)
+        if (qFuzzyCompare(els[i].props.value("width"_L1) + 1, w + 1) && qFuzzyCompare(els[i].props.value("height"_L1) + 1, h + 1))
+            r.append(i);
+    return r;
+}
+} // namespace
+
+// Without export hints every folder is flattened or kept by the exporter; the
+// children must still end up at their absolute place in the document.
+void tst_PsdExporterFigmaSlint::positionsWithoutHints()
+{
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const auto src = QString::fromUtf8(f.readAll());
+    const auto els = parseSlint(src);
+
+    // Section 1 is 1300x1000 at 100,100; Frame A is at 180,240 (80,140 inside it)
+    // and Frame B 560 to the right of it.
+    const auto section = findBySize(els, 1300, 1000);
+    // the section's own fill is emitted as a second element of the same size inside it
+    QVERIFY(!section.isEmpty());
+    const QPointF secPos = els[section.first()].abs;
+    const auto frames = findBySize(els, 480, 480);
+    QVERIFY2(frames.size() >= 2, "Frame A and Frame B are missing");
+    QList<QPointF> framePos;
+    for (int i : frames)
+        if (els[i].parent == section.first())
+            framePos.append(els[i].abs - secPos);
+    std::sort(framePos.begin(), framePos.end(), [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
+    QVERIFY(framePos.size() >= 2);
+    QCOMPARE(framePos.first(), QPointF(80, 140));
+    QCOMPARE(framePos.last(), QPointF(80 + 560, 140));
+
+    // Row is 500x140 at 80,680 in the section; its three cells are 140x100,
+    // 160 apart, 20px in from the row's top-left corner.
+    const auto rows = findBySize(els, 500, 140);
+    QVERIFY(!rows.isEmpty()); // the frame's own fill is a second, inner element
+    QCOMPARE(els[rows.first()].parent, section.first());
+    const auto &row = els[rows.first()];
+    QCOMPARE(row.abs - secPos, QPointF(80, 680));
+    const auto cells = findBySize(els, 140, 100);
+    QCOMPARE(cells.size(), 3);
+    for (int n = 0; n < 3; ++n)
+        QCOMPARE(els[cells[n]].abs - row.abs, QPointF(20 + 160 * n, 20));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)

@@ -248,7 +248,11 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                     // Check if folder needs wrapping for opacity/visibility
                     const bool needsWrapper = displayOpacity(item).has_value()
                         || !hint.visible || !item->isVisible();
-                    if (needsWrapper) {
+                    // A folder with a real rect (Figma frames and groups) positions its
+                    // children; flattening would drop that offset, so keep it as a plain
+                    // positioned element. PSD group records have an empty rect.
+                    const bool hasOffsetRect = !item->rect().isEmpty();
+                    if (needsWrapper || hasOffsetRect) {
                         generated = outputFolder(index, &element, imports, exports);
                     } else {
                         // Flatten into parent: just add artboard background and children
