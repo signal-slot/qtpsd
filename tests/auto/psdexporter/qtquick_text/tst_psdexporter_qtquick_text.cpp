@@ -211,23 +211,24 @@ void tst_QtQuickText::score(const QString &name, const QImage &rendered, double 
     QVERIFY2(s >= minimum, qPrintable(u"%1: %2 < %3"_s.arg(name).arg(s, 0, 'f', 2).arg(minimum)));
 }
 
-// Floors (percent) a few points below the scores with grayscale text; with
-// subpixel text the capture scored 49-60 (italic 60, bold 74).
+// Floors (percent) 1.0 point below the offscreen scores measured on 321ff9ac
+// (render and capture, the lower of the two); with subpixel text the capture
+// scored 49-60 (italic 60, bold 74).
 void tst_QtQuickText::addRows()
 {
     QTest::addColumn<QString>("name");
     QTest::addColumn<double>("minimum");
 
-    QTest::newRow("single_text_layer") << u"single_text_layer"_s << 90.0;
-    QTest::newRow("align_left") << u"align_left"_s << 90.0;
-    QTest::newRow("align_center") << u"align_center"_s << 90.0;
-    QTest::newRow("align_right") << u"align_right"_s << 89.0;
-    QTest::newRow("positioned") << u"positioned"_s << 92.0;
-    QTest::newRow("multiple_text_layers") << u"multiple_text_layers"_s << 92.0;
-    QTest::newRow("mixed_styles") << u"mixed_styles"_s << 92.0;
-    QTest::newRow("small_font") << u"small_font"_s << 90.0;
-    QTest::newRow("italic") << u"italic"_s << 76.0;
-    QTest::newRow("bold") << u"bold"_s << 82.0;
+    QTest::newRow("single_text_layer") << u"single_text_layer"_s << 93.0;
+    QTest::newRow("align_left") << u"align_left"_s << 93.3;
+    QTest::newRow("align_center") << u"align_center"_s << 91.5;
+    QTest::newRow("align_right") << u"align_right"_s << 91.7;
+    QTest::newRow("positioned") << u"positioned"_s << 95.2;
+    QTest::newRow("multiple_text_layers") << u"multiple_text_layers"_s << 94.8;
+    QTest::newRow("mixed_styles") << u"mixed_styles"_s << 96.0;
+    QTest::newRow("small_font") << u"small_font"_s << 97.4;
+    QTest::newRow("italic") << u"italic"_s << 96.3;
+    QTest::newRow("bold") << u"bold"_s << 98.2;
 }
 
 void tst_QtQuickText::grayscaleAntialiasing_data()
