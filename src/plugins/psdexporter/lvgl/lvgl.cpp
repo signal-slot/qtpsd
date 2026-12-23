@@ -20,6 +20,8 @@
 #include <QtGui/QConicalGradient>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QLinearGradient>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
 
@@ -108,6 +110,7 @@ private:
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
+    bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
     bool outputBaked(const QModelIndex &index, Element *element) const;
     void bakeColorOverlay(const QPsdAbstractLayerItem *item, const QString &name) const;
     void matchTextGamma(const QModelIndex &textIndex, const QString &name) const;
@@ -358,10 +361,12 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             outputText(index, &element);
             break; }
         case QPsdAbstractLayerItem::Shape: {
-            outputShape(index, &element);
+            if (!outputSoftVectorMask(index, &element))
+                outputShape(index, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &element);
+            if (!outputSoftVectorMask(index, &element))
+                outputImage(index, &element);
             break; }
         default:
             break;
@@ -435,10 +440,12 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             outputText(index, &element);
             break; }
         case QPsdAbstractLayerItem::Shape: {
-            outputShape(index, &element);
+            if (!outputSoftVectorMask(index, &element))
+                outputShape(index, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            outputImage(index, &element);
+            if (!outputSoftVectorMask(index, &element))
+                outputImage(index, &element);
             break; }
         default:
             break;
@@ -457,6 +464,190 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }
+    return true;
+}
+
+// Separable Gaussian blur of an 8-bit coverage image (sigma in pixels)
+static void lvglBlurCoverage(QImage &coverage, double sigma)
+{
+    const int radius = qCeil(3.0 * sigma);
+    if (radius <= 0 || coverage.isNull())
+        return;
+    QList<float> kernel(2 * radius + 1);
+    float sum = 0;
+    for (int k = -radius; k <= radius; ++k) {
+        kernel[k + radius] = float(std::exp(-(k * k) / (2.0 * sigma * sigma)));
+        sum += kernel[k + radius];
+    }
+    for (float &k : kernel)
+        k /= sum;
+    const int w = coverage.width();
+    const int h = coverage.height();
+    QList<float> tmp(qsizetype(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const uchar *src = coverage.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                const int sx = x + k;
+                if (sx >= 0 && sx < w)
+                    acc += kernel[k + radius] * src[sx];
+            }
+            tmp[qsizetype(y) * w + x] = acc;
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        uchar *dst = coverage.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                const int sy = y + k;
+                if (sy >= 0 && sy < h)
+                    acc += kernel[k + radius] * tmp[qsizetype(sy) * w + x];
+            }
+            dst[x] = uchar(qBound(0, qRound(acc), 255));
+        }
+    }
+}
+
+// A vector mask below full density or with a feather has no LVGL
+// counterpart: an lv_obj (or the layer raster) only shows the hard mask
+// shape. Photoshop shows the layer outside the mask at (255 - density) / 255
+// and softens the mask edge with a Gaussian of sigma = feather, so the layer
+// is drawn into an lv_image with that alpha: a shape's fill over the whole
+// canvas (a fill layer fills the canvas; the vector mask is what limits it),
+// an image layer's pixels at its rect. The image is cropped to its non-empty
+// pixels and placed in canvas coordinates, like outputBase(); the layer and
+// fill opacity stay on style_opa.
+//
+// Returns false, leaving element untouched, when the layer has no such mask
+// or its content cannot be drawn here (strokes, effects, raster masks): the
+// native output (outputShape / outputImage) is used then.
+bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return false;
+    const auto vm = item->vectorMask();
+    const quint8 density = item->vectorMaskDensity();
+    const double feather = item->vectorMaskFeather();
+    if (vm.type == QPsdAbstractLayerItem::PathInfo::None || (density >= 255 && feather <= 0))
+        return false;
+    if (!item->effects().isEmpty() || !item->dropShadow().isEmpty() || item->border()
+        || !item->layerMask().isNull())
+        return false;
+
+    QPainterPath maskPath;
+    switch (vm.type) {
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        maskPath.addRect(vm.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        maskPath.addRoundedRect(vm.rect, vm.radius, vm.radius);
+        break;
+    default:
+        maskPath = vm.path;
+        break;
+    }
+    if (maskPath.isEmpty())
+        return false;
+
+    const QRect canvas(QPoint(0, 0), canvasSize());
+    const QPoint origin = item->rect().topLeft();
+    QImage content(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+    if (content.isNull())
+        return false;
+    content.fill(Qt::transparent);
+    switch (item->type()) {
+    case QPsdAbstractLayerItem::Shape: {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        if (shape->pen().style() != Qt::NoPen)
+            return false;
+        const QGradient *gradient = effectiveGradient(shape);
+        const QBrush brush = gradient ? QBrush(*gradient) : shape->brush();
+        if (brush.style() == Qt::NoBrush)
+            return false;
+        QPainter p(&content);
+        p.translate(origin);
+        p.fillRect(QRectF(canvas.translated(-origin)), brush);
+        break; }
+    case QPsdAbstractLayerItem::Image: {
+        const QImage image = item->image();
+        if (image.isNull())
+            return false;
+        QPainter p(&content);
+        p.drawImage(origin, image);
+        break; }
+    default:
+        return false;
+    }
+
+    QImage coverage(canvas.size(), QImage::Format_Grayscale8);
+    coverage.fill(0);
+    {
+        QImage paint(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+        paint.fill(Qt::transparent);
+        QPainter p(&paint);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.translate(origin);
+        p.fillPath(maskPath, Qt::black);
+        p.end();
+        for (int y = 0; y < canvas.height(); ++y) {
+            const QRgb *in = reinterpret_cast<const QRgb *>(paint.constScanLine(y));
+            uchar *out = coverage.scanLine(y);
+            for (int x = 0; x < canvas.width(); ++x)
+                out[x] = uchar(qAlpha(in[x]));
+        }
+    }
+    if (feather > 0)
+        lvglBlurCoverage(coverage, feather);
+
+    // alpha = outside + (1 - outside) * coverage, outside = (255 - density) / 255
+    const int outside = 255 - density;
+    QImage out = content.convertToFormat(QImage::Format_ARGB32);
+    int left = canvas.width(), right = -1, top = canvas.height(), bottom = -1;
+    for (int y = 0; y < canvas.height(); ++y) {
+        const uchar *c = coverage.constScanLine(y);
+        QRgb *line = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < canvas.width(); ++x) {
+            const int m = outside + (255 - outside) * c[x] / 255;
+            const int a = (qAlpha(line[x]) * m + 127) / 255;
+            line[x] = qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]), a);
+            if (a) {
+                left = std::min(left, x);
+                right = std::max(right, x);
+                top = std::min(top, y);
+                bottom = std::max(bottom, y);
+            }
+        }
+    }
+    if (right < 0)
+        return false;
+    const QRect bounds(QPoint(left, top), QPoint(right, bottom));
+    QImage cropped = out.copy(bounds);
+    // Scaled like the other layer images (saveLayerImage)
+    if (imageScaling) {
+        const QSize scaledSize(qMax(1, qRound(bounds.width() * horizontalScale)),
+                               qMax(1, qRound(bounds.height() * verticalScale)));
+        if (cropped.size() != scaledSize)
+            cropped = cropped.scaled(scaledSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    const QString name = imageStore.save(imageFileName(item->name(), "PNG"_L1), cropped, "PNG");
+    if (name.isEmpty())
+        return false;
+    const QFileInfo fi(name);
+    const QString imageName = fi.completeBaseName();
+    exportedImages.append(qMakePair(imageName, name));
+
+    Element image;
+    image.type = "lv_image";
+    image.id = element->id;
+    // Opacity as for the native element (layer and fill opacity)
+    outputBase(index, &image, bounds);
+    image.attributes.insert("src", imageName);
+    *element = image;
     return true;
 }
 
