@@ -80,11 +80,10 @@ struct Row { const char *file; double floor; };
 
 // Every text/*.psd of psd-zoo, with the floor of the Flutter capture: the
 // score measured against the Photoshop Image Data minus about two points, set
-// once. A floor of 0 is a smoke floor (the file must export and render):
-//  - emoji (34% today), and
-//  - baseline_shift, with_effect, rotated, tracking and faux_bold, which the
-//    in-flight items flutter-text-decorations, flutter-text-rotation-tracking
-//    and flutter-faux-bold-weight change (faux_bold is floored since flutter-faux-bold-vertical).
+// once. Floors of the rows whose fixes have landed (flutter-text-decorations,
+// flutter-text-rotation-tracking, flutter-faux-bold-weight): emoji 36.18,
+// baseline_shift 95.79, with_effect 94.36, rotated 98.11, tracking 72.66 and
+// faux_bold 80.71. A floor of 0 would be a smoke floor (must export and render).
 // Measured with Flutter 3.50.2 (stable) on Linux through scripts/flutter2png.sh.
 static const Row rows[] = {
     {"text/align_center.psd", 91},
@@ -97,10 +96,10 @@ static const Row rows[] = {
     {"text/anti_alias_sharp.psd", 96},
     {"text/anti_alias_smooth.psd", 95},
     {"text/anti_alias_strong.psd", 96},
-    {"text/baseline_shift.psd", 0},
+    {"text/baseline_shift.psd", 93},
     {"text/bold.psd", 90},
     {"text/drop_shadow.psd", 97},
-    {"text/emoji.psd", 0},
+    {"text/emoji.psd", 34},
     {"text/faux_bold.psd", 80},
     {"text/faux_italic.psd", 96},
     {"text/horizontal_scale.psd", 87},
@@ -142,18 +141,18 @@ static const Row rows[] = {
     {"text/paragraph_spacing.psd", 95},
     {"text/positioned.psd", 94},
     {"text/rasterized.psd", 98},
-    {"text/rotated.psd", 0},
+    {"text/rotated.psd", 96},
     {"text/single_text_layer.psd", 95},
     {"text/small_caps.psd", 92},
     {"text/small_font.psd", 97},
     {"text/strikethrough.psd", 82},
-    {"text/tracking.psd", 0},
+    {"text/tracking.psd", 70},
     {"text/underline.psd", 89},
     {"text/vertical.psd", 88},
     {"text/vertical_scale.psd", 95},
     {"text/white_on_black.psd", 97},
     {"text/with_color.psd", 97},
-    {"text/with_effect.psd", 0},
+    {"text/with_effect.psd", 92},
 };
 
 void tst_FlutterTextGuard::initTestCase()
