@@ -4,10 +4,13 @@
 qt_internal_add_test(tst_psdexporter_lvgl_bake
     SOURCES
         tst_psdexporter_lvgl_bake.cpp
+    INCLUDE_DIRECTORIES
+        ../shared
     LIBRARIES
         Qt::Gui
         Qt::PsdCore
         Qt::PsdGui
         Qt::PsdExporter
+        Qt::PsdWriter
         Qt::Test
 )

@@ -1,0 +1,8 @@
+レイヤー 1	font family SourceHanSans-Medium
+レイヤー 1	font size 50
+文字列中に 改行	font family SourceHanSans-Medium
+文字列中に 別フォント	font family KozGoPr6N-Regular
+文字列中に 別フォント	mixed run styles
+文字列中に 別フォント	font family SourceHanSans-Medium
+Shift +改行	font family KozGoPr6N-Regular
+段落テキストは折り返される	font family KozGoPr6N-Regular

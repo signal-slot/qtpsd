@@ -1,0 +1,4 @@
+レイヤー 1	font family SourceHanSans-Medium
+レイヤー 1	font size 50
+shooting	font family SourceHanSans-Medium
+shooting	font size 50

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include <QtTest/QtTest>
+#include "policyfixtures.h"
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
-#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <functional>
 #include <memory>
@@ -13,32 +13,15 @@
 using namespace Qt::StringLiterals;
 
 // Exports psd-zoo files through the LVGL plugin into the build tree and
-// checks the per-layer bake: every layer LVGL cannot express (blend modes
-// other than Multiply, Linear Dodge, Subtract and Difference, group blend
-// modes, adjustments, clipping, overlays with a non-Normal blend mode, and
-// every effect other than a color or gradient overlay) is an lv_image showing
-// images/<name>_baked.png at the layer's own place, the four native blend
-// modes stay native, every other layer keeps its own object, and no layered
-// document falls back to the whole-document merged.png.
-//
-// Ground truth is only the Photoshop-merged Image Data inside the psd-zoo
-// files (QPsdGuiLayerTreeItemModel::mergedImage()).
-
-using Caps = QPsdLayerBake::Capabilities;
+// checks that nothing is baked (owner, 2026-12-23: what LVGL cannot express
+// stays unsupported): blend modes other than Multiply, Linear Dodge,
+// Subtract and Difference, group blend modes, adjustment layers, clipping
+// and effects LVGL does not draw keep the layer's own native object, are
+// left out and reported as "layer name + attribute". No image is cut from
+// the Photoshop-merged composite (no *_baked.png, no merged.png), an
+// adjustment layer emits nothing, and the four native blend modes stay native.
 
 namespace {
-
-// What LVGL expresses natively, as specified for the exporter
-Caps lvglCapabilities()
-{
-    Caps caps;
-    caps.blendModes = { QPsdBlend::Mode::Multiply, QPsdBlend::Mode::LinearDodge,
-                        QPsdBlend::Mode::Subtract, QPsdBlend::Mode::Difference };
-    caps.layerMasks = true;
-    // Only the color overlay and the gradient overlay are drawn on the layer image
-    caps.effects = Caps::ColorOverlay | Caps::GradientOverlay;
-    return caps;
-}
 
 struct Document {
     QPsdGuiLayerTreeItemModel gui;
@@ -148,21 +131,6 @@ public:
     QHash<QString, qsizetype> index;
 };
 
-bool isBakedSource(const QString &source)
-{
-    static const QRegularExpression re(u"_baked(_\\d+)?\\.png$"_s);
-    return re.match(source).hasMatch();
-}
-
-// Does the stored file name belong to the layer (QPsdImageStore appends _N
-// to keep names unique)?
-bool sourceMatches(const QString &source, const QString &bakedFileName)
-{
-    const QString stem = bakedFileName.chopped(4);
-    const QRegularExpression re(u"^%1(_\\d+)?\\.png$"_s.arg(QRegularExpression::escape(stem)));
-    return re.match(source).hasMatch();
-}
-
 bool visibleInModel(const QPsdExporterTreeItemModel &model, QModelIndex index)
 {
     for (; index.isValid(); index = index.parent()) {
@@ -171,40 +139,6 @@ bool visibleInModel(const QPsdExporterTreeItemModel &model, QModelIndex index)
             return false;
     }
     return true;
-}
-
-// The baked PNG equals the merged Image Data inside the coverage (within
-// 1/255 per channel) and is transparent outside it
-QString comparePixels(const QImage &png, const QImage &merged, const QPsdLayerBake::Result &result)
-{
-    if (png.isNull())
-        return u"cannot read the PNG"_s;
-    if (png.size() != result.rect.size())
-        return u"size %1x%2, expected %3x%4"_s.arg(png.width()).arg(png.height())
-            .arg(result.rect.width()).arg(result.rect.height());
-    const QImage a = png.convertToFormat(QImage::Format_ARGB32);
-    const auto near = [](QRgb p, QRgb q) {
-        return qAbs(qRed(p) - qRed(q)) <= 1 && qAbs(qGreen(p) - qGreen(q)) <= 1
-            && qAbs(qBlue(p) - qBlue(q)) <= 1 && qAbs(qAlpha(p) - qAlpha(q)) <= 1;
-    };
-    for (int y = 0; y < a.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(a.constScanLine(y));
-        const QRgb *truth = reinterpret_cast<const QRgb *>(merged.constScanLine(result.rect.y() + y)) + result.rect.x();
-        const uchar *cov = result.coverage.constScanLine(y);
-        for (int x = 0; x < a.width(); ++x) {
-            if (!cov[x]) {
-                if (qAlpha(line[x]) != 0)
-                    return u"pixel (%1, %2) outside the coverage is not transparent"_s.arg(x).arg(y);
-                continue;
-            }
-            if (qAlpha(truth[x]) == 0 && qAlpha(line[x]) == 0)
-                continue;
-            if (!near(line[x], truth[x]))
-                return u"pixel (%1, %2) is #%3, the Image Data is #%4"_s.arg(x).arg(y)
-                    .arg(line[x], 8, 16, u'0').arg(truth[x], 8, 16, u'0');
-        }
-    }
-    return {};
 }
 
 } // namespace
@@ -218,6 +152,8 @@ private slots:
     void exportBaked();
     void nativeBlendModes_data();
     void nativeBlendModes();
+    void policyFixtures_data();
+    void policyFixtures();
 
 private:
     // Exports file into the build tree and parses main_screen.c
@@ -254,8 +190,8 @@ bool tst_PsdExporterLvglBake::exportFile(const QString &file, const QPsdExporter
 void tst_PsdExporterLvglBake::exportBaked_data()
 {
     QTest::addColumn<QString>("file");
-    // Number of layers that must be baked (at least; 0 means none)
-    QTest::addColumn<int>("minBaked");
+    // Start of an attribute some layer of the file must report (empty: none)
+    QTest::addColumn<QString>("reported");
 
     const char *blendModes[] = {
         "color", "colorburn", "colordodge", "darken", "darkercolor", "dissolve", "divide",
@@ -265,7 +201,7 @@ void tst_PsdExporterLvglBake::exportBaked_data()
     };
     for (const char *mode : blendModes) {
         const QString file = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(mode));
-        QTest::newRow(qPrintable(file)) << file << 1;
+        QTest::newRow(qPrintable(file)) << file << u"blend mode "_s;
     }
     const char *adjustments[] = {
         "black_white", "brightness", "brightness_legacy", "exposure", "invert", "threshold",
@@ -274,119 +210,96 @@ void tst_PsdExporterLvglBake::exportBaked_data()
     };
     for (const char *adjustment : adjustments) {
         const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
-        QTest::newRow(qPrintable(file)) << file << 1;
+        QTest::newRow(qPrintable(file)) << file << u"adjustment layer "_s;
     }
-    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << 1;
-    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << 2;
-    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << 2;
-    QTest::newRow("group/blend_mode") << u"group/blend_mode.psd"_s << 1;
-    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << 1;
-    QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << 1;
-    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << 1;
-    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << 1;
-    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << 1;
-    QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << 1;
-    // Native features stay native
-    QTest::newRow("mask/mask") << u"mask/mask.psd"_s << 0;
-    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << 0;
-    QTest::newRow("effect/gradient_overlay") << u"effect/gradient_overlay.psd"_s << 0;
-    QTest::newRow("group/blend_normal") << u"group/blend_normal.psd"_s << 0;
+    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"clipping mask"_s;
+    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
+    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
+    QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << u"group blend mode "_s;
+    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
+    QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << QString();
+    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << QString();
+    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << QString();
+    // Native features stay native and are not reported
+    QTest::newRow("mask/mask") << u"mask/mask.psd"_s << QString();
+    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << QString();
+    QTest::newRow("effect/gradient_overlay") << u"effect/gradient_overlay.psd"_s << QString();
+    QTest::newRow("group/blend_normal") << u"group/blend_normal.psd"_s << QString();
+    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << QString();
+    // A Multiply group: a native LVGL blend mode on the group container
+    QTest::newRow("group/blend_mode") << u"group/blend_mode.psd"_s << QString();
 }
 
 void tst_PsdExporterLvglBake::exportBaked()
 {
     QFETCH(QString, file);
-    QFETCH(int, minBaked);
+    QFETCH(QString, reported);
 
     auto doc = load(file);
     const auto &model = doc->model;
     QVERIFY2(model.rowCount() > 0, "document has no layers");
-    const QImage merged = doc->gui.mergedImage().convertToFormat(QImage::Format_ARGB32);
-    QVERIFY(!merged.isNull());
 
     QDir dir;
     LvglSource source;
     QVERIFY(exportFile(file, model, &dir, &source));
 
-    // Layered documents never fall back to the whole-document image
+    // Nothing is cut from the merged composite
     QVERIFY(!QFile::exists(dir.filePath(u"images/merged.png"_s)));
     QVERIFY(!source.code.contains("merged.png"_L1));
+    QVERIFY(!source.code.contains("_baked"_L1));
+    const auto baked = QDir(dir.filePath(u"images"_s)).entryList({ u"*_baked*"_s }, QDir::Files);
+    QVERIFY2(baked.isEmpty(), qPrintable(baked.join(u", "_s)));
 
-    QList<const Object *> bakedObjects;
     int nativeObjects = 0;
     for (const Object &o : std::as_const(source.objects)) {
-        if (o.type == "lv_image"_L1 && isBakedSource(o.src)) {
-            bakedObjects.append(&o);
-            // Baked rasters are drawn as they are
-            QVERIFY2(!o.hasOpacity, qPrintable(o.src));
-            QVERIFY2(o.blendMode.isEmpty(), qPrintable(o.src));
-        } else if (!source.hiddenInTree(o)) {
+        if (!source.hiddenInTree(o))
             ++nativeObjects;
-        }
     }
 
-    const Caps caps = lvglCapabilities();
-    int expectedBaked = 0;
+    // Every visible layer keeps a native object; adjustment layers emit
+    // nothing and are reported
+    QStringList layerNames;
+    QStringList adjustments;
     int nativeLeaves = 0;
     std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
         for (int r = 0; r < model.rowCount(parent); ++r) {
             const QModelIndex index = model.index(r, 0, parent);
             const auto *item = model.layerItem(index);
             QVERIFY(item);
-            const auto decision = QPsdLayerBake::decide(&model, index, caps);
-            const auto result = decision.bake ? QPsdLayerBake::bake(&model, index, caps)
-                                              : QPsdLayerBake::Result();
-            const QString name = QPsdLayerBake::bakedFileName(item->name(), item->id());
-            if (decision.bake && !result.isNull() && result.exact) {
-                ++expectedBaked;
-                QString failure = u"no lv_image showing %1"_s.arg(name);
-                bool found = false;
-                for (const Object *o : std::as_const(bakedObjects)) {
-                    if (!sourceMatches(o->src, name))
-                        continue;
-                    const QRect rect = source.absoluteRect(*o);
-                    if (rect != result.rect) {
-                        failure = u"%1 placed at %2,%3 %4x%5, expected %6,%7 %8x%9"_s.arg(o->src)
-                            .arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height())
-                            .arg(result.rect.x()).arg(result.rect.y())
-                            .arg(result.rect.width()).arg(result.rect.height());
-                        continue;
-                    }
-                    const QString pixels = comparePixels(QImage(dir.filePath(u"images/"_s + o->src)), merged, result);
-                    if (!pixels.isEmpty()) {
-                        failure = o->src + u": "_s + pixels;
-                        continue;
-                    }
-                    found = true;
-                    break;
-                }
-                QVERIFY2(found, qPrintable(u"layer '%1' (%2): %3"_s.arg(item->name(), decision.why, failure)));
-                // The baked raster replaces a folder's children
-                continue;
-            }
-            if (decision.bake && !result.isNull()) {
-                // An inexact bake keeps the native export
-                qInfo() << "inexact bake of" << item->name() << result.inexactReason;
-                for (const Object *o : std::as_const(bakedObjects))
-                    QVERIFY2(!sourceMatches(o->src, name), qPrintable(o->src));
-            }
-            if (visibleInModel(model, index) && item->type() != QPsdAbstractLayerItem::Folder
-                && item->type() != QPsdAbstractLayerItem::Adjustment && !item->rect().isEmpty()) {
+            layerNames << item->name();
+            if (item->type() == QPsdAbstractLayerItem::Adjustment)
+                adjustments << item->name();
+            else if (visibleInModel(model, index) && item->type() != QPsdAbstractLayerItem::Folder
+                     && !item->rect().isEmpty())
                 ++nativeLeaves;
-            }
             walk(index);
         }
     };
     walk({});
-
-    QCOMPARE(bakedObjects.size(), expectedBaked);
-    if (minBaked == 0)
-        QCOMPARE(expectedBaked, 0);
-    else
-        QVERIFY2(expectedBaked >= minBaked, qPrintable(u"%1 baked layers"_s.arg(expectedBaked)));
-    // Every visible layer that is not baked keeps at least one native object
     QVERIFY2(nativeObjects >= nativeLeaves,
-             qPrintable(u"%1 native objects for %2 native layers"_s.arg(nativeObjects).arg(nativeLeaves)));
+             qPrintable(u"%1 native objects for %2 visible layers"_s.arg(nativeObjects).arg(nativeLeaves)));
+
+    const auto omitted = plugin->unsupportedAttributes();
+    for (const QString &name : std::as_const(adjustments)) {
+        bool found = false;
+        for (const auto &u : omitted)
+            found |= u.layerName == name && u.attribute.startsWith("adjustment layer "_L1);
+        QVERIFY2(found, qPrintable(u"adjustment layer '%1' is not reported"_s.arg(name)));
+    }
+    for (const auto &u : omitted)
+        QVERIFY2(layerNames.contains(u.layerName), qPrintable(u.layerName));
+    if (!reported.isEmpty()) {
+        bool found = false;
+        for (const auto &u : omitted)
+            found |= u.attribute.startsWith(reported);
+        QVERIFY2(found, qPrintable(u"no layer reports '%1'"_s.arg(reported)));
+        QVERIFY(QFile::exists(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName())));
+    }
+    // Native blend modes and Normal overlays are never reported
+    for (const auto &u : omitted) {
+        for (const char *native : { "Multiply", "LinearDodge", "Subtract", "Difference" })
+            QVERIFY2(!u.attribute.endsWith(QLatin1StringView(native)), qPrintable(u.attribute));
+    }
 }
 
 void tst_PsdExporterLvglBake::nativeBlendModes_data()
@@ -400,7 +313,7 @@ void tst_PsdExporterLvglBake::nativeBlendModes_data()
     QTest::newRow("difference") << u"blend_mode/difference.psd"_s << QPsdBlend::Mode::Difference << u"LV_BLEND_MODE_DIFFERENCE"_s;
 }
 
-// The four blend modes LVGL draws itself are never baked
+// The four blend modes LVGL draws itself are never baked nor reported
 void tst_PsdExporterLvglBake::nativeBlendModes()
 {
     QFETCH(QString, file);
@@ -424,12 +337,69 @@ void tst_PsdExporterLvglBake::nativeBlendModes()
     QVERIFY(!source.code.contains("_baked"_L1));
     QVERIFY(QDir(dir.filePath(u"images"_s)).entryList({ u"*_baked*"_s }, QDir::Files).isEmpty());
     QVERIFY(!QFile::exists(dir.filePath(u"images/merged.png"_s)));
+    for (const auto &u : plugin->unsupportedAttributes())
+        QVERIFY2(!u.attribute.startsWith("blend mode"_L1), qPrintable(u.layerName + u": "_s + u.attribute));
     QVERIFY2(source.code.contains(u"lv_obj_set_style_blend_mode(obj_"_s) && source.code.contains(lvgl),
              qPrintable(lvgl));
     bool blended = false;
     for (const Object &o : std::as_const(source.objects))
         blended |= o.blendMode == lvgl;
     QVERIFY(blended);
+}
+
+void tst_PsdExporterLvglBake::policyFixtures_data()
+{
+    QTest::addColumn<QString>("fixture");
+    QTest::addColumn<QString>("layer");
+    // Expected report for the layer, in order
+    QTest::addColumn<QStringList>("attributes");
+    // Objects the layer is exported as (0: none, an adjustment layer)
+    QTest::addColumn<int>("objects");
+    namespace PF = PolicyFixtures;
+    QTest::newRow("dissolve") << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
+                              << QStringList { u"blend mode Dissolve"_s } << 1;
+    QTest::newRow("levels") << QString::fromLatin1(PF::LevelsId) << QString::fromLatin1(PF::LevelsLayerName)
+                            << QStringList { u"adjustment layer Levels"_s } << 0;
+    QTest::newRow("multiply") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
+                              << QStringList() << 1;
+    QTest::newRow("effects_shape") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
+                                   << QStringList { u"outer glow effect"_s, u"stroke effect"_s } << 1;
+}
+
+// PsdWriter-made documents (tests/auto/psdexporter/shared/policyfixtures.h):
+// the feature layer keeps its native object (an adjustment layer has none),
+// its unsupported attributes are reported in order, and nothing is baked
+void tst_PsdExporterLvglBake::policyFixtures()
+{
+    QFETCH(QString, fixture);
+    QFETCH(QString, layer);
+    QFETCH(QStringList, attributes);
+    QFETCH(int, objects);
+
+    QTemporaryDir tmp;
+    const auto paths = PolicyFixtures::writeAll(tmp.path());
+    const QString path = paths.value(fixture);
+    QVERIFY2(!path.isEmpty(), qPrintable(fixture));
+    auto doc = std::make_unique<Document>();
+    doc->model.setSourceModel(&doc->gui);
+    doc->model.load(path);
+    QVERIFY(doc->model.rowCount() > 0);
+
+    QDir dir;
+    LvglSource source;
+    QVERIFY(exportFile(u"policy_"_s + fixture + u".psd"_s, doc->model, &dir, &source));
+    QVERIFY(!source.code.contains("_baked"_L1));
+    QVERIFY(!QFile::exists(dir.filePath(u"images/merged.png"_s)));
+    // The root, the pixel layer and the feature layer (if it emits anything)
+    QCOMPARE(source.objects.size(), 2 + objects);
+
+    QList<QPsdExporterPlugin::UnsupportedAttribute> expected;
+    for (const QString &attribute : std::as_const(attributes))
+        expected.append({ layer, attribute });
+    QCOMPARE(plugin->unsupportedAttributes(), expected);
+    QCOMPARE(QFile::exists(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName())), !expected.isEmpty());
+    if (fixture == QLatin1StringView(PolicyFixtures::MultiplyId))
+        QVERIFY(source.code.contains("LV_BLEND_MODE_MULTIPLY"_L1));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglBake)

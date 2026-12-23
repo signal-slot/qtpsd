@@ -363,9 +363,8 @@ void tst_PsdExporterLvglNative::groupOpacityKinds_data()
     QTest::newRow("opacity_embed_id") << "group/opacity.psd" << 0 << 128;
     QTest::newRow("opacity_native_id") << "group/opacity.psd" << 3 << 128;
     QTest::newRow("opacity_component_id") << "group/opacity.psd" << 2 << 128;
-    // A group whose blend mode LVGL cannot draw is not a container at all but
-    // a baked raster (tst_psdexporter_lvgl_bake checks that), so its opacity
-    // cannot be tested here; the files below stay expressible natively.
+    // A group whose blend mode LVGL cannot draw keeps its container; the
+    // blend mode is left out and reported (tst_psdexporter_lvgl_bake).
 }
 
 void tst_PsdExporterLvglNative::groupOpacityKinds()
@@ -483,22 +482,34 @@ void tst_PsdExporterLvglNative::interactiveGroupIsButton()
 void tst_PsdExporterLvglNative::effects_data()
 {
     QTest::addColumn<QString>("psd");
-    QTest::newRow("multiple_effects") << "effect/multiple_effects.psd";
-    QTest::newRow("stroke_inside") << "effect/stroke_inside.psd";
+    // Effects LVGL does not draw are left out and reported, never baked, so
+    // the floor of such a file is only a sanity check (owner, 2026-12-23: a
+    // lower similarity from this is correct)
+    QTest::addColumn<qreal>("minSimilarity");
+    QTest::addColumn<bool>("reported");
+    QTest::newRow("multiple_effects") << "effect/multiple_effects.psd" << 0.5 << true;
+    QTest::newRow("stroke_inside") << "effect/stroke_inside.psd" << 0.9 << false;
 }
 
 void tst_PsdExporterLvglNative::effects()
 {
     QFETCH(QString, psd);
+    QFETCH(qreal, minSimilarity);
+    QFETCH(bool, reported);
     QTemporaryDir tmp;
     tmp.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
     QImage truth;
     QSize size;
     const QString code = exportFile(psd, QDir(tmp.path()), &truth, &size);
     QVERIFY(code.contains("lv_obj_set_style_border_width("));
+    QVERIFY(!code.contains("_baked"));
+    const auto omitted = QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes();
+    QCOMPARE(!omitted.isEmpty(), reported);
+    for (const auto &u : omitted)
+        QVERIFY2(u.attribute.endsWith(" effect"_L1), qPrintable(u.layerName + u": "_s + u.attribute));
     const qreal s = similarity(renderCode(code, QDir(tmp.path()), size), truth);
     qInfo() << psd << "similarity" << s;
-    QVERIFY2(s >= 0.9, qPrintable(QString::number(s)));
+    QVERIFY2(s >= minSimilarity, qPrintable(QString::number(s)));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglNative)

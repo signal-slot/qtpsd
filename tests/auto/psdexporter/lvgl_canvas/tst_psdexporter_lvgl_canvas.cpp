@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 // Text of the LVGL exporter on large and high-dpi canvases. LVGL only ships
-// Montserrat up to 48 px, and these files are set in Roboto, so their text is
-// exported from the text layer's own raster (tst_psdexporter_lvgl_text_raster
-// covers the raster in detail). Pixel checks compare with the
-// Photoshop-merged Image Data of the same file, the only ground truth used
-// here.
+// Montserrat up to 48 px, and these files are set in Roboto: the text stays a
+// native lv_label with the nearest built-in Montserrat (owner, 2026-12-23: no
+// image of the text), and the font family, and a size above 48 px, are
+// reported for the layer.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -107,31 +106,6 @@ void collectTextLayers(const QPsdExporterTreeItemModel &model, const QModelIndex
     }
 }
 
-// Fraction of the pixels of `area` that are within a small tolerance, both
-// images flattened over white
-qreal similarity(const QImage &a, const QImage &b, const QRect &area)
-{
-    auto flat = [&](const QImage &i) {
-        QImage out(area.size(), QImage::Format_RGB32);
-        out.fill(Qt::white);
-        QPainter p(&out);
-        p.drawImage(QPoint(0, 0), i, area);
-        return out;
-    };
-    const QImage x = flat(a), y = flat(b);
-    qint64 good = 0;
-    for (int j = 0; j < x.height(); ++j) {
-        const QRgb *l1 = reinterpret_cast<const QRgb *>(x.constScanLine(j));
-        const QRgb *l2 = reinterpret_cast<const QRgb *>(y.constScanLine(j));
-        for (int i = 0; i < x.width(); ++i) {
-            if (qAbs(qRed(l1[i]) - qRed(l2[i])) <= 24 && qAbs(qGreen(l1[i]) - qGreen(l2[i])) <= 24
-                && qAbs(qBlue(l1[i]) - qBlue(l2[i])) <= 24)
-                ++good;
-        }
-    }
-    return qreal(good) / qMax(1, x.width() * x.height());
-}
-
 } // namespace
 
 class tst_PsdExporterLvglCanvas : public QObject {
@@ -217,54 +191,31 @@ void tst_PsdExporterLvglCanvas::canvasText()
         QVERIFY2(font <= 48, qPrintable(u"font %1 in %2"_s.arg(font).arg(psd)));
     }
 
-    // The text is drawn from the text layer's own raster
+    // The text is one label at the layer's place; no image shows it
     const QList<Obj> objs = parseC(code);
-    for (const Obj &o : objs)
-        QVERIFY2(o.type != "lv_label"_L1, "Roboto text must not become an lv_label");
-    const Obj *image = nullptr;
+    int labels = 0;
     for (const Obj &o : objs) {
-        if (o.type == "lv_image"_L1 && o.x == text.rect.x() && o.y == text.rect.y()
-            && o.width.toInt() == text.rect.width() && o.height.toInt() == text.rect.height())
-            image = &o;
-    }
-    QVERIFY2(image, "the text must become an lv_image at the layer's position");
-    QVERIFY(image->src.startsWith("images/"_L1));
-    const QImage png = QImage(dir.filePath(image->src)).convertToFormat(QImage::Format_ARGB32);
-    QVERIFY(!png.isNull());
-    // It is the layer raster, not a crop of the merged composite: same size,
-    // footprint and colors (only the coverage of partly covered pixels is
-    // remapped for Photoshop's text gamma)
-    QCOMPARE(png.size(), text.image.size());
-    const QImage raster = text.image.convertToFormat(QImage::Format_ARGB32);
-    for (int y = 0; y < png.height(); ++y) {
-        for (int x = 0; x < png.width(); ++x) {
-            const QRgb e = png.pixel(x, y), r = raster.pixel(x, y);
-            QCOMPARE(qAlpha(e) == 0, qAlpha(r) == 0);
-            if (qAlpha(r) != 0)
-                QCOMPARE(e & 0xffffff, r & 0xffffff);
+        if (o.type == "lv_label"_L1) {
+            ++labels;
+            QVERIFY(o.font >= 8 && o.font <= 48);
+        } else if (o.type == "lv_image"_L1) {
+            QVERIFY2(!(o.x == text.rect.x() && o.y == text.rect.y()
+                       && o.width.toInt() == text.rect.width() && o.height.toInt() == text.rect.height()),
+                     qPrintable(o.src));
         }
     }
+    QCOMPARE(labels, 1);
+    QVERIFY(!code.contains("_baked"_L1));
 
-    // Composed in order, the images reproduce the Image Data where the
-    // text is. The exported raster measures 1.0 here; the layer raster as it
-    // is measured 0.92 to 0.97, and moving it by 3 px drops that to 0.59 to
-    // 0.86.
-    QImage canvas(size, QImage::Format_ARGB32_Premultiplied);
-    canvas.fill(Qt::transparent);
-    {
-        QPainter p(&canvas);
-        for (const Obj &o : objs) {
-            if (o.type != "lv_image"_L1)
-                continue;
-            const QImage img(dir.filePath(o.src));
-            p.drawImage(QRect(o.x, o.y, o.width.toInt(), o.height.toInt()), img);
-        }
+    bool family = false;
+    bool tooLarge = false;
+    for (const auto &u : QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes()) {
+        QCOMPARE(u.layerName, text.name);
+        family |= u.attribute.startsWith("font family "_L1);
+        tooLarge |= u.attribute.startsWith("font size "_L1);
     }
-    const QRect area = text.rect.intersected(QRect(QPoint(0, 0), size));
-    QVERIFY(!area.isEmpty());
-    const qreal s = similarity(canvas, truth, area);
-    qInfo() << psd << "text area similarity to Image Data" << s;
-    QVERIFY2(s >= 0.99, qPrintable(QString::number(s)));
+    QVERIFY(family);
+    QCOMPARE(tooLarge, large);
 }
 
 QTEST_MAIN(tst_PsdExporterLvglCanvas)

@@ -40,9 +40,8 @@ void tst_PsdExporterLvglCaps::allCapsIsUppercase()
     const QString code = QString::fromUtf8(cFile.readAll());
 
     const QRegularExpression re(u"lv_label_set_text\\(\\w+, \"([^\"]*)\""_s);
-    // Text lv_label can match is a label with the string in capitals; text it
-    // cannot match (all_caps.psd uses a font LVGL does not bundle) is the text
-    // layer's own raster, which Photoshop already drew in capitals.
+    // Text is always an lv_label (never an image of the text), with the
+    // string in capitals
     int labels = 0;
     for (const auto &m : re.globalMatch(code)) {
         const QString str = m.captured(1);
@@ -51,8 +50,7 @@ void tst_PsdExporterLvglCaps::allCapsIsUppercase()
         ++labels;
         QCOMPARE(str, str.toUpper());
     }
-    const int images = code.count(u"lv_image_create("_s);
-    QVERIFY2(labels > 0 || images > 1, "no text layer was exported");
+    QVERIFY2(labels > 0, "no text layer was exported as an lv_label");
 }
 
 QTEST_MAIN(tst_PsdExporterLvglCaps)
