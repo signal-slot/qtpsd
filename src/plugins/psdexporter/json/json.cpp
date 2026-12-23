@@ -32,6 +32,7 @@ public:
 bool QPsdExporterJsonPlugin::exportTo(const QPsdExporterTreeItemModel *model, const QString &to, const ExportConfig &config) const
 {
     Q_UNUSED(config)
+    beginUnsupportedReport({}); // file export: no export root for the report file
     auto toJson = [](const QPainterPath &path){
         QJsonArray paths;
         QJsonObject bezier;

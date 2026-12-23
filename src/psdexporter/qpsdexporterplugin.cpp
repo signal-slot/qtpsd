@@ -4,6 +4,8 @@
 #include "qpsdexporterplugin.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QtMath>
 #include <QtGui/QFontMetrics>
 #include <QtPsdGui/private/qpsdeffectraster_p.h>
@@ -53,6 +55,8 @@ public:
 
     QPsdExporterPlugin *q;
     const QPsdExporterTreeItemModel *model = nullptr;
+    QList<UnsupportedAttribute> unsupportedAttributes;
+    QString unsupportedReportDir;
 };
 
 QPsdExporterPlugin::Private::Private(QPsdExporterPlugin *parent) : q(parent)
@@ -150,6 +154,53 @@ const QPsdExporterTreeItemModel *QPsdExporterPlugin::model() const
 void QPsdExporterPlugin::setModel(const QPsdExporterTreeItemModel *model) const
 {
     d->model = model;
+}
+
+QString QPsdExporterPlugin::unsupportedReportFileName()
+{
+    return u"unsupported_attributes.txt"_s;
+}
+
+void QPsdExporterPlugin::beginUnsupportedReport(const QString &reportDir) const
+{
+    d->unsupportedAttributes.clear();
+    d->unsupportedReportDir = reportDir;
+    if (!reportDir.isEmpty()) {
+        const QString path = QDir(reportDir).filePath(unsupportedReportFileName());
+        if (QFileInfo(path).isFile())
+            QFile::remove(path);
+    }
+}
+
+void QPsdExporterPlugin::reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const
+{
+    reportUnsupported(item ? item->name() : QString(), attribute);
+}
+
+void QPsdExporterPlugin::reportUnsupported(const QString &layerName, const QString &attribute) const
+{
+    qWarning().noquote() << u"%1 exporter: layer '%2': %3 is not supported and was omitted"_s
+                                .arg(name(), layerName, attribute);
+
+    const UnsupportedAttribute entry{layerName, attribute};
+    if (d->unsupportedAttributes.contains(entry))
+        return;
+    d->unsupportedAttributes.append(entry);
+
+    if (d->unsupportedReportDir.isEmpty())
+        return;
+    QFile file(QDir(d->unsupportedReportDir).filePath(unsupportedReportFileName()));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+        qWarning().noquote() << u"%1 exporter: cannot write %2: %3"_s
+                                    .arg(name(), file.fileName(), file.errorString());
+        return;
+    }
+    file.write((layerName + u'\t' + attribute + u'\n').toUtf8());
+}
+
+QList<QPsdExporterPlugin::UnsupportedAttribute> QPsdExporterPlugin::unsupportedAttributes() const
+{
+    return d->unsupportedAttributes;
 }
 
 namespace {
@@ -284,6 +335,7 @@ bool QPsdExporterPlugin::initializeExport(const QPsdExporterTreeItemModel *model
 {
     setModel(model);
     dir = QDir(to);
+    beginUnsupportedReport(to);
 
     artboardToOrigin = config.artboardToOrigin;
     artboardOffset = QPoint();
