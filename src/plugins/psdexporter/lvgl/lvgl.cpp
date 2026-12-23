@@ -739,6 +739,24 @@ bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, c
     return true;
 }
 
+// What LVGL draws for a text layer. A text layer with any effect is drawn
+// from its layer raster (lvglCannotExpressText), never as an lv_label, and
+// that raster only gets the color overlay (bakeColorOverlay), the gradient
+// overlay, satin and inner glow (saveLayerImage). Shadows, glows, bevels,
+// pattern overlays and strokes on text are therefore baked from the
+// Photoshop-merged composite, whatever lvglBakeCapabilities() says LVGL draws
+// for other layers (psd-zoo text/with_effect: stroke and drop shadow).
+static const QPsdLayerBake::Capabilities &lvglTextBakeCapabilities()
+{
+    static const QPsdLayerBake::Capabilities caps = [] {
+        using Caps = QPsdLayerBake::Capabilities;
+        Caps c = lvglBakeCapabilities();
+        c.effects &= Caps::ColorOverlay | Caps::GradientOverlay | Caps::Satin | Caps::InnerGlow;
+        return c;
+    }();
+    return caps;
+}
+
 // Emit a layer QPsdLayerBake decides to bake as an lv_image showing the
 // layer's region of the Photoshop-merged composite (images/<name>_baked.png),
 // with full opacity, Normal blending and without masks or effects (they are
@@ -751,7 +769,9 @@ bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, c
 // composite (then a warning tells why).
 bool QPsdExporterLvglPlugin::outputBaked(const QModelIndex &index, Element *element) const
 {
-    const auto &caps = lvglBakeCapabilities();
+    const auto *layer = model()->layerItem(index);
+    const auto &caps = layer && layer->type() == QPsdAbstractLayerItem::Text
+        ? lvglTextBakeCapabilities() : lvglBakeCapabilities();
     const auto decision = QPsdLayerBake::decide(model(), index, caps);
     if (!decision.bake)
         return false;
