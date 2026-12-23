@@ -44,6 +44,8 @@ private slots:
     void markers();
     void pointMarkers_data();
     void pointMarkers();
+    void alignedPointMarkers_data();
+    void alignedPointMarkers();
     void score_data();
     void score();
 
@@ -170,6 +172,93 @@ void tst_QtQuickTextLists::pointMarkers()
     QCOMPARE(indented, 3);
 }
 
+void tst_QtQuickTextLists::alignedPointMarkers_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("alignment");
+    QTest::addColumn<int>("bullets");
+    // psd-zoo has no right-aligned list file; text/list_bullet_centered is
+    // the only point list not aligned left
+    QTest::newRow("bullet_centered") << QStringLiteral("text/list_bullet_centered.psd")
+                                     << int(Qt::AlignHCenter) << 3;
+}
+
+// Centred (or right-aligned) point text lists: Photoshop aligns the whole
+// item line, marker and gap included. In the composite of
+// text/list_bullet_centered the bullets sit left of each centred line and the
+// text is moved right by half the text column, so each Row keeps its
+// alignment anchor, is offset by half the text column when centred, and
+// carries its marker left of its first Text.
+void tst_QtQuickTextLists::alignedPointMarkers()
+{
+    QFETCH(QString, file);
+    QFETCH(int, alignment);
+    QFETCH(int, bullets);
+
+    const QString psd = m_zoo + "/" + file;
+
+    // The facts qtpsd decodes from the Photoshop-authored file: point text
+    // whose list items all have the alignment and a marker
+    QPsdGuiLayerTreeItemModel model;
+    model.load(psd);
+    QList<QPsdTextLayerItem::Run> runs;
+    std::function<void(const QModelIndex &)> collect = [&](const QModelIndex &parent) {
+        for (int row = 0; row < model.rowCount(parent); ++row) {
+            const QModelIndex index = model.index(row, 0, parent);
+            if (const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(index))) {
+                QCOMPARE(text->textType(), QPsdTextLayerItem::TextType::PointText);
+                runs.append(text->runs());
+            }
+            collect(index);
+        }
+    };
+    collect({});
+    int markers = 0;
+    for (const auto &run : std::as_const(runs)) {
+        if (run.listMarker.isEmpty())
+            continue;
+        ++markers;
+        QCOMPARE(int(run.alignment & Qt::AlignHorizontal_Mask), alignment);
+    }
+    QCOMPARE(markers, bullets);
+
+    const QImage truth = decodeImageData(psd);
+    QVERIFY(!truth.isNull());
+    QString qml;
+    render(psd, truth.size(), &qml);
+    QVERIFY(!qml.isEmpty());
+
+    const QRegularExpression dot(QStringLiteral("Rectangle \\{[^}]*radius:"));
+    QCOMPARE(qml.count(dot), bullets);
+
+    // Each item Row keeps its alignment anchor and is not moved by x
+    const QString anchor = alignment == Qt::AlignHCenter
+        ? QStringLiteral("anchors\\.horizontalCenter: parent\\.horizontalCenter")
+        : QStringLiteral("anchors\\.right: parent\\.right");
+    const QRegularExpression row(QStringLiteral("Row \\{\\s*%1\\s*(anchors\\.horizontalCenterOffset: ([0-9.]+)\\s*)?(x: )?")
+                                     .arg(anchor));
+    int rows = 0;
+    for (auto it = row.globalMatch(qml); it.hasNext();) {
+        const auto match = it.next();
+        QVERIFY2(match.captured(3).isEmpty(), "an aligned Row must not set x");
+        if (alignment == Qt::AlignHCenter)
+            QVERIFY(match.captured(2).toDouble() > 10);
+        else
+            QVERIFY(match.captured(1).isEmpty());
+        ++rows;
+    }
+    QCOMPARE(rows, bullets);
+
+    // The markers sit left of the text (a negative x in the first Text)
+    static const QRegularExpression markerX(QStringLiteral("Rectangle \\{[^}]*\\bx: (-?[0-9.]+)"));
+    int left = 0;
+    for (auto it = markerX.globalMatch(qml); it.hasNext();) {
+        QVERIFY(it.next().captured(1).toDouble() < -10);
+        ++left;
+    }
+    QCOMPARE(left, bullets);
+}
+
 void tst_QtQuickTextLists::score_data()
 {
     QTest::addColumn<QString>("file");
@@ -189,6 +278,10 @@ void tst_QtQuickTextLists::score_data()
     // 93.42 before the list items were indented; the Row of each item
     // starts at the floored text column (98.74, xcb)
     QTest::newRow("numbered_long") << QStringLiteral("text/list_numbered_long.psd") << 97.7 << 97.7;
+    // 92.15 without markers and with the text centred alone; 97.44 (xcb)
+    // with the item line centred, marker and gap included; 95.54 with
+    // the software scene graph (QT_QPA_PLATFORM=offscreen, as under ctest)
+    QTest::newRow("bullet_centered") << QStringLiteral("text/list_bullet_centered.psd") << 96.4 << 94.5;
 }
 
 void tst_QtQuickTextLists::score()
