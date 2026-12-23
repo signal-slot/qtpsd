@@ -2033,7 +2033,21 @@ private:
             } else if (nodeType == "ELLIPSE"_L1) {
                 pathInfo.type = QPsdAbstractLayerItem::PathInfo::Path;
                 QPainterPath pp;
-                pp.addEllipse(QRectF(0, 0, w, h));
+                // Non-full arcData (sector or ring): use the node-local
+                // fillGeometry, else build the arc ourselves.
+                const auto arcData = nodeJson["arcData"_L1].toObject();
+                const qreal arcStart = arcData["startingAngle"_L1].toDouble(0);
+                const qreal arcEnd = arcData["endingAngle"_L1].toDouble(2 * M_PI);
+                const qreal arcInner = arcData["innerRadius"_L1].toDouble(0);
+                const bool partialArc = !arcData.isEmpty()
+                    && (arcInner > 0 || qAbs(arcEnd - arcStart) < 2 * M_PI - 1e-3);
+                if (partialArc) {
+                    pp = parseGeometry("fillGeometry"_L1);
+                    if (pp.isEmpty())
+                        pp = figmaArcPath(w, h, arcStart, arcEnd, arcInner);
+                } else {
+                    pp.addEllipse(QRectF(0, 0, w, h));
+                }
                 pathInfo.path = pp;
                 pathInfo.rect = QRectF(0, 0, w, h);
             } else if (nodeType == "LINE"_L1) {

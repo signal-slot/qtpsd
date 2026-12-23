@@ -8,6 +8,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/qmath.h>
 #include <QtTest/QtTest>
 
 #include <cmath>
@@ -28,8 +29,12 @@ private slots:
     void roundedClipAndBackground();
     void hiddenInstanceChildIsDropped();
     void frameStroke();
+    void arcData();
+    void arcDataFallback();
 
 private:
+    void checkArcs(const QPsdExporterTreeItemModel &model);
+
     QString m_json;
     QTemporaryDir m_images;
     QPsdExporterTreeItemModel m_model;
@@ -332,6 +337,116 @@ void tst_PsdImporterFigmaSynthetic::frameStroke()
         QVERIFY(!FigmaSynthetic::findLayer(&m_model, name + u" stroke"_s, f).isValid());
         QVERIFY(FigmaSynthetic::findLayer(&m_model, name + u" background"_s, f).isValid());
     }
+}
+
+static QPointF onArc(const QPointF &c, qreal r, qreal angle)
+{
+    return c + QPointF(r * std::cos(angle), r * std::sin(angle));
+}
+
+static void collectShapes(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
+                          QList<const QPsdShapeLayerItem *> *out)
+{
+    for (int i = 0; i < model.rowCount(parent); ++i) {
+        const QModelIndex index = model.index(i, 0, parent);
+        if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index)))
+            out->append(shape);
+        collectShapes(model, index, out);
+    }
+}
+
+void tst_PsdImporterFigmaSynthetic::checkArcs(const QPsdExporterTreeItemModel &model)
+{
+    // Arc: 468x468 ring, angles 2.618..3.665, innerRadius 0.975.
+    const auto arcIndex = FigmaSynthetic::findLayer(&model, u"Arc"_s);
+    QVERIFY(arcIndex.isValid());
+    const auto *arc = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(arcIndex));
+    QVERIFY(arc);
+    const auto arcInfo = arc->pathInfo();
+    QCOMPARE(arcInfo.type, QPsdAbstractLayerItem::PathInfo::Path);
+    const QPointF c(234, 234);
+    const qreal r = 234;
+    const qreal mid = (2.618 + 3.665) / 2;
+    QVERIFY(arcInfo.path.contains(onArc(c, 0.99 * r, mid)));
+    QVERIFY(!arcInfo.path.contains(c));
+    QVERIFY(!arcInfo.path.contains(onArc(c, 0.5 * r, mid)));
+    QVERIFY(!arcInfo.path.contains(onArc(c, 0.99 * r, mid + M_PI)));   // outside the range
+
+    // Sector: 200x200 pie, angles -0.5236..0.5236.
+    const auto sectorIndex = FigmaSynthetic::findLayer(&model, u"Sector"_s);
+    QVERIFY(sectorIndex.isValid());
+    const auto *sector = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(sectorIndex));
+    QVERIFY(sector);
+    const auto sectorInfo = sector->pathInfo();
+    QCOMPARE(sectorInfo.type, QPsdAbstractLayerItem::PathInfo::Path);
+    const QPointF sc(100, 100);
+    QVERIFY(sectorInfo.path.contains(onArc(sc, 50, 0)));
+    QVERIFY(sectorInfo.path.contains(sc + QPointF(10, 0)));
+    QVERIFY(!sectorInfo.path.contains(onArc(sc, 50, M_PI)));
+    QVERIFY(!sectorInfo.path.contains(onArc(sc, 50, M_PI / 2)));
+    QVERIFY(!sectorInfo.path.contains(onArc(sc, 50, -M_PI / 2)));
+
+    // No shape in Frame A is a full 468x468 disc.
+    const auto frameA = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
+    QVERIFY(frameA.isValid());
+    QList<const QPsdShapeLayerItem *> shapes;
+    collectShapes(model, frameA, &shapes);
+    QVERIFY(!shapes.isEmpty());
+    for (const auto *shape : shapes) {
+        const auto info = shape->pathInfo();
+        const bool bigEnough = info.type == QPsdAbstractLayerItem::PathInfo::Path
+            ? info.path.boundingRect().size().width() > 467 && info.path.boundingRect().height() > 467
+            : false;
+        if (bigEnough)
+            QVERIFY2(!info.path.contains(c), qPrintable(shape->name()));
+    }
+}
+
+void tst_PsdImporterFigmaSynthetic::arcData()
+{
+    checkArcs(m_model);
+}
+
+static void stripFillGeometry(QJsonValue &v, const QSet<QString> &names)
+{
+    if (v.isArray()) {
+        QJsonArray a = v.toArray();
+        for (int i = 0; i < a.size(); ++i) {
+            QJsonValue e = a[i];
+            stripFillGeometry(e, names);
+            a[i] = e;
+        }
+        v = a;
+    } else if (v.isObject()) {
+        QJsonObject o = v.toObject();
+        if (names.contains(o[u"name"_s].toString()))
+            o.remove(u"fillGeometry"_s);
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            QJsonValue e = it.value();
+            stripFillGeometry(e, names);
+            it.value() = e;
+        }
+        v = o;
+    }
+}
+
+void tst_PsdImporterFigmaSynthetic::arcDataFallback()
+{
+    // Without fillGeometry the importer builds the arc itself.
+    QFile in(m_json);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QJsonValue root = QJsonDocument::fromJson(in.readAll()).object();
+    stripFillGeometry(root, { u"Arc"_s, u"Sector"_s });
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(u"nogeom.json"_s);
+    QFile out(path);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(QJsonDocument(root.toObject()).toJson());
+    out.close();
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, path, m_images.path()));
+    checkArcs(model);
 }
 
 QTEST_MAIN(tst_PsdImporterFigmaSynthetic)
