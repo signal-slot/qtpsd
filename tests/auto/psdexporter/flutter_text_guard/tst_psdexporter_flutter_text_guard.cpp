@@ -84,7 +84,7 @@ struct Row { const char *file; double floor; };
 //  - emoji (34% today), and
 //  - baseline_shift, with_effect, rotated, tracking and faux_bold, which the
 //    in-flight items flutter-text-decorations, flutter-text-rotation-tracking
-//    and flutter-faux-bold-weight change.
+//    and flutter-faux-bold-weight change (faux_bold is floored since flutter-faux-bold-vertical).
 // Measured with Flutter 3.50.2 (stable) on Linux through scripts/flutter2png.sh.
 static const Row rows[] = {
     {"text/align_center.psd", 91},
@@ -101,7 +101,7 @@ static const Row rows[] = {
     {"text/bold.psd", 90},
     {"text/drop_shadow.psd", 97},
     {"text/emoji.psd", 0},
-    {"text/faux_bold.psd", 0},
+    {"text/faux_bold.psd", 80},
     {"text/faux_italic.psd", 96},
     {"text/horizontal_scale.psd", 87},
     {"text/hyphenation.psd", 94},

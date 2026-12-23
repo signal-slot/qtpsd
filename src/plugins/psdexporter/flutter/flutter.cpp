@@ -960,15 +960,15 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     }
     style.properties.insert("color", colorValue(textColor));
     if (run.fauxBold) {
-        // Synthetic emboldening: copies of the glyphs shifted sideways
-        // thicken the stems by fauxBoldStemRatio of the font size
+        // Synthetic emboldening: copies of the glyphs shifted sideways and
+        // up/down thicken stems and horizontal strokes alike, by fauxBoldStemRatio of the font size
         const qreal d = fontSize * fontScaleFactor * fauxBoldStemRatio / 2;
         QVariantList shadows = style.properties.value("shadows").toList();
-        for (const qreal dx : { -d, d }) {
+        for (const QPointF o : { QPointF(-d, 0), QPointF(d, 0), QPointF(0, -d), QPointF(0, d), QPointF(-d, -d), QPointF(d, -d), QPointF(-d, d), QPointF(d, d) }) {
             Element s;
             s.type = "Shadow";
             s.properties.insert("color", colorValue(textColor));
-            s.properties.insert("offset", u"Offset(%1, 0)"_s.arg(dx));
+            s.properties.insert("offset", u"Offset(%1, %2)"_s.arg(o.x()).arg(o.y()));
             s.properties.insert("blurRadius", 0);
             shadows.prepend(QVariant::fromValue(s));
         }
