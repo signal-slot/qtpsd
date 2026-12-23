@@ -1491,7 +1491,10 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
         setFloat("vibrance", data.value(u"vibrance"_s).toDouble() / 100.0);
         setFloat("vibranceSat", data.value(u"Strt"_s).toDouble() / 100.0);
     } else {
-        // Unknown adjustment type — skip
+        // Unknown adjustment type — skip, and say so: a spatial filter such as
+        // Camera Raw (clrd: Clarity/Dehaze) has no shader here
+        qWarning().noquote() << u"qtquick exporter: adjustment layer '%1' (%2) is not exported: no shader for it"_s
+                                    .arg(item->name(), QString::fromLatin1(key));
         parent->children = wrapper.children;
         return;
     }
