@@ -33,6 +33,10 @@ using namespace Qt::Literals::StringLiterals;
 // QT_QPA_PLATFORM=xcb xvfb-run with Mesa OpenGL minus 1 point. The offscreen
 // software scene graph ignores ShaderEffect, so gradient_and_adjustment is
 // skipped there and asserted only on a real scene graph.
+// text_list rose from about 90.4 to 98.5 with the centered/right-aligned point
+// list layout. The software floors of layer_mask and text_and_effects stay low
+// because the software scene graph cannot draw those effects; the scores are
+// 100 and 99.2 on GL.
 // Left out: tall_40000 and wide_40000 (too large for a unit test). cmyk scores
 // 100.00 in both modes since CMYK shape colours go through the document profile.
 struct Guard {
@@ -60,9 +64,44 @@ static const Guard guards[] = {
     {"many_layers", 99.0, 99.0},
     {"pattern_fill", 99.0, 99.0},
     {"smart_object", 99.0, 99.0},
-    {"text_and_effects", 85.9, 98.1},
-    {"text_list", 89.3, 89.3},
+    {"text_and_effects", 85.9, 98.2},
+    {"text_list", 97.5, 97.6},
 };
+
+// Removes every MultiEffect block (with its "layer.effect:" prefix, if any)
+// together with its balanced braces, whatever the layout: multi-line bodies,
+// nested property blocks, and braces or "//" text inside strings.
+static QString removeMultiEffects(QString qml)
+{
+    static const QRegularExpression start(
+        QStringLiteral("(?:layer\\.effect\\s*:\\s*)?\\bMultiEffect\\s*\\{"));
+    for (;;) {
+        const QRegularExpressionMatch m = start.match(qml);
+        if (!m.hasMatch())
+            return qml;
+        qsizetype i = m.capturedEnd();
+        int depth = 1;
+        while (i < qml.size() && depth > 0) {
+            const QChar c = qml.at(i);
+            if (c == u'"' || c == u'\'') {
+                for (++i; i < qml.size() && qml.at(i) != c; ++i) {
+                    if (qml.at(i) == u'\\')
+                        ++i;
+                }
+            } else if (c == u'/' && i + 1 < qml.size() && qml.at(i + 1) == u'/') {
+                while (i < qml.size() && qml.at(i) != u'\n')
+                    ++i;
+                continue;
+            } else if (c == u'{') {
+                ++depth;
+            } else if (c == u'}') {
+                --depth;
+            }
+            ++i;
+        }
+        qml.remove(m.capturedStart(), i - m.capturedStart());
+    }
+}
 
 static double compareImages(const QImage &img1, const QImage &img2)
 {
@@ -209,6 +248,8 @@ private slots:
     void initTestCase();
     void similarity_data();
     void similarity();
+    void stripMultiEffects_data();
+    void stripMultiEffects();
 
 private:
     QString m_zoo;
@@ -277,7 +318,7 @@ void tst_QtQuickGuardPsb::similarity()
         QFile file(qmlPath);
         QVERIFY(file.open(QIODevice::ReadWrite));
         QString qml = QString::fromUtf8(file.readAll());
-        qml.remove(QRegularExpression("layer\\.effect: MultiEffect \\{[^}]*\\}"));
+        qml = removeMultiEffects(qml);
         qml.remove(QRegularExpression("layer\\.enabled: true"));
         file.resize(0);
         file.seek(0);
@@ -307,6 +348,38 @@ void tst_QtQuickGuardPsb::similarity()
     QVERIFY2(score >= minimum,
              qPrintable(QStringLiteral("psb/%1: %2%% is below the guard %3%%")
                             .arg(name).arg(score, 0, 'f', 2).arg(minimum, 0, 'f', 2)));
+}
+
+void tst_QtQuickGuardPsb::stripMultiEffects_data()
+{
+    QTest::addColumn<QString>("input");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("single line")
+        << "Item { layer.effect: MultiEffect { blur: 1 } width: 4 }"
+        << "Item {  width: 4 }";
+    QTest::newRow("multi-line nested")
+        << "Item {\n  layer.enabled: true\n  layer.effect: MultiEffect {\n"
+           "    shadowEnabled: true\n    property var o: ({ a: 1, b: { c: 2 } })\n"
+           "    maskSource: ShaderEffectSource {\n      sourceItem: Item { width: 1 }\n    }\n  }\n"
+           "  width: 4\n}"
+        << "Item {\n  layer.enabled: true\n  \n  width: 4\n}";
+    QTest::newRow("braces in strings and comments")
+        << "A { layer.effect : MultiEffect {\n  source: \"}{\" // }\n  x: 1\n} y: 2 }"
+        << "A {  y: 2 }";
+    QTest::newRow("several blocks and a bare one")
+        << "A { layer.effect: MultiEffect {\n}\n B { layer.effect:MultiEffect{ c: { d: 1 } } }\n"
+           " MultiEffect { e: 1 } }"
+        << "A { \n B {  }\n  }";
+    QTest::newRow("no effect") << "Item { x: 1 }" << "Item { x: 1 }";
+}
+
+void tst_QtQuickGuardPsb::stripMultiEffects()
+{
+    QFETCH(QString, input);
+    QFETCH(QString, expected);
+    const QString out = removeMultiEffects(input);
+    QCOMPARE(out, expected);
+    QVERIFY(!out.contains("MultiEffect"_L1));
 }
 
 QTEST_MAIN(tst_QtQuickGuardPsb)
