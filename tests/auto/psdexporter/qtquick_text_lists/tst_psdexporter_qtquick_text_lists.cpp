@@ -269,8 +269,10 @@ void tst_QtQuickTextLists::score_data()
     // Floors of tst_psdexporter_qtquick_text_guard plus one point; the
     // software floors are 1 point below the offscreen scores measured at
     // commit 026b083b: bullet 97.31, numbered 96.11
+    // The xcb floors are 1 point below the scores measured under xvfb-run:
+    // bullet 96.62 (floor kept at 95.9), numbered 96.51
     QTest::newRow("bullet") << QStringLiteral("text/list_bullet_paragraph_box.psd") << 94.9 + 1 << 96.3;
-    QTest::newRow("numbered") << QStringLiteral("text/list_numbered_paragraph_box.psd") << 93.9 + 1 << 95.1;
+    QTest::newRow("numbered") << QStringLiteral("text/list_numbered_paragraph_box.psd") << 95.5 << 95.1;
     // Point text lists, measured with scripts/measure_exporter_similarity.sh
     // (QtQuick, xcb): bold_font 98.44, with_effect 99.08, mixed_fonts 98.75;
     // 80.02, 81.74 and 86.25 without markers and indents
