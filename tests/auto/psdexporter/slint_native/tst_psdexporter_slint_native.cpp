@@ -11,10 +11,10 @@
 
 using namespace Qt::StringLiterals;
 
-// Shape layers whose fill Slint cannot draw natively (a texture brush, a
-// gradient type beyond linear/radial/conical) or that carry a raster layer
-// mask are exported as an Image of the layer raster, at the layer's place.
-// Ground truth is only the Photoshop-merged Image Data inside the file.
+// Shape layers whose fill Slint cannot draw natively (a texture brush: the
+// diamond gradient) or that carry a raster layer mask stay native shapes
+// (export policy, owner 2026-12-23): the fill or the mask is left out and
+// reported, and no image is drawn for the shape.
 
 namespace {
 
@@ -72,29 +72,6 @@ QString slintProperty(const QString &body, const QString &key)
     return m.hasMatch() ? m.captured(1) : QString();
 }
 
-// Mean absolute RGB difference over the opaque merged pixels of rect
-double meanDifference(const QImage &png, const QImage &merged, const QRect &rect, double *opaqueFraction = nullptr)
-{
-    const QImage a = png.convertToFormat(QImage::Format_ARGB32);
-    double sum = 0;
-    qint64 n = 0;
-    qint64 opaque = 0;
-    for (int y = 0; y < a.height(); ++y) {
-        for (int x = 0; x < a.width(); ++x) {
-            const QRgb p = a.pixel(x, y);
-            if (qAlpha(p) == 0)
-                continue;
-            ++opaque;
-            const QRgb t = merged.pixel(rect.x() + x, rect.y() + y);
-            sum += qAbs(qRed(p) - qRed(t)) + qAbs(qGreen(p) - qGreen(t)) + qAbs(qBlue(p) - qBlue(t));
-            ++n;
-        }
-    }
-    if (opaqueFraction)
-        *opaqueFraction = double(opaque) / (double(a.width()) * a.height());
-    return n ? sum / (3.0 * n) : 0.0;
-}
-
 } // namespace
 
 class tst_PsdExporterSlintNative : public QObject
@@ -131,15 +108,33 @@ QString tst_PsdExporterSlintNative::exportFile(const QString &file, QTemporaryDi
     return QString::fromUtf8(f.readAll());
 }
 
+// Image layers of the document (top level)
+static int imageLayers(const QPsdExporterTreeItemModel &model)
+{
+    int ret = 0;
+    for (int r = 0; r < model.rowCount(); ++r) {
+        if (model.layerItem(model.index(r, 0))->type() == QPsdAbstractLayerItem::Image)
+            ++ret;
+    }
+    return ret;
+}
+
+static bool reported(const QList<QPsdExporterPlugin::UnsupportedAttribute> &reports,
+                     const QString &layer, const QString &attribute)
+{
+    return reports.contains(QPsdExporterPlugin::UnsupportedAttribute { layer, attribute });
+}
+
 void tst_PsdExporterSlintNative::gradientDiamond()
 {
     QTemporaryDir dir;
     std::unique_ptr<Document> doc;
     const QString slint = exportFile(u"fill/gradient_diamond.psd"_s, dir, doc);
+    if (slint.isEmpty() && !QFile::exists(QFINDTESTDATA("../../3rdparty/psd-zoo/fill/gradient_diamond.psd"_L1)))
+        QSKIP("psd-zoo submodule is not checked out");
     QVERIFY(!slint.isEmpty());
     const auto &model = doc->model;
-    const QImage merged = doc->gui.mergedImage().convertToFormat(QImage::Format_ARGB32);
-    QVERIFY(!merged.isNull());
+    const auto reports = plugin->unsupportedAttributes();
 
     int checked = 0;
     for (int r = 0; r < model.rowCount(); ++r) {
@@ -147,37 +142,19 @@ void tst_PsdExporterSlintNative::gradientDiamond()
         if (!shape || shape->gradient() || shape->brush().style() != Qt::TexturePattern)
             continue;
         ++checked;
-        const QRect rect = shape->rect();
-        bool found = false;
-        // the shape is above the background Image of the same size: the last match
-        QList<Block> all = blocks(slint);
-        std::reverse(all.begin(), all.end());
-        for (const Block &b : std::as_const(all)) {
-            if (!b.head.contains(u"Image"_s))
-                continue;
-            if (slintProperty(b.body, u"x"_s) != u"%1px"_s.arg(rect.x()) || slintProperty(b.body, u"y"_s) != u"%1px"_s.arg(rect.y())
-                || slintProperty(b.body, u"width"_s) != u"%1px"_s.arg(rect.width()))
-                continue;
-            const QRegularExpression re(u"images/([^\"]+)\""_s);
-            const auto m = re.match(slintProperty(b.body, u"source"_s));
-            QVERIFY(m.hasMatch());
-            const QImage png(dir.filePath(u"images/"_s + m.captured(1)));
-            QCOMPARE(png.size(), rect.size());
-            double opaque = 0;
-            const double diff = meanDifference(png, merged, rect, &opaque);
-            QVERIFY2(opaque > 0.5, qPrintable(QString::number(opaque)));
-            QVERIFY2(diff < 8.0, qPrintable(u"mean difference to the Image Data: %1"_s.arg(diff)));
-            found = true;
-            break;
-        }
-        QVERIFY2(found, qPrintable(u"no Image element for shape '%1'"_s.arg(shape->name())));
-        // The fill is no longer a black rectangle
-        for (const Block &b : blocks(slint)) {
-            QVERIFY2(!(b.head.contains(u"Rectangle"_s) && slintProperty(b.body, u"background"_s) == u"#000000"_s),
-                     "black Rectangle fill left in the output");
-        }
+        QVERIFY2(reported(reports, shape->name(), u"diamond gradient fill"_s), qPrintable(shape->name()));
     }
     QVERIFY2(checked > 0, "no texture-brush shape layer in the file");
+    // No Image and no image file stand for a shape
+    QVERIFY(slint.count(QRegularExpression(u"\\bImage \\{"_s)) <= imageLayers(model));
+    QVERIFY(QDir(dir.filePath(u"images"_s)).entryList(QDir::Files).size() <= imageLayers(model));
+    // The shape stays a Rectangle, and its fill is left out rather than
+    // drawn as a black rectangle
+    QVERIFY(slint.contains(u"Rectangle {"_s));
+    for (const Block &b : blocks(slint)) {
+        QVERIFY2(!(b.head.contains(u"Rectangle"_s) && slintProperty(b.body, u"background"_s) == u"#000000"_s),
+                 "black Rectangle fill left in the output");
+    }
 }
 
 void tst_PsdExporterSlintNative::multipleMasks()
@@ -185,42 +162,30 @@ void tst_PsdExporterSlintNative::multipleMasks()
     QTemporaryDir dir;
     std::unique_ptr<Document> doc;
     const QString slint = exportFile(u"mask/multiple_masks.psd"_s, dir, doc);
+    if (slint.isEmpty() && !QFile::exists(QFINDTESTDATA("../../3rdparty/psd-zoo/mask/multiple_masks.psd"_L1)))
+        QSKIP("psd-zoo submodule is not checked out");
     QVERIFY(!slint.isEmpty());
     const auto &model = doc->model;
-    const QImage merged = doc->gui.mergedImage().convertToFormat(QImage::Format_ARGB32);
+    const auto reports = plugin->unsupportedAttributes();
 
     int checked = 0;
+    int shapes = 0;
     for (int r = 0; r < model.rowCount(); ++r) {
-        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(model.index(r, 0)));
-        if (!shape || shape->layerMask().isNull())
+        const auto *item = model.layerItem(model.index(r, 0));
+        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+        if (!shape)
+            continue;
+        ++shapes;
+        if (shape->layerMask().isNull())
             continue;
         ++checked;
-        const QRect rect = shape->rect();
-        bool found = false;
-        QList<Block> all = blocks(slint);
-        std::reverse(all.begin(), all.end());
-        for (const Block &b : std::as_const(all)) {
-            if (!b.head.contains(u"Image"_s) || slintProperty(b.body, u"x"_s) != u"%1px"_s.arg(rect.x())
-                || slintProperty(b.body, u"y"_s) != u"%1px"_s.arg(rect.y()))
-                continue;
-            const QRegularExpression re(u"images/([^\"]+)\""_s);
-            const auto m = re.match(slintProperty(b.body, u"source"_s));
-            if (!m.hasMatch())
-                continue;
-            const QImage png(dir.filePath(u"images/"_s + m.captured(1)));
-            QCOMPARE(png.size(), rect.size());
-            // The mask is applied: some pixels are cut away, and what is
-            // left matches the Image Data
-            double opaque = 0;
-            const double diff = meanDifference(png, merged, rect, &opaque);
-            QVERIFY2(opaque < 0.999, "mask not applied: the image is fully opaque");
-            QVERIFY2(diff < 8.0, qPrintable(u"mean difference to the Image Data: %1"_s.arg(diff)));
-            found = true;
-            break;
-        }
-        QVERIFY2(found, qPrintable(u"no Image element for masked shape '%1'"_s.arg(shape->name())));
+        QVERIFY2(reported(reports, shape->name(), u"layer mask"_s), qPrintable(shape->name()));
     }
     QVERIFY2(checked > 0, "no masked shape layer in the file");
+    // Every shape keeps a native element; images only for image layers
+    QVERIFY(slint.count(QRegularExpression(u"\\b(Rectangle|Path) \\{"_s)) >= shapes);
+    QVERIFY(slint.count(QRegularExpression(u"\\bImage \\{"_s)) <= imageLayers(model));
+    QVERIFY(QDir(dir.filePath(u"images"_s)).entryList(QDir::Files).size() <= imageLayers(model));
 }
 
 QTEST_MAIN(tst_PsdExporterSlintNative)

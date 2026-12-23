@@ -1,167 +1,60 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
+#include "policyfixtures.h"
+
 #include <QtTest/QtTest>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
-#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <functional>
 #include <memory>
 
 using namespace Qt::StringLiterals;
+namespace PF = PolicyFixtures;
 
-// Exports psd-zoo files through the Slint plugin and checks the per-layer
-// bake: every layer Slint cannot express (blend modes, group blend modes,
-// adjustments, clipping, satin, inner glow, overlays with a non-Normal blend
-// mode) is an Image showing images/<name>_baked.png at the layer's own
-// place, every other layer stays a native element, and no layered document
-// falls back to the whole-document merged.png.
+// The export policy (owner, 2026-12-23) for the Slint exporter: what Slint
+// cannot express natively (blend modes, group blend modes, adjustment layers,
+// clipping masks, satin, inner glow, color overlays, ...) stays unsupported.
+// Every such layer keeps its native element at its own place, the attribute
+// is reported (QPsdExporterPlugin::unsupportedAttributes() and
+// unsupported_attributes.txt), and nothing is baked: no <name>_baked.png, no
+// merged.png for a layered document, and no image for anything but the image
+// layers. An adjustment layer has no element of its own: it is reported and
+// emits nothing.
 //
-// Ground truth is only the Photoshop-merged Image Data inside the psd-zoo
-// files (QPsdGuiLayerTreeItemModel::mergedImage()).
+// Inputs: psd-zoo files and the PsdWriter fixtures of ../shared/policyfixtures.h.
+// No pixel is compared: these tests check what is kept, reported and written.
 
-using Caps = QPsdLayerBake::Capabilities;
+using Attribute = QPsdExporterPlugin::UnsupportedAttribute;
 
 namespace {
-
-// What Slint expresses natively, as specified for the exporter: Normal
-// blending only, no adjustment layers, no clipping; layer and vector masks
-// are native; satin, inner glow and non-Normal overlays are not.
-Caps slintCapabilities()
-{
-    Caps caps;
-    caps.layerMasks = true;
-    caps.vectorMasks = true;
-    caps.effects = Caps::Effects(Caps::AllEffects) & ~Caps::Effects(Caps::Satin | Caps::InnerGlow);
-    return caps;
-}
 
 struct Document {
     QPsdGuiLayerTreeItemModel gui;
     QPsdExporterTreeItemModel model;
 };
 
-std::unique_ptr<Document> load(const QString &file)
+std::unique_ptr<Document> load(const QString &path)
 {
     auto doc = std::make_unique<Document>();
     doc->model.setSourceModel(&doc->gui);
-    doc->model.load(QFINDTESTDATA("../../3rdparty/psd-zoo/"_L1 + file));
+    doc->model.load(path);
     return doc;
 }
 
-// A minimal reader for the generated .slint: one element or property per line
-struct Node {
-    QString type;
-    QString id;
-    QHash<QString, QString> properties;
-    QList<Node *> children;
-    Node *parent = nullptr;
-};
-
-class SlintTree
+QString zooPath(const QString &file)
 {
-public:
-    bool parse(const QString &path)
-    {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-            return false;
-        Node *current = nullptr;
-        while (!file.atEnd()) {
-            const QString line = QString::fromUtf8(file.readLine()).trimmed();
-            if (line.endsWith("{"_L1)) {
-                QString head = line.chopped(1).trimmed();
-                auto node = std::make_unique<Node>();
-                const qsizetype assign = head.indexOf(" := "_L1);
-                if (assign >= 0) {
-                    node->id = head.left(assign).trimmed();
-                    head = head.mid(assign + 4).trimmed();
-                }
-                node->type = head.split(u' ').last();
-                node->parent = current;
-                if (current)
-                    current->children.append(node.get());
-                else
-                    root = node.get();
-                current = node.get();
-                nodes.push_back(std::move(node));
-            } else if (line == "}"_L1) {
-                if (!current)
-                    return false;
-                current = current->parent;
-            } else if (current && line.endsWith(";"_L1)) {
-                const qsizetype colon = line.indexOf(u':');
-                if (colon > 0)
-                    current->properties.insert(line.left(colon).trimmed(), line.mid(colon + 1).chopped(1).trimmed());
-            }
-        }
-        return root && !current;
-    }
-
-    static std::optional<int> pixels(const Node *node, const QString &key)
-    {
-        const QString value = node->properties.value(key);
-        if (!value.endsWith("px"_L1))
-            return std::nullopt;
-        bool ok = false;
-        const int ret = value.chopped(2).toInt(&ok);
-        return ok ? std::optional<int>(ret) : std::nullopt;
-    }
-
-    // Canvas rect of a node, or a null rect when a position is an expression
-    static QRect absoluteRect(const Node *node)
-    {
-        const auto w = pixels(node, u"width"_s);
-        const auto h = pixels(node, u"height"_s);
-        if (!w || !h)
-            return {};
-        QPoint pos;
-        for (const Node *n = node; n && n->parent; n = n->parent) {
-            const auto x = pixels(n, u"x"_s);
-            const auto y = pixels(n, u"y"_s);
-            if (!x || !y)
-                return {};
-            pos += QPoint(*x, *y);
-        }
-        return QRect(pos, QSize(*w, *h));
-    }
-
-    static QString imageSource(const Node *node)
-    {
-        static const QRegularExpression re(u"^@image-url\\(\"images/([^\"]+)\"\\)$"_s);
-        const auto match = re.match(node->properties.value(u"source"_s));
-        return match.hasMatch() ? match.captured(1) : QString();
-    }
-
-    static bool hidden(const Node *node)
-    {
-        for (const Node *n = node; n; n = n->parent) {
-            if (n->properties.value(u"visible"_s) == "false"_L1)
-                return true;
-        }
-        return false;
-    }
-
-    Node *root = nullptr;
-    std::vector<std::unique_ptr<Node>> nodes;
-};
-
-bool isBakedSource(const QString &source)
-{
-    static const QRegularExpression re(u"_baked(_\\d+)?\\.png$"_s);
-    return re.match(source).hasMatch();
+    return QFINDTESTDATA("../../3rdparty/psd-zoo/"_L1 + file);
 }
 
-// Does the stored file name belong to the layer (QPsdImageStore appends _N
-// to keep names unique)?
-bool sourceMatches(const QString &source, const QString &bakedFileName)
-{
-    const QString stem = bakedFileName.chopped(4);
-    const QRegularExpression re(u"^%1(_\\d+)?\\.png$"_s.arg(QRegularExpression::escape(stem)));
-    return re.match(source).hasMatch();
-}
+struct Exported {
+    QString slint;
+    QStringList images;  // files in images/
+    QList<Attribute> reports;
+    QStringList reportLines; // unsupported_attributes.txt
+};
 
 bool visibleInModel(const QPsdExporterTreeItemModel &model, QModelIndex index)
 {
@@ -173,32 +66,24 @@ bool visibleInModel(const QPsdExporterTreeItemModel &model, QModelIndex index)
     return true;
 }
 
-// The baked PNG equals the merged Image Data inside the coverage and is
-// transparent outside it
-QString comparePixels(const QImage &png, const QImage &merged, const QPsdLayerBake::Result &result)
+// Elements that stand for a layer in the generated .slint (path commands,
+// layouts and the window itself excluded)
+int countElements(const QString &slint)
 {
-    if (png.size() != result.rect.size())
-        return u"size %1x%2, expected %3x%4"_s.arg(png.width()).arg(png.height())
-            .arg(result.rect.width()).arg(result.rect.height());
-    const QImage a = png.convertToFormat(QImage::Format_ARGB32);
-    for (int y = 0; y < a.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(a.constScanLine(y));
-        const QRgb *truth = reinterpret_cast<const QRgb *>(merged.constScanLine(result.rect.y() + y)) + result.rect.x();
-        const uchar *cov = result.coverage.constScanLine(y);
-        for (int x = 0; x < a.width(); ++x) {
-            if (!cov[x]) {
-                if (qAlpha(line[x]) != 0)
-                    return u"pixel (%1, %2) outside the coverage is not transparent"_s.arg(x).arg(y);
-                continue;
-            }
-            if (qAlpha(truth[x]) == 0 && qAlpha(line[x]) == 0)
-                continue;
-            if (line[x] != truth[x])
-                return u"pixel (%1, %2) is #%3, the Image Data is #%4"_s.arg(x).arg(y)
-                    .arg(line[x], 8, 16, u'0').arg(truth[x], 8, 16, u'0');
-        }
-    }
-    return {};
+    static const QRegularExpression re(u"^\\s*(?:[\\w-]+ := )?(Rectangle|Text|Image|Path|TouchArea|Button) \\{"_s,
+                                       QRegularExpression::MultilineOption);
+    int ret = 0;
+    for (auto it = re.globalMatch(slint); it.hasNext(); it.next())
+        ++ret;
+    return ret;
+}
+
+QString describe(const QList<Attribute> &reports)
+{
+    QStringList ret;
+    for (const auto &r : reports)
+        ret << r.layerName + u": "_s + r.attribute;
+    return ret.join(u"; "_s);
 }
 
 } // namespace
@@ -208,275 +93,293 @@ class tst_PsdExporterSlintBake : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
-    void exportBaked_data();
-    void exportBaked();
-    void overlayKeepsNativeLayers();
-    void bakedFolderSkipsDescendants();
+    void zoo_data();
+    void zoo();
+    void multiplyKeepsImageLayer();
+    void dissolveKeepsImageLayer();
+    void adjustmentEmitsNothing();
+    void diamondGradientShapeKeepsRectangle();
+    void angleGradientStaysNative();
+    void effectsShapeKeepsRectangle();
+    void textEffectKeepsText();
 
 private:
+    bool exportTo(const QPsdExporterTreeItemModel &model, QTemporaryDir &dir, Exported *out);
     QPsdExporterPlugin *plugin = nullptr;
+    QTemporaryDir fixtureDir;
 };
 
 void tst_PsdExporterSlintBake::initTestCase()
 {
     plugin = QPsdExporterPlugin::plugin("Slint");
     QVERIFY2(plugin, "Slint exporter plugin not found");
-    if (!QFile::exists(QFINDTESTDATA("../../3rdparty/psd-zoo/blend_mode/overlay.psd"_L1)))
-        QSKIP("psd-zoo submodule is not checked out");
+    QVERIFY(fixtureDir.isValid());
 }
 
-void tst_PsdExporterSlintBake::exportBaked_data()
+bool tst_PsdExporterSlintBake::exportTo(const QPsdExporterTreeItemModel &model, QTemporaryDir &dir, Exported *out)
 {
-    QTest::addColumn<QString>("file");
-    // Number of layers that must be baked (at least; 0 means none)
-    QTest::addColumn<int>("minBaked");
-
-    const char *blendModes[] = {
-        "color", "colorburn", "colordodge", "darken", "darkercolor", "difference", "dissolve",
-        "divide", "exclusion", "hardlight", "hardmix", "hue", "lighten", "lightercolor",
-        "linearburn", "lineardodge", "linearlight", "luminosity", "multiply",
-        "opacity_fill_blend_combined", "overlay", "pinlight", "saturation", "screen",
-        "softlight", "subtract", "vividlight",
-    };
-    for (const char *mode : blendModes) {
-        const QString file = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(mode));
-        QTest::newRow(qPrintable(file)) << file << 1;
-    }
-    const char *adjustments[] = {
-        "invert", "threshold", "exposure", "black_white", "brightness_legacy", "posterize",
-        "levels_perchannel", "brightness", "gradient_map_custom",
-    };
-    for (const char *adjustment : adjustments) {
-        const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
-        QTest::newRow(qPrintable(file)) << file << 1;
-    }
-    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << 1;
-    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << 2;
-    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << 2;
-    QTest::newRow("group/blend_mode") << u"group/blend_mode.psd"_s << 1;
-    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << 1;
-    QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << 1;
-    QTest::newRow("group/passthrough") << u"group/passthrough.psd"_s << 1;
-    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << 1;
-    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << 1;
-    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << 1;
-    // Native features must stay native
-    QTest::newRow("mask/mask") << u"mask/mask.psd"_s << 0;
-    QTest::newRow("mask/mask_inverted") << u"mask/mask_inverted.psd"_s << 0;
-    QTest::newRow("mask/multiple_layer_masks") << u"mask/multiple_layer_masks.psd"_s << 0;
-    QTest::newRow("mask/feather") << u"mask/feather.psd"_s << 0;
-    QTest::newRow("layer/hidden") << u"layer/hidden.psd"_s << 0;
-    QTest::newRow("effect/multiple_effects") << u"effect/multiple_effects.psd"_s << 0;
-    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << 0;
-    QTest::newRow("effect/drop_shadow") << u"effect/drop_shadow.psd"_s << 0;
-    QTest::newRow("blend_mode/normal group") << u"group/blend_normal.psd"_s << 0;
-}
-
-void tst_PsdExporterSlintBake::exportBaked()
-{
-    QFETCH(QString, file);
-    QFETCH(int, minBaked);
-
-    auto doc = load(file);
-    const auto &model = doc->model;
-    QVERIFY2(model.rowCount() > 0, "document has no layers");
-    const QImage merged = doc->gui.mergedImage().convertToFormat(QImage::Format_ARGB32);
-    QVERIFY(!merged.isNull());
-
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
+    if (!dir.isValid())
+        return false;
     // Set QTPSD_SLINT_BAKE_KEEP=1 to keep the exports for inspection
     if (qEnvironmentVariableIntValue("QTPSD_SLINT_BAKE_KEEP")) {
         dir.setAutoRemove(false);
-        qInfo() << file << "exported to" << dir.path();
+        qInfo() << "exported to" << dir.path();
     }
     QPsdExporterPlugin::ExportConfig config;
     config.targetSize = model.size();
-    QVERIFY(plugin->exportTo(&model, dir.path(), config));
+    if (!plugin->exportTo(&model, dir.path(), config))
+        return false;
+    QFile slintFile(dir.filePath(u"MainWindow.slint"_s));
+    if (!slintFile.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    out->slint = QString::fromUtf8(slintFile.readAll());
+    out->images = QDir(dir.filePath(u"images"_s)).entryList(QDir::Files);
+    out->reports = plugin->unsupportedAttributes();
+    QFile report(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    if (report.open(QIODevice::ReadOnly | QIODevice::Text))
+        out->reportLines = QString::fromUtf8(report.readAll()).split(u'\n', Qt::SkipEmptyParts);
+    return true;
+}
 
-    // Layered documents never fall back to the whole-document image
-    QVERIFY(!QFile::exists(dir.filePath(u"images/merged.png"_s)));
+void tst_PsdExporterSlintBake::zoo_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("attribute");
 
-    SlintTree tree;
-    QVERIFY(tree.parse(dir.filePath(u"MainWindow.slint"_s)));
-
-    QList<const Node *> bakedNodes;
-    int nativeNodes = 0;
-    for (const auto &node : tree.nodes) {
-        if (node.get() == tree.root)
-            continue;
-        if (node->type == "Image"_L1 && isBakedSource(SlintTree::imageSource(node.get()))) {
-            bakedNodes.append(node.get());
-            // Baked rasters are drawn as they are
-            QVERIFY(!node->properties.contains(u"opacity"_s));
-        } else if (!SlintTree::hidden(node.get())) {
-            ++nativeNodes;
-        }
+    const std::pair<const char *, const char *> blendModes[] = {
+        { "color", "Color" }, { "colorburn", "Color Burn" }, { "colordodge", "Color Dodge" },
+        { "darken", "Darken" }, { "darkercolor", "Darker Color" }, { "difference", "Difference" },
+        { "dissolve", "Dissolve" }, { "divide", "Divide" }, { "exclusion", "Exclusion" },
+        { "hardlight", "Hard Light" }, { "hardmix", "Hard Mix" }, { "hue", "Hue" },
+        { "lighten", "Lighten" }, { "lightercolor", "Lighter Color" }, { "linearburn", "Linear Burn" },
+        { "lineardodge", "Linear Dodge" }, { "linearlight", "Linear Light" },
+        { "luminosity", "Luminosity" }, { "multiply", "Multiply" }, { "overlay", "Overlay" },
+        { "pinlight", "Pin Light" }, { "saturation", "Saturation" }, { "screen", "Screen" },
+        { "softlight", "Soft Light" }, { "subtract", "Subtract" }, { "vividlight", "Vivid Light" },
+    };
+    for (const auto &[file, name] : blendModes) {
+        const QString path = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(file));
+        QTest::newRow(qPrintable(path)) << path << u"blend mode %1"_s.arg(QLatin1StringView(name));
     }
+    const std::pair<const char *, const char *> adjustments[] = {
+        { "invert", "Invert" }, { "threshold", "Threshold" }, { "exposure", "Exposure" },
+        { "black_white", "Black & White" }, { "brightness_legacy", "Brightness/Contrast" },
+        { "posterize", "Posterize" }, { "levels_perchannel", "Levels" },
+        { "brightness", "Brightness/Contrast" }, { "gradient_map_custom", "Gradient Map" },
+    };
+    for (const auto &[file, name] : adjustments) {
+        const QString path = u"adjustment/%1.psd"_s.arg(QLatin1StringView(file));
+        QTest::newRow(qPrintable(path)) << path << u"adjustment layer %1"_s.arg(QLatin1StringView(name));
+    }
+    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"clipping mask"_s;
+    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
+    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
+    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << u"group blend mode Multiply"_s;
+    // Satin and inner glow of an image layer are painted into its image by
+    // the shared saveLayerImage (inventory B1, not part of the Slint
+    // exporter): not checked here ("*"), only that nothing is baked
+    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"*"_s;
+    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << u"*"_s;
+    // Slint draws no drop shadow on an Image
+    QTest::newRow("effect/drop_shadow") << u"effect/drop_shadow.psd"_s << u"drop shadow effect"_s;
+    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << u"color overlay effect"_s;
+    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
+    QTest::newRow("mask/vector_mask_density") << u"mask/vector_mask_density.psd"_s << u"vector mask density"_s;
+    QTest::newRow("mask/vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"vector mask feather"_s;
+    // What Slint draws natively is not reported
+    QTest::newRow("mask/mask") << u"mask/mask.psd"_s << QString();
+    QTest::newRow("layer/hidden") << u"layer/hidden.psd"_s << QString();
+    QTest::newRow("group/blend_normal") << u"group/blend_normal.psd"_s << QString();
+    // A pass-through group is plain; its Multiply layer is reported
+    QTest::newRow("group/passthrough") << u"group/passthrough.psd"_s << u"blend mode Multiply"_s;
+}
 
-    const Caps caps = slintCapabilities();
-    int expectedBaked = 0;
-    int nativeLeaves = 0;
+void tst_PsdExporterSlintBake::zoo()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, attribute);
+    const QString path = zooPath(file);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not checked out");
+
+    auto doc = load(path);
+    const auto &model = doc->model;
+    QVERIFY2(model.rowCount() > 0, "document has no layers");
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(model, dir, &exported));
+
+    // Nothing is baked: no layer image cut from the merged composite and no
+    // whole-document image for a layered document
+    QVERIFY2(!exported.slint.contains("_baked"_L1), qPrintable(exported.slint));
+    for (const QString &image : std::as_const(exported.images))
+        QVERIFY2(!image.contains("_baked"_L1) && image != "merged.png"_L1, qPrintable(image));
+
+    // Every layer that is not an image layer is native: at most one image
+    // per image layer; and every visible layer that is neither a group nor
+    // an adjustment keeps an element
+    int imageLayers = 0;
+    int leaves = 0;
     std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
-        constexpr bool underBake = false;
         for (int r = 0; r < model.rowCount(parent); ++r) {
             const QModelIndex index = model.index(r, 0, parent);
             const auto *item = model.layerItem(index);
             QVERIFY(item);
-            const auto decision = QPsdLayerBake::decide(&model, index, caps);
-            if (qEnvironmentVariableIntValue("QTPSD_SLINT_BAKE_KEEP"))
-                qInfo() << item->name() << item->type() << item->rect() << item->isVisible() << decision.why;
-            const auto result = decision.bake ? QPsdLayerBake::bake(&model, index, caps)
-                                              : QPsdLayerBake::Result();
-            if (decision.bake && !result.isNull()) {
-                if (qEnvironmentVariableIntValue("QTPSD_SLINT_BAKE_KEEP") && !result.exact)
-                    qInfo() << "inexact bake of" << item->name() << result.inexactReason;
-                ++expectedBaked;
-                const QString name = QPsdLayerBake::bakedFileName(item->name(), item->id());
-                QString failure = u"no Image showing %1"_s.arg(name);
-                bool found = false;
-                for (const Node *node : std::as_const(bakedNodes)) {
-                    const QString source = SlintTree::imageSource(node);
-                    if (!sourceMatches(source, name))
-                        continue;
-                    const QRect rect = SlintTree::absoluteRect(node);
-                    if (!underBake && rect != result.rect) {
-                        failure = u"%1 placed at %2,%3 %4x%5, expected %6,%7 %8x%9"_s.arg(source)
-                            .arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height())
-                            .arg(result.rect.x()).arg(result.rect.y())
-                            .arg(result.rect.width()).arg(result.rect.height());
-                        continue;
-                    }
-                    const QString pixels = comparePixels(QImage(dir.filePath(u"images/"_s + source)), merged, result);
-                    if (!pixels.isEmpty()) {
-                        failure = source + u": "_s + pixels;
-                        continue;
-                    }
-                    found = true;
-                    break;
-                }
-                QVERIFY2(found, qPrintable(u"layer '%1' (%2): %3"_s.arg(item->name(), decision.why, failure)));
-            } else if (!underBake && visibleInModel(model, index)
-                       && item->type() != QPsdAbstractLayerItem::Folder && !item->rect().isEmpty()) {
-                ++nativeLeaves;
-            }
-            // A baked folder's image holds its descendants: they are skipped
-            if (!(decision.bake && !result.isNull()))
-                walk(index);
+            if (item->type() == QPsdAbstractLayerItem::Image)
+                ++imageLayers;
+            if (visibleInModel(model, index) && !item->rect().isEmpty()
+                && item->type() != QPsdAbstractLayerItem::Folder
+                && item->type() != QPsdAbstractLayerItem::Adjustment)
+                ++leaves;
+            walk(index);
         }
     };
     walk({});
+    QVERIFY2(exported.images.size() <= imageLayers,
+             qPrintable(u"%1 images for %2 image layers: %3"_s.arg(exported.images.size())
+                        .arg(imageLayers).arg(exported.images.join(u", "_s))));
+    QVERIFY2(countElements(exported.slint) >= leaves,
+             qPrintable(u"%1 elements for %2 layers"_s.arg(countElements(exported.slint)).arg(leaves)));
 
-    QCOMPARE(bakedNodes.size(), expectedBaked);
-    if (minBaked == 0)
-        QCOMPARE(expectedBaked, 0);
-    else
-        QVERIFY2(expectedBaked >= minBaked, qPrintable(u"%1 baked layers"_s.arg(expectedBaked)));
-    // Every visible layer that is not baked keeps at least one native element
-    QVERIFY2(nativeNodes >= nativeLeaves,
-             qPrintable(u"%1 native elements for %2 native layers"_s.arg(nativeNodes).arg(nativeLeaves)));
+    if (qEnvironmentVariableIntValue("QTPSD_SLINT_BAKE_KEEP"))
+        qInfo() << file << describe(exported.reports);
+
+    // The omitted attribute is reported, with the layer name, in the list
+    // and in unsupported_attributes.txt
+    QCOMPARE(exported.reportLines.size(), exported.reports.size());
+    for (const auto &r : std::as_const(exported.reports)) {
+        QVERIFY(!r.layerName.isEmpty());
+        QVERIFY(exported.reportLines.contains(r.layerName + u'\t' + r.attribute));
+    }
+    if (attribute == "*"_L1) {
+        // not checked
+    } else if (attribute.isEmpty()) {
+        QVERIFY2(exported.reports.isEmpty(), qPrintable(describe(exported.reports)));
+    } else {
+        bool found = false;
+        for (const auto &r : std::as_const(exported.reports))
+            found = found || r.attribute == attribute;
+        QVERIFY2(found, qPrintable(attribute + u" not in: "_s + describe(exported.reports)));
+    }
 }
 
-// The done-when case: blend_mode/overlay.psd bakes its Overlay layer and
-// keeps every other layer native
-void tst_PsdExporterSlintBake::overlayKeepsNativeLayers()
+// A pixel layer with blend mode Multiply stays an Image of its own pixels
+void tst_PsdExporterSlintBake::multiplyKeepsImageLayer()
 {
-    auto doc = load(u"blend_mode/overlay.psd"_s);
-    const auto &model = doc->model;
+    QString error;
+    const QString path = PF::writeMultiplyBlend(fixtureDir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
     QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QPsdExporterPlugin::ExportConfig config;
-    config.targetSize = model.size();
-    QVERIFY(plugin->exportTo(&model, dir.path(), config));
-
-    QFile file(dir.filePath(u"MainWindow.slint"_s));
-    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
-    const QString slint = QString::fromUtf8(file.readAll());
-
-    const Caps caps = slintCapabilities();
-    int baked = 0;
-    int native = 0;
-    for (int r = 0; r < model.rowCount(); ++r) {
-        const QModelIndex index = model.index(r, 0);
-        const auto *item = model.layerItem(index);
-        QVERIFY(item);
-        if (QPsdLayerBake::decide(&model, index, caps).bake) {
-            QCOMPARE(item->record().blendMode(), QPsdBlend::Overlay);
-            const QString stem = QPsdLayerBake::bakedFileName(item->name(), item->id()).chopped(4);
-            QVERIFY2(slint.contains(u"source: @image-url(\"images/%1"_s.arg(stem)), qPrintable(stem));
-            ++baked;
-        } else {
-            QCOMPARE(item->record().blendMode(), QPsdBlend::Normal);
-            ++native;
-        }
-    }
-    QCOMPARE(baked, 1);
-    QVERIFY(native >= 1);
-    QCOMPARE(slint.count("_baked.png"_L1), 1);
-    // The native layers are exported from their own pixels, not baked
-    QDir images(dir.filePath(u"images"_s));
-    const auto pngs = images.entryList({ u"*.png"_s }, QDir::Files);
-    int nonBakedPngs = 0;
-    for (const QString &png : pngs) {
-        if (!isBakedSource(png)) {
-            ++nonBakedPngs;
-            QVERIFY2(slint.contains(u"images/%1"_s.arg(png)), qPrintable(png));
-        }
-    }
-    QVERIFY2(nonBakedPngs + slint.count("Rectangle {"_L1) + slint.count("Text {"_L1) >= native,
-             "a non-baked layer has no native element");
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::MultiplyLayerName), u"blend mode Multiply"_s } }));
+    QCOMPARE(exported.slint.count(QRegularExpression(u"\\bImage \\{"_s)), 2);
+    QCOMPARE(exported.images.size(), 2);
+    QVERIFY(!exported.slint.contains("_baked"_L1));
 }
 
-// A baked folder's image already holds its descendants, so none of them gets
-// its own element or baked image
-void tst_PsdExporterSlintBake::bakedFolderSkipsDescendants()
+void tst_PsdExporterSlintBake::dissolveKeepsImageLayer()
 {
-    const QStringList files = { u"group/blend_multiply.psd"_s, u"group/blend_mode.psd"_s,
-                                u"group/nested_groups_blend.psd"_s };
-    const Caps caps = slintCapabilities();
-    int checked = 0;
-    for (const QString &file : files) {
-        auto doc = load(file);
-        const auto &model = doc->model;
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        QPsdExporterPlugin::ExportConfig config;
-        config.targetSize = model.size();
-        QVERIFY(plugin->exportTo(&model, dir.path(), config));
-        QFile f(dir.filePath(u"MainWindow.slint"_s));
-        QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
-        const QString slint = QString::fromUtf8(f.readAll());
+    QString error;
+    const QString path = PF::writeDissolve(fixtureDir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::DissolveLayerName), u"blend mode Dissolve"_s } }));
+    QCOMPARE(exported.slint.count(QRegularExpression(u"\\bImage \\{"_s)), 2);
+    // The layer keeps its opacity: nothing of it is baked
+    QVERIFY2(exported.slint.contains("opacity: 0.5"_L1), qPrintable(exported.slint));
+    QCOMPARE(exported.images.size(), 2);
+}
 
-        QStringList expected; // baked file stems, in baked-folder order
-        QStringList skipped;  // descendants of baked folders
-        std::function<void(const QModelIndex &, bool)> walk = [&](const QModelIndex &parent, bool under) {
-            for (int r = 0; r < model.rowCount(parent); ++r) {
-                const QModelIndex index = model.index(r, 0, parent);
-                const auto *item = model.layerItem(index);
-                const bool bake = !under && QPsdLayerBake::decide(&model, index, caps).bake
-                    && !QPsdLayerBake::bake(&model, index, caps).isNull();
-                const QString stem = QPsdLayerBake::bakedFileName(item->name(), item->id()).chopped(4);
-                if (under)
-                    skipped << stem;
-                else if (bake)
-                    expected << stem;
-                walk(index, under || (bake && item->type() == QPsdAbstractLayerItem::Folder));
-            }
-        };
-        walk({}, false);
+// An adjustment layer is reported and emits nothing: no element, no image
+void tst_PsdExporterSlintBake::adjustmentEmitsNothing()
+{
+    QString error;
+    const QString path = PF::writeAdjustment(fixtureDir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::LevelsLayerName), u"adjustment layer Levels"_s } }));
+    QCOMPARE(exported.reportLines, QStringList { QString::fromLatin1(PF::LevelsLayerName) + u"\tadjustment layer Levels"_s });
+    // Only the pixel layer
+    QCOMPARE(countElements(exported.slint), 1);
+    QCOMPARE(exported.images.size(), 1);
+}
 
-        // Exactly the layers outside baked folders are baked
-        QCOMPARE(slint.count("_baked"_L1), int(expected.size()));
-        for (const QString &stem : std::as_const(expected))
-            QVERIFY2(slint.contains(u"images/%1"_s.arg(stem)), qPrintable(file + u' ' + stem));
-        for (const QString &stem : std::as_const(skipped)) {
-            QVERIFY2(!slint.contains(u"images/%1"_s.arg(stem)), qPrintable(file + u' ' + stem));
-            ++checked;
-        }
-        // No hidden stand-in for the skipped subtree
-        QVERIFY2(!slint.contains("visible: false"_L1) || skipped.isEmpty(), qPrintable(file));
-    }
-    QVERIFY2(checked > 0, "no descendant of a baked folder was checked");
+// The diamond gradient has no Slint brush: the shape stays a Rectangle at
+// its place without a fill, and no image is drawn for it
+void tst_PsdExporterSlintBake::diamondGradientShapeKeepsRectangle()
+{
+    QString error;
+    const QString path = PF::writeGradientShape(fixtureDir.path(), PF::GradientKind::Diamond, &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::GradientShapeLayerName), u"diamond gradient fill"_s } }));
+    QCOMPARE(exported.images.size(), 1); // the pixel layer
+    QCOMPARE(exported.slint.count(QRegularExpression(u"\\bImage \\{"_s)), 1);
+    // A Rectangle at the shape's place, without any fill
+    QVERIFY2(exported.slint.contains("Rectangle {"_L1), qPrintable(exported.slint));
+    QVERIFY2(!exported.slint.contains("background:"_L1), qPrintable(exported.slint));
+    QVERIFY2(exported.slint.contains(u"x: %1px;"_s.arg(PF::GradientShapeRect.x())), qPrintable(exported.slint));
+    QVERIFY2(exported.slint.contains(u"width: %1px;"_s.arg(PF::GradientShapeRect.width())), qPrintable(exported.slint));
+}
+
+// An angle gradient is a Slint @conic-gradient: native, nothing reported
+void tst_PsdExporterSlintBake::angleGradientStaysNative()
+{
+    QString error;
+    const QString path = PF::writeGradientShape(fixtureDir.path(), PF::GradientKind::Angle, &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    QVERIFY2(exported.reports.isEmpty(), qPrintable(describe(exported.reports)));
+    QVERIFY2(exported.slint.contains("@conic-gradient("_L1), qPrintable(exported.slint));
+    QCOMPARE(exported.images.size(), 1);
+}
+
+// Outer glow and stroke effects on a shape are reported; the shape stays a
+// Rectangle with its fill
+void tst_PsdExporterSlintBake::effectsShapeKeepsRectangle()
+{
+    QString error;
+    const QString path = PF::writeEffectsShape(fixtureDir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    const QString layer = QString::fromLatin1(PF::EffectsShapeLayerName);
+    QVERIFY2(exported.reports.contains(Attribute { layer, u"outer glow effect"_s }), qPrintable(describe(exported.reports)));
+    QVERIFY2(exported.reports.contains(Attribute { layer, u"stroke effect"_s }), qPrintable(describe(exported.reports)));
+    QVERIFY2(exported.slint.contains(u"background: %1;"_s.arg(PF::EffectsShapeFillColor.name())), qPrintable(exported.slint));
+    QCOMPARE(exported.images.size(), 1);
+}
+
+// A stroke effect on a text layer is reported; the text stays a Text
+void tst_PsdExporterSlintBake::textEffectKeepsText()
+{
+    QString error;
+    const QString path = PF::writeTextStroke(fixtureDir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    auto doc = load(path);
+    QTemporaryDir dir;
+    Exported exported;
+    QVERIFY(exportTo(doc->model, dir, &exported));
+    QVERIFY2(exported.reports.contains(Attribute { QString::fromLatin1(PF::TextLayerName), u"stroke effect"_s }),
+             qPrintable(describe(exported.reports)));
+    QVERIFY2(exported.slint.contains(u"text: \"%1\";"_s.arg(QLatin1StringView(PF::TextContent))), qPrintable(exported.slint));
+    QCOMPARE(exported.images.size(), 1);
 }
 
 QTEST_MAIN(tst_PsdExporterSlintBake)

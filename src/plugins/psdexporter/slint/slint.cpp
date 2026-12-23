@@ -3,7 +3,6 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
-#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -12,13 +11,18 @@
 #include <QtGui/QBrush>
 #include <QtCore/QtMath>
 #include <QtGui/QFontMetrics>
-#include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 
 #include <cmath>
 
+#include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/qpsdbevleffect.h>
+#include <QtPsdCore/qpsdiglweffect.h>
+#include <QtPsdCore/qpsdoglweffect.h>
+#include <QtPsdCore/qpsdshadoweffect.h>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 
 QT_BEGIN_NAMESPACE
@@ -37,24 +41,224 @@ static QString colorToSlint(const QColor &color)
         .arg(color.alpha(), 2, 16, QChar('0'));
 }
 
-// What Slint draws natively. Everything else is baked per layer from the
-// Photoshop-merged composite (QPsdLayerBake): Slint has only Normal
-// blending, no adjustment layers and no clipping; satin, inner glow and
-// overlays with a non-Normal blend mode have no Slint counterpart. Layer
-// masks are applied to the exported layer PNGs and vector masks of non-shape
-// layers are clipped natively where possible, so both stay native.
-static const QPsdLayerBake::Capabilities &slintBakeCapabilities()
+// What Slint draws natively: Normal blending only, no adjustment layers, no
+// clipping masks, no masks on vector elements, texts or groups (a group is
+// clipped only by a full-size rectangular vector mask), and of the layer
+// effects only a drop shadow on rectangles and texts and the stroke of an
+// image layer. What Slint cannot draw stays unsupported: the layer keeps its
+// native element, only the attribute is left out and reported
+// (reportUnsupported). Nothing is baked from the Photoshop-merged composite.
+
+namespace {
+
+// One enabled layer effect of a layer
+enum class SlintEffect {
+    DropShadow, InnerShadow, OuterGlow, InnerGlow, BevelEmboss, Satin,
+    ColorOverlay, GradientOverlay, PatternOverlay, Stroke,
+};
+
+QString slintEffectName(SlintEffect effect)
 {
-    static const QPsdLayerBake::Capabilities caps = [] {
-        using Caps = QPsdLayerBake::Capabilities;
-        Caps c;
-        c.layerMasks = true;
-        c.vectorMasks = true;
-        c.effects = Caps::Effects(Caps::AllEffects) & ~Caps::Effects(Caps::Satin | Caps::InnerGlow);
-        return c;
-    }();
-    return caps;
+    switch (effect) {
+    case SlintEffect::DropShadow: return u"drop shadow effect"_s;
+    case SlintEffect::InnerShadow: return u"inner shadow effect"_s;
+    case SlintEffect::OuterGlow: return u"outer glow effect"_s;
+    case SlintEffect::InnerGlow: return u"inner glow effect"_s;
+    case SlintEffect::BevelEmboss: return u"bevel and emboss effect"_s;
+    case SlintEffect::Satin: return u"satin effect"_s;
+    case SlintEffect::ColorOverlay: return u"color overlay effect"_s;
+    case SlintEffect::GradientOverlay: return u"gradient overlay effect"_s;
+    case SlintEffect::PatternOverlay: return u"pattern overlay effect"_s;
+    case SlintEffect::Stroke: return u"stroke effect"_s;
+    }
+    return {};
 }
+
+// The enabled layer effects (lmfx, lfx2 or the legacy lrFX), each kind once,
+// in Photoshop's panel order. The parsed effect values of the layer item are
+// added too, for layers that do not come from a PSD file.
+QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item)
+{
+    QList<SlintEffect> ret;
+    if (!item)
+        return ret;
+    const auto add = [&ret](SlintEffect e) {
+        if (!ret.contains(e))
+            ret.append(e);
+    };
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    if (info.contains("lmfx"))
+        key = "lmfx";
+    else if (info.contains("lfx2"))
+        key = "lfx2";
+    bool effectsVisible = true;
+    if (!key.isEmpty()) {
+        const QVariant v = info.value(key);
+        const auto fx = v.canConvert<QPsdDescriptor>() ? v.value<QPsdDescriptor>().data()
+                                                       : QHash<QByteArray, QVariant>();
+        effectsVisible = fx.value("masterFXSwitch", true).toBool();
+        if (key == "lmfx"_ba && info.contains("lfx2")) {
+            const QVariant l = info.value("lfx2");
+            if (l.canConvert<QPsdDescriptor>()
+                && !l.value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+                effectsVisible = false;
+        }
+        struct Kind {
+            const char *single;
+            const char *multi;
+            SlintEffect effect;
+            bool enabledByDefault;
+        };
+        static const Kind kinds[] = {
+            { "DrSh", "dropShadowMulti", SlintEffect::DropShadow, true },
+            { "IrSh", "innerShadowMulti", SlintEffect::InnerShadow, false },
+            { "OrGl", nullptr, SlintEffect::OuterGlow, false },
+            { "IrGl", nullptr, SlintEffect::InnerGlow, false },
+            { "ebbl", nullptr, SlintEffect::BevelEmboss, false },
+            { "ChFX", nullptr, SlintEffect::Satin, false },
+            { "SoFi", "solidFillMulti", SlintEffect::ColorOverlay, false },
+            { "GrFl", "gradientFillMulti", SlintEffect::GradientOverlay, false },
+            { "patternFill", nullptr, SlintEffect::PatternOverlay, false },
+            { "FrFX", "frameFXMulti", SlintEffect::Stroke, false },
+        };
+        if (effectsVisible) {
+            for (const auto &kind : kinds) {
+                QList<QHash<QByteArray, QVariant>> descriptors;
+                if (kind.multi && fx.contains(kind.multi)) {
+                    for (const auto &d : fx.value(kind.multi).toList()) {
+                        if (d.canConvert<QPsdDescriptor>())
+                            descriptors.append(d.value<QPsdDescriptor>().data());
+                    }
+                }
+                if (descriptors.isEmpty() && fx.contains(kind.single)) {
+                    const QVariant d = fx.value(kind.single);
+                    if (d.canConvert<QPsdDescriptor>())
+                        descriptors.append(d.value<QPsdDescriptor>().data());
+                }
+                for (const auto &data : descriptors) {
+                    if (data.value("enab", kind.enabledByDefault).toBool())
+                        add(kind.effect);
+                }
+            }
+        }
+    }
+    if (!effectsVisible)
+        return ret;
+    // The legacy lrFX effects count only without lfx2/lmfx, which supersede them
+    if (key.isEmpty()) for (const QVariant &v : item->effects()) {
+        if (v.metaType() == QMetaType::fromType<QPsdShadowEffect>()) {
+            const auto e = v.value<QPsdShadowEffect>();
+            if (e.isEnabled())
+                add(e.type() == QPsdAbstractEffect::InnerShadow ? SlintEffect::InnerShadow : SlintEffect::DropShadow);
+        } else if (v.metaType() == QMetaType::fromType<QPsdIglwEffect>()) {
+            if (v.value<QPsdIglwEffect>().isEnabled())
+                add(SlintEffect::InnerGlow);
+        } else if (v.metaType() == QMetaType::fromType<QPsdOglwEffect>()) {
+            if (v.value<QPsdOglwEffect>().isEnabled())
+                add(SlintEffect::OuterGlow);
+        } else if (v.metaType() == QMetaType::fromType<QPsdBevlEffect>()) {
+            if (v.value<QPsdBevlEffect>().isEnabled())
+                add(SlintEffect::BevelEmboss);
+        } else if (v.metaType() == QMetaType::fromType<QPsdSofiEffect>()) {
+            if (v.value<QPsdSofiEffect>().isEnabled())
+                add(SlintEffect::ColorOverlay);
+        }
+    }
+    if (!item->dropShadow().isEmpty())
+        add(SlintEffect::DropShadow);
+    if (!item->innerShadow().isEmpty())
+        add(SlintEffect::InnerShadow);
+    if (!item->innerGlow().isEmpty())
+        add(SlintEffect::InnerGlow);
+    if (!item->satin().isEmpty())
+        add(SlintEffect::Satin);
+    if (item->hasGradientOverlay())
+        add(SlintEffect::GradientOverlay);
+    if (item->patternFill())
+        add(SlintEffect::PatternOverlay);
+    if (!item->borders().isEmpty())
+        add(SlintEffect::Stroke);
+    return ret;
+}
+
+// Photoshop's name of a blend mode, as in its Layers panel
+QString slintBlendName(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Dissolve: return u"Dissolve"_s;
+    case QPsdBlend::Darken: return u"Darken"_s;
+    case QPsdBlend::Multiply: return u"Multiply"_s;
+    case QPsdBlend::ColorBurn: return u"Color Burn"_s;
+    case QPsdBlend::LinearBurn: return u"Linear Burn"_s;
+    case QPsdBlend::DarkerColor: return u"Darker Color"_s;
+    case QPsdBlend::Lighten: return u"Lighten"_s;
+    case QPsdBlend::Screen: return u"Screen"_s;
+    case QPsdBlend::ColorDodge: return u"Color Dodge"_s;
+    case QPsdBlend::LinearDodge: return u"Linear Dodge"_s;
+    case QPsdBlend::LighterColor: return u"Lighter Color"_s;
+    case QPsdBlend::Overlay: return u"Overlay"_s;
+    case QPsdBlend::SoftLight: return u"Soft Light"_s;
+    case QPsdBlend::HardLight: return u"Hard Light"_s;
+    case QPsdBlend::VividLight: return u"Vivid Light"_s;
+    case QPsdBlend::LinearLight: return u"Linear Light"_s;
+    case QPsdBlend::PinLight: return u"Pin Light"_s;
+    case QPsdBlend::HardMix: return u"Hard Mix"_s;
+    case QPsdBlend::Difference: return u"Difference"_s;
+    case QPsdBlend::Exclusion: return u"Exclusion"_s;
+    case QPsdBlend::Subtract: return u"Subtract"_s;
+    case QPsdBlend::Divide: return u"Divide"_s;
+    case QPsdBlend::Hue: return u"Hue"_s;
+    case QPsdBlend::Saturation: return u"Saturation"_s;
+    case QPsdBlend::Color: return u"Color"_s;
+    case QPsdBlend::Luminosity: return u"Luminosity"_s;
+    default: break;
+    }
+    return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
+}
+
+bool slintIsPlainBlend(QPsdBlend::Mode mode)
+{
+    return mode == QPsdBlend::Normal || mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid;
+}
+
+// Photoshop's name of an adjustment layer kind (additional layer information key)
+QString slintAdjustmentName(const QByteArray &key)
+{
+    static const QHash<QByteArray, QString> names = {
+        { "brit", u"Brightness/Contrast"_s }, { "CgEd", u"Brightness/Contrast"_s },
+        { "levl", u"Levels"_s }, { "curv", u"Curves"_s }, { "expA", u"Exposure"_s },
+        { "vibA", u"Vibrance"_s }, { "hue ", u"Hue/Saturation"_s }, { "hue2", u"Hue/Saturation"_s },
+        { "blnc", u"Color Balance"_s }, { "blwh", u"Black & White"_s }, { "phfl", u"Photo Filter"_s },
+        { "mixr", u"Channel Mixer"_s }, { "clrL", u"Color Lookup"_s }, { "nvrt", u"Invert"_s },
+        { "post", u"Posterize"_s }, { "thrs", u"Threshold"_s }, { "grdm", u"Gradient Map"_s },
+        { "selc", u"Selective Color"_s },
+    };
+    const auto it = names.constFind(key);
+    if (it != names.constEnd())
+        return *it;
+    return QString::fromLatin1(key).trimmed();
+}
+
+// A group's vector mask Slint draws: a full-size rectangle clips the group
+// (outputFolder)
+bool slintFolderClips(const QPsdAbstractLayerItem *item)
+{
+    const auto mask = item->vectorMask();
+    return mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+        && mask.radius <= 0
+        && mask.rect.topLeft() == QPointF(0, 0)
+        && mask.rect.size() == item->rect().size();
+}
+
+// A pen Slint can draw: a plain colour (no gradient, no texture)
+bool slintPlainPen(const QPen &pen)
+{
+    return pen.style() != Qt::NoPen && !pen.brush().gradient()
+        && pen.brush().style() != Qt::TexturePattern;
+}
+
+} // namespace
 
 class QPsdExporterSlintPlugin : public QPsdExporterPlugin
 {
@@ -98,9 +302,18 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
-    bool outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports,
-                     const QPsdLayerBake::Capabilities &caps = slintBakeCapabilities()) const;
-    bool outputSoftVectorMask(const QModelIndex &index, Element *element, ImportData *imports) const;
+    // What the output functions drew of the current layer's attributes,
+    // reset by traverseTree() for every layer it emits
+    struct Drawn {
+        bool layerImage = false; // the layer image of saveLayerImage
+        bool dropShadow = false; // a drop shadow on a Rectangle or Text
+        bool stroke = false;     // the stroke effect as a border
+        bool groupClip = false;  // a group clipped by its vector mask
+    };
+    mutable Drawn drawn;
+    void reportOmissions(const QModelIndex &index) const;
+    void reportTextOmissions(const QPsdTextLayerItem *text) const;
+    void reportShapeOmissions(const QPsdShapeLayerItem *shape) const;
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 };
@@ -220,19 +433,12 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         element.id = id;
         outputBase(index, &element, imports);
         bool generated = false;
-        bool baked = false;
-        // Layers Slint cannot express are baked from the merged composite;
-        // the layer keeps its own element at its own z-position
-        if (QPsdLayerBake::decide(model(), index, slintBakeCapabilities()).bake) {
-            Element bakedElement;
-            bakedElement.id = id;
-            if (outputBaked(index, &bakedElement, imports, exports)) {
-                element = bakedElement;
-                generated = baked = true;
-            }
-        }
-        if (!baked) switch (item->type()) {
+        drawn = {};
+        switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
+            // Reported before the children, which reset drawn
+            drawn.groupClip = slintFolderClips(item);
+            reportOmissions(index);
             if (!id.isEmpty()) {
                 generated = outputFolder(index, &element, imports, exports);
             } else {
@@ -275,28 +481,22 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             generated = outputText(index, &element, imports);
             break; }
         case QPsdAbstractLayerItem::Shape: {
-            generated = outputSoftVectorMask(index, &element, imports)
-                || outputShape(index, &element, imports);
+            generated = outputShape(index, &element, imports);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            generated = outputSoftVectorMask(index, &element, imports)
-                || outputImage(index, &element, imports);
+            generated = outputImage(index, &element, imports);
             break; }
-        case QPsdAbstractLayerItem::Adjustment: {
-            imageStore = QPsdImageStore(dir, "images"_L1);
-            QString name = saveLayerImage(item);
-            if (name.isEmpty())
-                return true;
-            element.type = "Image";
-            if (!outputBase(index, &element, imports))
-                return false;
-            element.properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-            element.properties.insert("image-fit", "contain");
-            generated = true;
-            break; }
+        case QPsdAbstractLayerItem::Adjustment:
+            // Slint has no adjustment layers and an adjustment has no
+            // element of its own: nothing is emitted, the layer is reported
+            reportOmissions(index);
+            return true;
         default:
             return true;
         }
+        // What Slint cannot draw of the layer is left out and reported
+        if (item->type() != QPsdAbstractLayerItem::Folder)
+            reportOmissions(index);
         if (!generated)
             return false;
 
@@ -316,12 +516,6 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             if (hint.interactive) {
                 Element touchArea { "TouchArea", element.id, {}, {} };
                 outputBase(index, &touchArea, imports);
-                if (baked) {
-                    // The baked raster has its own rect; the touch area follows it
-                    touchArea.properties.remove("opacity");
-                    for (const char *key : { "x", "y", "width", "height" })
-                        touchArea.properties.insert(QString::fromLatin1(key), element.properties.value(QString::fromLatin1(key)));
-                }
                 if (!hint.visible || !item->isVisible())
                     touchArea.properties.insert("visible", "false");
                 element.id = QString();
@@ -445,8 +639,12 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         ExportData x;
         Element component;
         bool generated = false;
+        drawn = {};
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
+            // Reported before the children, which reset drawn
+            drawn.groupClip = slintFolderClips(item);
+            reportOmissions(index);
             generated = outputFolder(index, &component, &i, &x);
             switch (hint.baseElement) {
             case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Container:
@@ -532,6 +730,8 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         default:
             return true;
         }
+        if (item->type() != QPsdAbstractLayerItem::Folder)
+            reportOmissions(index);
         if (!generated)
             return false;
         if (!saveTo(hint.componentName, &component, i, x))
@@ -558,38 +758,6 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
     return true;
 };
 
-// True when a Slint Text element cannot reproduce the text layer's runs.
-// Rotated, skewed or non-uniformly scaled text cannot be a plain Text either
-// (a uniform scale is already folded into the font size).
-static bool slintCannotExpressText(const QPsdTextLayerItem *text)
-{
-    const QTransform t = text->transform();
-    if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
-        || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
-        return true;
-    const auto isEmoji = [](char32_t c) {
-        return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
-    };
-    for (const auto &run : text->runs()) {
-        if (run.fauxBold || run.fauxItalic || run.fontCaps == 1)
-            return true;
-        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
-            return true;
-        if (qAbs(run.baselineShift) > 0.001)
-            return true;
-        // List items: Slint Text draws neither the bullet / number markers
-        // nor the marker column's indent, and the multi-run layout below
-        // joins the items' paragraphs into one line.
-        if (run.listLevel >= 0)
-            return true;
-        const auto ucs = run.text.toUcs4();
-        for (const char32_t c : ucs)
-            if (isEmoji(c))
-                return true;
-    }
-    return false;
-}
-
 bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
@@ -597,32 +765,9 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         qWarning() << "Invalid text layer item for index" << textIndex;
         return false;
     }
-    // Warped text and text with features a single Slint Text cannot express
-    // (scale, small caps, baseline shift, emoji, faux bold/italic, list
-    // markers): draw the
-    // text layer's own raster (never the merged composite). The @tr
-    // translatable hint is lost for raster text.
-    if (text->isWarped() || slintCannotExpressText(text)) {
-        // The layer raster has no layer effects (drop shadow, stroke, ...):
-        // a fallback text with effects shows its region of the
-        // Photoshop-merged composite instead, widened by the effects' reach
-        if (QPsdLayerBake::layerEffects(text)) {
-            QPsdLayerBake::Capabilities caps = slintBakeCapabilities();
-            caps.effects = QPsdLayerBake::Capabilities::NoEffect;
-            if (outputBaked(textIndex, element, imports, nullptr, caps))
-                return true;
-        }
-        imageStore = QPsdImageStore(dir, "images"_L1);
-        const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
-        if (!name.isEmpty()) {
-            element->type = "Image";
-            if (!outputBase(textIndex, element, imports))
-                return false;
-            element->properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-            element->properties.insert("image-fit", "contain");
-            return true;
-        }
-    }
+    // Warped, transformed or list text and run features a Slint Text cannot
+    // draw stay a native Text: the attributes are left out and reported
+    reportTextOmissions(text);
 
     const bool translatable = model()->layerHint(textIndex).properties.contains("translatable"_L1);
     auto formatText = [translatable](const QString &literal) {
@@ -638,6 +783,8 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         element->properties.insert("color", "#000000");
         return true;
     }
+    // A shadow Text (one run) or a stroke standing in for it (several runs)
+    drawn.dropShadow = shadow.has_value();
     if (runs.size() == 1) {
         const auto run = runs.first();
         QRect rect = computeTextBounds(text);
@@ -780,67 +927,11 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
 
-    // Slint has no texture brush, no gradient beyond linear/radial/conical and
-    // no mask on a vector element: show the layer raster (with its raster
-    // mask applied) as an Image at the layer's place instead.
-    {
-        const QGradient *fillGradient = effectiveGradient(shape);
-        const bool texture = !fillGradient && shape->brush().style() == Qt::TexturePattern
-            && shape->layerMask().isNull();
-        const bool unsupportedGradient = fillGradient
-            && fillGradient->type() != QGradient::LinearGradient
-            && fillGradient->type() != QGradient::RadialGradient
-            && fillGradient->type() != QGradient::ConicalGradient;
-        const bool masked = !shape->layerMask().isNull();
-        // A stroke painted with anything but a colour (a gradient, a texture)
-        // has no Slint equivalent either: the layer raster holds fill and stroke
-        const bool brushStroke = shape->pen().style() != Qt::NoPen
-            && (shape->pen().brush().gradient()
-                || shape->pen().brush().style() == Qt::TexturePattern);
-        if ((texture || unsupportedGradient || masked || brushStroke) && (texture || !shape->image().isNull())) {
-            imageStore = QPsdImageStore(dir, "images"_L1);
-            QString name;
-            if (texture) {
-                // The brush is the sampled fill (e.g. a diamond gradient) in
-                // the layer's own coordinates; the layer raster holds no fill
-                QImage fill(shape->rect().size(), QImage::Format_ARGB32_Premultiplied);
-                fill.fill(Qt::transparent);
-                QPainterPath outline;
-                switch (path.type) {
-                case QPsdAbstractLayerItem::PathInfo::Rectangle:
-                    outline.addRect(path.rect);
-                    break;
-                case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
-                    outline.addRoundedRect(path.rect, path.radius, path.radius);
-                    break;
-                case QPsdAbstractLayerItem::PathInfo::Path:
-                    outline = path.path;
-                    break;
-                default:
-                    outline.addRect(QRectF(QPointF(0, 0), QSizeF(fill.size())));
-                    break;
-                }
-                {
-                    QPainter painter(&fill);
-                    painter.setRenderHint(QPainter::Antialiasing);
-                    painter.fillPath(outline, shape->brush());
-                }
-                if (imageScaling)
-                    fill = fill.scaled(shape->rect().width() * horizontalScale, shape->rect().height() * verticalScale, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-                name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), fill, "PNG");
-            } else {
-                name = saveLayerImage(shape);
-            }
-            if (!name.isEmpty()) {
-                element->type = "Image";
-                if (!outputBase(shapeIndex, element, imports))
-                    return false;
-                element->properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-                element->properties.insert("image-fit", "contain");
-                return true;
-            }
-        }
-    }
+    // Slint has no texture brush, no gradient beyond linear/radial/conical,
+    // no gradient on an ellipse, no gradient or pattern stroke and no mask on
+    // a vector element: the shape stays native, those attributes are left out
+    // and reported
+    reportShapeOmissions(shape);
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
@@ -858,9 +949,9 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 const qreal cy = path.rect.center().y() * verticalScale;
                 const qreal rx = path.rect.width() * horizontalScale / 2.0;
                 const qreal ry = path.rect.height() * verticalScale / 2.0;
-                if (shape->brush() != Qt::NoBrush)
+                if (shape->brush().style() == Qt::SolidPattern)
                     element->properties.insert("fill", colorToSlint(shape->brush().color()));
-                if (shape->pen().style() == Qt::NoPen) {
+                if (!slintPlainPen(shape->pen())) {
                     element->properties.insert("stroke", "transparent");
                 } else {
                     element->properties.insert("stroke", colorToSlint(shape->pen().color()));
@@ -911,6 +1002,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         }
         const auto shapeShadow = parseDropShadow(shape->dropShadow());
         if (shapeShadow) {
+            drawn.dropShadow = true;
             element2.properties.insert("drop-shadow-color", shapeShadow->color.name(QColor::HexArgb));
             const auto offset = dropShadowOffset(*shapeShadow, true);
             element2.properties.insert("drop-shadow-offset-x", u"%1px"_s.ARGF(offset.x()));
@@ -919,7 +1011,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         }
 
         if (!shape->gradient()) {
-            if (shape->pen().style() != Qt::NoPen) {
+            if (slintPlainPen(shape->pen())) {
                 qreal dw = computeStrokeWidth(shape->pen(), unitScale);
                 outputRect(adjustRectForStroke(path.rect, shape->strokeAlignment(), dw), &element2);
                 element2.properties.insert("border-width", u"%1px"_s.ARGF(dw));
@@ -974,7 +1066,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 break;
             }
         } else {
-            if (shape->brush() != Qt::NoBrush)
+            if (shape->brush().style() == Qt::SolidPattern)
                 element2.properties.insert("background", shape->brush().color().name());
         }
         if (path.radius > 0)
@@ -1037,11 +1129,15 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             }
         } else {
             element->properties.insert("stroke-width", u"%1px"_s.ARGF(shape->pen().width() * unitScale));
-            if (shape->pen().style() == Qt::NoPen)
+            if (!slintPlainPen(shape->pen()))
                 element->properties.insert("stroke", "transparent");
             else
                 element->properties.insert("stroke", shape->pen().color().name());
-            element->properties.insert("fill", shape->brush().color().name());
+            // A texture brush (diamond gradient) or a pattern fill is left out
+            if (shape->brush().style() == Qt::SolidPattern)
+                element->properties.insert("fill", shape->brush().color().name());
+            else
+                element->properties.insert("fill", "transparent");
         }
         if (!outputPath(path.path, element))
             return false;
@@ -1099,23 +1195,11 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             default:
                 break;
             }
-        } else {
-            if (shape->brush() != Qt::NoBrush) {
-                element2.properties.insert("background", shape->brush().color().name());
-            } else {
-                // No gradient and no brush (e.g. pattern fill) — fall back to image
-                imageStore = QPsdImageStore(dir, "images"_L1);
-                const QImage img = shape->image();
-                if (!img.isNull()) {
-                    const QString name = saveLayerImage(shape);
-                    if (!name.isEmpty()) {
-                        element2.type = "Image";
-                        element2.properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-                        element2.properties.insert("image-fit", "contain");
-                    }
-                }
-            }
+        } else if (shape->brush().style() == Qt::SolidPattern) {
+            element2.properties.insert("background", shape->brush().color().name());
         }
+        // No gradient and no solid colour (a pattern fill, a diamond
+        // gradient or no fill at all): the rectangle stays without a fill
         element->children.append(element2);
         break; }
     default:
@@ -1132,38 +1216,10 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
     if (name.isEmpty())
         return true;
 
-    // Apply color overlay (SOFI) effect by baking it into the exported PNG
-    for (const auto &effect : image->effects()) {
-        if (effect.canConvert<QPsdSofiEffect>()) {
-            const auto sofi = effect.value<QPsdSofiEffect>();
-            if (sofi.blendMode() == QPsdBlend::Mode::Normal) {
-                const QString path = dir.absoluteFilePath("images/"_L1 + name);
-                QImage img(path);
-                if (!img.isNull()) {
-                    img = img.convertToFormat(QImage::Format_ARGB32);
-                    const QColor overlayColor(sofi.nativeColor());
-                    const qreal opacity = sofi.opacity();
-                    const int or_ = overlayColor.red();
-                    const int og = overlayColor.green();
-                    const int ob = overlayColor.blue();
-                    for (int y = 0; y < img.height(); ++y) {
-                        QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
-                        for (int x = 0; x < img.width(); ++x) {
-                            const int a = qAlpha(line[x]);
-                            if (a == 0) continue;
-                            const int r = qRound(qRed(line[x]) * (1.0 - opacity) + or_ * opacity);
-                            const int g = qRound(qGreen(line[x]) * (1.0 - opacity) + og * opacity);
-                            const int b = qRound(qBlue(line[x]) * (1.0 - opacity) + ob * opacity);
-                            line[x] = qRgba(r, g, b, a);
-                        }
-                    }
-                    img.save(path);
-                }
-            } else {
-                qWarning() << sofi.blendMode() << "not supported blend mode for Slint color overlay";
-            }
-        }
-    }
+    // Satin, inner glow and the gradient overlay are painted into the layer
+    // image by saveLayerImage; a color overlay is not (Slint has no tint of
+    // its own for it) and is reported
+    drawn.layerImage = true;
 
     element->type = "Image";
     if (!outputBase(imageIndex, element, imports))
@@ -1173,6 +1229,7 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
 
     const auto *border = image->border();
     if (border && border->isEnable()) {
+        drawn.stroke = true;
         const qreal bw = border->size() * unitScale;
         Element wrapper;
         wrapper.type = "Rectangle";
@@ -1216,239 +1273,182 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
     return true;
 };
 
-// Emit a layer QPsdLayerBake decided to bake: an Image showing the layer's
-// region of the Photoshop-merged composite (images/<name>_baked.png), with
-// opacity 1 and without masks or effects (they are part of the composite).
-//
-// - A baked folder becomes a Rectangle at the folder's own rect holding the
-//   baked Image. The baked Image already holds every descendant, so the
-//   subtree is skipped: no descendant is emitted or baked again.
-// - An adjustment layer changes the pixels below it. Its coverage is
-//   everything below it up to the nearest isolated group (the whole canvas
-//   at top level), so its baked Image covers the layers below it with the
-//   adjusted result; those layers stay as native elements underneath.
-bool QPsdExporterSlintPlugin::outputBaked(const QModelIndex &index, Element *element, ImportData *imports, ExportData *exports,
-                                          const QPsdLayerBake::Capabilities &caps) const
-{
-    const auto *item = model()->layerItem(index);
-    const auto result = QPsdLayerBake::bake(model(), index, caps);
-    if (!item || result.isNull())
-        return false;
-
-    imageStore = QPsdImageStore(dir, "images"_L1);
-    const QSize scaledSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
-                           qMax(1, qRound(result.rect.height() * verticalScale)));
-    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
-    if (name.isEmpty())
-        return false;
-
-    Element image;
-    image.type = "Image"_L1;
-    image.properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-    image.properties.insert("image-fit", "fill");
-
-    if (item->type() == QPsdAbstractLayerItem::Folder) {
-        element->type = "Rectangle"_L1;
-        // Like outputFolder(): an empty folder rect leaves the size to Slint
-        const QRect folderRect = computeBaseRect(index);
-        outputRect(folderRect, element, true);
-        outputRect(result.rect.translated(-item->rect().topLeft()), &image);
-
-        element->children.append(image);
-        return true;
-    }
-
-    // Parent-relative position, the same convention as computeBaseRect()
-    QRect rect = result.rect;
-    if (index.parent().isValid()) {
-        if (const auto *parentItem = model()->layerItem(index.parent()))
-            rect.translate(-parentItem->rect().topLeft());
-    }
-    image.id = element->id;
-    *element = image;
-    outputRect(rect, element);
-    return true;
-}
-
-// Separable Gaussian blur of an 8-bit coverage image (sigma in pixels)
-static void blurCoverage(QImage &coverage, double sigma)
-{
-    const int radius = qCeil(3.0 * sigma);
-    if (radius <= 0 || coverage.isNull())
-        return;
-    QList<float> kernel(2 * radius + 1);
-    float sum = 0;
-    for (int k = -radius; k <= radius; ++k) {
-        kernel[k + radius] = float(std::exp(-(k * k) / (2.0 * sigma * sigma)));
-        sum += kernel[k + radius];
-    }
-    for (float &k : kernel)
-        k /= sum;
-    const int w = coverage.width();
-    const int h = coverage.height();
-    QList<float> tmp(qsizetype(w) * h);
-    for (int y = 0; y < h; ++y) {
-        const uchar *src = coverage.constScanLine(y);
-        for (int x = 0; x < w; ++x) {
-            float acc = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                const int sx = x + k;
-                if (sx >= 0 && sx < w)
-                    acc += kernel[k + radius] * src[sx];
-            }
-            tmp[qsizetype(y) * w + x] = acc;
-        }
-    }
-    for (int y = 0; y < h; ++y) {
-        uchar *dst = coverage.scanLine(y);
-        for (int x = 0; x < w; ++x) {
-            float acc = 0;
-            for (int k = -radius; k <= radius; ++k) {
-                const int sy = y + k;
-                if (sy >= 0 && sy < h)
-                    acc += kernel[k + radius] * tmp[qsizetype(sy) * w + x];
-            }
-            dst[x] = uchar(qBound(0, qRound(acc), 255));
-        }
-    }
-}
-
-// A vector mask below full density or with a feather has no Slint
-// counterpart: Slint can only clip hard to a path. Photoshop shows the layer
-// outside the mask at (255 - density) / 255 and softens the mask edge with a
-// Gaussian of sigma = feather, so the layer is drawn into an image with that
-// alpha: a shape's fill over the whole canvas (a fill layer fills the
-// canvas; the vector mask is what limits it), an image layer's pixels at
-// its rect. Returns false, leaving element untouched, when the layer has no
-// such mask or its content cannot be drawn here (strokes, effects, raster
-// masks): the native output is used then.
-bool QPsdExporterSlintPlugin::outputSoftVectorMask(const QModelIndex &index, Element *element, ImportData *imports) const
+// Reports what Slint cannot draw of a layer: an adjustment layer as a whole,
+// a blend mode, a clipping mask, masks and the layer effects the output
+// functions did not draw (drawn). The layer's element is kept as it is.
+void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
 {
     const auto *item = model()->layerItem(index);
     if (!item)
-        return false;
-    const auto vm = item->vectorMask();
-    const quint8 density = item->vectorMaskDensity();
-    const double feather = item->vectorMaskFeather();
-    if (vm.type == QPsdAbstractLayerItem::PathInfo::None || (density >= 255 && feather <= 0))
-        return false;
-    if (!item->effects().isEmpty() || !item->dropShadow().isEmpty() || item->border()
-        || !item->layerMask().isNull())
-        return false;
-
-    QPainterPath maskPath;
-    switch (vm.type) {
-    case QPsdAbstractLayerItem::PathInfo::Rectangle:
-        maskPath.addRect(vm.rect);
-        break;
-    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
-        maskPath.addRoundedRect(vm.rect, vm.radius, vm.radius);
-        break;
-    default:
-        maskPath = vm.path;
-        break;
-    }
-    if (maskPath.isEmpty())
-        return false;
-
-    const QRect canvas(QPoint(0, 0), canvasSize());
-    const QPoint origin = item->rect().topLeft();
-    QImage content(canvas.size(), QImage::Format_ARGB32_Premultiplied);
-    if (content.isNull())
-        return false;
-    content.fill(Qt::transparent);
-    switch (item->type()) {
-    case QPsdAbstractLayerItem::Shape: {
-        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
-        if (shape->pen().style() != Qt::NoPen)
-            return false;
-        const QBrush brush = shape->gradient() ? QBrush(*shape->gradient()) : shape->brush();
-        if (brush.style() == Qt::NoBrush)
-            return false;
-        QPainter p(&content);
-        p.translate(origin);
-        p.fillRect(QRectF(canvas.translated(-origin)), brush);
-        break; }
-    case QPsdAbstractLayerItem::Image: {
-        const QImage image = item->image();
-        if (image.isNull())
-            return false;
-        QPainter p(&content);
-        p.drawImage(origin, image);
-        break; }
-    default:
-        return false;
+        return;
+    const auto type = item->type();
+    if (type == QPsdAbstractLayerItem::Adjustment) {
+        const auto *adjustment = static_cast<const QPsdAdjustmentLayerItem *>(item);
+        reportUnsupported(item, u"adjustment layer %1"_s.arg(slintAdjustmentName(adjustment->adjustmentKey())));
+        return;
     }
 
-    QImage coverage(canvas.size(), QImage::Format_Grayscale8);
-    coverage.fill(0);
-    {
-        QImage paint(canvas.size(), QImage::Format_ARGB32_Premultiplied);
-        paint.fill(Qt::transparent);
-        QPainter p(&paint);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.translate(origin);
-        p.fillPath(maskPath, Qt::black);
-        p.end();
-        for (int y = 0; y < canvas.height(); ++y) {
-            const QRgb *in = reinterpret_cast<const QRgb *>(paint.constScanLine(y));
-            uchar *out = coverage.scanLine(y);
-            for (int x = 0; x < canvas.width(); ++x)
-                out[x] = uchar(qAlpha(in[x]));
+    const auto blendMode = item->record().blendMode();
+    if (!slintIsPlainBlend(blendMode)) {
+        reportUnsupported(item, (type == QPsdAbstractLayerItem::Folder ? u"group blend mode %1"_s
+                                                                       : u"blend mode %1"_s)
+                                    .arg(slintBlendName(blendMode)));
+    }
+
+    // A clipped layer needs a base layer below it in the same group
+    if (item->record().clipping() == QPsdLayerRecord::NonBase
+        && index.row() + 1 < model()->rowCount(index.parent())) {
+        reportUnsupported(item, u"clipping mask"_s);
+    }
+
+    // Layer masks are applied to the images of image layers; vector
+    // elements, texts and groups have none
+    if (!item->layerMask().isNull() && type != QPsdAbstractLayerItem::Image)
+        reportUnsupported(item, u"layer mask"_s);
+    // A shape's vector mask is its geometry (reportShapeOmissions); a group
+    // is clipped by a full-size rectangle only
+    if (type != QPsdAbstractLayerItem::Shape && !drawn.groupClip
+        && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
+        reportUnsupported(item, u"vector mask"_s);
+    }
+
+    const auto effects = slintLayerEffects(item);
+    for (const SlintEffect effect : effects) {
+        bool isDrawn = false;
+        switch (effect) {
+        case SlintEffect::InnerGlow:
+        case SlintEffect::Satin:
+        case SlintEffect::GradientOverlay:
+            // Painted into the layer image by saveLayerImage
+            isDrawn = drawn.layerImage;
+            break;
+        case SlintEffect::DropShadow:
+            isDrawn = drawn.dropShadow;
+            break;
+        case SlintEffect::Stroke:
+            isDrawn = drawn.stroke && item->borders().size() <= 1;
+            break;
+        default:
+            break;
         }
+        if (!isDrawn)
+            reportUnsupported(item, slintEffectName(effect));
     }
-    if (feather > 0)
-        blurCoverage(coverage, feather);
+    if (item->layerBlur() > 0)
+        reportUnsupported(item, u"layer blur"_s);
+}
 
-    // alpha = outside + (1 - outside) * coverage, outside = (255 - density) / 255
-    const int outside = 255 - density;
-    QImage out = content.convertToFormat(QImage::Format_ARGB32);
-    int left = canvas.width(), right = -1, top = canvas.height(), bottom = -1;
-    for (int y = 0; y < canvas.height(); ++y) {
-        const uchar *c = coverage.constScanLine(y);
-        QRgb *line = reinterpret_cast<QRgb *>(out.scanLine(y));
-        for (int x = 0; x < canvas.width(); ++x) {
-            const int m = outside + (255 - outside) * c[x] / 255;
-            const int a = (qAlpha(line[x]) * m + 127) / 255;
-            line[x] = qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]), a);
-            if (a) {
-                left = std::min(left, x);
-                right = std::max(right, x);
-                top = std::min(top, y);
-                bottom = std::max(bottom, y);
+// Reports what a Slint Text cannot draw of a text layer. Faux bold and faux
+// italic are drawn as a bold weight and an italic style, so they are not
+// reported.
+void QPsdExporterSlintPlugin::reportTextOmissions(const QPsdTextLayerItem *text) const
+{
+    QStringList omitted;
+    const auto omit = [&omitted](const QString &attribute) {
+        if (!omitted.contains(attribute))
+            omitted.append(attribute);
+    };
+    if (text->isWarped())
+        omit(u"text warp"_s);
+    {
+        // A uniform scale is folded into the font size
+        const QTransform t = text->transform();
+        if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+            || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
+            omit(u"text transform"_s);
+    }
+    const auto isEmoji = [](char32_t c) {
+        return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
+    };
+    for (const auto &run : text->runs()) {
+        if (run.fontCaps == 1)
+            omit(u"small caps"_s);
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            omit(u"glyph scale"_s);
+        if (qAbs(run.baselineShift) > 0.001)
+            omit(u"baseline shift"_s);
+        // Slint Text draws neither the bullet / number markers nor their indent
+        if (run.listLevel >= 0)
+            omit(u"list marker"_s);
+        for (const char32_t c : run.text.toUcs4()) {
+            if (isEmoji(c)) {
+                omit(u"color emoji glyphs"_s);
+                break;
             }
         }
     }
-    if (right < 0)
-        return false;
-    const QRect bounds(QPoint(left, top), QPoint(right, bottom));
-    QImage cropped = out.copy(bounds);
-    const QSize scaledSize(qMax(1, qRound(bounds.width() * horizontalScale)),
-                           qMax(1, qRound(bounds.height() * verticalScale)));
-    if (cropped.size() != scaledSize)
-        cropped = cropped.scaled(scaledSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    for (const QString &attribute : std::as_const(omitted))
+        reportUnsupported(text, attribute);
+}
 
-    imageStore = QPsdImageStore(dir, "images"_L1);
-    const QString name = imageStore.save(imageFileName(item->name(), "PNG"_L1), cropped, "PNG");
-    if (name.isEmpty())
-        return false;
+// Reports the fill, stroke and mask attributes of a shape layer that
+// outputShape() leaves out
+void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *shape) const
+{
+    const auto path = shape->pathInfo();
+    // outputShape() draws a non-square rounded rectangle with a full radius
+    // as an elliptic Path with a solid fill only
+    const bool ellipse = path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
+        && path.radius * 2 >= qMin(path.rect.width(), path.rect.height())
+        && path.rect.width() != path.rect.height();
+    const auto gradientName = [](const QGradient *g) {
+        switch (g->type()) {
+        case QGradient::LinearGradient: return u"linear gradient fill"_s;
+        case QGradient::RadialGradient: return u"radial gradient fill"_s;
+        case QGradient::ConicalGradient: return u"angle gradient fill"_s;
+        default: break;
+        }
+        return u"gradient fill"_s;
+    };
 
-    Element image;
-    image.id = element->id;
-    image.type = "Image"_L1;
-    // Opacity as for the native element (layer and fill opacity)
-    outputBase(index, &image, imports);
-    // Parent-relative position, the same convention as computeBaseRect()
-    QRect rect = bounds;
-    if (index.parent().isValid()) {
-        if (const auto *parentItem = model()->layerItem(index.parent()))
-            rect.translate(-parentItem->rect().topLeft());
+    const QGradient *g = effectiveGradient(shape);
+    if (g) {
+        const bool supported = g->type() == QGradient::LinearGradient
+            || g->type() == QGradient::RadialGradient
+            || g->type() == QGradient::ConicalGradient;
+        if (!supported || ellipse)
+            reportUnsupported(shape, gradientName(g));
+    } else if (shape->brush().style() == Qt::TexturePattern) {
+        // Only the diamond gradient is sampled into a texture brush
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+    } else if (shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty()) {
+        reportUnsupported(shape, u"pattern fill"_s);
     }
-    outputRect(rect, &image);
-    image.properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-    image.properties.insert("image-fit", "fill");
-    *element = image;
-    return true;
+
+    const QPen pen = shape->pen();
+    if (pen.style() != Qt::NoPen) {
+        if (pen.brush().gradient()) {
+            reportUnsupported(shape, u"gradient stroke"_s);
+        } else if (pen.brush().style() == Qt::TexturePattern) {
+            reportUnsupported(shape, shape->strokePatternId().isEmpty() ? u"diamond gradient stroke"_s
+                                                                        : u"pattern stroke"_s);
+        } else {
+            // outputShape() draws no stroke on a gradient-filled rectangle or
+            // path, nor on a shape without a path
+            bool omitted = false;
+            switch (path.type) {
+            case QPsdAbstractLayerItem::PathInfo::Rectangle:
+            case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+                omitted = !ellipse && shape->gradient();
+                break;
+            case QPsdAbstractLayerItem::PathInfo::Path:
+                omitted = g;
+                break;
+            default:
+                omitted = true;
+                break;
+            }
+            if (omitted)
+                reportUnsupported(shape, u"stroke"_s);
+        }
+    }
+
+    if (shape->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
+        if (shape->vectorMaskDensity() < 255)
+            reportUnsupported(shape, u"vector mask density"_s);
+        if (shape->vectorMaskFeather() > 0)
+            reportUnsupported(shape, u"vector mask feather"_s);
+    }
 }
 
 bool QPsdExporterSlintPlugin::converTo(Element *element, ImportData *imports, const QPsdExporterTreeItemModel::ExportHint &hint) const
