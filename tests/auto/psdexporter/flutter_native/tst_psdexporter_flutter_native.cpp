@@ -66,7 +66,8 @@ void tst_PsdExporterFlutterNative::multipleEffects()
     QVERIFY(dart.contains("BlendMode.multiply"));
     QVERIFY(dart.contains("ColorFilter.mode(Color.fromARGB(128, 255, 128, 0), BlendMode.srcATop)"));
     QVERIFY(dart.contains("Border.all("));
-    QVERIFY(dart.contains("left: -2"));
+    // An outside stroke: the border is drawn out of the layer box
+    QVERIFY(dart.contains("strokeAlign: BorderSide.strokeAlignOutside"));
     QVERIFY(dart.contains("Positioned.fill("));
 }
 
