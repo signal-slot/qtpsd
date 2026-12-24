@@ -70,9 +70,8 @@ struct Row { const char *file; double minimum; };
 // score minus about two points; the other files score 100 and get 98. 0
 // means smoke only.
 //
-// mask/multiple_masks.psd and mask/vector_mask_density.psd are being fixed by
-// other plan items; their floors stay at 0 so the guard cannot block those
-// fixes, which only raise the scores.
+// mask/multiple_masks.psd scores 43.13 and vector_mask_density.psd 100 on
+// Linux offscreen; their floors are the measured score minus 1.5, rounded down.
 static const Row rows[] = {
     {"mask/clipping_chain.psd", 98},
     {"mask/clipping_mask.psd", 98},
@@ -84,9 +83,9 @@ static const Row rows[] = {
     {"mask/mask_disabled.psd", 98},
     {"mask/mask_inverted.psd", 98},
     {"mask/multiple_layer_masks.psd", 98},
-    {"mask/multiple_masks.psd", 0},
+    {"mask/multiple_masks.psd", 41},
     {"mask/vector_mask_combined.psd", 98},
-    {"mask/vector_mask_density.psd", 0},
+    {"mask/vector_mask_density.psd", 98},
     {"mask/vector_mask_disabled.psd", 98},
     {"mask/vector_mask_ellipse.psd", 98},
     {"mask/vector_mask_feather.psd", 90},
