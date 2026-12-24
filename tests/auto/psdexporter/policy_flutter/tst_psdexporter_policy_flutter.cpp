@@ -17,6 +17,7 @@ class tst_PsdExporterPolicyFlutter : public QObject
 private slots:
     void keptReportedNoExtraImage_data();
     void keptReportedNoExtraImage();
+    void solidFillIsDrawn();
     void noLayersKeepsMergedImage();
 };
 
@@ -94,6 +95,31 @@ void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage()
 
     // (3) no image beyond the allowed ones
     QCOMPARE(r.images, images);
+}
+
+// The solid fill (SoCo) of the effects shape is drawn natively: its colour is in the
+// Dart code and no "fill" attribute is reported (the outer glow is, see the rows above).
+void tst_PsdExporterPolicyFlutter::solidFillIsDrawn()
+{
+    QTemporaryDir psdDir;
+    QVERIFY(psdDir.isValid());
+    QString error;
+    const auto all = PF::writeAll(psdDir.path(), &error);
+    const QString id = QString::fromLatin1(PF::EffectsShapeId);
+    QVERIFY2(all.contains(id), qPrintable(error));
+
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::Flutter, all.value(id), &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+
+    const QString layer = QString::fromLatin1(PF::EffectsShapeLayerName);
+    const QColor c = PF::EffectsShapeFillColor;
+    const QString argb = QStringLiteral("Color.fromARGB(255, %1, %2, %3)")
+                                 .arg(c.red()).arg(c.green()).arg(c.blue());
+    QVERIFY2(r.code.contains(argb), qPrintable(r.code));
+    QVERIFY2(!PA::isReported(r.unsupported, layer, u"fill"_s), "drawn solid fill is reported");
+    QVERIFY2(!PA::isReported(r.unsupported, layer, u"solid fill"_s), "drawn solid fill is reported");
+    QCOMPARE(r.images, QStringList{ pixelImage });
 }
 
 void tst_PsdExporterPolicyFlutter::noLayersKeepsMergedImage()
