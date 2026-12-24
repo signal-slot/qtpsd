@@ -306,6 +306,17 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
             QRect compactRect = indexRectMap.value(index);
             QPoint delta = rectBounds.topLeft() - item->rect().topLeft();
             rect.moveTopLeft(compactRect.topLeft() + delta);
+        } else if (index.parent().isValid()
+                   && model()->layerHint(index).type != QPsdExporterTreeItemModel::ExportHint::Merged) {
+            // rectBounds is in document coordinates; make it relative to
+            // the parent element as computeBaseRect() does for the layer
+            // rect, which every other child of the folder gets. A Photoshop
+            // group's record rect is normally empty at (0, 0) (unchanged
+            // output); positioned folders (Figma frames) placed their texts
+            // at their document position inside the folder, i.e. shifted
+            // by the folder's offset.
+            if (const auto *parentItem = model()->layerItem(index.parent()))
+                rect.translate(-parentItem->rect().topLeft());
         }
         rect = adjustRectForMerge(index, rect);
     }
@@ -1891,14 +1902,47 @@ QList<qreal> runTrackings(const QPsdTextLayerItem *text)
     return ret;
 }
 
-// Transform of the text (type tool) to the document, without translation
+// True when the text has no type tool data (TySh) of its own, as text built
+// by an importer (Figma); its geometry is then QPsdTextLayerItem::transform()
+bool hasTypeToolTransform(const QPsdTextLayerItem *text)
+{
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    return tysh.transform().size() >= 6;
+}
+
+// Transform of the text (type tool) to the document, without translation.
+// Text without TySh data (Figma) takes the linear part of transform().
 QTransform textTransform(const QPsdTextLayerItem *text)
 {
     const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
     const auto t = tysh.transform();
-    if (t.size() < 6)
-        return {};
+    if (t.size() < 6) {
+        const QTransform m = text->transform();
+        return QTransform(m.m11(), m.m12(), m.m21(), m.m22(), 0, 0);
+    }
     return QTransform(t[0], t[1], t[2], t[3], 0, 0);
+}
+
+// A text without TySh data that its transform() rotates (Figma): the
+// rotation in degrees (y down, clockwise), nullopt when the text is not
+// rotated or comes from Photoshop (whose rotation is handled with TySh)
+std::optional<qreal> importedTextRotation(const QPsdTextLayerItem *text)
+{
+    if (hasTypeToolTransform(text))
+        return std::nullopt;
+    const QTransform m = text->transform();
+    if (qFuzzyIsNull(m.m12()) && qFuzzyIsNull(m.m21()))
+        return std::nullopt;
+    return text->rotationAngle();
+}
+
+// True when the linear part of a text transform is a pure rotation (no
+// scale, skew or mirror), which Item.rotation expresses exactly
+bool isRigidRotation(const QTransform &m)
+{
+    constexpr qreal eps = 0.01;
+    return qAbs(std::hypot(m.m11(), m.m12()) - 1) < eps && qAbs(std::hypot(m.m21(), m.m22()) - 1) < eps
+        && qAbs(m.m11() * m.m21() + m.m12() * m.m22()) < eps && m.m11() * m.m22() - m.m12() * m.m21() > 0;
 }
 
 // Font metrics of a run at the pixel size the Text gets, in whole pixels.
@@ -2071,6 +2115,24 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     const bool translatable = model()->layerHint(textIndex).properties.contains("translatable"_L1);
     auto formatText = [translatable](const QString &literal) {
         return translatable ? u"qsTr(\"%1\")"_s.arg(literal) : u"\"%1\""_s.arg(literal);
+    };
+    // Turns a text element placed at the top left corner of its rotated box
+    // (importedTextRotation()) about that corner. outputBase() places it at
+    // whole pixels: `fraction` is the rounded-off part, given back as a
+    // Translate (applied after the rotation, in the parent's frame) so the
+    // corner lands where transform() maps it.
+    auto applyImportedTextRotation = [&](Element *textElement, qreal angle, const QPointF &fraction) {
+        textElement->properties.insert("transformOrigin", "Item.TopLeft"_L1);
+        textElement->properties.insert("rotation", angle);
+        const bool hasTransform = std::any_of(textElement->children.cbegin(), textElement->children.cend(),
+            [](const Element &child) { return child.type.startsWith("transform:"_L1); });
+        if (!hasTransform && !fraction.isNull()) {
+            Element translate;
+            translate.type = "transform: Translate";
+            translate.properties.insert("x", std::round(fraction.x() * horizontalScale * 1000) / 1000);
+            translate.properties.insert("y", std::round(fraction.y() * verticalScale * 1000) / 1000);
+            textElement->children.append(translate);
+        }
     };
     const auto runs = text->runs();
     if (runs.isEmpty()) {
@@ -2288,9 +2350,15 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             // Rotated (or skewed) text: QPsdTextLayerItem already sizes the
             // runs in document pixels (rotation-free axis length), so lay
             // the text out as is and rotate it about the text origin.
+            // Text built without TySh (Figma) gives its rotation through
+            // transform(); a quarter turn (m22 = 0) is rotated too.
             const QTransform tm = textTransform(text);
             const bool vertical = text->orientation() == Qt::Vertical;
-            if (vertical || ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01)) {
+            const bool importedRotation = importedTextRotation(text).has_value();
+            if (importedRotation && !isRigidRotation(tm))
+                reportUnsupported(textLayer, u"text transform scale, skew or mirror"_s);
+            if (vertical || importedRotation
+                || ((!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())) && qAbs(tm.m22()) > 0.01)) {
                 const Span &rotatedSpan = span;
                 const auto &rotatedRun = rotatedSpan.run;
                 const RunMetrics rfm = runMetrics(rotatedRun);
@@ -2449,10 +2517,22 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         }
 
         element->type = "Item";
-        const QRectF rect(bounds.x(), text->textOrigin().y() - maxAscent,
-                          bounds.width(), maxAscent + baseline + lines.last().descent);
+        QRectF rect(bounds.x(), text->textOrigin().y() - maxAscent,
+                    bounds.width(), maxAscent + baseline + lines.last().descent);
+        // Text built without TySh (Figma) and rotated by transform():
+        // bounds() is in text space, where the text origin is (0, 0). Lay
+        // the block out there and turn it about its top left corner, which
+        // transform() maps into the document.
+        const auto importedRotation = importedTextRotation(text);
+        if (importedRotation) {
+            if (!isRigidRotation(textTransform(text)))
+                reportUnsupported(textLayer, u"text transform scale, skew or mirror"_s);
+            rect.moveTopLeft(text->transform().map(QPointF(bounds.x(), -maxAscent)));
+        }
         if (!outputBase(textIndex, element, imports, rect.toRect()))
             return false;
+        if (importedRotation)
+            applyImportedTextRotation(element, *importedRotation, rect.topLeft() - rect.toRect().topLeft());
 
         for (qsizetype i = 0; i < lines.size(); ++i) {
             const auto &line = lines.at(i);
@@ -2525,12 +2605,40 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     // indents in the layout of several runs below
     const bool paragraphList = isParagraph && supportsFontFamily()
         && std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listId >= 0; });
+
+    // Text built without TySh (Figma) and rotated by transform(): bounds()
+    // and so computeTextBounds() are in text space (the box of paragraph
+    // text at (0, 0); point text around its baseline anchor at (0, 0)).
+    // The box keeps its size; it goes where transform() maps its top left
+    // corner and is turned about that corner. Qt for MCUs has no rotation
+    // of Text: there the box is centred on the rotated one, unrotated.
+    const auto importedRotation = importedTextRotation(text);
+    QRectF rotatedBox;
+    if (importedRotation) {
+        rotatedBox = computeTextBounds(text);
+        if (!isParagraph)
+            rotatedBox.translate(0, -text->textOrigin().y());
+        const QPointF center = text->transform().map(rotatedBox.center());
+        rotatedBox.moveTopLeft(text->transform().map(rotatedBox.topLeft()));
+        if (!supportsFontFamily()) {
+            reportUnsupported(textLayer, u"text rotation"_s);
+            rotatedBox.moveCenter(center);
+        } else if (!isRigidRotation(textTransform(text))) {
+            reportUnsupported(textLayer, u"text transform scale, skew or mirror"_s);
+        }
+    }
+    auto finishImportedRotation = [&](Element *textElement) {
+        if (importedRotation && supportsFontFamily())
+            applyImportedTextRotation(textElement, *importedRotation,
+                                      rotatedBox.topLeft() - rotatedBox.toRect().topLeft());
+    };
+
     if (runs.size() == 1 && !paragraphList) {
         const auto run = runs.first();
         element->type = "Text";
         if (supportsFontFamily())
             element->properties.insert("renderType", "Text.NativeRendering"_L1);
-        QRect rect = computeTextBounds(text);
+        QRect rect = importedRotation ? rotatedBox.toRect() : computeTextBounds(text);
         if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText) {
             // WordWrap (not Wrap) so a label that just barely overflows the
             // Figma bbox under Qt's text engine doesn't break in the middle
@@ -2585,11 +2693,13 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         // No clip on Text — the Figma bbox is a layout hint, not a render
         // bound; clipping crops descenders when Qt's metrics differ slightly
         // from Figma's.
+        finishImportedRotation(element);
     } else {
         element->type = "Item";
-        QRect multiRect = computeTextBounds(text);
+        QRect multiRect = importedRotation ? rotatedBox.toRect() : computeTextBounds(text);
         if (!outputBase(textIndex, element, imports, multiRect))
             return false;
+        finishImportedRotation(element);
 
         Element column;
         column.type = "Column";
@@ -3066,6 +3176,14 @@ static QPen quickStrokePen(const QPsdShapeLayerItem *shape)
     if (isBrushStroke(pen))
         pen.setStyle(Qt::NoPen);
     return pen;
+}
+
+// The width a Rectangle border or ShapePath stroke gets: the pen's real
+// width (QPen::width() rounds it, so a 1.5 px Figma stroke became 2 px), at
+// least one pixel as computeStrokeWidth() keeps it
+static qreal quickStrokeWidth(const QPen &pen, qreal unitScale)
+{
+    return std::max(1.0, pen.widthF() * unitScale);
 }
 
 // The area the vector stroke covers, in layer coordinates, with the stroke
@@ -3874,7 +3992,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                 imports->insert("QtQuick.Shapes");
                 Element shapeElem;
                 shapeElem.type = "Shape";
-                qreal dw = computeStrokeWidth(pen, unitScale);
+                qreal dw = quickStrokeWidth(pen, unitScale);
                 QRectF strokeRect = adjustRectForStroke(path.rect, shape->strokeAlignment(), dw);
                 if (filled) {
                     if (!outputBase(shapeIndex, &shapeElem, imports))
@@ -3960,7 +4078,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     outputRect(path.rect, &rectElement);
                 }
                 if (pen.style() != Qt::NoPen && supportsRectangleBorder()) {
-                    qreal dw = computeStrokeWidth(pen, unitScale);
+                    qreal dw = quickStrokeWidth(pen, unitScale);
                     outputRect(adjustRectForStroke(path.rect, shape->strokeAlignment(), dw), &rectElement);
                     rectElement.properties.insert("border.width", dw);
                     rectElement.properties.insert("border.color", u"\"%1\""_s.arg(pen.color().name(QColor::HexArgb)));
@@ -4253,7 +4371,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
             if (needsShapePath) {
                 // Dashed or gradient stroke: use Shape+ShapePath (Rectangle.border can't do these)
                 imports->insert("QtQuick.Shapes");
-                qreal dw = computeStrokeWidth(pen, unitScale);
+                qreal dw = quickStrokeWidth(pen, unitScale);
                 QRectF strokeRect = adjustRectForStroke(path.rect, shape->strokeAlignment(), dw);
                 const qreal w = strokeRect.width() * horizontalScale;
                 const qreal h = strokeRect.height() * verticalScale;
@@ -4327,7 +4445,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     element->children.append(rectElement);
             } else {
                 if (pen.style() != Qt::NoPen && supportsRectangleBorder()) {
-                    qreal dw = computeStrokeWidth(pen, unitScale);
+                    qreal dw = quickStrokeWidth(pen, unitScale);
                     outputRect(adjustRectForStroke(path.rect, shape->strokeAlignment(), dw), &rectElement);
                     rectElement.properties.insert("border.width", dw);
                     rectElement.properties.insert("border.color", u"\"%1\""_s.arg(pen.color().name(QColor::HexArgb)));

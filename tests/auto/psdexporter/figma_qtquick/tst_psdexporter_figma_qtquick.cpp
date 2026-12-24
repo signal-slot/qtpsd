@@ -49,6 +49,14 @@ private slots:
     void hiddenInstanceChild();
     void autoLayoutRow_data();
     void autoLayoutRow();
+    void rotatedBar_data();
+    void rotatedBar();
+    void rotatedTexts_data();
+    void rotatedTexts();
+    void arcRing_data();
+    void arcRing();
+    void frameStroke_data();
+    void frameStroke();
 
 private:
     struct Node {
@@ -59,6 +67,15 @@ private:
         bool visible = true;
         bool clips = false;
         QString parent;
+        QSizeF size; // the node's own (unrotated) size
+        QTransform toCanvas; // node space (0,0,size) -> canvas, relativeTransforms composed
+        QColor stroke; // first visible SOLID stroke, invalid if none
+        qreal strokeWeight = 0;
+        QString strokeAlign;
+        bool hasArc = false;
+        qreal arcStart = 0; // arcData, radians, clockwise from +x (y down)
+        qreal arcEnd = 0;
+        qreal arcInner = 0;
     };
 
     struct Render {
@@ -73,6 +90,7 @@ private:
     static QColor pixel(const QImage &image, QPointF p);
     static bool near(const QColor &a, const QColor &b, int tolerance = 24);
     static QString describe(const QColor &c) { return c.name(QColor::HexArgb); }
+    static int brightness(const QColor &c) { return c.isValid() ? qGray(c.rgb()) : -1; }
 
     QString m_json;
     QTemporaryDir m_images;
@@ -86,9 +104,9 @@ private:
     Render m_render[2];
 };
 
-static QColor solidFill(const QJsonObject &node)
+static QColor solidFill(const QJsonObject &node, QLatin1StringView key = "fills"_L1)
 {
-    for (const auto &v : node.value("fills"_L1).toArray()) {
+    for (const auto &v : node.value(key).toArray()) {
         const auto fill = v.toObject();
         if (!fill.value("visible"_L1).toBool(true) || fill.value("type"_L1).toString() != "SOLID"_L1)
             continue;
@@ -120,8 +138,8 @@ void tst_PsdExporterFigmaQtQuick::loadFixture()
     m_origin = canvas.topLeft();
     m_canvas = canvas.size().toSize();
 
-    std::function<void(const QJsonObject &, const QString &)> walk =
-        [&](const QJsonObject &obj, const QString &parent) {
+    std::function<void(const QJsonObject &, const QString &, const QTransform &)> walk =
+        [&](const QJsonObject &obj, const QString &parent, const QTransform &parentToCanvas) {
             const auto bb = obj.value("absoluteBoundingBox"_L1).toObject();
             Node node;
             node.type = obj.value("type"_L1).toString();
@@ -133,15 +151,38 @@ void tst_PsdExporterFigmaQtQuick::loadFixture()
             node.visible = obj.value("visible"_L1).toBool(true);
             node.clips = obj.value("clipsContent"_L1).toBool();
             node.parent = parent;
+            const auto rt = obj.value("relativeTransform"_L1).toArray();
+            QTransform relative;
+            if (rt.size() == 2) {
+                const auto r0 = rt.at(0).toArray();
+                const auto r1 = rt.at(1).toArray();
+                relative = QTransform(r0.at(0).toDouble(), r1.at(0).toDouble(), r0.at(1).toDouble(),
+                                      r1.at(1).toDouble(), r0.at(2).toDouble(), r1.at(2).toDouble());
+            }
+            node.toCanvas = relative * parentToCanvas;
+            const auto size = obj.value("size"_L1).toObject();
+            node.size = QSizeF(size.value("x"_L1).toDouble(), size.value("y"_L1).toDouble());
+            node.stroke = solidFill(obj, "strokes"_L1);
+            node.strokeWeight = obj.value("strokeWeight"_L1).toDouble();
+            node.strokeAlign = obj.value("strokeAlign"_L1).toString();
+            const auto arc = obj.value("arcData"_L1).toObject();
+            if (!arc.isEmpty()) {
+                node.hasArc = true;
+                node.arcStart = arc.value("startingAngle"_L1).toDouble();
+                node.arcEnd = arc.value("endingAngle"_L1).toDouble();
+                node.arcInner = arc.value("innerRadius"_L1).toDouble();
+            }
             const QString name = obj.value("name"_L1).toString();
             if (!m_nodes.contains(name))
                 m_nodes.insert(name, node);
             m_nodesByName[name].append(node);
             for (const auto &c : obj.value("children"_L1).toArray())
-                walk(c.toObject(), name);
+                walk(c.toObject(), name, node.toCanvas);
         };
+    // Top-level relativeTransforms are page coordinates
+    const QTransform pageToCanvas = QTransform::fromTranslate(-m_origin.x(), -m_origin.y());
     for (const auto &v : page.value("children"_L1).toArray())
-        walk(v.toObject(), QString());
+        walk(v.toObject(), QString(), pageToCanvas);
 }
 
 void tst_PsdExporterFigmaQtQuick::initTestCase()
@@ -168,7 +209,8 @@ void tst_PsdExporterFigmaQtQuick::initTestCase()
 
     for (const auto &name : { u"Section 1"_s, u"Frame A"_s, u"Frame B"_s, u"Card"_s, u"Badge"_s,
                               u"Overflow"_s, u"Inner"_s, u"Dot"_s, u"Hidden"_s, u"Arc"_s, u"Row"_s,
-                              u"Cell 1"_s, u"Cell 2"_s, u"Cell 3"_s })
+                              u"Cell 1"_s, u"Cell 2"_s, u"Cell 3"_s, u"Bar"_s, u"Tilt Up"_s,
+                              u"Tilt Down"_s })
         QVERIFY2(m_nodes.contains(name), qPrintable(name));
 }
 
@@ -535,6 +577,202 @@ void tst_PsdExporterFigmaQtQuick::autoLayoutRow()
     }
     PROBE(r.image, QPointF((row.box.left() + cells.first().box.left()) / 2.0, row.box.center().y()), row.fill);
     PROBE(r.image, QPointF(row.box.center().x(), (row.box.top() + cells.first().box.top()) / 2.0), row.fill);
+}
+
+static QString readQml(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(file.readAll());
+}
+
+void tst_PsdExporterFigmaQtQuick::rotatedBar_data() { addHintRows(); }
+
+// (6) 'Bar', a long thin RECTANGLE rotated by its relativeTransform: drawn
+// along its rotated axis and thin across it (not as its axis-aligned
+// bounding box, which is thick).
+void tst_PsdExporterFigmaQtQuick::rotatedBar()
+{
+    QFETCH(bool, hints);
+    RENDER_OR_FAIL(r);
+
+    const Node bar = m_nodes.value(u"Bar"_s);
+    const Node parent = m_nodes.value(bar.parent);
+    QVERIFY(bar.fill.isValid() && parent.fill.isValid());
+    // The fixture's Bar is long and thin and turned away from the axes, so
+    // its bounding box is much thicker than the bar itself.
+    QVERIFY(bar.size.height() * 10 < bar.size.width());
+    QVERIFY(qAbs(bar.toCanvas.m12()) > 0.1 && qAbs(bar.toCanvas.m11()) > 0.01);
+    QVERIFY(qMin(bar.box.width(), bar.box.height()) > bar.size.height() * 3);
+
+    const qreal w = bar.size.width();
+    const qreal h = bar.size.height();
+    // Along the axis: the bar's colour
+    for (const qreal t : { 0.15, 0.5, 0.85 })
+        PROBE(r.image, bar.toCanvas.map(QPointF(w * t, h / 2)), bar.fill);
+    // Across the axis, a few pixels off either long edge (still inside the
+    // bounding box): the parent frame's fill
+    const qreal off = h / 2 + 5;
+    for (const qreal t : { 0.3, 0.7 }) {
+        for (const qreal side : { -1.0, 1.0 }) {
+            const QPointF p = bar.toCanvas.map(QPointF(w * t, h / 2 + side * off));
+            QVERIFY(bar.box.contains(p));
+            PROBE(r.image, p, parent.fill);
+        }
+    }
+}
+
+void tst_PsdExporterFigmaQtQuick::rotatedTexts_data() { addHintRows(); }
+
+// (7) 'Tilt Up' and 'Tilt Down', TEXT nodes rotated by their
+// relativeTransform: a native Text turned by `rotation` (never an image),
+// with its ink inside the rotated box.
+void tst_PsdExporterFigmaQtQuick::rotatedTexts()
+{
+    QFETCH(bool, hints);
+    RENDER_OR_FAIL(r);
+
+    const QString qml = readQml(r.dir + "/MainWindow.ui.qml"_L1);
+    QList<qreal> rotations;
+    const QRegularExpression rotationLine(u"^\\s*rotation: (-?[0-9.]+)\\s*$"_s,
+                                          QRegularExpression::MultilineOption);
+    for (auto it = rotationLine.globalMatch(qml); it.hasNext();)
+        rotations.append(it.next().captured(1).toDouble());
+
+    for (const auto &name : { u"Tilt Up"_s, u"Tilt Down"_s }) {
+        const Node text = m_nodes.value(name);
+        QCOMPARE(text.type, u"TEXT"_s);
+        const Node parent = m_nodes.value(text.parent);
+        QVERIFY(parent.fill.isValid());
+
+        const qreal angle = qRadiansToDegrees(std::atan2(text.toCanvas.m12(), text.toCanvas.m11()));
+        QVERIFY2(qAbs(angle) > 5, qPrintable(name));
+        QVERIFY2(std::any_of(rotations.cbegin(), rotations.cend(),
+                             [angle](qreal a) { return qAbs(a - angle) < 0.1; }),
+                 qPrintable(u"no Text with rotation %1 for %2"_s.arg(angle).arg(name)));
+
+        // Ink: pixels that differ clearly from the frame's fill. Count the
+        // ink inside the rotated box and the ink in the bounding box away
+        // from the rotated box. Card's border ring may cross the bounding
+        // box; its pixels are left out.
+        const Node card = m_nodes.value(u"Card"_s);
+        const QTransform toLocal = text.toCanvas.inverted();
+        const QRectF local(QPointF(0, 0), text.size);
+        const QRectF grown = local.adjusted(-4, -4, 4, 4);
+        int inside = 0;
+        int outside = 0;
+        const QRect area = text.box.toAlignedRect();
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            for (int x = area.left(); x <= area.right(); ++x) {
+                const QColor c = pixel(r.image, QPointF(x, y));
+                if (!c.isValid() || near(c, parent.fill, 64))
+                    continue;
+                const qreal fromCard = QLineF(card.box.center(), QPointF(x + 0.5, y + 0.5)).length();
+                if (qAbs(fromCard - card.radius) < card.strokeWeight + 3)
+                    continue;
+                const QPointF l = toLocal.map(QPointF(x + 0.5, y + 0.5));
+                if (local.contains(l))
+                    ++inside;
+                else if (!grown.contains(l))
+                    ++outside;
+            }
+        }
+        QVERIFY2(inside >= 20, qPrintable(u"%1: %2 ink pixels in its rotated box"_s.arg(name).arg(inside)));
+        QVERIFY2(outside * 5 <= inside,
+                 qPrintable(u"%1: %2 ink pixels outside its rotated box, %3 inside"_s
+                                .arg(name).arg(outside).arg(inside)));
+    }
+}
+
+void tst_PsdExporterFigmaQtQuick::arcRing_data() { addHintRows(); }
+
+// (8) 'Arc', an ELLIPSE with arcData (a ring sector, innerRadius close to
+// 1): ink at 0.99 of the radius in the middle of its angle range, none at
+// 0.5 of the radius (the frame's fill shows) nor past its ending angle.
+void tst_PsdExporterFigmaQtQuick::arcRing()
+{
+    QFETCH(bool, hints);
+    RENDER_OR_FAIL(r);
+
+    const Node arc = m_nodes.value(u"Arc"_s);
+    QVERIFY(arc.hasArc);
+    QVERIFY(arc.arcInner > 0.5 && arc.arcInner < 0.99);
+    QVERIFY(arc.arcEnd > arc.arcStart);
+    const Node parent = m_nodes.value(arc.parent);
+    QVERIFY(arc.fill.isValid() && parent.fill.isValid());
+    QVERIFY(!near(arc.fill, parent.fill));
+
+    const QPointF c(arc.size.width() / 2, arc.size.height() / 2);
+    auto at = [&](qreal angle, qreal fraction) {
+        return arc.toCanvas.map(c + QPointF(c.x() * fraction * std::cos(angle),
+                                            c.y() * fraction * std::sin(angle)));
+    };
+    const qreal mid = (arc.arcStart + arc.arcEnd) / 2;
+    PROBE(r.image, at(mid, 0.99), arc.fill);
+    PROBE(r.image, at(mid, 0.5), parent.fill);
+    // A little past the ending angle, on the ring's radius: not the ring
+    const QColor past = pixel(r.image, at(arc.arcEnd + 0.15, 0.99));
+    QVERIFY2(!near(past, arc.fill), qPrintable(describe(past)));
+}
+
+void tst_PsdExporterFigmaQtQuick::frameStroke_data() { addHintRows(); }
+
+// (9) 'Card', a FRAME with an INSIDE stroke on its circular outline: a
+// native border of the stroke's weight, drawn on the rounded path inside the
+// outline (the frame's own fill, none here, lets the parent show).
+void tst_PsdExporterFigmaQtQuick::frameStroke()
+{
+    QFETCH(bool, hints);
+    RENDER_OR_FAIL(r);
+
+    const Node card = m_nodes.value(u"Card"_s);
+    QVERIFY(card.stroke.isValid());
+    QVERIFY(card.strokeWeight > 0);
+    QCOMPARE(card.strokeAlign, u"INSIDE"_s);
+    QVERIFY(qFuzzyCompare(card.box.width(), card.box.height()));
+    QVERIFY(qFuzzyCompare(card.radius * 2, card.box.width()));
+    const Node parent = m_nodes.value(card.parent);
+    QVERIFY(parent.fill.isValid());
+    QVERIFY(!near(card.stroke, parent.fill));
+
+    // The border is a live element with the stroke's (fractional) weight
+    const QString qml = readQml(r.dir + "/MainWindow.ui.qml"_L1);
+    QVERIFY2(qml.contains(u"border.width: %1\n"_s.arg(card.strokeWeight)),
+             qPrintable(u"no border of width %1"_s.arg(card.strokeWeight)));
+
+    // Pixels by the distance of their centre from the circle's centre: the
+    // band of the stroke, just inside the outline, is ink; a band just
+    // outside the outline (where an OUTSIDE or CENTER stroke would draw)
+    // is the parent's fill. Other nodes cross the circle in places, so most
+    // of the band is enough.
+    const QPointF centre = card.box.center();
+    const qreal radius = card.radius;
+    const qreal weight = card.strokeWeight;
+    int band = 0, bandInk = 0, outer = 0, outerClean = 0;
+    const QRect area = card.box.adjusted(-4, -4, 4, 4).toAlignedRect();
+    const int strokeGray = brightness(card.stroke);
+    const int parentGray = brightness(parent.fill);
+    for (int y = area.top(); y <= area.bottom(); ++y) {
+        for (int x = area.left(); x <= area.right(); ++x) {
+            const qreal d = QLineF(centre, QPointF(x + 0.5, y + 0.5)).length();
+            const int g = brightness(pixel(r.image, QPointF(x, y)));
+            if (d >= radius - weight + 0.25 && d <= radius - 0.25) {
+                ++band;
+                if (qAbs(g - strokeGray) < qAbs(g - parentGray))
+                    ++bandInk;
+            } else if (d >= radius + 1 && d <= radius + 3) {
+                ++outer;
+                if (qAbs(g - parentGray) <= 32)
+                    ++outerClean;
+            }
+        }
+    }
+    QVERIFY(band > 0 && outer > 0);
+    QVERIFY2(bandInk * 10 >= band * 7,
+             qPrintable(u"stroke band: %1 of %2 pixels ink"_s.arg(bandInk).arg(band)));
+    QVERIFY2(outerClean * 10 >= outer * 7,
+             qPrintable(u"outside the outline: %1 of %2 pixels clean"_s.arg(outerClean).arg(outer)));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaQtQuick)
