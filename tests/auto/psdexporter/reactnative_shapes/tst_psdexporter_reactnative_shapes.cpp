@@ -93,11 +93,12 @@ void tst_ReactNativeShapes::addRows()
     row("shape/gradient_fill_perceptual.psd", 99.5, {});
     row("shape/gradient_fill_stripes.psd", 99.5, {});
     row("shape/pattern_fill_angle.psd", 99.4, {});                        // 99.97
-    // Gradient and pattern strokes are left out and reported (90.89, 72.79,
-    // 89.45: the missing stroke ring is correct)
-    row("shape/stroke_gradient.psd", 90.3, {}, { u"gradient stroke"_s });
-    row("shape/stroke_gradient_perceptual.psd", 72.2, {}, { u"gradient stroke"_s });
-    row("shape/stroke_pattern_angle.psd", 88.9, { u"borderRadius:"_s }, { u"pattern stroke"_s });
+    // Linear, radial and pattern strokes are SVG paints of the stroke
+    // (reactnative_effects; 90.89, 72.79 and 89.45 while left out)
+    const QString svgStroke = u"stroke=\"url(#stroke"_s;
+    row("shape/stroke_gradient.psd", 99.5, { svgStroke });
+    row("shape/stroke_gradient_perceptual.psd", 99.5, { svgStroke });
+    row("shape/stroke_pattern_angle.psd", 99.4, { svgStroke });
 
     // Vector masks of fill layers
     row("mask/vector_mask_rectangle.psd", 99.5, { u"left: 30,"_s, u"width: 140,"_s });
