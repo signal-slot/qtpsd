@@ -50,6 +50,7 @@ private slots:
     void structure();
     void render_data() { addRows(); }
     void render();
+    void componentShadow();
 
 private:
     static void addRows();
@@ -250,6 +251,47 @@ void tst_ReactNativeEffects::render()
         return;
     }
     QVERIFY2(score >= floorScore, qPrintable(u"%1: %2% < floor %3%"_s.arg(file).arg(score, 0, 'f', 2).arg(floorScore)));
+}
+
+// An image layer exported as its own component keeps the View that draws
+// its drop shadow (the Image draws no boxShadow): the component's root
+// holds both
+void tst_ReactNativeEffects::componentShadow()
+{
+    const QString file = u"effect/drop_shadow.psd"_s;
+    if (!QFileInfo::exists(QStringLiteral(PSD_ZOO_DIR) + u'/' + file))
+        QSKIP("psd-zoo submodule is not checked out");
+    if (!QPsdExporterPlugin::keys().contains("ReactNative"))
+        QSKIP("ReactNative exporter plugin is not available");
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(QStringLiteral(PSD_ZOO_DIR) + u'/' + file);
+    bool hinted = false;
+    for (int i = 0; i < model.rowCount({}); ++i) {
+        const QModelIndex index = model.index(i, 0, {});
+        const auto *item = model.layerItem(index);
+        if (item && item->name() == u"Drop Shadow Layer"_s) {
+            auto hint = model.layerHint(index);
+            hint.type = QPsdExporterTreeItemModel::ExportHint::Component;
+            hint.componentName = u"ShadowComponent"_s;
+            model.setLayerHint(index, hint);
+            hinted = true;
+        }
+    }
+    QVERIFY(hinted);
+
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config));
+    QFile component(out.filePath(u"components/ShadowComponent.tsx"_s));
+    QVERIFY2(component.open(QIODevice::ReadOnly | QIODevice::Text), "no component written");
+    const QString tsx = QString::fromUtf8(component.readAll());
+    QVERIFY2(tsx.contains(u"boxShadow: [{"_s), "the component lost the drop shadow");
+    QVERIFY2(tsx.contains(u"<Image"_s), "the component lost the image");
 }
 
 QTEST_MAIN(tst_ReactNativeEffects)

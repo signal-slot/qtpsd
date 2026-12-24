@@ -2471,6 +2471,15 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             break;
         }
 
+        // An image with shadow Views next to it (outputImage()): the
+        // component's root holds them all
+        if (!component.below.isEmpty() || !component.above.isEmpty()) {
+            Element root;
+            root.type = "View"_L1;
+            appendElement(&root, component);
+            component = root;
+        }
+
         // Handle base element wrapping
         switch (hint.baseElement) {
         case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button:
