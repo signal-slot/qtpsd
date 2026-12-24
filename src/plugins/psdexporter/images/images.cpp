@@ -46,6 +46,11 @@ bool QPsdExporterImagesPlugin::exportTo(const QPsdExporterTreeItemModel *model, 
                 break; }
             case QPsdAbstractLayerItem::Image: {
                 const auto *imageItem = dynamic_cast<const QPsdImageLayerItem *>(item);
+                // The gradient overlay is not painted into the written pixels
+                if (imageItem->hasGradientOverlay())
+                    reportUnsupported(item, u"gradient overlay effect"_s);
+                else if (imageItem->gradient())
+                    reportUnsupported(item, u"gradient fill"_s);
                 const auto linkedFile = imageItem->linkedFile();
                 if (!linkedFile.data.isEmpty()) {
                     const QFileInfo fi(linkedFile.name);
@@ -54,7 +59,6 @@ bool QPsdExporterImagesPlugin::exportTo(const QPsdExporterTreeItemModel *model, 
                         QImage qimage = imageItem->linkedImage();
                         if (!qimage.isNull()) {
                             qimage = qimage.scaled(item->rect().size(), Qt::KeepAspectRatio);
-                            qimage = imageItem->applyGradient(qimage);
                             if (!qimage.save(directory->filePath(uniqueName))) {
                                 // Write-unsupported format (e.g. PDF) -> PNG fallback
                                 const QString name = imageFileName(linkedFile.name, "png"_L1, linkedFile.uniqueId);
@@ -63,30 +67,19 @@ bool QPsdExporterImagesPlugin::exportTo(const QPsdExporterTreeItemModel *model, 
                         } else {
                             // linkedImage() failed -> baked raster + PNG
                             QImage fallback = item->image().scaled(item->rect().size(), Qt::KeepAspectRatio);
-                            fallback = imageItem->applyGradient(fallback);
                             fallback.save(directory->filePath(item->name() + ".png"_L1));
                         }
                     } else {
                         // No scaling -> write raw linked file data directly
-                        if (imageItem->gradient()) {
-                            // Has gradient -> must rasterize with gradient applied
-                            QImage qimage = imageItem->linkedImage();
-                            if (qimage.isNull())
-                                qimage = item->image();
-                            qimage = imageItem->applyGradient(qimage);
-                            qimage.save(directory->filePath(item->name() + ".png"_L1));
-                        } else {
-                            QFile f(directory->filePath(uniqueName));
-                            if (f.open(QIODevice::WriteOnly))
-                                f.write(linkedFile.data);
-                        }
+                        QFile f(directory->filePath(uniqueName));
+                        if (f.open(QIODevice::WriteOnly))
+                            f.write(linkedFile.data);
                     }
                 } else {
                     // No linked data -> baked raster + PNG
                     QImage image = item->image();
                     if (imageScaling)
                         image = image.scaled(item->rect().size(), Qt::KeepAspectRatio);
-                    image = imageItem->applyGradient(image);
                     image.save(directory->filePath(item->name() + ".png"_L1));
                 }
                 break; }

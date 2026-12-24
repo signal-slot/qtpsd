@@ -1025,7 +1025,6 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
             if (needsFillOpacity) {
                 applyFillOpacity(qimage, fillOpacity);
             }
-            qimage = image->applyGradient(qimage);
             name = sanitizeImageName(QFileInfo(linkedFile.name).baseName(), linkedFile.uniqueId);
             done = saveImageAsset(name, qimage);
         }
@@ -1038,7 +1037,6 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
         if (needsFillOpacity) {
             applyFillOpacity(qimage, fillOpacity);
         }
-        qimage = image->applyGradient(qimage);
         name = sanitizeImageName(image->name());
         saveImageAsset(name, qimage);
     }
