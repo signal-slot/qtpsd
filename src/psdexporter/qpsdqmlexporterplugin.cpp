@@ -24,6 +24,7 @@
 #include <QtGui/QScreen>
 
 #include <QtPsdCore/qpsdblend.h>
+#include <QtPsdCore/QPsdBevlEffect>
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdEngineDataParser>
 #include <QtPsdCore/QPsdEnum>
@@ -126,6 +127,24 @@ QString QPsdQmlExporterPlugin::blendModeName(QPsdBlend::Mode mode)
         return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
     name[0] = name[0].toUpper();
     return name;
+}
+
+QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
+{
+    static const std::pair<const char *, const char *> names[] = {
+        { "brit", "Brightness/Contrast" }, { "CgEd", "Brightness/Contrast" },
+        { "levl", "Levels" }, { "curv", "Curves" }, { "expA", "Exposure" },
+        { "vibA", "Vibrance" }, { "hue ", "Hue/Saturation" }, { "hue2", "Hue/Saturation" },
+        { "blnc", "Color Balance" }, { "blwh", "Black & White" }, { "phfl", "Photo Filter" },
+        { "mixr", "Channel Mixer" }, { "clrL", "Color Lookup" }, { "nvrt", "Invert" },
+        { "post", "Posterize" }, { "thrs", "Threshold" }, { "grdm", "Gradient Map" },
+        { "selc", "Selective Color" }, { "grnA", "Grain" }, { "clrd", "Camera Raw" },
+    };
+    for (const auto &[k, name] : names) {
+        if (key == k)
+            return QString::fromLatin1(name);
+    }
+    return QString::fromLatin1(key).trimmed();
 }
 
 void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
@@ -510,11 +529,21 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         const bool isShapeLayer = dynamic_cast<const QPsdShapeLayerItem *>(item) != nullptr;
         const auto mask = item->vectorMask();
         if (mask.type != QPsdAbstractLayerItem::PathInfo::None && !isShapeLayer) {
+            // The mask of a layer other than a shape is a hard clip: its
+            // feather is not drawn
+            if (item->vectorMaskFeather() > 0)
+                reportUnsupported(item, u"vector mask feather"_s);
             // Simple filled rectangle with no radius → use clip: true (lightweight)
             const bool filled = (mask.rect.topLeft() == QPointF(0, 0) && mask.rect.size() == item->rect().size());
             if (filled && mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle && mask.radius <= 0) {
                 element->properties.insert("clip"_L1, true);
+                // clip shows nothing outside the mask
+                if (item->vectorMaskDensity() < 255)
+                    reportUnsupported(item, u"vector mask density"_s);
             } else if (effectMode() == Qt5Effects) {
+                // OpacityMask hides everything outside the mask
+                if (item->vectorMaskDensity() < 255)
+                    reportUnsupported(item, u"vector mask density"_s);
                 imports->insert("Qt5Compat.GraphicalEffects as GE");
                 Element effect;
                 effect.type = "GE.OpacityMask";
@@ -678,6 +707,15 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
             }
             element->layers.append(effect);
         }
+    } else {
+        // NoGPU (and Qt for MCUs) draws no effects and no masks: the vector
+        // mask of a layer other than a shape (whose path is its geometry)
+        // is left out. Effects are reported by reportUnsupportedEffects().
+        const auto mask = item->vectorMask();
+        if (mask.type != QPsdAbstractLayerItem::PathInfo::None
+            && !dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+            reportUnsupported(item, u"vector mask"_s);
+        }
     }
 
     return true;
@@ -791,6 +829,9 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     element->type = "Item";
     if (!outputBase(folderIndex, element, imports))
         return false;
+    // Effects of the group that an Item does not draw (stroke, glows,
+    // satin, bevel, gradient overlay, ...) are left out and reported
+    reportUnsupportedEffects(item);
 
     // Top-level artboard folders: use clip: true instead of MultiEffect mask.
     // MultiEffect mask + layer.enabled + blend ShaderEffects inside = blank rendering.
@@ -805,8 +846,16 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
             const bool shapedClip =
                 (mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && mask.radius > 0)
                 || mask.type == QPsdAbstractLayerItem::PathInfo::Path;
-            if (!shapedClip)
+            if (!shapedClip) {
+                // The effects outputBase() gave the artboard go with them
+                for (const auto &layer : std::as_const(element->layers)) {
+                    if (layer.properties.contains("shadowEnabled"_L1) || layer.type == "GE.DropShadow"_L1)
+                        reportUnsupported(item, u"drop shadow effect"_s);
+                    else if (layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1)
+                        reportUnsupported(item, u"color overlay effect"_s);
+                }
                 element->layers.clear();
+            }
             if (!element->properties.contains("clip"_L1))
                 element->properties.insert("clip"_L1, true);
         }
@@ -1538,9 +1587,8 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
         setFloat("vibrance", data.value(u"vibrance"_s).toDouble() / 100.0);
         setFloat("vibranceSat", data.value(u"Strt"_s).toDouble() / 100.0);
     } else {
-        // Unknown adjustment type — skip, and say so
-        qWarning().noquote() << u"qtquick exporter: adjustment layer '%1' (%2) is not exported: no shader for it"_s
-                                    .arg(item->name(), QString::fromLatin1(key));
+        // Unknown adjustment type: no shader for it, left out and reported
+        reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(key)));
         parent->children = wrapper.children;
         return;
     }
@@ -2098,6 +2146,9 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         qWarning() << "Invalid text layer item for index" << textIndex;
         return false;
     }
+    // Effects of the text that a Text item does not draw (stroke, glows,
+    // satin, bevel, gradient overlay, ...) are left out and reported
+    reportUnsupportedEffects(textLayer);
     // Warped text and emoji: the layer raster contains Photoshop's warped
     // or color emoji rendering, which run-based Text elements cannot
     // reproduce
@@ -2634,6 +2685,36 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                                       rotatedBox.topLeft() - rotatedBox.toRect().topLeft());
     };
 
+    // This layout (Qt for MCUs, and Qt Quick paragraph text) sets the font,
+    // colour, decorations and letter spacing of each run only. What else
+    // the text has is left out and reported.
+    {
+        if (text->orientation() == Qt::Vertical)
+            reportUnsupported(textLayer, u"vertical text"_s);
+        // A rotation or skew of Photoshop text (TySh); text from an
+        // importer is rotated with importedRotation above
+        const QTransform tm = textTransform(text);
+        if (hasTypeToolTransform(text) && (!qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())))
+            reportUnsupported(textLayer, u"text transform"_s);
+        const QList<qreal> trackings = runTrackings(text);
+        for (qsizetype i = 0; i < runs.size(); ++i) {
+            const auto &run = runs.at(i);
+            if ((run.horizontalScale > 0 && !qFuzzyCompare(run.horizontalScale, 1.0))
+                || (run.verticalScale > 0 && !qFuzzyCompare(run.verticalScale, 1.0)))
+                reportUnsupported(textLayer, u"glyph scale"_s);
+            if (!qFuzzyIsNull(run.baselineShift))
+                reportUnsupported(textLayer, u"baseline shift"_s);
+            // Tracking reaches the run's font (font.letterSpacing) only
+            // when ligatures are off
+            if (i < trackings.size() && !qFuzzyIsNull(trackings.at(i))
+                && (run.font.letterSpacingType() != QFont::AbsoluteSpacing
+                    || qFuzzyIsNull(run.font.letterSpacing())))
+                reportUnsupported(textLayer, u"tracking"_s);
+            if (run.listId >= 0 && !paragraphList)
+                reportUnsupported(textLayer, u"list marker"_s);
+        }
+    }
+
     if (runs.size() == 1 && !paragraphList) {
         const auto run = runs.first();
         element->type = "Text";
@@ -3022,6 +3103,33 @@ static bool hasDiamondTextureFill(const QPsdShapeLayerItem *shape)
 // are left out of the export, never painted into an image (see
 // docs/export_policy.md): the shape is emitted without them. A pattern fill
 // image of a fill layer without a path is drawn natively (outputShapeItem()).
+// An enabled bevel and emboss effect (lfx2 / lmfx ebbl, or the legacy lrFX
+// bevl when the layer has no lfx2 / lmfx), with the layer effects switched on
+static bool hasBevelEmboss(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    for (const QByteArray key : { "lmfx"_ba, "lfx2"_ba }) {
+        if (!info.contains(key))
+            continue;
+        const QVariant v = info.value(key);
+        if (!v.canConvert<QPsdDescriptor>())
+            return false;
+        const auto fx = v.value<QPsdDescriptor>().data();
+        if (!fx.value("masterFXSwitch", true).toBool())
+            return false;
+        const QVariant ebbl = fx.value("ebbl");
+        return ebbl.canConvert<QPsdDescriptor>()
+            && ebbl.value<QPsdDescriptor>().data().value("enab", false).toBool();
+    }
+    // effects() holds the legacy lrFX effects only
+    for (const QVariant &effect : item->effects()) {
+        if (effect.metaType() == QMetaType::fromType<QPsdBevlEffect>()
+            && effect.value<QPsdBevlEffect>().isEnabled())
+            return true;
+    }
+    return false;
+}
+
 void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *shape) const
 {
     if (hasPatternPathFill(shape))
@@ -3097,6 +3205,16 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
         if (!item->innerGlow().isEmpty())
             reportUnsupported(item, u"inner glow effect"_s);
     }
+
+    // A shape layer draws its gradient overlay as its fill gradient and
+    // saveLayerImage() reports it for image layers; a Text or a group Item
+    // has nothing to draw it with
+    if ((item->type() == QPsdAbstractLayerItem::Text || item->type() == QPsdAbstractLayerItem::Folder)
+        && item->hasGradientOverlay())
+        reportUnsupported(item, u"gradient overlay effect"_s);
+
+    if (hasBevelEmboss(item))
+        reportUnsupported(item, u"bevel and emboss effect"_s);
 }
 
 // A vector stroke painted with a gradient: a QGradient, or the texture a
@@ -3300,8 +3418,13 @@ void QPsdQmlExporterPlugin::outputVectorMaskFeather(const QPsdShapeLayerItem *sh
 {
     const double feather = shape->vectorMaskFeather();
     if (feather <= 0 || shape->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
-        || effectMode() == Qt5Effects || element->children.isEmpty())
+        || element->children.isEmpty())
         return;
+    if (effectMode() == Qt5Effects) {
+        // No MultiEffect blur with Qt5Compat: the edge stays hard
+        reportUnsupported(shape, u"vector mask feather"_s);
+        return;
+    }
     imports->insert("QtQuick.Effects");
     Element inner;
     inner.type = "Item";
@@ -3333,8 +3456,11 @@ void QPsdQmlExporterPlugin::outputVectorMaskDensity(const QPsdShapeLayerItem *sh
     if (density >= 255 || shape->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None)
         return;
     const QBrush brush = shape->brush();
-    if (effectiveGradient(shape) || brush.style() != Qt::SolidPattern)
-        return;  // only solid fills are handled
+    if (effectiveGradient(shape) || brush.style() != Qt::SolidPattern) {
+        // Only solid fills are drawn outside the mask
+        reportUnsupported(shape, u"vector mask density"_s);
+        return;
+    }
     QColor color = brush.color();
     color.setAlphaF(color.alphaF() * (255 - density) / 255.0);
     Element outside;
@@ -4624,6 +4750,10 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                         element.properties.insert("fillMode", "Image.PreserveAspectFit");
                         parent->children.append(element);
                     }
+                } else {
+                    // A clipped layer without pixels of its own (a group)
+                    // or over a base without pixels is not drawn here
+                    reportUnsupported(item, u"clipping mask"_s);
                 }
             }
             break;
@@ -4849,6 +4979,14 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                             }
                             text += run.text;
                         }
+                        // The Button takes the first run's font size (and
+                        // family) only: the other runs' styles are left out
+                        for (const auto &run : runs) {
+                            if (run.font != runs.first().font || run.color != runs.first().color) {
+                                reportUnsupported(i, u"mixed run styles"_s);
+                                break;
+                            }
+                        }
                         text = text.trimmed();
                         text.replace("\n"_L1, "\\n"_L1);
                         // Translatable lives on the Native Button itself
@@ -4934,7 +5072,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             generated = outputImage(index, &component, &i);
             break; }
         case QPsdAbstractLayerItem::Adjustment:
-            // TODO: adjustment layers in Component mode
+            // TODO: adjustment layers in Component mode. Until then the
+            // adjustment is left out and reported.
+            if (hint.visible && item->isVisible()) {
+                const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+                reportUnsupported(item, u"adjustment layer %1"_s.arg(
+                    adjustmentKindName(adjustment ? adjustment->adjustmentKey() : QByteArray())).trimmed());
+            }
             return true;
         default:
             return true;
