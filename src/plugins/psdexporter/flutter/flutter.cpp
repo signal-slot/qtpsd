@@ -24,6 +24,7 @@
 #include <QtGui/QRawFont>
 
 #include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/qpsddescriptor.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -2604,6 +2605,27 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 Element grain;
                 if (outputGrain(index, &grain))
                     parent->children.append(grain);
+                return true;
+            }
+            if (adj && adj->adjustmentKey() == "clrd") {
+                // Camera Raw Clarity/Dehaze are local-contrast filters (a
+                // blurred-neighbourhood unsharp mask and a dark-channel
+                // transmission estimate). Neither is a per-pixel colour
+                // transform, so Flutter's ColorFilter.matrix and the
+                // adjustment shader cannot express them. The layers below
+                // stay unchanged; the omission is reported, and the
+                // adjusted result is never baked into an image.
+                const auto ali = adj->record().additionalLayerInformation();
+                QVariantMap data = ali.value("clrd").toMap();
+                if (data.isEmpty() && ali.value("clrd").canConvert<QPsdDescriptor>()) {
+                    const auto hash = ali.value("clrd").value<QPsdDescriptor>().data();
+                    for (auto it = hash.cbegin(); it != hash.cend(); ++it)
+                        data.insert(QString::fromLatin1(it.key()), it.value());
+                }
+                if (data.value(u"clarity"_s).toDouble() != 0.0)
+                    reportUnsupported(item, u"Camera Raw Clarity"_s);
+                if (data.value(u"dehaze"_s).toDouble() != 0.0)
+                    reportUnsupported(item, u"Camera Raw Dehaze"_s);
                 return true;
             }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);
