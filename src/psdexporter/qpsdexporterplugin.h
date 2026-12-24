@@ -88,6 +88,22 @@ public:
         }
     };
 
+    // What saveLayerImage() does with the layer effects no export target
+    // can express natively (satin, inner glow, gradient overlay):
+    // - OmitEffects (default): the layer's own pixels are saved without them,
+    //   and each omitted effect is reported with reportUnsupported().
+    // - BakeEffects: they are painted into the saved image. Only for an
+    //   image a person asked for (export hint, see the policy in
+    //   docs/export_policy.md); never to imitate Photoshop's look.
+    // A layer that a Native Button names as its imageSource (an export hint,
+    // isMergedSourceLayer()) is always saved with BakeEffects.
+    // Fill opacity (when the layer has effects) and the raster layer mask
+    // only change the alpha of the layer's own pixels and are always applied.
+    enum class LayerImageEffects {
+        OmitEffects,
+        BakeEffects,
+    };
+
     // Report an attribute that was omitted because the target cannot
     // express it. Emits a warning, records the (layer, attribute) pair once
     // and appends it to unsupportedReportFileName() in the export root.
@@ -117,8 +133,10 @@ protected:
 
     static void applyFillOpacity(QImage &image, qreal fillOpacity);
 
-    QString saveLayerImage(const QPsdImageLayerItem *image) const;
-    QString saveLayerImage(const QPsdAbstractLayerItem *item) const;
+    QString saveLayerImage(const QPsdImageLayerItem *image,
+                           LayerImageEffects effects = LayerImageEffects::OmitEffects) const;
+    QString saveLayerImage(const QPsdAbstractLayerItem *item,
+                           LayerImageEffects effects = LayerImageEffects::OmitEffects) const;
 
     struct OpacityResult {
         qreal opacity;
@@ -135,6 +153,8 @@ protected:
     // or imageSource. Such layers are absorbed into the button and must not
     // be emitted independently.
     bool isMergedSource(const QModelIndex &index) const;
+    // The same for a layer item of the model being exported.
+    bool isMergedSourceLayer(const QPsdAbstractLayerItem *item) const;
 
     static QRect computeTextBounds(const QPsdTextLayerItem *text);
 
@@ -215,6 +235,11 @@ protected:
     mutable QSet<QPersistentModelIndex> mergedSourceIndices;
 
 private:
+    // Omits and reports, or bakes, the effects of a saved layer image
+    // (see LayerImageEffects)
+    void finishLayerImage(QImage &image, const QPsdAbstractLayerItem *item,
+                          LayerImageEffects effects) const;
+
     class Private;
     QScopedPointer<Private> d;
 };
