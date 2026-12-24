@@ -101,9 +101,10 @@ protected:
     void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
-    // A vector shape whose pattern fill or pattern stroke Qt Quick cannot
-    // draw, exported from its pattern or Photoshop's raster (no effects)
-    bool outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    // Reports the fills and vector strokes of a shape layer that Qt Quick
+    // items do not draw (pattern fill on a path, pattern or diamond gradient
+    // stroke, diamond gradient fill); they are left out
+    void reportUnsupportedFills(const QPsdShapeLayerItem *shape) const;
     // Reports the layer effects of an image or shape layer that Qt Quick
     // items do not draw in the current effect mode (they are left out)
     void reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const;

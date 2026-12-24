@@ -2602,95 +2602,36 @@ static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
 }
 
 // True for a vector shape whose own vector stroke (vstk) is painted with a
-// pattern. ShapePath strokes only take a colour, so the layer is exported as
-// Photoshop's raster, which carries the pattern stroke.
-static bool hasPatternStroke(const QPsdAbstractLayerItem *item)
+// pattern. ShapePath strokes and Rectangle borders only take a colour.
+static bool hasPatternStroke(const QPsdShapeLayerItem *shape)
 {
-    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
     return shape && !shape->strokePatternId().isEmpty()
-        && shape->pen().style() != Qt::NoPen && !shape->image().isNull();
+        && shape->pen().style() != Qt::NoPen;
 }
 
-// The pattern fill of a vector shape painted inside its path, in layer
-// coordinates, the way QPsdView paints it: tiles anchored at the document
-// origin, scaled, turned counterclockwise by the pattern angle. Null when
-// the pattern is unknown.
-static QImage renderPatternPathFill(const QPsdShapeLayerItem *shape, QImage pattern)
+// A fill brush that holds a sampled texture instead of a colour or a
+// QGradient: only the diamond gradient makes one
+// (src/psdgui/qpsdshapelayeritem.cpp). A gradient overlay
+// (effectiveGradient()) is drawn in its place.
+static bool hasDiamondTextureFill(const QPsdShapeLayerItem *shape)
 {
-    if (pattern.isNull() || shape->rect().isEmpty())
-        return {};
-    const qreal sc = shape->vscgPatternScale();
-    if (sc != 1.0 && sc > 0) {
-        pattern = pattern.scaled(qMax(1, qRound(pattern.width() * sc)),
-                                 qMax(1, qRound(pattern.height() * sc)),
-                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    }
-    QBrush brush(pattern);
-    const QTransform transform = QPsdPatternFill::brushTransform(
-        shape->vscgPatternAngle(), QPointF(), -QPointF(shape->rect().topLeft()));
-    if (!transform.isIdentity())
-        brush.setTransform(transform);
-
-    QImage rendered(shape->rect().size(), QImage::Format_ARGB32_Premultiplied);
-    rendered.fill(Qt::transparent);
-    QPainter painter(&rendered);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(brush);
-    const auto path = shape->pathInfo();
-    switch (path.type) {
-    case QPsdAbstractLayerItem::PathInfo::None:
-        painter.drawRect(rendered.rect());
-        break;
-    case QPsdAbstractLayerItem::PathInfo::Rectangle:
-        painter.drawRect(path.rect);
-        break;
-    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
-        painter.drawRoundedRect(path.rect, path.radius, path.radius);
-        break;
-    case QPsdAbstractLayerItem::PathInfo::Path:
-        painter.drawPath(path.path);
-        break;
-    }
-    painter.end();
-    return rendered.convertToFormat(QImage::Format_ARGB32);
+    return shape->brush().style() == Qt::TexturePattern;
 }
 
-// Vector shapes whose pattern fill or pattern stroke Qt Quick items cannot
-// draw: a vector shape filled with a pattern is painted from its path; with
-// a vector stroke as well, Photoshop's raster (which carries the stroke) is
-// used. Layer effects are not painted into it (reportUnsupportedEffects()).
-bool QPsdQmlExporterPlugin::outputBakedShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
+// Fills and vector strokes of a shape layer that Qt Quick items cannot draw
+// are left out of the export, never painted into an image (see
+// docs/export_policy.md): the shape is emitted without them. A pattern fill
+// image of a fill layer without a path is drawn natively (outputShapeItem()).
+void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *shape) const
 {
-    const QPsdAbstractLayerItem *shape = model()->layerItem(shapeIndex);
-    const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
-    QImage content;
-    if (hasPatternPathFill(shape) && guiModel) {
-        const auto *vectorShape = static_cast<const QPsdShapeLayerItem *>(shape);
-        if (vectorShape->pen().style() == Qt::NoPen)
-            content = renderPatternPathFill(vectorShape, guiModel->patternImage(vectorShape->vscgPatternId()));
-    }
-    if (content.isNull())
-        content = shape->image().convertToFormat(QImage::Format_ARGB32);
-    if (content.isNull())
-        return false;
-    // The layer pixels are the bare fill: fill opacity applies on top, the
-    // layer opacity on the whole Image
-    if (shape->fillOpacity() < 1.0)
-        applyFillOpacity(content, shape->fillOpacity());
-    const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), content, "PNG");
-    if (name.isEmpty())
-        return false;
-    element->type = "Image";
-    if (!outputBase(shapeIndex, element, imports, shape->rect()))
-        return false;
-    // Fill opacity is in the pixels already
-    element->properties.remove("opacity");
-    if (shape->opacity() < 1.0)
-        element->properties.insert("opacity", shape->opacity());
-    element->properties.insert("source", u"\"images/%1\""_s.arg(name));
-    element->properties.insert("fillMode", "Image.PreserveAspectFit");
-    return true;
+    if (hasPatternPathFill(shape))
+        reportUnsupported(shape, u"pattern fill"_s);
+    if (hasPatternStroke(shape))
+        reportUnsupported(shape, u"pattern stroke"_s);
+    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape))
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+    if (shape->pen().style() != Qt::NoPen && shape->pen().brush().style() == Qt::TexturePattern)
+        reportUnsupported(shape, u"diamond gradient stroke"_s);
 }
 
 // Layer effects of an image or shape layer that Qt Quick items do not draw
@@ -2770,11 +2711,12 @@ static bool isBrushStroke(const QPen &pen)
 }
 
 // The pen the shape items are emitted with: no pen for a gradient stroke,
-// which outputBrushStroke() adds on top of the shape.
+// which outputBrushStroke() adds on top of the shape, and none for a pattern
+// stroke, which is left out (reportUnsupportedFills()).
 static QPen quickStrokePen(const QPsdShapeLayerItem *shape)
 {
     QPen pen = shape->pen();
-    if (isBrushStroke(pen))
+    if (isBrushStroke(pen) || hasPatternStroke(shape))
         pen.setStyle(Qt::NoPen);
     return pen;
 }
@@ -2831,7 +2773,7 @@ static QPainterPath strokeOutline(const QPsdShapeLayerItem *shape)
 // Gradient vector strokes: Qt Quick Shapes cannot stroke with a gradient, so
 // the stroke outline is appended to the shape element as a ShapePath filled
 // with the gradient. A diamond gradient (a texture brush, no Qt Quick
-// gradient) is painted into an Image of the outline instead.
+// gradient) is left out (reportUnsupportedFills()).
 bool QPsdQmlExporterPlugin::outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const
 {
     const QPen pen = shape->pen();
@@ -2897,37 +2839,9 @@ bool QPsdQmlExporterPlugin::outputBrushStroke(const QPsdShapeLayerItem *shape, E
         }
     }
 
-    if (fillGradient.type.isEmpty()) {
-        // No Qt Quick gradient for this brush: paint the outline with it
-        const QRect bounds = outline.boundingRect().toAlignedRect();
-        if (bounds.isEmpty())
-            return true;
-        QImage image(bounds.size(), QImage::Format_ARGB32_Premultiplied);
-        if (image.isNull())
-            return true;
-        image.fill(Qt::transparent);
-        {
-            QPainter painter(&image);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.translate(-bounds.topLeft());
-            painter.fillPath(outline, brush);
-        }
-        if (imageScaling)
-            image = image.scaled(qMax(1, qRound(bounds.width() * horizontalScale)),
-                                 qMax(1, qRound(bounds.height() * verticalScale)),
-                                 Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        const QString name = imageStore.save(imageFileName(shape->name() + "_stroke"_L1, "PNG"_L1),
-                                             image.convertToFormat(QImage::Format_ARGB32), "PNG");
-        if (name.isEmpty())
-            return true;
-        Element imageElement;
-        imageElement.type = "Image";
-        outputRect(bounds, &imageElement);
-        imageElement.properties.insert("source", u"\"images/%1\""_s.arg(name));
-        imageElement.properties.insert("fillMode", "Image.Stretch");
-        element->children.append(imageElement);
+    // No Qt Quick gradient for this brush (diamond): the stroke is left out
+    if (fillGradient.type.isEmpty())
         return true;
-    }
 
     imports->insert("QtQuick.Shapes");
     Element shapePath;
@@ -2958,12 +2872,9 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     // Effects Qt Quick items do not draw (stroke effects, a pattern overlay
     // on a vector shape, ...) are left out and reported
     reportUnsupportedEffects(shape);
-    // A pattern fill or pattern stroke on a vector shape has no Qt Quick
-    // item. Fill layers (no path) keep their own pattern handling below.
-    if (hasPatternPathFill(shape) || hasPatternStroke(shape)) {
-        if (outputBakedShape(shapeIndex, element, imports))
-            return true;
-    }
+    // So are a pattern fill on a vector shape, a pattern or diamond gradient
+    // stroke and a diamond gradient fill: the shape is emitted without them
+    reportUnsupportedFills(shape);
     // The shape is emitted without a gradient stroke (see quickStrokePen()),
     // which is then drawn on top of it as a filled outline
     if (!outputShapeItem(shapeIndex, element, imports))
@@ -3242,17 +3153,14 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                 shapeElem.children.append(shapePath);
                 *element = shapeElem;
                 break; }
-            default: {
-                // Unsupported gradient type (diamond, reflected, etc.) — rasterize to image
-                const QString name = saveLayerImage(shape);
-                if (!name.isEmpty()) {
-                    element->type = "Image";
-                    if (!outputBase(shapeIndex, element, imports))
-                        return false;
-                    element->properties.insert("source", u"\"images/%1\""_s.arg(name));
-                    element->properties.insert("fillMode", "Image.PreserveAspectFit");
-                }
-                break; }
+            default:
+                // A gradient kind Qt Quick has no gradient for: the fill
+                // layer stays an empty item, its fill is left out
+                reportUnsupported(shape, u"gradient fill"_s);
+                element->type = "Item";
+                if (!outputBase(shapeIndex, element, imports))
+                    return false;
+                break;
             }
         } else if (shape->patternFill() || !shape->vscgPatternId().isEmpty()) {
             // Pattern fill — render to image
@@ -3297,26 +3205,12 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                 }
             }
         } else if (shape->brush().style() == Qt::TexturePattern) {
-            // Sampled fill without a QGradient equivalent (e.g. a diamond
-            // gradient): the brush holds the sampled texture in layer
-            // coordinates, so emit it as an image at the layer's place.
-            const QRect shapeRect = computeBaseRect(shapeIndex);
-            QImage rendered(shapeRect.size(), QImage::Format_ARGB32);
-            rendered.fill(Qt::transparent);
-            {
-                QPainter painter(&rendered);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(shape->brush());
-                painter.drawRect(rendered.rect());
-            }
-            const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), rendered, "PNG");
-            if (!name.isEmpty()) {
-                element->type = "Image";
-                if (!outputBase(shapeIndex, element, imports))
-                    return false;
-                element->properties.insert("source", u"\"images/%1\""_s.arg(name));
-                element->properties.insert("fillMode", "Image.Stretch");
-            }
+            // Sampled fill without a QGradient equivalent (a diamond
+            // gradient): the fill layer stays an empty item, its fill is
+            // left out (reportUnsupportedFills())
+            element->type = "Item";
+            if (!outputBase(shapeIndex, element, imports))
+                return false;
         } else if (shape->brush() != Qt::NoBrush) {
             element->type = "Rectangle";
             if (!outputBase(shapeIndex, element, imports))
@@ -3573,7 +3467,8 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     element->children.prepend(shapeElem);
                 break; }
             default:
-                qWarning() << "Unsupported gradient type"_L1 << g->type();
+                // A gradient kind Qt Quick has no gradient for: left out
+                reportUnsupported(shape, u"gradient fill"_s);
                 break;
             }
         } else {
@@ -3619,7 +3514,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     shapePath.properties.insert("joinStyle", u"ShapePath.RoundJoin"_s);
                 else if (pen.joinStyle() == Qt::BevelJoin)
                     shapePath.properties.insert("joinStyle", u"ShapePath.BevelJoin"_s);
-                if (shape->brush() != Qt::NoBrush)
+                if (shape->brush() != Qt::NoBrush && !hasDiamondTextureFill(shape))
                     shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
                 else
                     shapePath.properties.insert("fillColor", u"\"transparent\""_s);
@@ -3641,26 +3536,6 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     *element = shapeElem;
                 else
                     element->children.prepend(shapeElem);
-            } else if (shape->brush().style() == Qt::TexturePattern) {
-                // Composited fill (e.g. solid + gradient): save as image
-                QImage texImage = shape->brush().textureImage();
-                if (imageScaling)
-                    texImage = texImage.scaled(path.rect.width() * horizontalScale, path.rect.height() * verticalScale, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), texImage, "PNG");
-                Element imgElement;
-                imgElement.type = "Image";
-                if (filled) {
-                    if (!outputBase(shapeIndex, &imgElement, imports))
-                        return false;
-                } else {
-                    outputRect(path.rect, &imgElement);
-                }
-                imgElement.properties.insert("source", u"\"images/%1\""_s.arg(name));
-                imgElement.properties.insert("fillMode", "Image.Stretch");
-                if (filled)
-                    *element = imgElement;
-                else
-                    element->children.append(imgElement);
             } else {
                 Element rectElement;
                 rectElement.type = "Rectangle";
@@ -3676,7 +3551,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     rectElement.properties.insert("border.width", dw);
                     rectElement.properties.insert("border.color", u"\"%1\""_s.arg(pen.color().name(QColor::HexArgb)));
                 }
-                if (shape->brush() != Qt::NoBrush)
+                if (shape->brush() != Qt::NoBrush && !hasDiamondTextureFill(shape))
                     rectElement.properties.insert("color", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
                 else
                     rectElement.properties.insert("color", "\"transparent\"");
@@ -3707,6 +3582,9 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                 if (eg) {
                     // TODO: gradient fill for ellipses
                     shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
+                } else if (hasDiamondTextureFill(shape) || hasPatternPathFill(shape)) {
+                    // Left out (reportUnsupportedFills())
+                    shapePath.properties.insert("fillColor", u"\"transparent\""_s);
                 } else if (shape->brush() != Qt::NoBrush) {
                     shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
                 }
@@ -3954,7 +3832,8 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                 gradientHandled = true;
                 break; }
             default:
-                qWarning() << "Unsupported gradient type"_L1 << g->type();
+                // A gradient kind Qt Quick has no gradient for: left out
+                reportUnsupported(shape, u"gradient fill"_s);
                 break;
             }
         } else {
@@ -4003,7 +3882,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     shapePath.properties.insert("joinStyle", u"ShapePath.RoundJoin"_s);
                 else if (pen.joinStyle() == Qt::BevelJoin)
                     shapePath.properties.insert("joinStyle", u"ShapePath.BevelJoin"_s);
-                if (shape->brush() != Qt::NoBrush)
+                if (shape->brush() != Qt::NoBrush && !hasDiamondTextureFill(shape))
                     shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
                 else
                     shapePath.properties.insert("fillColor", u"\"transparent\""_s);
@@ -4017,25 +3896,6 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     *element = shapeElem;
                 else
                     element->children.prepend(shapeElem);
-            } else if (shape->brush().style() == Qt::TexturePattern) {
-                // Composited fill with rounded corners: clip an Image inside a transparent Rectangle
-                QImage texImage = shape->brush().textureImage();
-                if (imageScaling)
-                    texImage = texImage.scaled(path.rect.width() * horizontalScale, path.rect.height() * verticalScale, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), texImage, "PNG");
-                rectElement.properties.insert("color", "\"transparent\"");
-                rectElement.properties.insert("clip", true);
-                Element imgElement;
-                imgElement.type = "Image";
-                imgElement.properties.insert("anchors.fill", "parent");
-                imgElement.properties.insert("source", u"\"images/%1\""_s.arg(name));
-                imgElement.properties.insert("fillMode", "Image.Stretch");
-                rectElement.children.append(imgElement);
-                gradientHandled = true;
-                if (filled)
-                    *element = rectElement;
-                else
-                    element->children.append(rectElement);
             } else {
                 if (pen.style() != Qt::NoPen && supportsRectangleBorder()) {
                     qreal dw = computeStrokeWidth(pen, unitScale);
@@ -4043,7 +3903,7 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                     rectElement.properties.insert("border.width", dw);
                     rectElement.properties.insert("border.color", u"\"%1\""_s.arg(pen.color().name(QColor::HexArgb)));
                 }
-                if (shape->brush() != Qt::NoBrush)
+                if (shape->brush() != Qt::NoBrush && !hasDiamondTextureFill(shape))
                     rectElement.properties.insert("color", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
                 else
                     rectElement.properties.insert("color", "\"transparent\"");
@@ -4164,12 +4024,15 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
                 shapePath.children.append(gradient);
                 break; }
             default:
-                qWarning() << "Unsupported gradient type"_L1 << g->type();
+                // A gradient kind Qt Quick has no gradient for: left out
+                reportUnsupported(shape, u"gradient fill"_s);
                 break;
             }
-        } else {
-            if (shape->brush() != Qt::NoBrush)
-                shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
+        } else if (hasDiamondTextureFill(shape) || hasPatternPathFill(shape)) {
+            // Left out (reportUnsupportedFills())
+            shapePath.properties.insert("fillColor", u"\"transparent\""_s);
+        } else if (shape->brush() != Qt::NoBrush) {
+            shapePath.properties.insert("fillColor", colorOrBinding(shape, u"fill"_s, shape->brush().color(), imports));
         }
 
         if (!outputPath(path.path, &shapePath))
