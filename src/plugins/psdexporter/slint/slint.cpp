@@ -179,6 +179,10 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
         const bool filled = (mask.rect.topLeft() == QPointF(0, 0) && mask.rect.size() == folderItem->rect().size());
         if (filled && mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle && mask.radius <= 0) {
             element->properties.insert("clip", true);
+        } else if (filled && mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && mask.radius > 0) {
+            // Slint clips a Rectangle to its own border-radius natively
+            element->properties.insert("border-radius", u"%1px"_s.ARGF(mask.radius * horizontalScale));
+            element->properties.insert("clip", true);
         }
     }
 
@@ -238,8 +242,10 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             } else {
                 // Check if this folder needs clipping — if so, create a wrapper Rectangle
                 const auto mask = item->vectorMask();
-                const bool needsClip = mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle
-                    && mask.radius <= 0
+                const bool needsClip = ((mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+                                         && mask.radius <= 0)
+                                        || (mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
+                                            && mask.radius > 0))
                     && mask.rect.topLeft() == QPointF(0, 0)
                     && mask.rect.size() == item->rect().size();
                 if (needsClip) {
