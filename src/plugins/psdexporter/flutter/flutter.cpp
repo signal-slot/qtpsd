@@ -102,6 +102,7 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element) const;
     static QString dartString(const QString &text);
     static qreal firstBaselineOffset(const QPsdTextLayerItem *text);
+    Element withDecorationLines(const Element &textElement, const QPsdTextLayerItem::Run &run, Qt::Alignment alignment) const;
     static qreal textTopShift(const QPsdTextLayerItem *text);
     // The column of vertical text in document pixels: the box the
     // RotatedBox of outputText() turns the horizontal line into
@@ -1118,6 +1119,74 @@ QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &run
 }
 } // namespace
 
+// Photoshop's underline and strikethrough, as fractions of the font size
+// measured against the Photoshop composite of text/underline.psd and
+// text/strikethrough.psd (Roboto 36 px): the underline starts 0.15 em
+// below the baseline and is 1.6 px thick, the strikethrough is centred
+// 15 px above the baseline and 1.2 px thick.
+static constexpr qreal underlineTopRatio = 0.15;
+static constexpr qreal underlineThicknessRatio = 1.6 / 36;
+static constexpr qreal strikeCentreRatio = 15.0 / 36;
+static constexpr qreal strikeThicknessRatio = 1.2 / 36;
+
+QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::withDecorationLines(const Element &textElement, const QPsdTextLayerItem::Run &run, Qt::Alignment alignment) const
+{
+    Element text = textElement;
+    Element style = text.properties.value("style").value<Element>();
+    const QVariant color = style.properties.value("color");
+    style.properties.remove("decoration");
+    text.properties.insert("style", QVariant::fromValue(style));
+
+    const qreal fontSize = run.font.pointSizeF() * fontScaleFactor;
+    const qreal ascent = flutterAscent(run.font, run.font.pointSizeF()) * fontScaleFactor;
+    if (ascent <= 0 || fontSize <= 0) {
+        // Without the font's metrics fall back to the native decoration
+        style.properties.insert("decoration", run.underline && run.strikethrough
+            ? "TextDecoration.combine([TextDecoration.underline, TextDecoration.lineThrough])"_L1
+            : run.underline ? "TextDecoration.underline"_L1 : "TextDecoration.lineThrough"_L1);
+        text.properties.insert("style", QVariant::fromValue(style));
+        return text;
+    }
+
+    auto line = [&](qreal top, qreal height) {
+        Element box;
+        box.type = "ColoredBox";
+        box.properties.insert("color", color);
+        Element positioned;
+        positioned.type = "Positioned";
+        positioned.properties.insert("left", 0);
+        positioned.properties.insert("right", 0);
+        positioned.properties.insert("top", top);
+        positioned.properties.insert("height", height);
+        positioned.properties.insert("child", QVariant::fromValue(box));
+        return positioned;
+    };
+
+    Element stack;
+    stack.type = "Stack";
+    stack.properties.insert("clipBehavior", "Clip.none"_L1);
+    stack.children.append(text);
+    if (run.underline) {
+        stack.children.append(line(ascent + underlineTopRatio * fontSize,
+                                   underlineThicknessRatio * fontSize));
+    }
+    if (run.strikethrough) {
+        const qreal thickness = strikeThicknessRatio * fontSize;
+        stack.children.append(line(ascent - strikeCentreRatio * fontSize - thickness / 2, thickness));
+    }
+
+    // The Stack is as wide as the text, placed in the box like the text is
+    Element align;
+    align.type = "Align";
+    align.properties.insert("alignment", alignment & Qt::AlignHCenter ? "Alignment.topCenter"_L1
+                                           : alignment & Qt::AlignRight ? "Alignment.topRight"_L1
+                                                                        : "Alignment.topLeft"_L1);
+    align.properties.insert("widthFactor", 1);
+    align.properties.insert("heightFactor", 1);
+    align.properties.insert("child", QVariant::fromValue(stack));
+    return align;
+}
+
 bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
@@ -1408,6 +1477,16 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
         }
         if (listed)
             wrapListItem(group.spans.first().run, geometries, hasHeight, i == 0, i == groups.size() - 1, &textElement);
+        // Photoshop's underline and strikethrough lines sit at fixed
+        // fractions of the font size, which TextDecoration cannot place
+        // (Skia takes the positions from the font): draw them as boxes
+        // behind the baseline of a single-line point text instead
+        if (groups.size() == 1 && group.spans.size() == 1 && !isParagraph && !isVerticalText(text)
+            && !group.spans.first().text.contains(u'\n')) {
+            const auto &run = group.spans.first().run;
+            if ((run.underline || run.strikethrough) && !group.spans.first().text.isEmpty())
+                textElement = withDecorationLines(textElement, run, group.alignment);
+        }
         texts.append(textElement);
     }
 
