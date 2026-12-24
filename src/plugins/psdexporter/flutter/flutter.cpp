@@ -2819,8 +2819,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             // Adjustment layers modify all layers below them: rasterize the
             // previously emitted siblings through the psd_adjustment.frag
             // fragment shader. Disabled adjustments must not render.
-            if (!hint.visible || !item->isVisible())
-                return true;
+            // (a hidden one is still reported but emits nothing)
+            const bool hiddenAdjustment = !hint.visible || !item->isVisible();
             const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
             // Photoshop's Grain adjustment (grnA: amount, size, seed) adds
             // procedural noise whose generator is not documented, so neither
@@ -2855,6 +2855,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 reportUnsupported(item, u"adjustment layer %1"_s.arg(flutterAdjustmentName(adj ? adj->adjustmentKey() : QByteArray())));
                 return true;
             }
+            if (hiddenAdjustment)
+                return true;
             if (parent->children.isEmpty())
                 return true;
 

@@ -195,16 +195,15 @@ QString mixBlendModeValue(QPsdBlend::Mode mode)
     }
 }
 
-// True when the layer and all its ancestors are shown by the export
-bool isShown(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
+// True when the layer or an ancestor has the Skip export hint (it is not
+// exported at all, so nothing of it is reported); hidden layers are not skipped
+bool isSkipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
 {
     for (QModelIndex i = index; i.isValid(); i = i.parent()) {
-        const auto hint = model->layerHint(i);
-        const auto *layer = model->layerItem(i);
-        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !layer || !layer->isVisible())
-            return false;
+        if (model->layerHint(i).type == QPsdExporterTreeItemModel::ExportHint::Skip)
+            return true;
     }
-    return true;
+    return false;
 }
 
 // A layer or group a child of which blends with something other than Normal
@@ -1692,14 +1691,13 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
 }
 
 // Report what React Native leaves out of the layer at index (a layer the
-// export shows: hidden, skipped and Merged-hint layers are not reported):
+// export shows, hidden ones included: skipped and Merged-hint layers are not reported):
 // what the layer has beyond Normal blending, less what this exporter draws
 // natively. Attribute names follow docs/export_unsupported_inventory.md.
 void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) const
 {
     const auto *item = model()->layerItem(index);
-    if (!item || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged
-        || !isShown(model(), index))
+    if (!item || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged || isSkipped(model(), index))
         return;
 
     // An adjustment layer changes the pixels below it; React Native has no

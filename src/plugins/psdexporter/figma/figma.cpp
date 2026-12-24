@@ -120,16 +120,15 @@ QString figmaBlendMode(QPsdBlend::Mode mode)
     }
 }
 
-// True when the layer and all its ancestors are shown by the export
-bool isShown(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
+// True when the layer or an ancestor has the Skip export hint (it is not
+// exported at all, so nothing of it is reported); hidden layers are not skipped
+bool isSkipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
 {
     for (QModelIndex i = index; i.isValid(); i = i.parent()) {
-        const auto hint = model->layerHint(i);
-        const auto *layer = model->layerItem(i);
-        if (hint.type == QPsdExporterTreeItemModel::ExportHint::Skip || !hint.visible || !layer || !layer->isVisible())
-            return false;
+        if (model->layerHint(i).type == QPsdExporterTreeItemModel::ExportHint::Skip)
+            return true;
     }
-    return true;
+    return false;
 }
 
 // The Type of the gradient fill layer (GdFl) or vector stroke content
@@ -560,11 +559,10 @@ QJsonObject QPsdExporterFigmaPlugin::buildShapeNode(const QPsdShapeLayerItem *sh
         break;
     }
 
-    // What the Figma paints cannot carry is left out and reported (only for
-    // a layer the export shows, like reportOmissions())
-    const bool shown = isShown(model(), index);
+    // What the Figma paints cannot carry is left out and reported (hidden layers
+    // too)
     const auto omit = [&](const QString &attribute) {
-        if (shown)
+        if (!isSkipped(model(), index))
             reportUnsupported(shape, attribute);
     };
 
@@ -855,13 +853,13 @@ QJsonObject QPsdExporterFigmaPlugin::buildNode(const QModelIndex &index,
     return node;
 }
 
-// What a Figma node of this exporter cannot carry, for a layer the export
-// shows (hidden and skipped layers are not reported). Attribute names follow
+// What a Figma node of this exporter cannot carry, for every layer, hidden
+// ones included. Attribute names follow
 // docs/export_unsupported_inventory.md and the other exporters.
 void QPsdExporterFigmaPlugin::reportOmissions(const QModelIndex &index, const QPsdExporterTreeItemModel *model) const
 {
     const auto *item = model->layerItem(index);
-    if (!item || !isShown(model, index))
+    if (!item || isSkipped(model, index))
         return;
 
     // An adjustment layer changes the pixels below it; Figma has no node
