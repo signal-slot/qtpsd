@@ -195,6 +195,17 @@ QString mixBlendModeValue(QPsdBlend::Mode mode)
     }
 }
 
+// The mixBlendMode of a layer (not a group: outputFolder() emits a group's),
+// empty for Normal and for modes React Native lacks (reportUnsupported()
+// reports those). It goes on the layer's outer View, Svg, Image or Text, so
+// the layer blends with what lies below inside the nearest isolated ancestor.
+QString layerMixBlendMode(const QPsdAbstractLayerItem *item)
+{
+    if (!item || item->type() == QPsdAbstractLayerItem::Folder)
+        return {};
+    return mixBlendModeValue(item->record().blendMode());
+}
+
 // True when the layer or an ancestor has the Skip export hint (it is not
 // exported at all, so nothing of it is reported); hidden layers are not skipped
 bool isSkipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
@@ -267,6 +278,8 @@ bool QPsdExporterReactNativePlugin::outputBase(const QModelIndex &index, Element
 
     if (auto opac = displayOpacity(item))
         element->styles.append({"opacity"_L1, *opac});
+    if (const QString mix = layerMixBlendMode(item); !mix.isEmpty())
+        element->styles.append({"mixBlendMode"_L1, mix});
 
     return true;
 }
@@ -633,6 +646,9 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     element->styles.append({"width"_L1, qRound(width * horizontalScale)});
     if (auto opac = displayOpacity(text))
         element->styles.append({"opacity"_L1, *opac});
+    // Text does not go through outputBase(): its blend mode is set here
+    if (const QString mix = layerMixBlendMode(text); !mix.isEmpty())
+        element->styles.append({"mixBlendMode"_L1, mix});
 
     if (runs.size() == 1) {
         element->styles.append(textRunStyles(firstRun));
@@ -1715,7 +1731,9 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         const auto blend = groupBlendMode(item);
         if (!isPlainBlendMode(blend) && mixBlendModeValue(blend).isEmpty())
             reportOmitted(item, u"group blend mode %1"_s.arg(blendModeName(blend)));
-    } else if (const auto blendMode = item->record().blendMode(); !isPlainBlendMode(blendMode)) {
+    } else if (const auto blendMode = item->record().blendMode();
+               !isPlainBlendMode(blendMode) && layerMixBlendMode(item).isEmpty()) {
+        // Native modes are emitted by outputBase() and outputText()
         reportOmitted(item, u"blend mode %1"_s.arg(blendModeName(blendMode)));
     }
     if (item->record().clipping() == QPsdLayerRecord::NonBase) {
@@ -1814,12 +1832,13 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             touchable.id = id;
             imports->insert("react-native"_L1);
 
-            // Copy position styles to touchable
+            // Copy position styles to touchable; the blend mode too, as
+            // the touchable is now the layer's outer element
             for (const auto &style : element.styles) {
                 if (style.name == "position"_L1 || style.name == "left"_L1 ||
                     style.name == "top"_L1 || style.name == "width"_L1 ||
                     style.name == "height"_L1 || style.name == "opacity"_L1 ||
-                    style.name == "display"_L1) {
+                    style.name == "display"_L1 || style.name == "mixBlendMode"_L1) {
                     touchable.styles.append(style);
                 }
             }
@@ -1829,7 +1848,7 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             for (const auto &style : element.styles) {
                 if (style.name != "position"_L1 && style.name != "left"_L1 &&
                     style.name != "top"_L1 && style.name != "opacity"_L1 &&
-                    style.name != "display"_L1) {
+                    style.name != "display"_L1 && style.name != "mixBlendMode"_L1) {
                     innerStyles.append(style);
                 }
             }
@@ -1948,6 +1967,11 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         element.type = hint.componentName;
         element.id = id;
         outputBase(index, &element);
+        // The blend mode stays on the component's root (as a group's from
+        // outputFolder() does), not a second time on its use site
+        element.styles.removeIf([](const StyleProperty &style) {
+            return style.name == "mixBlendMode"_L1;
+        });
 
         // Forward exports
         for (const auto &exp : x) {

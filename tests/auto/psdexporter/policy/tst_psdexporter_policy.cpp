@@ -267,9 +267,9 @@ void tst_PsdExporterPolicy::unsupportedRows()
             add(e, PF::EffectsShapeId, u"stroke effect"_s);
             add(e, PF::DissolveId, u"blend mode Dissolve"_s);
         }
-        // Multiply: QtQuick (EffectMaker) blends natively, LVGL and Flutter
-        // draw it natively too; the others cannot.
-        if (e == PA::QtQuickNoGPU || e == PA::QtForMCU || e == PA::Slint || e == PA::ReactNative)
+        // Multiply: QtQuick (EffectMaker) blends natively, LVGL, Flutter and
+        // React Native (mixBlendMode) draw it natively too; the others cannot.
+        if (e == PA::QtQuickNoGPU || e == PA::QtForMCU || e == PA::Slint)
             add(e, PF::MultiplyId, u"blend mode Multiply"_s);
         // Stroke effect on text: the QML targets and Flutter draw an outline
         if (e == PA::Slint || e == PA::LVGL || e == PA::ReactNative)
