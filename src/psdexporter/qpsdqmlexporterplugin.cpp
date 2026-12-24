@@ -4,6 +4,7 @@
 #include <QtPsdExporter/qpsdimagestore.h>
 #include <QtPsdExporter/qpsdqmlexporterplugin.h>
 
+#include <QtCore/QCborArray>
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
 #include <QtCore/QQueue>
