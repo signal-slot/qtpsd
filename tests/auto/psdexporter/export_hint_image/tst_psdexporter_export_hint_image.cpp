@@ -161,15 +161,13 @@ void tst_PsdExporterExportHintImage::exporters()
         << uR"(Button\s*\{[^}]*Image\s*\{[^}]*@image-url\("images/gradient_fill_1\.png"\))"_s
         << uR"(Rectangle\s*\{\s*background:\s*#c83c28;\s*border-radius:\s*40px)"_s
         << QString() << QString();
-    // lvgl.cpp traverseTree() handles Native like Component (the button layer
-    // is emitted as its own type) and never reads indexMergeMap: the
-    // imageSource layer is skipped as a merged source and lost.
+    // lvgl.cpp traverseTree(), Native Button: an lv_image child of the
+    // source layer's PNG (saveLayerImage)
     QTest::newRow("LVGL")
         << "LVGL"_ba << QByteArray()
         << uR"(lv_image_set_src\(\w+, "A:images/gradient_fill_1\.png"\))"_s
         << uR"(lv_obj_set_style_bg_color\(\w+, lv_color_hex\(0xc83c28\), 0\);[^}]*lv_obj_set_style_radius\(\w+, 40, 0\))"_s
-        << u"LVGL: Native Button does not read imageSource; the marked layer is dropped"_s
-        << u"LVGL: Native Button does not read imageSource; the marked layer is dropped"_s;
+        << QString() << QString();
     // flutter.cpp traverseTree(), Native Button: child Image.asset of the
     // source layer's PNG (saveLayerImage)
     QTest::newRow("Flutter")
