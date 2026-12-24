@@ -258,6 +258,44 @@ bool slintPlainPen(const QPen &pen)
         && pen.brush().style() != Qt::TexturePattern;
 }
 
+// A rotated text that Slint draws natively with transform-rotation: its
+// transform() is a rotation with at most a uniform scale, and bounds() is the
+// unrotated text box in text space, i.e. transform() maps bounds() onto the
+// layer's rect() (rotated texts of the Figma importer). The text box is
+// bounds() scaled by the uniform scale, its top-left corner lands on
+// transform().map(bounds().topLeft()) and it turns by rotationAngle() about
+// that corner. Rotated PSD texts carry their document-space bounding box in
+// bounds() instead, do not pass the test and keep their output (the text
+// transform is reported as omitted).
+struct SlintTextRotation {
+    QPointF topLeft; // document coordinates
+    QSizeF size;
+    qreal angle = 0; // degrees, clockwise on screen
+};
+
+std::optional<SlintTextRotation> slintTextRotation(const QPsdTextLayerItem *text)
+{
+    const QTransform t = text->transform();
+    if (qAbs(t.m12()) <= 0.001 && qAbs(t.m21()) <= 0.001)
+        return std::nullopt;
+    // Rotation and uniform scale only: m11 == m22, m12 == -m21
+    const qreal scale = std::hypot(t.m11(), t.m12());
+    if (scale <= 0 || qAbs(t.m11() - t.m22()) > 0.001 * scale
+        || qAbs(t.m12() + t.m21()) > 0.001 * scale)
+        return std::nullopt;
+    const QRectF bounds = text->bounds();
+    if (bounds.isEmpty())
+        return std::nullopt;
+    const QRectF mapped = t.mapRect(bounds);
+    const QRectF rect(text->rect()); // QRectF: right() is left() + width()
+    constexpr qreal tolerance = 1.5; // rect() is whole pixels
+    if (qAbs(mapped.left() - rect.left()) > tolerance || qAbs(mapped.top() - rect.top()) > tolerance
+        || qAbs(mapped.right() - rect.right()) > tolerance
+        || qAbs(mapped.bottom() - rect.bottom()) > tolerance)
+        return std::nullopt;
+    return SlintTextRotation { t.map(bounds.topLeft()), bounds.size() * scale, text->rotationAngle() };
+}
+
 } // namespace
 
 class QPsdExporterSlintPlugin : public QPsdExporterPlugin
@@ -788,6 +826,24 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
     auto formatText = [translatable](const QString &literal) {
         return translatable ? u"@tr(\"%1\")"_s.arg(literal) : u"\"%1\""_s.arg(literal);
     };
+    // A rotated text box: the element (a Text, or the Rectangle holding the
+    // shadow or the runs) is the unrotated box, turned about its top-left
+    // corner. Its position is relative to the parent element, as in
+    // computeBaseRect().
+    const auto rotation = slintTextRotation(text);
+    const auto applyRotation = [&]() {
+        if (!rotation)
+            return;
+        QPointF topLeft = rotation->topLeft;
+        if (textIndex.parent().isValid()) {
+            if (const auto *parentItem = model()->layerItem(textIndex.parent()))
+                topLeft -= parentItem->rect().topLeft();
+        }
+        outputRect(QRectF(topLeft, rotation->size), element);
+        element->properties.insert("transform-rotation",
+                                   u"%1deg"_s.arg(QString::number(rotation->angle, 'f', 2)));
+        element->properties.insert("transform-origin", u"{ x: 0px, y: 0px }"_s);
+    };
     const auto shadow = parseDropShadow(text->dropShadow());
     const auto runs = text->runs();
     if (runs.isEmpty()) {
@@ -796,6 +852,7 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
             return false;
         element->properties.insert("text", formatText(QString()));
         element->properties.insert("color", "#000000");
+        applyRotation();
         return true;
     }
     // One run: a shadow Text, offset but not blurred or spread. Several
@@ -942,6 +999,7 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         verticalLayout.children.append(horizontalLayout);
         element->children.append(verticalLayout);
     }
+    applyRotation();
     return true;
 };
 
@@ -1166,6 +1224,58 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         }
         if (!outputPath(path.path, element))
             return false;
+        {
+            // Without a viewbox Slint stretches the bounding box of the
+            // commands over the element. A path that does not fill its layer
+            // rect (an arc of an ellipse, a sector) gets a viewbox of the
+            // element's own size, so that the commands are drawn in element
+            // coordinates. Paths that fill their rect up to the margin a PSD
+            // layer rect (pixel bounds) leaves for anti-aliasing and the
+            // stroke keep their output: up to 10% of the side (at least
+            // 1.5px) plus the pen width on each edge. (psd-zoo
+            // shape/ellipse_tall and ellipse_wide, 1px margins, score 100.00%
+            // stretched against the merged composite, 99.93% and 99.99% with
+            // a viewbox; the regression data simple/path_with_border has 11px
+            // of a 153px side for a 17px stroke.)
+            const QRect base = computeBaseRect(shapeIndex);
+            const int w = qRound(base.width() * horizontalScale);
+            const int h = qRound(base.height() * verticalScale);
+            if (w > 0 && h > 0) {
+                QPainterPath emitted; // the commands as written (whole numbers)
+                for (const auto &cmd : pathToCommands(path.path, horizontalScale, verticalScale)) {
+                    switch (cmd.type) {
+                    case PathCommand::MoveTo:
+                        emitted.moveTo(qRound(cmd.x), qRound(cmd.y));
+                        break;
+                    case PathCommand::LineTo:
+                        emitted.lineTo(qRound(cmd.x), qRound(cmd.y));
+                        break;
+                    case PathCommand::CubicTo:
+                        emitted.cubicTo(qRound(cmd.c1x), qRound(cmd.c1y), qRound(cmd.c2x),
+                                        qRound(cmd.c2y), qRound(cmd.x), qRound(cmd.y));
+                        break;
+                    case PathCommand::Close:
+                        break;
+                    }
+                }
+                const QRectF box(0, 0, w, h);
+                const qreal pen = slintPlainPen(shape->pen()) ? shape->pen().widthF() * unitScale : 0;
+                const qreal mx = qMax<qreal>(1.5, 0.1 * w) + pen;
+                const qreal my = qMax<qreal>(1.5, 0.1 * h) + pen;
+                const auto fills = [&](const QRectF &r) {
+                    return qAbs(r.left() - box.left()) <= mx && qAbs(r.top() - box.top()) <= my
+                        && qAbs(r.right() - box.right()) <= mx
+                        && qAbs(r.bottom() - box.bottom()) <= my;
+                };
+                if (!emitted.isEmpty()
+                    && !(fills(emitted.boundingRect()) && fills(emitted.controlPointRect()))) {
+                    element->properties.insert("viewbox-x", 0);
+                    element->properties.insert("viewbox-y", 0);
+                    element->properties.insert("viewbox-width", w);
+                    element->properties.insert("viewbox-height", h);
+                }
+            }
+        }
         break; }
     case QPsdAbstractLayerItem::PathInfo::None: {
         element->type = base;
@@ -1400,8 +1510,10 @@ void QPsdExporterSlintPlugin::reportTextOmissions(const QPsdTextLayerItem *text)
     {
         // A uniform scale is folded into the font size
         const QTransform t = text->transform();
-        if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
-            || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
+        // and a rotation of a text box in text space into transform-rotation
+        if ((qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+             || qAbs(t.m11() - t.m22()) > 0.001 * qMax(qAbs(t.m11()), qAbs(t.m22())))
+            && !slintTextRotation(text))
             omit(u"text transform"_s);
     }
     const auto isEmoji = [](char32_t c) {

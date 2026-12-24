@@ -5,6 +5,15 @@
 
 #include <QtTest/QtTest>
 #include <QRegularExpression>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QProcess>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QtMath>
+#include <QtGui/QTransform>
+
+#include <cmath>
 
 using namespace Qt::StringLiterals;
 
@@ -20,6 +29,9 @@ private slots:
     void positionsWithoutHints();
     void roundedClip_data();
     void roundedClip();
+    void rotationArcsStroke_data();
+    void rotationArcsStroke();
+    void rotationArcsPixels();
 
 private:
     QString m_json;
@@ -60,6 +72,7 @@ namespace {
 struct SlintElement {
     QString type;
     QMap<QString, double> props; // x, y, width, height in px
+    QMap<QString, QString> raw;  // every `name: value;` as written
     QPointF abs;                 // sum of x/y along the ancestors
     QList<int> children;
     int parent = -1;
@@ -100,6 +113,9 @@ QList<SlintElement> parseSlint(const QString &text)
             els[stack.last()].props.insert(m.captured(1), m.captured(2).toDouble());
         if (line == "clip: true;"_L1 && !stack.isEmpty())
             els[stack.last()].props.insert("clip"_L1, 1);
+        static const QRegularExpression anyProp(u"^([a-z0-9-]+)\\s*:\\s*(.*);$"_s);
+        if (auto m = anyProp.match(line); m.hasMatch() && !stack.isEmpty())
+            els[stack.last()].raw.insert(m.captured(1), m.captured(2).trimmed());
     }
     for (int i = 0; i < els.size(); ++i) {
         const int p = els[i].parent;
@@ -241,6 +257,374 @@ void tst_PsdExporterFigmaSlint::roundedClip()
     for (const QString &img : images) {
         QVERIFY2(!img.contains("frame"_L1, Qt::CaseInsensitive), qPrintable(img));
         QVERIFY2(!img.contains("card"_L1, Qt::CaseInsensitive), qPrintable(img));
+    }
+}
+
+namespace {
+// A node of document.json by name, outside the COMPONENT masters
+QJsonObject findNode(const QJsonObject &node, const QString &name)
+{
+    if (node["name"_L1].toString() == name)
+        return node;
+    if (node["type"_L1].toString() == "COMPONENT"_L1)
+        return {};
+    for (const auto &c : node["children"_L1].toArray()) {
+        const auto found = findNode(c.toObject(), name);
+        if (!found.isEmpty())
+            return found;
+    }
+    return {};
+}
+
+// The node's relativeTransform (parent coordinates) as a QTransform
+QTransform relativeTransform(const QJsonObject &node)
+{
+    const auto rt = node["relativeTransform"_L1].toArray();
+    const auto r0 = rt.at(0).toArray();
+    const auto r1 = rt.at(1).toArray();
+    return QTransform(r0.at(0).toDouble(), r1.at(0).toDouble(), r0.at(1).toDouble(),
+                      r1.at(1).toDouble(), r0.at(2).toDouble(), r1.at(2).toDouble());
+}
+
+QSizeF nodeSize(const QJsonObject &node)
+{
+    const auto s = node["size"_L1].toObject();
+    return { s["x"_L1].toDouble(), s["y"_L1].toDouble() };
+}
+
+QString firstFillColor(const QJsonObject &node, const char *key = "fills")
+{
+    const auto c = node[QLatin1String(key)].toArray().at(0).toObject()["color"_L1].toObject();
+    return QColor::fromRgbF(c["r"_L1].toDouble(), c["g"_L1].toDouble(), c["b"_L1].toDouble()).name();
+}
+
+double rawNumber(const SlintElement &e, const QString &key)
+{
+    QString v = e.raw.value(key);
+    v.remove("px"_L1).remove("deg"_L1);
+    return v.toDouble();
+}
+
+// End points of the path commands of a Path element, in element coordinates
+QList<QPointF> pathPoints(const QList<SlintElement> &els, int path)
+{
+    QList<QPointF> points;
+    for (int c : els[path].children) {
+        const auto &cmd = els[c];
+        if (cmd.type == "MoveTo"_L1 || cmd.type == "LineTo"_L1 || cmd.type == "CubicTo"_L1)
+            points.append({ rawNumber(cmd, u"x"_s), rawNumber(cmd, u"y"_s) });
+    }
+    return points;
+}
+
+// The Text element showing `text`
+int findText(const QList<SlintElement> &els, const QString &text)
+{
+    for (int i = 0; i < els.size(); ++i)
+        if (els[i].type == "Text"_L1 && els[i].raw.value(u"text"_s) == u"\"%1\""_s.arg(text))
+            return i;
+    return -1;
+}
+
+// The direct child of parent with the given type whose box is rect (+-1px)
+int findChildElement(const QList<SlintElement> &els, int parent, const QString &type, const QRectF &rect)
+{
+    for (int c : els[parent].children) {
+        const auto &e = els[c];
+        if (e.type == type && qAbs(e.props.value("x"_L1) - rect.x()) <= 1
+            && qAbs(e.props.value("y"_L1) - rect.y()) <= 1
+            && qAbs(e.props.value("width"_L1) - rect.width()) <= 1
+            && qAbs(e.props.value("height"_L1) - rect.height()) <= 1)
+            return c;
+    }
+    return -1;
+}
+
+struct Fixture {
+    QJsonObject frame, bar, arc, sector, up, down, card;
+};
+
+bool loadFixture(const QString &json, Fixture *f)
+{
+    QFile jf(json);
+    if (!jf.open(QIODevice::ReadOnly))
+        return false;
+    auto doc = QJsonDocument::fromJson(jf.readAll()).object();
+    if (doc.contains("document"_L1))
+        doc = doc["document"_L1].toObject();
+    f->frame = findNode(doc, u"Frame A"_s);
+    f->bar = findNode(doc, u"Bar"_s);
+    f->arc = findNode(doc, u"Arc"_s);
+    f->sector = findNode(doc, u"Sector"_s);
+    f->up = findNode(doc, u"Tilt Up"_s);
+    f->down = findNode(doc, u"Tilt Down"_s);
+    f->card = findNode(doc, u"Card"_s);
+    return !f->frame.isEmpty() && !f->bar.isEmpty() && !f->arc.isEmpty() && !f->sector.isEmpty()
+        && !f->up.isEmpty() && !f->down.isEmpty() && !f->card.isEmpty();
+}
+} // namespace
+
+void tst_PsdExporterFigmaSlint::rotationArcsStroke_data()
+{
+    QTest::addColumn<bool>("hinted");
+    QTest::newRow("no hints") << false;
+    QTest::newRow("folder ids") << true;
+}
+
+// Rotated shapes and texts, arc ellipses and the frame stroke are native Slint
+// elements: the rotated Bar and the arcs are Paths (the arcs with a viewbox, so
+// that Slint does not stretch them over their box), the rotated texts are Text
+// elements with transform-rotation about their top-left corner, and Card's
+// stroke is a Rectangle border inside its rounded box. Judged from the
+// generated .slint text; rotationArcsPixels checks the rendering. Every
+// expected value comes from document.json.
+void tst_PsdExporterFigmaSlint::rotationArcsStroke()
+{
+    QFETCH(bool, hinted);
+    Fixture fx;
+    QVERIFY(loadFixture(m_json, &fx));
+
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    if (hinted)
+        FigmaSynthetic::addFolderIds(&model);
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+
+    // The texts sit in Frame A's element; positions below are relative to it
+    const int up = findText(els, fx.up["characters"_L1].toString());
+    const int down = findText(els, fx.down["characters"_L1].toString());
+    QVERIFY(up >= 0);
+    QVERIFY(down >= 0);
+    const int frame = els[up].parent;
+    QVERIFY(frame >= 0);
+    QCOMPARE(els[down].parent, frame);
+    QCOMPARE(els[frame].props.value("width"_L1), nodeSize(fx.frame).width());
+
+    // Rotated texts: the unrotated box at the node's origin, turned by the
+    // node's angle about that corner
+    for (const auto &node : { fx.up, fx.down }) {
+        const auto &e = els[node == fx.up ? up : down];
+        const QTransform t = relativeTransform(node);
+        const QString name = node["name"_L1].toString();
+        const double angle = qRadiansToDegrees(std::atan2(t.m12(), t.m11()));
+        QVERIFY2(qAbs(angle) > 1, qPrintable(name));
+        QVERIFY2(e.raw.contains(u"transform-rotation"_s), qPrintable(name));
+        QVERIFY2(qAbs(rawNumber(e, u"transform-rotation"_s) - angle) < 0.05,
+                 qPrintable(u"%1: %2 != %3"_s.arg(name, e.raw.value(u"transform-rotation"_s)).arg(angle)));
+        QCOMPARE(e.raw.value(u"transform-origin"_s), u"{ x: 0px, y: 0px }"_s);
+        QVERIFY2(qAbs(e.props.value("x"_L1) - t.dx()) <= 1, qPrintable(name));
+        QVERIFY2(qAbs(e.props.value("y"_L1) - t.dy()) <= 1, qPrintable(name));
+        QVERIFY2(qAbs(e.props.value("width"_L1) - nodeSize(node).width()) <= 1, qPrintable(name));
+        QVERIFY2(qAbs(e.props.value("height"_L1) - nodeSize(node).height()) <= 1, qPrintable(name));
+    }
+    // The unrotated Label has no rotation
+    const int label = findText(els, u"Label"_s);
+    QVERIFY(label >= 0);
+    QVERIFY(!els[label].raw.contains(u"transform-rotation"_s));
+
+    // The rotation is drawn, so it is not reported as omitted
+    QFile report(out.filePath("unsupported_attributes.txt"));
+    const QString reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()) : QString();
+    for (const auto &node : { fx.up, fx.down })
+        QVERIFY2(!reported.contains(node["name"_L1].toString() + "\ttext transform"_L1), qPrintable(reported));
+
+    // Bar: a Path over the rotated bounding box whose outline encloses the
+    // area of the unrotated 200x4 rectangle (a thick bar would enclose its
+    // whole bounding box)
+    {
+        const QTransform t = relativeTransform(fx.bar);
+        const QSizeF size = nodeSize(fx.bar);
+        const QRectF bbox = t.mapRect(QRectF(QPointF(0, 0), size));
+        const int bar = findChildElement(els, frame, u"Path"_s, bbox);
+        QVERIFY2(bar >= 0, "Bar is not a Path over its rotated bounding box");
+        QCOMPARE(els[bar].raw.value(u"fill"_s), firstFillColor(fx.bar));
+        const auto pts = pathPoints(els, bar);
+        QVERIFY(pts.size() >= 4);
+        double area = 0;
+        for (int i = 0; i < pts.size(); ++i) {
+            const QPointF &a = pts[i];
+            const QPointF &b = pts[(i + 1) % pts.size()];
+            area += a.x() * b.y() - b.x() * a.y();
+        }
+        area = qAbs(area) / 2;
+        const double expected = size.width() * size.height();
+        QVERIFY2(area > expected * 0.8 && area < expected * 1.2,
+                 qPrintable(u"Bar encloses %1, expected %2"_s.arg(area).arg(expected)));
+    }
+
+    // Arcs: Paths with a viewbox of their own size; the ring's points lie
+    // between its inner and outer radius, the sector has its centre point
+    for (const auto &node : { fx.arc, fx.sector }) {
+        const QString name = node["name"_L1].toString();
+        const QTransform t = relativeTransform(node);
+        const QSizeF size = nodeSize(node);
+        const int arc = findChildElement(els, frame, u"Path"_s, QRectF(QPointF(t.dx(), t.dy()), size));
+        QVERIFY2(arc >= 0, qPrintable(name + " is not a Path of its node's size"_L1));
+        const auto &e = els[arc];
+        QCOMPARE(e.raw.value(u"fill"_s), firstFillColor(node));
+        QCOMPARE(rawNumber(e, u"viewbox-x"_s), 0.);
+        QCOMPARE(rawNumber(e, u"viewbox-y"_s), 0.);
+        QCOMPARE(rawNumber(e, u"viewbox-width"_s), e.props.value("width"_L1));
+        QCOMPARE(rawNumber(e, u"viewbox-height"_s), e.props.value("height"_L1));
+        const auto arcData = node["arcData"_L1].toObject();
+        const double inner = arcData["innerRadius"_L1].toDouble();
+        const double radius = size.width() / 2;
+        const QPointF centre(size.width() / 2, size.height() / 2);
+        double minR = 1e9, maxR = 0;
+        for (const QPointF &p : pathPoints(els, arc)) {
+            const double r = std::hypot(p.x() - centre.x(), p.y() - centre.y());
+            minR = qMin(minR, r);
+            maxR = qMax(maxR, r);
+        }
+        QVERIFY2(maxR <= radius + 1.5, qPrintable(name));
+        QVERIFY2(minR >= inner * radius - 1.5, qPrintable(name));
+        if (inner > 0)
+            QVERIFY2(minR <= inner * radius + 1.5, qPrintable(name + " has no inner edge"_L1));
+        else
+            QVERIFY2(minR <= 1.5, qPrintable(name + " has no centre point"_L1));
+    }
+
+    // Card's stroke: a border of the stroke colour on a box of Card's size
+    // and radius at 0,0 inside Card's clipping element, i.e. inside the outline
+    {
+        const QTransform t = relativeTransform(fx.card);
+        const QSizeF size = nodeSize(fx.card);
+        const double radius = fx.card["cornerRadius"_L1].toDouble();
+        const double weight = fx.card["strokeWeight"_L1].toDouble();
+        QCOMPARE(fx.card["strokeAlign"_L1].toString(), u"INSIDE"_s);
+        const int card = findChildElement(els, frame, u"Rectangle"_s, QRectF(QPointF(t.dx(), t.dy()), size));
+        QVERIFY2(card >= 0, "Card has no element");
+        QVERIFY(els[card].props.contains("clip"_L1));
+        const int stroke = findChildElement(els, card, u"Rectangle"_s, QRectF(QPointF(0, 0), size));
+        QVERIFY2(stroke >= 0, "Card's stroke is not a Rectangle of Card's box");
+        const auto &e = els[stroke];
+        QCOMPARE(e.props.value("border-radius"_L1), radius);
+        QCOMPARE(e.raw.value(u"border-color"_s), firstFillColor(fx.card, "strokes"));
+        // The exporter writes whole pixels (1.5 -> 2)
+        QVERIFY2(qAbs(rawNumber(e, u"border-width"_s) - weight) <= 0.5, qPrintable(e.raw.value(u"border-width"_s)));
+        QVERIFY(!e.raw.contains(u"background"_s));
+    }
+
+    // Native elements: no image stands in for these layers
+    const QStringList images = QDir(out.filePath("images")).entryList(QDir::Files);
+    for (const QString &img : images) {
+        for (const char *word : { "bar", "arc", "sector", "tilt", "card", "stroke" })
+            QVERIFY2(!img.contains(QLatin1String(word), Qt::CaseInsensitive), qPrintable(img));
+    }
+}
+
+// Pixel probes of the same output, captured with scripts/slint2png.sh
+// (slint-viewer under X). Skipped without the capture tools, without a display
+// at least as large as the window, or when the capture fails; then the text
+// assertions of rotationArcsStroke stand alone. Run with e.g.
+//   xvfb-run -a -s "-screen 0 1600x1600x24" ctest -R figma_slint
+void tst_PsdExporterFigmaSlint::rotationArcsPixels()
+{
+    const QString script = QFINDTESTDATA("../../../../scripts/slint2png.sh");
+    if (script.isEmpty())
+        QSKIP("scripts/slint2png.sh not found");
+    const QString viewer = qEnvironmentVariableIsEmpty("QTPSD_SLINT_VIEWER")
+        ? QStandardPaths::findExecutable(u"slint-viewer"_s)
+        : qEnvironmentVariable("QTPSD_SLINT_VIEWER");
+    if (viewer.isEmpty())
+        QSKIP("slint-viewer not found (set QTPSD_SLINT_VIEWER)");
+    if (qEnvironmentVariableIsEmpty("DISPLAY"))
+        QSKIP("DISPLAY is not set (run under Xvfb)");
+    if (QStandardPaths::findExecutable(u"xdotool"_s).isEmpty()
+        || QStandardPaths::findExecutable(u"import"_s).isEmpty())
+        QSKIP("xdotool or ImageMagick import not found");
+
+    Fixture fx;
+    QVERIFY(loadFixture(m_json, &fx));
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+    QVERIFY(!els.isEmpty());
+    const QSize window(els[0].props.value("width"_L1), els[0].props.value("height"_L1));
+
+    const QString png = out.filePath("render.png");
+    QProcess p;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(u"SLINT_VIEWER_BIN"_s, viewer);
+    p.setProcessEnvironment(env);
+    p.start(script, { out.filePath("MainWindow.slint"), png });
+    if (!p.waitForFinished(120000)) {
+        p.kill();
+        p.waitForFinished();
+        QSKIP("capture timed out");
+    }
+    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
+        QSKIP(qPrintable(u"capture failed: "_s + QString::fromUtf8(p.readAllStandardError())));
+    const QImage img = QImage(png).convertToFormat(QImage::Format_RGB32);
+    if (img.size() != window)
+        QSKIP(qPrintable(u"capture is %1x%2, the window %3x%4 (screen too small?)"_s
+                             .arg(img.width()).arg(img.height()).arg(window.width()).arg(window.height())));
+
+    // Frame A's origin in the window
+    const int up = findText(els, fx.up["characters"_L1].toString());
+    QVERIFY(up >= 0);
+    const QPointF origin = els[els[up].parent].abs;
+    const auto pixel = [&](const QPointF &local) {
+        return QColor(img.pixel((origin + local).toPoint()));
+    };
+    const auto light = [](const QColor &c) { return c.red() > 200 && c.green() > 200 && c.blue() > 200; };
+    const auto dark = [](const QColor &c) { return c.red() < 60 && c.green() < 60 && c.blue() < 60; };
+    QCOMPARE(firstFillColor(fx.frame), u"#000000"_s);
+
+    // Bar: light along its axis, the frame's black fill 10px beside it
+    {
+        const QTransform t = relativeTransform(fx.bar);
+        const QSizeF s = nodeSize(fx.bar);
+        for (double u : { 0.2, 0.5, 0.8 }) {
+            const QPointF on = t.map(QPointF(u * s.width(), s.height() / 2));
+            QVERIFY2(light(pixel(on)), qPrintable(u"Bar axis at %1,%2: %3"_s.arg(on.x()).arg(on.y()).arg(pixel(on).name())));
+            for (double off : { -10.0, 10.0 + s.height() }) {
+                const QPointF beside = t.map(QPointF(u * s.width(), off));
+                QVERIFY2(dark(pixel(beside)), qPrintable(u"beside Bar at %1,%2: %3"_s.arg(beside.x()).arg(beside.y()).arg(pixel(beside).name())));
+            }
+        }
+    }
+
+    // Ring: light midway between its radii at its middle angle, dark inside
+    // its hole and beyond its angular range
+    {
+        const QTransform t = relativeTransform(fx.arc);
+        const QSizeF s = nodeSize(fx.arc);
+        const auto arcData = fx.arc["arcData"_L1].toObject();
+        const double a0 = arcData["startingAngle"_L1].toDouble();
+        const double a1 = arcData["endingAngle"_L1].toDouble();
+        const double inner = arcData["innerRadius"_L1].toDouble();
+        const double r = s.width() / 2;
+        const QPointF c = t.map(QPointF(s.width() / 2, s.height() / 2));
+        const auto at = [&](double angle, double radius) {
+            return c + QPointF(std::cos(angle), std::sin(angle)) * radius;
+        };
+        const double mid = (a0 + a1) / 2;
+        const double ringR = r * (1 + inner) / 2;
+        QVERIFY2(light(pixel(at(mid, ringR))), qPrintable(pixel(at(mid, ringR)).name()));
+        QVERIFY2(dark(pixel(at(mid, r * inner - 12))), qPrintable(pixel(at(mid, r * inner - 12)).name()));
+        QVERIFY2(dark(pixel(at(a0 - 0.4, ringR))), qPrintable(pixel(at(a0 - 0.4, ringR)).name()));
+    }
+
+    // Rotated texts: light ink inside each turned box
+    for (const auto &node : { fx.up, fx.down }) {
+        const QTransform t = relativeTransform(node);
+        const QSizeF s = nodeSize(node);
+        int ink = 0;
+        for (double u = 0.1; u <= 0.9; u += 0.02)
+            for (double v = 0.1; v <= 0.9; v += 0.05)
+                ink += light(pixel(t.map(QPointF(u * s.width(), v * s.height()))));
+        QVERIFY2(ink >= 10, qPrintable(u"%1: %2 ink samples"_s.arg(node["name"_L1].toString()).arg(ink)));
     }
 }
 
