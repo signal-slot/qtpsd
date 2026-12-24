@@ -8,6 +8,7 @@
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 
+#include <cmath>
 #include <optional>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -18,7 +19,332 @@
 
 #include <QtPsdGui/QPsdBorder>
 
+#include <QtPsdCore/QPsdDescriptor>
+#include <QtPsdCore/QPsdEnum>
+#include <QtPsdCore/QPsdSectionDividerSetting>
+#include <QtPsdCore/QPsdSofiEffect>
+#include <QtPsdCore/qpsdbevleffect.h>
+#include <QtPsdCore/qpsdblend.h>
+#include <QtPsdCore/qpsdiglweffect.h>
+#include <QtPsdCore/qpsdoglweffect.h>
+#include <QtPsdCore/qpsdshadoweffect.h>
+#include <QtPsdCore/qpsdvectorstrokecontentsetting.h>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
+
 QT_BEGIN_NAMESPACE
+
+// What SwiftUI cannot express, or what this exporter does not emit, stays
+// unsupported: the layer keeps its native view (Text, shape, Image, Group)
+// and only the attribute is left out and reported (reportUnsupported, see
+// reportOmissions()). Nothing is rasterized to stand in for it.
+
+namespace {
+
+// One enabled layer effect of a layer
+enum class SwiftUIEffect {
+    DropShadow, InnerShadow, OuterGlow, InnerGlow, BevelEmboss, Satin,
+    ColorOverlay, GradientOverlay, PatternOverlay, Stroke,
+};
+
+QString swiftUIEffectName(SwiftUIEffect effect)
+{
+    switch (effect) {
+    case SwiftUIEffect::DropShadow: return u"drop shadow effect"_s;
+    case SwiftUIEffect::InnerShadow: return u"inner shadow effect"_s;
+    case SwiftUIEffect::OuterGlow: return u"outer glow effect"_s;
+    case SwiftUIEffect::InnerGlow: return u"inner glow effect"_s;
+    case SwiftUIEffect::BevelEmboss: return u"bevel and emboss effect"_s;
+    case SwiftUIEffect::Satin: return u"satin effect"_s;
+    case SwiftUIEffect::ColorOverlay: return u"color overlay effect"_s;
+    case SwiftUIEffect::GradientOverlay: return u"gradient overlay effect"_s;
+    case SwiftUIEffect::PatternOverlay: return u"pattern overlay effect"_s;
+    case SwiftUIEffect::Stroke: return u"stroke effect"_s;
+    }
+    return {};
+}
+
+// The descriptor of the layer effects (lmfx, else lfx2), empty without one
+QHash<QByteArray, QVariant> swiftUIEffectsDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    for (const char *key : { "lmfx", "lfx2" }) {
+        if (info.contains(key)) {
+            const QVariant v = info.value(key);
+            if (v.canConvert<QPsdDescriptor>())
+                return v.value<QPsdDescriptor>().data();
+            return {};
+        }
+    }
+    return {};
+}
+
+// The enabled layer effects (lmfx, lfx2 or the legacy lrFX), each kind once,
+// in Photoshop's panel order. The parsed effect values of the layer item are
+// added too, for layers that do not come from a PSD file.
+QList<SwiftUIEffect> swiftUILayerEffects(const QPsdAbstractLayerItem *item)
+{
+    QList<SwiftUIEffect> ret;
+    if (!item)
+        return ret;
+    const auto add = [&ret](SwiftUIEffect e) {
+        if (!ret.contains(e))
+            ret.append(e);
+    };
+    const auto info = item->record().additionalLayerInformation();
+    const bool hasDescriptor = info.contains("lmfx") || info.contains("lfx2");
+    bool effectsVisible = true;
+    if (hasDescriptor) {
+        const auto fx = swiftUIEffectsDescriptor(item);
+        effectsVisible = fx.value("masterFXSwitch", true).toBool();
+        if (info.contains("lmfx") && info.contains("lfx2")) {
+            const QVariant l = info.value("lfx2");
+            if (l.canConvert<QPsdDescriptor>()
+                && !l.value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+                effectsVisible = false;
+        }
+        struct Kind {
+            const char *single;
+            const char *multi;
+            SwiftUIEffect effect;
+            bool enabledByDefault;
+        };
+        static const Kind kinds[] = {
+            { "DrSh", "dropShadowMulti", SwiftUIEffect::DropShadow, true },
+            { "IrSh", "innerShadowMulti", SwiftUIEffect::InnerShadow, false },
+            { "OrGl", nullptr, SwiftUIEffect::OuterGlow, false },
+            { "IrGl", nullptr, SwiftUIEffect::InnerGlow, false },
+            { "ebbl", nullptr, SwiftUIEffect::BevelEmboss, false },
+            { "ChFX", nullptr, SwiftUIEffect::Satin, false },
+            { "SoFi", "solidFillMulti", SwiftUIEffect::ColorOverlay, false },
+            { "GrFl", "gradientFillMulti", SwiftUIEffect::GradientOverlay, false },
+            { "patternFill", nullptr, SwiftUIEffect::PatternOverlay, false },
+            { "FrFX", "frameFXMulti", SwiftUIEffect::Stroke, false },
+        };
+        if (effectsVisible) {
+            for (const auto &kind : kinds) {
+                QList<QHash<QByteArray, QVariant>> descriptors;
+                if (kind.multi && fx.contains(kind.multi)) {
+                    for (const auto &d : fx.value(kind.multi).toList()) {
+                        if (d.canConvert<QPsdDescriptor>())
+                            descriptors.append(d.value<QPsdDescriptor>().data());
+                    }
+                }
+                if (descriptors.isEmpty() && fx.contains(kind.single)) {
+                    const QVariant d = fx.value(kind.single);
+                    if (d.canConvert<QPsdDescriptor>())
+                        descriptors.append(d.value<QPsdDescriptor>().data());
+                }
+                for (const auto &data : descriptors) {
+                    if (data.value("enab", kind.enabledByDefault).toBool())
+                        add(kind.effect);
+                }
+            }
+        }
+    }
+    if (!effectsVisible)
+        return ret;
+    // The legacy lrFX effects count only without lfx2/lmfx, which supersede them
+    if (!hasDescriptor) {
+        for (const QVariant &v : item->effects()) {
+            if (v.metaType() == QMetaType::fromType<QPsdShadowEffect>()) {
+                const auto e = v.value<QPsdShadowEffect>();
+                if (e.isEnabled())
+                    add(e.type() == QPsdAbstractEffect::InnerShadow ? SwiftUIEffect::InnerShadow : SwiftUIEffect::DropShadow);
+            } else if (v.metaType() == QMetaType::fromType<QPsdIglwEffect>()) {
+                if (v.value<QPsdIglwEffect>().isEnabled())
+                    add(SwiftUIEffect::InnerGlow);
+            } else if (v.metaType() == QMetaType::fromType<QPsdOglwEffect>()) {
+                if (v.value<QPsdOglwEffect>().isEnabled())
+                    add(SwiftUIEffect::OuterGlow);
+            } else if (v.metaType() == QMetaType::fromType<QPsdBevlEffect>()) {
+                if (v.value<QPsdBevlEffect>().isEnabled())
+                    add(SwiftUIEffect::BevelEmboss);
+            } else if (v.metaType() == QMetaType::fromType<QPsdSofiEffect>()) {
+                if (v.value<QPsdSofiEffect>().isEnabled())
+                    add(SwiftUIEffect::ColorOverlay);
+            }
+        }
+    }
+    if (!item->dropShadow().isEmpty())
+        add(SwiftUIEffect::DropShadow);
+    if (!item->innerShadow().isEmpty())
+        add(SwiftUIEffect::InnerShadow);
+    if (!item->innerGlow().isEmpty())
+        add(SwiftUIEffect::InnerGlow);
+    if (!item->satin().isEmpty())
+        add(SwiftUIEffect::Satin);
+    if (item->hasGradientOverlay())
+        add(SwiftUIEffect::GradientOverlay);
+    if (item->patternFill())
+        add(SwiftUIEffect::PatternOverlay);
+    if (!item->borders().isEmpty())
+        add(SwiftUIEffect::Stroke);
+    return ret;
+}
+
+// The Photoshop gradient type key (Lnr , Rdl , Angl, Rflc, Dmnd) of the
+// gradient overlay effect, empty without one
+QByteArray swiftUIGradientOverlayType(const QPsdAbstractLayerItem *item)
+{
+    const auto fx = swiftUIEffectsDescriptor(item);
+    QVariant grfl = fx.value("GrFl");
+    if (fx.contains("gradientFillMulti")) {
+        const auto list = fx.value("gradientFillMulti").toList();
+        if (!list.isEmpty())
+            grfl = list.first();
+    }
+    if (!grfl.canConvert<QPsdDescriptor>())
+        return {};
+    return grfl.value<QPsdDescriptor>().data().value("Type").value<QPsdEnum>().value();
+}
+
+// The Photoshop gradient type key of a shape's gradient fill (vscg or GdFl),
+// empty when the fill is not a gradient
+QByteArray swiftUIFillGradientType(const QPsdShapeLayerItem *shape)
+{
+    const auto info = shape->record().additionalLayerInformation();
+    if (info.contains("vscg")) {
+        const auto vscg = info.value("vscg").value<QPsdVectorStrokeContentSetting>();
+        if (vscg.type() != QPsdVectorStrokeContentSetting::GradientFill)
+            return {};
+        switch (vscg.gradientType()) {
+        case QPsdVectorStrokeContentSetting::Linear: return "Lnr ";
+        case QPsdVectorStrokeContentSetting::Radial: return "Rdl ";
+        case QPsdVectorStrokeContentSetting::Angle: return "Angl";
+        case QPsdVectorStrokeContentSetting::Reflected: return "Rflc";
+        case QPsdVectorStrokeContentSetting::Diamond: return "Dmnd";
+        }
+        return {};
+    }
+    if (info.contains("GdFl")) {
+        const QVariant v = info.value("GdFl");
+        if (v.canConvert<QPsdDescriptor>())
+            return v.value<QPsdDescriptor>().data().value("Type").value<QPsdEnum>().value();
+    }
+    return {};
+}
+
+// "diamond", "angle", ... for a Photoshop gradient type key; empty if unknown
+QString swiftUIGradientKindName(const QByteArray &type)
+{
+    if (type == "Lnr ") return u"linear"_s;
+    if (type == "Rdl ") return u"radial"_s;
+    if (type == "Angl") return u"angle"_s;
+    if (type == "Rflc") return u"reflected"_s;
+    if (type == "Dmnd") return u"diamond"_s;
+    return {};
+}
+
+// The SwiftUI BlendMode of a Photoshop blend mode, empty when SwiftUI has
+// none (or the mode is Normal / Pass Through)
+QString swiftUIBlendMode(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Darken: return u".darken"_s;
+    case QPsdBlend::Multiply: return u".multiply"_s;
+    case QPsdBlend::ColorBurn: return u".colorBurn"_s;
+    case QPsdBlend::LinearBurn: return u".plusDarker"_s;   // max(0, S + D - 1)
+    case QPsdBlend::Lighten: return u".lighten"_s;
+    case QPsdBlend::Screen: return u".screen"_s;
+    case QPsdBlend::ColorDodge: return u".colorDodge"_s;
+    case QPsdBlend::LinearDodge: return u".plusLighter"_s; // min(1, S + D)
+    case QPsdBlend::Overlay: return u".overlay"_s;
+    case QPsdBlend::SoftLight: return u".softLight"_s;
+    case QPsdBlend::HardLight: return u".hardLight"_s;
+    case QPsdBlend::Difference: return u".difference"_s;
+    case QPsdBlend::Exclusion: return u".exclusion"_s;
+    case QPsdBlend::Hue: return u".hue"_s;
+    case QPsdBlend::Saturation: return u".saturation"_s;
+    case QPsdBlend::Color: return u".color"_s;
+    case QPsdBlend::Luminosity: return u".luminosity"_s;
+    default: break;
+    }
+    return {};
+}
+
+bool swiftUIIsPlainBlend(QPsdBlend::Mode mode)
+{
+    return mode == QPsdBlend::Normal || mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid;
+}
+
+// Photoshop's name of a blend mode, as in its Layers panel
+QString swiftUIBlendName(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Dissolve: return u"Dissolve"_s;
+    case QPsdBlend::Darken: return u"Darken"_s;
+    case QPsdBlend::Multiply: return u"Multiply"_s;
+    case QPsdBlend::ColorBurn: return u"Color Burn"_s;
+    case QPsdBlend::LinearBurn: return u"Linear Burn"_s;
+    case QPsdBlend::DarkerColor: return u"Darker Color"_s;
+    case QPsdBlend::Lighten: return u"Lighten"_s;
+    case QPsdBlend::Screen: return u"Screen"_s;
+    case QPsdBlend::ColorDodge: return u"Color Dodge"_s;
+    case QPsdBlend::LinearDodge: return u"Linear Dodge"_s;
+    case QPsdBlend::LighterColor: return u"Lighter Color"_s;
+    case QPsdBlend::Overlay: return u"Overlay"_s;
+    case QPsdBlend::SoftLight: return u"Soft Light"_s;
+    case QPsdBlend::HardLight: return u"Hard Light"_s;
+    case QPsdBlend::VividLight: return u"Vivid Light"_s;
+    case QPsdBlend::LinearLight: return u"Linear Light"_s;
+    case QPsdBlend::PinLight: return u"Pin Light"_s;
+    case QPsdBlend::HardMix: return u"Hard Mix"_s;
+    case QPsdBlend::Difference: return u"Difference"_s;
+    case QPsdBlend::Exclusion: return u"Exclusion"_s;
+    case QPsdBlend::Subtract: return u"Subtract"_s;
+    case QPsdBlend::Divide: return u"Divide"_s;
+    case QPsdBlend::Hue: return u"Hue"_s;
+    case QPsdBlend::Saturation: return u"Saturation"_s;
+    case QPsdBlend::Color: return u"Color"_s;
+    case QPsdBlend::Luminosity: return u"Luminosity"_s;
+    default: break;
+    }
+    return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
+}
+
+// The blend mode of a group comes from its section divider
+QPsdBlend::Mode swiftUIGroupBlendMode(const QPsdAbstractLayerItem *item)
+{
+    const auto ali = item->record().additionalLayerInformation();
+    for (const QByteArray &key : { QByteArray("lsdk"), QByteArray("lsct") }) {
+        if (ali.contains(key)) {
+            const auto mode = ali.value(key).value<QPsdSectionDividerSetting>().key();
+            if (mode != QPsdBlend::Invalid)
+                return mode;
+        }
+    }
+    return item->record().blendMode();
+}
+
+// Photoshop's name of an adjustment layer kind (additional layer information key)
+QString swiftUIAdjustmentName(const QByteArray &key)
+{
+    static const QHash<QByteArray, QString> names = {
+        { "brit", u"Brightness/Contrast"_s }, { "CgEd", u"Brightness/Contrast"_s },
+        { "levl", u"Levels"_s }, { "curv", u"Curves"_s }, { "expA", u"Exposure"_s },
+        { "vibA", u"Vibrance"_s }, { "hue ", u"Hue/Saturation"_s }, { "hue2", u"Hue/Saturation"_s },
+        { "blnc", u"Color Balance"_s }, { "blwh", u"Black & White"_s }, { "phfl", u"Photo Filter"_s },
+        { "mixr", u"Channel Mixer"_s }, { "clrL", u"Color Lookup"_s }, { "nvrt", u"Invert"_s },
+        { "post", u"Posterize"_s }, { "thrs", u"Threshold"_s }, { "grdm", u"Gradient Map"_s },
+        { "selc", u"Selective Color"_s },
+    };
+    const auto it = names.constFind(key);
+    if (it != names.constEnd())
+        return *it;
+    return QString::fromLatin1(key).trimmed();
+}
+
+// The stroke effect of an image layer outputImage() draws as an overlay
+// border: the top-most enabled one, filled with one colour
+bool swiftUIDrawsImageBorder(const QPsdAbstractLayerItem *item)
+{
+    if (!item || item->type() != QPsdAbstractLayerItem::Image)
+        return false;
+    const auto *border = item->border();
+    return border && border->isEnable() && border->fillType() == QPsdBorder::Solid;
+}
+
+} // namespace
 
 class QPsdExporterSwiftUIPlugin : public QPsdExporterPlugin
 {
@@ -63,7 +389,15 @@ private:
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     bool outputPath(const QPainterPath &path, Element *element) const;
-    bool outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const;
+    bool outputGradient(const QPsdAbstractLayerItem *item, const QGradient *gradient, const QRectF &rect, Element *element) const;
+    void outputShapeFill(const QPsdShapeLayerItem *shape, const QRectF &rect, Element *element) const;
+    void outputShapeStroke(const QPsdShapeLayerItem *shape, Element *element) const;
+    // The gradient overlay of a shape layer that outputShapeFill() draws as
+    // the fill, or nullptr
+    static const QGradient *drawnGradientOverlay(const QPsdShapeLayerItem *shape);
+    void reportOmissions(const QModelIndex &index) const;
+    void reportTextOmissions(const QPsdTextLayerItem *text) const;
+    QString trackingModifier(const QPsdTextLayerItem::Run &run) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
 
@@ -178,8 +512,17 @@ bool QPsdExporterSwiftUIPlugin::outputBase(const QModelIndex &index, Element *el
 
     outputRect(rect, element, true);
 
-    if (auto opac = displayOpacity(model()->layerItem(index)))
+    const auto *item = model()->layerItem(index);
+    if (auto opac = displayOpacity(item))
         element->modifiers.append(u".opacity(%1)"_s.arg(*opac, 0, 'f', 2));
+
+    // A layer blend mode SwiftUI has (the others are reported by
+    // reportOmissions()). A Group passes its modifiers on to each child, so
+    // a group blend mode is not emitted.
+    if (item && item->type() != QPsdAbstractLayerItem::Folder) {
+        if (const QString mode = swiftUIBlendMode(item->record().blendMode()); !mode.isEmpty())
+            element->modifiers.append(u".blendMode(%1)"_s.arg(mode));
+    }
 
     return true;
 }
@@ -217,6 +560,22 @@ bool QPsdExporterSwiftUIPlugin::outputFolder(const QModelIndex &folderIndex, Ele
     return true;
 }
 
+// Photoshop's tracking as SwiftUI's .tracking (points between glyphs)
+QString QPsdExporterSwiftUIPlugin::trackingModifier(const QPsdTextLayerItem::Run &run) const
+{
+    if (run.font.letterSpacingType() != QFont::AbsoluteSpacing)
+        return {};
+    qreal spacing = run.font.letterSpacing();
+    // Photoshop's tracking is a whole number of 1/1000 em; QFont keeps the
+    // spacing in 1/64 pixel, so snap to that (7.2, not 7.1875)
+    const qreal fontSize = run.font.pointSizeF();
+    if (fontSize > 0)
+        spacing = std::round(spacing / fontSize * 1000.0) * fontSize / 1000.0;
+    if (qAbs(spacing) <= 0.01)
+        return {};
+    return u".tracking(%1)"_s.arg(spacing * fontScaleFactor, 0, 'f', 2);
+}
+
 bool QPsdExporterSwiftUIPlugin::outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const
 {
     Q_UNUSED(imports);
@@ -231,9 +590,13 @@ bool QPsdExporterSwiftUIPlugin::outputText(const QModelIndex &textIndex, Element
         element->properties.insert("content", run.text.trimmed().replace("\n", "\\n").replace("\"", "\\\""));
 
         // Font modifier
-        element->modifiers.append(u".font(.custom(\"%1\", size: %2))"_s
+        // Small caps is a Font variant (Font.smallCaps())
+        element->modifiers.append(u".font(.custom(\"%1\", size: %2)%3)"_s
             .arg(run.font.family())
-            .arg(qRound(run.font.pointSizeF() * fontScaleFactor)));
+            .arg(qRound(run.font.pointSizeF() * fontScaleFactor))
+            .arg(run.fontCaps == 1 ? ".smallCaps()"_L1 : ""_L1));
+        if (const QString tracking = trackingModifier(run); !tracking.isEmpty())
+            element->modifiers.append(tracking);
 
         // Color modifier
         element->modifiers.append(u".foregroundStyle(%1)"_s.arg(colorValue(run.color)));
@@ -252,9 +615,7 @@ bool QPsdExporterSwiftUIPlugin::outputText(const QModelIndex &textIndex, Element
             element->modifiers.append(".underline()");
         if (run.strikethrough)
             element->modifiers.append(".strikethrough()");
-        if (run.fontCaps == 1)
-            element->modifiers.append(".textCase(.lowercase)");
-        else if (run.fontCaps == 2)
+        if (run.fontCaps == 2)
             element->modifiers.append(".textCase(.uppercase)");
     } else {
         // Multiple runs - use VStack with HStack
@@ -282,9 +643,12 @@ bool QPsdExporterSwiftUIPlugin::outputText(const QModelIndex &textIndex, Element
                 Element textElement;
                 textElement.type = "Text";
                 textElement.properties.insert("content", QString(textLine).replace("\"", "\\\""));
-                textElement.modifiers.append(u".font(.custom(\"%1\", size: %2))"_s
+                textElement.modifiers.append(u".font(.custom(\"%1\", size: %2)%3)"_s
                     .arg(run.font.family())
-                    .arg(qRound(run.font.pointSizeF() * fontScaleFactor)));
+                    .arg(qRound(run.font.pointSizeF() * fontScaleFactor))
+                    .arg(run.fontCaps == 1 ? ".smallCaps()"_L1 : ""_L1));
+                if (const QString tracking = trackingModifier(run); !tracking.isEmpty())
+                    textElement.modifiers.append(tracking);
                 textElement.modifiers.append(u".foregroundStyle(%1)"_s.arg(colorValue(run.color)));
 
                 if (run.font.bold() || run.fauxBold)
@@ -295,9 +659,7 @@ bool QPsdExporterSwiftUIPlugin::outputText(const QModelIndex &textIndex, Element
                     textElement.modifiers.append(".underline()");
                 if (run.strikethrough)
                     textElement.modifiers.append(".strikethrough()");
-                if (run.fontCaps == 1)
-                    textElement.modifiers.append(".textCase(.lowercase)");
-                else if (run.fontCaps == 2)
+                if (run.fontCaps == 2)
                     textElement.modifiers.append(".textCase(.uppercase)");
 
                 currentHStack.children.append(textElement);
@@ -322,7 +684,7 @@ bool QPsdExporterSwiftUIPlugin::outputText(const QModelIndex &textIndex, Element
     return true;
 }
 
-bool QPsdExporterSwiftUIPlugin::outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const
+bool QPsdExporterSwiftUIPlugin::outputGradient(const QPsdAbstractLayerItem *item, const QGradient *gradient, const QRectF &rect, Element *element) const
 {
     Q_UNUSED(rect);
     switch (gradient->type()) {
@@ -405,7 +767,7 @@ bool QPsdExporterSwiftUIPlugin::outputGradient(const QGradient *gradient, const 
         break;
     }
     default:
-        qWarning() << "Unsupported gradient type" << gradient->type();
+        reportUnsupported(item, u"gradient fill"_s);
         return false;
     }
     return true;
@@ -440,6 +802,128 @@ bool QPsdExporterSwiftUIPlugin::outputPath(const QPainterPath &path, Element *el
     return true;
 }
 
+const QGradient *QPsdExporterSwiftUIPlugin::drawnGradientOverlay(const QPsdShapeLayerItem *shape)
+{
+    const QGradient *g = shape->gradient();
+    if (!g)
+        return nullptr;
+    // A diamond overlay arrives as a radial approximation; SwiftUI has no
+    // diamond gradient
+    if (swiftUIGradientOverlayType(shape) == "Dmnd")
+        return nullptr;
+    switch (g->type()) {
+    case QGradient::LinearGradient:
+    case QGradient::RadialGradient:
+    case QGradient::ConicalGradient:
+        return g;
+    default:
+        return nullptr;
+    }
+}
+
+// The fill of a shape layer: a gradient overlay effect replaces it
+// (effectiveGradient()); linear, radial and angle gradients and solid
+// colours are SwiftUI fills. A diamond gradient, a gradient without a
+// SwiftUI form and a pattern fill are left out and reported.
+void QPsdExporterSwiftUIPlugin::outputShapeFill(const QPsdShapeLayerItem *shape, const QRectF &rect, Element *element) const
+{
+    if (const QGradient *overlay = drawnGradientOverlay(shape)) {
+        outputGradient(shape, overlay, rect, element);
+        return;
+    }
+
+    const QBrush brush = shape->brush();
+    const QByteArray type = swiftUIFillGradientType(shape);
+    const QString kind = swiftUIGradientKindName(type);
+    const QString gradientFill = kind.isEmpty() ? u"gradient fill"_s : u"%1 gradient fill"_s.arg(kind);
+    if (type == "Dmnd") {
+        // QPsdShapeLayerItem gives a radial approximation or a texture
+        reportUnsupported(shape, gradientFill);
+        return;
+    }
+    if (const QGradient *g = brush.gradient()) {
+        outputGradient(shape, g, rect, element);
+        return;
+    }
+    if (brush.style() == Qt::TexturePattern) {
+        reportUnsupported(shape, gradientFill);
+        return;
+    }
+    if (brush.style() == Qt::NoBrush) {
+        if (!shape->vscgPatternId().isEmpty())
+            reportUnsupported(shape, u"pattern fill"_s);
+        else if (!type.isEmpty())
+            reportUnsupported(shape, gradientFill); // e.g. a noise gradient
+        return;
+    }
+    element->modifiers.append(u".fill(%1)"_s.arg(colorValue(brush.color())));
+}
+
+// The vector stroke of a shape layer in one colour. A gradient or pattern
+// stroke, dashes, line caps and joins other than butt and miter, and an
+// alignment the shape cannot draw are left out and reported.
+void QPsdExporterSwiftUIPlugin::outputShapeStroke(const QPsdShapeLayerItem *shape, Element *element) const
+{
+    const QPen pen = shape->pen();
+    if (pen.style() == Qt::NoPen)
+        return;
+    if (!shape->strokePatternId().isEmpty()) {
+        reportUnsupported(shape, u"pattern stroke"_s);
+        return;
+    }
+    if (pen.brush().gradient()) {
+        reportUnsupported(shape, u"gradient stroke"_s);
+        return;
+    }
+    if (pen.brush().style() == Qt::TexturePattern) {
+        // The diamond gradient, rendered into a texture
+        reportUnsupported(shape, u"diamond gradient stroke"_s);
+        return;
+    }
+
+    const auto pathType = shape->pathInfo().type;
+    if (pen.style() != Qt::SolidLine)
+        reportUnsupported(shape, u"stroke dash"_s);
+    if (pathType == QPsdAbstractLayerItem::PathInfo::Path) {
+        if (pen.capStyle() == Qt::RoundCap)
+            reportUnsupported(shape, u"stroke cap Round"_s);
+        else if (pen.capStyle() == Qt::SquareCap)
+            reportUnsupported(shape, u"stroke cap Square"_s);
+    }
+    if (pathType != QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
+        if (pen.joinStyle() == Qt::RoundJoin)
+            reportUnsupported(shape, u"stroke join Round"_s);
+        else if (pen.joinStyle() == Qt::BevelJoin)
+            reportUnsupported(shape, u"stroke join Bevel"_s);
+    }
+
+    const qreal strokeWidth = computeStrokeWidth(pen, unitScale);
+    const QString color = colorValue(pen.color());
+    const auto alignment = shape->strokeAlignment();
+    if (pathType == QPsdAbstractLayerItem::PathInfo::Path) {
+        // A Path has no inset form: the stroke is centred on the outline
+        if (alignment == QPsdShapeLayerItem::StrokeInside)
+            reportUnsupported(shape, u"stroke alignment Inside"_s);
+        else if (alignment == QPsdShapeLayerItem::StrokeOutside)
+            reportUnsupported(shape, u"stroke alignment Outside"_s);
+        element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s.arg(color).arg(strokeWidth, 0, 'f', 1));
+        return;
+    }
+    switch (alignment) {
+    case QPsdShapeLayerItem::StrokeInside:
+        // SwiftUI InsettableShape has .strokeBorder which draws inside
+        element->modifiers.append(u".strokeBorder(%1, lineWidth: %2)"_s.arg(color).arg(strokeWidth, 0, 'f', 1));
+        break;
+    case QPsdShapeLayerItem::StrokeOutside:
+        // Drawn centred on the outline
+        reportUnsupported(shape, u"stroke alignment Outside"_s);
+        Q_FALLTHROUGH();
+    case QPsdShapeLayerItem::StrokeCenter:
+        element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s.arg(color).arg(strokeWidth, 0, 'f', 1));
+        break;
+    }
+}
+
 bool QPsdExporterSwiftUIPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     Q_UNUSED(imports);
@@ -455,13 +939,7 @@ bool QPsdExporterSwiftUIPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         element->type = "Rectangle";
 
         // Fill
-        const QGradient *g = effectiveGradient(shape);
-
-        if (g) {
-            outputGradient(g, rect, element);
-        } else if (shape->brush() != Qt::NoBrush) {
-            element->modifiers.append(u".fill(%1)"_s.arg(colorValue(shape->brush().color())));
-        }
+        outputShapeFill(shape, rect, element);
 
         element->modifiers.append(u".frame(width: %1, height: %2)"_s
             .arg(rect.width() * horizontalScale, 0, 'f', 1)
@@ -473,36 +951,10 @@ bool QPsdExporterSwiftUIPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         element->type = "Rectangle";
 
         // Fill
-        const QGradient *g = effectiveGradient(shape);
-
-        if (g) {
-            outputGradient(g, rect, element);
-        } else if (shape->brush() != Qt::NoBrush) {
-            element->modifiers.append(u".fill(%1)"_s.arg(colorValue(shape->brush().color())));
-        }
+        outputShapeFill(shape, rect, element);
 
         // Stroke
-        if (shape->pen().style() != Qt::NoPen) {
-            qreal strokeWidth = computeStrokeWidth(shape->pen(), unitScale);
-            switch (shape->strokeAlignment()) {
-            case QPsdShapeLayerItem::StrokeInside:
-                // SwiftUI InsettableShape has .strokeBorder which draws inside
-                element->modifiers.append(u".strokeBorder(%1, lineWidth: %2)"_s
-                    .arg(colorValue(shape->pen().color()))
-                    .arg(strokeWidth, 0, 'f', 1));
-                break;
-            case QPsdShapeLayerItem::StrokeCenter:
-                element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s
-                    .arg(colorValue(shape->pen().color()))
-                    .arg(strokeWidth, 0, 'f', 1));
-                break;
-            case QPsdShapeLayerItem::StrokeOutside:
-                element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s
-                    .arg(colorValue(shape->pen().color()))
-                    .arg(strokeWidth, 0, 'f', 1));
-                break;
-            }
-        }
+        outputShapeStroke(shape, element);
 
         element->modifiers.append(u".frame(width: %1, height: %2)"_s
             .arg(pathInfo.rect.width() * horizontalScale, 0, 'f', 1)
@@ -515,36 +967,10 @@ bool QPsdExporterSwiftUIPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         element->properties.insert("cornerRadius", pathInfo.radius * unitScale);
 
         // Fill
-        const QGradient *g = effectiveGradient(shape);
-
-        if (g) {
-            outputGradient(g, rect, element);
-        } else if (shape->brush() != Qt::NoBrush) {
-            element->modifiers.append(u".fill(%1)"_s.arg(colorValue(shape->brush().color())));
-        }
+        outputShapeFill(shape, rect, element);
 
         // Stroke
-        if (shape->pen().style() != Qt::NoPen) {
-            qreal strokeWidth = computeStrokeWidth(shape->pen(), unitScale);
-            switch (shape->strokeAlignment()) {
-            case QPsdShapeLayerItem::StrokeInside:
-                // SwiftUI InsettableShape has .strokeBorder which draws inside
-                element->modifiers.append(u".strokeBorder(%1, lineWidth: %2)"_s
-                    .arg(colorValue(shape->pen().color()))
-                    .arg(strokeWidth, 0, 'f', 1));
-                break;
-            case QPsdShapeLayerItem::StrokeCenter:
-                element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s
-                    .arg(colorValue(shape->pen().color()))
-                    .arg(strokeWidth, 0, 'f', 1));
-                break;
-            case QPsdShapeLayerItem::StrokeOutside:
-                element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s
-                    .arg(colorValue(shape->pen().color()))
-                    .arg(strokeWidth, 0, 'f', 1));
-                break;
-            }
-        }
+        outputShapeStroke(shape, element);
 
         element->modifiers.append(u".frame(width: %1, height: %2)"_s
             .arg(pathInfo.rect.width() * horizontalScale, 0, 'f', 1)
@@ -559,21 +985,10 @@ bool QPsdExporterSwiftUIPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             return false;
 
         // Fill
-        const QGradient *g = effectiveGradient(shape);
-
-        if (g) {
-            outputGradient(g, rect, element);
-        } else if (shape->brush() != Qt::NoBrush) {
-            element->modifiers.append(u".fill(%1)"_s.arg(colorValue(shape->brush().color())));
-        }
+        outputShapeFill(shape, rect, element);
 
         // Stroke
-        if (shape->pen().style() != Qt::NoPen) {
-            qreal strokeWidth = computeStrokeWidth(shape->pen(), unitScale);
-            element->modifiers.append(u".stroke(%1, lineWidth: %2)"_s
-                .arg(colorValue(shape->pen().color()))
-                .arg(strokeWidth, 0, 'f', 1));
-        }
+        outputShapeStroke(shape, element);
 
         element->modifiers.append(u".position(x: %1, y: %2)"_s.arg(centerX, 0, 'f', 1).arg(centerY, 0, 'f', 1));
         break;
@@ -642,8 +1057,10 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
         .arg(rect.height() * verticalScale, 0, 'f', 1));
     element->modifiers.append(u".position(x: %1, y: %2)"_s.arg(centerX, 0, 'f', 1).arg(centerY, 0, 'f', 1));
 
+    // One solid stroke effect as a border; the others are reported by
+    // reportOmissions()
     const auto *border = image->border();
-    if (border && border->isEnable()) {
+    if (swiftUIDrawsImageBorder(image)) {
         qreal strokeWidth = border->size() * unitScale;
         element->modifiers.append(u".overlay(Rectangle().stroke(%1, lineWidth: %2))"_s
             .arg(colorValue(border->color()))
@@ -654,6 +1071,152 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
         return false;
 
     return true;
+}
+
+// Reports what the SwiftUI view of the layer at index leaves out: adjustment
+// layers (which emit no view), blend modes without a SwiftUI BlendMode and
+// every group blend mode (a Group hands its modifiers to each child),
+// clipping masks, layer masks, vector masks of non-shape layers, layer
+// effects the output functions do not draw, layer blur, the fill opacity of
+// a shape or text with effects, and text attributes (reportTextOmissions()).
+// The fill and stroke attributes of shapes are reported where they are left
+// out (outputShapeFill(), outputShapeStroke(), outputGradient()).
+void QPsdExporterSwiftUIPlugin::reportOmissions(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return;
+    const auto type = item->type();
+    if (type == QPsdAbstractLayerItem::Adjustment) {
+        const auto *adjustment = static_cast<const QPsdAdjustmentLayerItem *>(item);
+        reportUnsupported(item, u"adjustment layer %1"_s.arg(swiftUIAdjustmentName(adjustment->adjustmentKey())));
+        return;
+    }
+
+    if (type == QPsdAbstractLayerItem::Folder) {
+        const auto mode = swiftUIGroupBlendMode(item);
+        if (!swiftUIIsPlainBlend(mode))
+            reportUnsupported(item, u"group blend mode %1"_s.arg(swiftUIBlendName(mode)));
+    } else {
+        const auto mode = item->record().blendMode();
+        if (!swiftUIIsPlainBlend(mode) && swiftUIBlendMode(mode).isEmpty())
+            reportUnsupported(item, u"blend mode %1"_s.arg(swiftUIBlendName(mode)));
+    }
+
+    // A clipped layer needs a base layer below it in the same group
+    if (item->record().clipping() == QPsdLayerRecord::NonBase
+        && index.row() + 1 < model()->rowCount(index.parent())) {
+        reportUnsupported(item, u"clipping mask"_s);
+    }
+
+    if (!item->layerMask().isNull())
+        reportUnsupported(item, u"layer mask"_s);
+    // A shape's vector mask is its geometry
+    if (type == QPsdAbstractLayerItem::Shape) {
+        if (item->vectorMaskFeather() > 0)
+            reportUnsupported(item, u"vector mask feather"_s);
+        if (item->vectorMaskDensity() < 255)
+            reportUnsupported(item, u"vector mask density"_s);
+    } else if (item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
+        reportUnsupported(item, u"vector mask"_s);
+    }
+
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    for (const SwiftUIEffect effect : swiftUILayerEffects(item)) {
+        switch (effect) {
+        case SwiftUIEffect::GradientOverlay:
+            // Image layers: outputImage() handles their gradient overlay
+            if (type == QPsdAbstractLayerItem::Image)
+                continue;
+            // Shape layers: drawn as the fill (outputShapeFill())
+            if (shape && drawnGradientOverlay(shape))
+                continue;
+            break;
+        case SwiftUIEffect::Stroke: {
+            // outputImage() draws the top-most solid stroke as a border
+            const auto borders = item->borders();
+            bool skipFirst = swiftUIDrawsImageBorder(item);
+            bool reported = false;
+            for (const QPsdBorder *b : borders) {
+                if (!b || !b->isEnable())
+                    continue;
+                if (skipFirst) {
+                    skipFirst = false;
+                    continue;
+                }
+                switch (b->fillType()) {
+                case QPsdBorder::Gradient: reportUnsupported(item, u"gradient stroke effect"_s); break;
+                case QPsdBorder::Pattern: reportUnsupported(item, u"pattern stroke effect"_s); break;
+                default: reportUnsupported(item, u"stroke effect"_s); break;
+                }
+                reported = true;
+            }
+            if (!reported && borders.isEmpty())
+                reportUnsupported(item, u"stroke effect"_s);
+            continue; }
+        default:
+            break;
+        }
+        reportUnsupported(item, swiftUIEffectName(effect));
+    }
+    if (item->layerBlur() > 0)
+        reportUnsupported(item, u"layer blur"_s);
+
+    // With effects, outputBase() uses the layer opacity only; image layers
+    // apply the fill opacity to their pixels (outputImage())
+    if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Text)
+        && computeEffectiveOpacity(item).hasEffects && item->fillOpacity() < 1.0) {
+        reportUnsupported(item, u"fill opacity"_s);
+    }
+
+    if (type == QPsdAbstractLayerItem::Text)
+        reportTextOmissions(static_cast<const QPsdTextLayerItem *>(item));
+}
+
+// Text attributes outputText() does not emit
+void QPsdExporterSwiftUIPlugin::reportTextOmissions(const QPsdTextLayerItem *text) const
+{
+    if (text->isWarped())
+        reportUnsupported(text, u"text warp"_s);
+    if (!text->textPath().isEmpty())
+        reportUnsupported(text, u"text on path"_s);
+    if (text->orientation() == Qt::Vertical)
+        reportUnsupported(text, u"vertical text"_s);
+    {
+        const QTransform t = text->transform();
+        if (qAbs(text->rotationAngle()) > 0.01)
+            reportUnsupported(text, u"text transform rotation"_s);
+        else if (qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001
+                 || qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001)
+            reportUnsupported(text, u"text transform"_s);
+    }
+    const auto aa = text->antiAliasMethod();
+    if (aa == QPsdTextLayerItem::AntiAliasMethod::None)
+        reportUnsupported(text, u"anti-aliasing None"_s);
+    else if (aa == QPsdTextLayerItem::AntiAliasMethod::Strong)
+        reportUnsupported(text, u"anti-aliasing Strong"_s);
+
+    const auto runs = text->runs();
+    QString fullText;
+    for (const auto &run : runs)
+        fullText += run.text;
+    const bool multiLine = fullText.trimmed().contains(u'\n');
+    for (const auto &run : runs) {
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            reportUnsupported(text, u"glyph scale"_s);
+        if (qAbs(run.baselineShift) > 0.001)
+            reportUnsupported(text, u"baseline shift"_s);
+        if (multiLine && run.lineHeight > 0)
+            reportUnsupported(text, u"leading"_s);
+        if (!run.listMarker.isEmpty())
+            reportUnsupported(text, u"list marker"_s);
+        const auto hAlign = run.alignment & Qt::AlignHorizontal_Mask;
+        if (hAlign == Qt::AlignJustify)
+            reportUnsupported(text, u"text justification"_s);
+        // Several runs are laid out in a leading-aligned VStack
+        else if (runs.size() > 1 && hAlign != Qt::AlignLeft && hAlign != 0)
+            reportUnsupported(text, u"text alignment"_s);
+    }
 }
 
 bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
@@ -670,6 +1233,13 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
     // button emits its content, so don't emit this layer standalone.
     if (isMergedSource(index))
         return true;
+
+    // What SwiftUI cannot express of the layer is left out of its view and
+    // reported, never rasterized
+    if (item && type != QPsdExporterTreeItemModel::ExportHint::Merged
+        && type != QPsdExporterTreeItemModel::ExportHint::Skip) {
+        reportOmissions(index);
+    }
 
     switch (type) {
     case QPsdExporterTreeItemModel::ExportHint::Embed: {

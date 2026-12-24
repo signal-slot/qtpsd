@@ -25,6 +25,7 @@ struct MainView: View {
                     }
                     Text("Example1")
                         .font(.custom("Source Han Sans", size: 30))
+                        .tracking(3.00)
                         .foregroundStyle(Color(red: 0.000, green: 0.000, blue: 0.000))
                         .multilineTextAlignment(.center)
                         .frame(width: 160.0, height: 49.0)
@@ -47,6 +48,7 @@ struct MainView: View {
                     }
                     Text("Example1")
                         .font(.custom("Source Han Sans", size: 30))
+                        .tracking(3.00)
                         .foregroundStyle(Color(red: 0.000, green: 0.000, blue: 0.000))
                         .multilineTextAlignment(.center)
                         .frame(width: 160.0, height: 49.0)
