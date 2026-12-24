@@ -1241,9 +1241,8 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
     if (name.isEmpty())
         return true;
 
-    // Satin, inner glow and the gradient overlay are painted into the layer
-    // image by saveLayerImage; a color overlay is not (Slint has no tint of
-    // its own for it) and is reported
+    // saveLayerImage paints none of the effects Slint cannot draw; they are
+    // reported by reportOmissions
     drawn.layerImage = true;
 
     element->type = "Image";
@@ -1350,12 +1349,8 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
     for (const SlintEffect effect : effects) {
         bool isDrawn = false;
         switch (effect) {
-        case SlintEffect::InnerGlow:
-        case SlintEffect::Satin:
-        case SlintEffect::GradientOverlay:
-            // Painted into the layer image by saveLayerImage
-            isDrawn = drawn.layerImage;
-            break;
+        // Inner glow, satin and gradient overlay are no longer painted
+        // into the layer image by saveLayerImage: always reported
         case SlintEffect::DropShadow:
             isDrawn = drawn.dropShadow;
             break;
