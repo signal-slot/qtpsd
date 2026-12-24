@@ -936,7 +936,8 @@ QRectF QPsdExporterFlutterPlugin::verticalTextBox(const QPsdTextLayerItem *text)
 }
 
 // Extra stem width of Photoshop's Faux Bold, as a fraction of the font size
-static constexpr qreal fauxBoldStemRatio = 0.05;
+// (fitted to the Image Data of text/faux_bold.psd)
+static constexpr qreal fauxBoldStemRatio = 0.017;
 
 QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QPsdTextLayerItem::Run &run, const QPsdTextLayerItem *text) const
 {
