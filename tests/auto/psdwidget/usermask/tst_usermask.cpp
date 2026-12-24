@@ -13,20 +13,27 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-// User (raster) layer masks. When a layer has both a vector mask and a
-// raster mask, the primary mask record is the rasterized vector mask (flag
-// "from rendering other data") and the user mask is the "real" one: channel
-// -3 with its own rect, flags and default colour. That real mask must be
-// applied, with its density.
+// User (raster) layer masks and vector mask density.
+//
+// Every assertion compares QPsdView's render with the Photoshop-merged
+// composite (Image Data) of a Photoshop-authored psd-zoo file, or checks facts
+// qtpsd decodes from such a file. The psd-tools sample PSDs (masks2.psd and
+// layer_mask_data.psd: layers with a real user mask next to a vector mask) are
+// crash-only smoke inputs: they must parse and render without crash, assert or
+// hang, and no expected value derives from them.
 class tst_UserMask : public QObject
 {
     Q_OBJECT
 private slots:
-    void masks2RealMaskGradient();
-    void layerMaskDataRealMaskHoles();
-    void layerMaskDataUserMaskOutside();
+    void userMaskInsideRect();
+    void userMaskDensityDecoded();
+    void userMaskDensityRender();
+    void userMaskDefaultColorOutsideRect();
+    void vectorAndUserMask();
     void vectorMaskDensityDecoded();
     void vectorMaskDensityOutside();
+    void psdToolsCrashOnly_data();
+    void psdToolsCrashOnly();
 };
 
 namespace {
@@ -107,120 +114,101 @@ int maxChannelDiff(QRgb a, QRgb b)
                 qAbs(qBlue(a) - qBlue(b)));
 }
 
-} // namespace
-
-// masks2.psd: "Shape 1" is a red arrow with a vector mask and a real user
-// mask that is a vertical gradient, so the arrow fades from light pink at
-// the top to stronger red at the bottom. Without the real mask the arrow is
-// solid red.
-void tst_UserMask::masks2RealMaskGradient()
+// QPsdView's render of a Photoshop-authored zoo file against its Photoshop
+// composite: the given points must agree, and so must the whole image.
+void compareWithComposite(const QString &relative, const QList<QPoint> &points,
+                          int tolerance, double minSimilarity)
 {
-    const QString path = psdToolsFile(u"masks2.psd"_s);
+    const QString path = psdZooFile(relative);
     if (path.isEmpty())
-        QSKIP("psd-tools submodule is not available");
-
-    const QPsdLayerRecord shape = findLayer(path, "Shape 1");
-    const auto maskData = shape.layerMaskAdjustmentLayerData();
-    QVERIFY(maskData.hasRealUserMask());
-    QVERIFY(maskData.flags() & 0x08); // primary mask is the rendered vector mask
-    QCOMPARE(maskData.realUserMaskRect(), QRect(0, 0, 640, 1136));
-
-    const QImage rendered = renderPsdView(path);
+        QSKIP("psd-zoo submodule is not available");
     const QImage reference = mergedImageData(path);
+    const QImage rendered = renderPsdView(path);
     QVERIFY(!rendered.isNull());
     QCOMPARE(rendered.size(), reference.size());
-
-    // Points on the arrow: the head near its top and bottom tips, and the shaft
-    const QList<QPoint> points = {
-        {315, 200}, {315, 480}, {150, 330}, {380, 330},
-    };
     for (const QPoint &pt : points) {
         const QRgb r = rendered.pixel(pt);
         const QRgb e = reference.pixel(pt);
-        QVERIFY2(maxChannelDiff(r, e) <= 16,
-                 qPrintable(u"at (%1,%2) rendered #%3 expected #%4"_s
-                                .arg(pt.x()).arg(pt.y())
+        QVERIFY2(maxChannelDiff(r, e) <= tolerance,
+                 qPrintable(u"%1 at (%2,%3) rendered #%4 expected #%5"_s
+                                .arg(relative).arg(pt.x()).arg(pt.y())
                                 .arg(r, 8, 16, '0'_L1).arg(e, 8, 16, '0'_L1)));
     }
-    // The top of the arrow is visibly lighter than the bottom
-    QVERIFY(qGreen(rendered.pixel(315, 200)) > qGreen(rendered.pixel(315, 480)) + 30);
+    const double s = similarity(rendered, reference);
+    QVERIFY2(s >= minSimilarity, qPrintable(relative + u": "_s + QString::number(s * 100, 'f', 2) + u"%"_s));
 }
 
-// layer_mask_data.psd layer "4": a yellow ellipse with a vector mask and a
-// real user mask (rect 36,146 134x40, default 255) that has dark spots,
-// applied at density 191. Where the real mask is darkest the ellipse is
-// only about a quarter opaque instead of solid yellow.
-void tst_UserMask::layerMaskDataRealMaskHoles()
+} // namespace
+
+// mask/mask.psd: "Masked Layer" has a user mask over (50,50) 100x100. The
+// composite shows the layer inside and the background outside.
+void tst_UserMask::userMaskInsideRect()
 {
-    const QString path = psdToolsFile(u"layer_mask_data.psd"_s);
+    const QString path = psdZooFile(u"mask/mask.psd"_s);
     if (path.isEmpty())
-        QSKIP("psd-tools submodule is not available");
-
-    const QPsdLayerRecord layer = findLayer(path, "4");
-    const auto maskData = layer.layerMaskAdjustmentLayerData();
-    QVERIFY(maskData.hasRealUserMask());
-    const QRect realRect = maskData.realUserMaskRect();
-    QCOMPARE(realRect, QRect(36, 146, 134, 40));
-    QCOMPARE(maskData.realDefaultColor(), quint8(255));
-    QCOMPARE(maskData.userMaskDensity(), quint8(191));
-    const QByteArray real = layer.imageData().channelData(QPsdChannelInfo::RealUserSuppliedLayerMask);
-    QCOMPARE(real.size(), qsizetype(realRect.width()) * realRect.height());
-
-    // Darkest point of the real mask
-    int minValue = 256;
-    QPoint darkest;
-    for (int y = 0; y < realRect.height(); ++y) {
-        for (int x = 0; x < realRect.width(); ++x) {
-            const int v = quint8(real.at(y * realRect.width() + x));
-            if (v < minValue) {
-                minValue = v;
-                darkest = realRect.topLeft() + QPoint(x, y);
-            }
-        }
-    }
-    QVERIFY(minValue < 64);
-
-    const QImage rendered = renderPsdView(path);
-    QVERIFY(!rendered.isNull());
-
-    // Yellow over white: the blue channel is 255 * (1 - coverage).
-    // Coverage there is 1 - 191/255 * (1 - minValue/255), at most ~0.45;
-    // feathering may raise it slightly.
-    const QRgb hole = rendered.pixel(darkest);
-    QVERIFY2(qBlue(hole) > 120,
-             qPrintable(u"hole at (%1,%2) is #%3"_s.arg(darkest.x()).arg(darkest.y()).arg(hole, 8, 16, '0'_L1)));
-    QVERIFY2(qBlue(hole) < 240,
-             qPrintable(u"hole at (%1,%2) is #%3"_s.arg(darkest.x()).arg(darkest.y()).arg(hole, 8, 16, '0'_L1)));
-    QVERIFY(qRed(hole) > 200 && qGreen(hole) > 200);
-
-    // Outside the real mask rect the default colour (255) keeps the ellipse
-    // solid yellow: (25,166) is inside the ellipse, left of the mask rect.
-    const QRgb outside = rendered.pixel(25, 166);
-    QVERIFY2(qBlue(outside) < 40 && qRed(outside) > 200 && qGreen(outside) > 200,
-             qPrintable(u"outside is #%1"_s.arg(outside, 8, 16, '0'_L1)));
-}
-
-// layer_mask_data.psd layer "3": a red ellipse with a plain (non-real) user
-// mask whose rect 107,22 66x170 only partly covers the layer and default
-// colour 255, so the layer stays visible outside the mask rect.
-void tst_UserMask::layerMaskDataUserMaskOutside()
-{
-    const QString path = psdToolsFile(u"layer_mask_data.psd"_s);
-    if (path.isEmpty())
-        QSKIP("psd-tools submodule is not available");
-
-    const QPsdLayerRecord layer = findLayer(path, "3");
-    const auto maskData = layer.layerMaskAdjustmentLayerData();
+        QSKIP("psd-zoo submodule is not available");
+    const auto maskData = findLayer(path, "Masked Layer").layerMaskAdjustmentLayerData();
+    QCOMPARE(maskData.rect(), QRect(50, 50, 100, 100));
     QVERIFY(!maskData.hasRealUserMask());
-    QCOMPARE(maskData.rect(), QRect(107, 22, 66, 170));
-    QCOMPARE(maskData.defaultColor(), quint8(255));
 
-    const QImage rendered = renderPsdView(path);
-    QVERIFY(!rendered.isNull());
-    // (182,100) is inside the red ellipse and right of the mask rect
-    const QRgb p = rendered.pixel(182, 100);
-    QVERIFY2(qRed(p) > 200 && qGreen(p) < 60 && qBlue(p) < 120,
-             qPrintable(u"#%1"_s.arg(p, 8, 16, '0'_L1)));
+    // The mask matters: the composite differs inside and outside the rect
+    const QImage reference = mergedImageData(path);
+    QVERIFY(maxChannelDiff(reference.pixel(100, 100), reference.pixel(20, 20)) > 32);
+    compareWithComposite(u"mask/mask.psd"_s,
+                         {{100, 100}, {60, 60}, {140, 140}, {20, 20}, {180, 180}, {45, 100}, {155, 100}},
+                         4, 0.995);
+}
+
+// mask/density.psd: "Density Mask" has a user mask (30,30) 140x140 with
+// density 128 in the mask parameters.
+void tst_UserMask::userMaskDensityDecoded()
+{
+    const QString path = psdZooFile(u"mask/density.psd"_s);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not available");
+    const auto maskData = findLayer(path, "Density Mask").layerMaskAdjustmentLayerData();
+    QCOMPARE(maskData.rect(), QRect(30, 30, 140, 140));
+    QVERIFY(maskData.flags() & 0x10);           // mask parameters present
+    QVERIFY(maskData.maskParameters() & 0x01);  // user mask density
+    QCOMPARE(maskData.userMaskDensity(), quint8(128));
+}
+
+void tst_UserMask::userMaskDensityRender()
+{
+    compareWithComposite(u"mask/density.psd"_s,
+                         {{100, 100}, {40, 40}, {160, 160}, {10, 10}, {190, 190}, {100, 20}, {20, 100}},
+                         4, 0.995);
+}
+
+// adjustment/with_mask.psd: the adjustment layer's user mask covers only
+// (0,0) 100x200 of the 200x200 canvas and its default colour is 255, so the
+// adjustment is fully applied outside the mask rect.
+void tst_UserMask::userMaskDefaultColorOutsideRect()
+{
+    const QString path = psdZooFile(u"adjustment/with_mask.psd"_s);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not available");
+    const auto maskData = findLayer(path, "Brightness/Contrast 1").layerMaskAdjustmentLayerData();
+    QCOMPARE(maskData.rect(), QRect(0, 0, 100, 200));
+    QCOMPARE(maskData.defaultColor(), quint8(255));
+    compareWithComposite(u"adjustment/with_mask.psd"_s,
+                         {{50, 100}, {150, 100}, {190, 10}, {190, 190}, {10, 10}, {10, 190}, {101, 100}},
+                         6, 0.99);
+}
+
+// mask/multiple_masks.psd: "Dual Mask" carries a vector mask and a user mask
+// over (50,50) 100x100.
+void tst_UserMask::vectorAndUserMask()
+{
+    const QString path = psdZooFile(u"mask/multiple_masks.psd"_s);
+    if (path.isEmpty())
+        QSKIP("psd-zoo submodule is not available");
+    const QPsdLayerRecord record = findLayer(path, "Dual Mask");
+    QVERIFY(record.additionalLayerInformation().contains("vmsk"));
+    QCOMPARE(record.layerMaskAdjustmentLayerData().rect(), QRect(50, 50, 100, 100));
+    compareWithComposite(u"mask/multiple_masks.psd"_s,
+                         {{100, 100}, {60, 60}, {140, 140}, {30, 30}, {170, 170}, {20, 20}, {100, 40}, {45, 100}},
+                         4, 0.99);
 }
 
 // mask/vector_mask_density.psd: "Density Vector" is a solid colour fill
@@ -309,6 +297,38 @@ void tst_UserMask::vectorMaskDensityOutside()
 
     const double s = similarity(rendered, reference);
     QVERIFY2(s >= 0.995, qPrintable(QString::number(s * 100, 'f', 2) + u"%"_s));
+}
+
+// psd-tools sample PSDs are crash-only inputs: no pixel or mask value of them
+// is asserted. Coverage lost compared to the former assertions: a real user
+// mask beside a vector mask (rendered with its own rect, default colour and
+// density) and a shape layer whose plain user mask only partly covers it with
+// default colour 255. psd-zoo has no Photoshop-authored file with a real user
+// mask.
+void tst_UserMask::psdToolsCrashOnly_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::newRow("masks2") << u"masks2.psd"_s;
+    QTest::newRow("layer_mask_data") << u"layer_mask_data.psd"_s;
+}
+
+void tst_UserMask::psdToolsCrashOnly()
+{
+    QFETCH(QString, file);
+    const QString path = psdToolsFile(file);
+    if (path.isEmpty())
+        QSKIP("psd-tools submodule is not available");
+    // Parsing, decoding the mask records and rendering must not crash or hang
+    QPsdParser parser;
+    parser.load(path);
+    const auto records = parser.layerAndMaskInformation().layerInfo().records();
+    for (const auto &r : records) {
+        const auto maskData = r.layerMaskAdjustmentLayerData();
+        Q_UNUSED(maskData.hasRealUserMask());
+        Q_UNUSED(maskData.realUserMaskRect());
+    }
+    Q_UNUSED(renderPsdView(path));
+    Q_UNUSED(mergedImageData(path));
 }
 
 QTEST_MAIN(tst_UserMask)
