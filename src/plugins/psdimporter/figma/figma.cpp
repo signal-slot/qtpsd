@@ -470,8 +470,13 @@ static QPainterPath parseSvgPath(const QString &pathData)
         int start = i;
         if (i < len && (pathData[i] == '-'_L1 || pathData[i] == '+'_L1))
             ++i;
-        while (i < len && (pathData[i].isDigit() || pathData[i] == '.'_L1))
+        // SVG number grammar: at most one '.', so "3.25.5" is 3.25 and .5
+        bool seenDot = false;
+        while (i < len && (pathData[i].isDigit() || (pathData[i] == '.'_L1 && !seenDot))) {
+            if (pathData[i] == '.'_L1)
+                seenDot = true;
             ++i;
+        }
         if (i < len && (pathData[i] == 'e'_L1 || pathData[i] == 'E'_L1)) {
             ++i;
             if (i < len && (pathData[i] == '-'_L1 || pathData[i] == '+'_L1))
