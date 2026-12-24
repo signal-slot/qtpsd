@@ -34,6 +34,10 @@
 
 QT_BEGIN_NAMESPACE
 
+namespace {
+QString flutterBlendName(QPsdBlend::Mode mode);
+}
+
 class QPsdExporterFlutterPlugin : public QPsdExporterPlugin
 {
     Q_OBJECT
@@ -131,6 +135,10 @@ private:
     // Layer mask and vector mask density of a shape layer, applied to the
     // element outputShape() produced
     bool outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
+
+    // Reports the attributes of the layer at index that no output function
+    // draws (reportUnsupported); the element itself stays
+    void reportOmissions(const QModelIndex &index) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
 
@@ -1266,8 +1274,7 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
     const bool hasList = std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listId >= 0; });
     const bool listed = hasList && !isParagraph;
     if (hasList && isParagraph)
-        qWarning().noquote() << u"flutter exporter: text layer '%1': the list markers and indents of paragraph text are not exported"_s
-                                    .arg(text->name());
+        reportUnsupported(text, u"list marker"_s);
     const QHash<int, ListGeometry> geometries = listed ? listGeometries(runs) : QHash<int, ListGeometry>();
     QList<Group> groups;
     bool paragraphStart = true;
@@ -1568,10 +1575,8 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
         turn.properties.insert("quarterTurns", 1);
         turn.properties.insert("child", QVariant::fromValue(*element));
         *element = turn;
-        if (isRotatedText(text)) {
-            qWarning().noquote() << u"flutter exporter: text layer '%1': the rotation of vertical text is not exported"_s
-                                        .arg(text->name());
-        }
+        if (isRotatedText(text))
+            reportUnsupported(text, u"vertical text rotation"_s);
         // Photoshop keeps CJK glyphs upright in a column; turned with the
         // line they lie on their side
         const bool upright = std::any_of(spans.cbegin(), spans.cend(), [](const Span &span) {
@@ -1588,10 +1593,9 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
                 }
             });
         });
-        if (upright) {
-            qWarning().noquote() << u"flutter exporter: text layer '%1': upright CJK glyphs of vertical text are not exported (they are turned with the line)"_s
-                                        .arg(text->name());
-        }
+        // They are turned with the line
+        if (upright)
+            reportUnsupported(text, u"vertical text upright glyphs"_s);
         return true;
     }
 
@@ -1753,8 +1757,11 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     if (density >= 255 || vmask.type == QPsdAbstractLayerItem::PathInfo::None)
         return true;
     const QBrush brush = shape->brush();
-    if (effectiveGradient(shape) || brush.style() != Qt::SolidPattern)
-        return true;  // only solid fills are handled
+    if (effectiveGradient(shape) || brush.style() != Qt::SolidPattern) {
+        // only solid fills are handled
+        reportUnsupported(shape, u"vector mask density"_s);
+        return true;
+    }
     const qreal outsideOpacity = (255 - density) / 255.0;
 
     QPainterPath maskPath;
@@ -2079,7 +2086,7 @@ void QPsdExporterFlutterPlugin::outputPatternOverlay(const QPsdAbstractLayerItem
     const QString blend = mode == QPsdBlend::Normal || mode == QPsdBlend::Invalid
         ? QString() : flutterBlendMode(mode);
     if (blend.isEmpty() && mode != QPsdBlend::Normal && mode != QPsdBlend::Invalid)
-        qWarning() << mode << "is not supported for a Flutter pattern overlay; drawn as normal";
+        reportUnsupported(item, u"pattern overlay effect blend mode %1"_s.arg(flutterBlendName(mode)));  // drawn as normal
 
     m_needsBlendWidget = true;
     imports->insert("package:flutter/rendering.dart"_L1);
@@ -2123,13 +2130,9 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
 {
     if (!item || element->type.isEmpty())
         return;
-    // A layer Photoshop hides shows nothing to omit
-    const auto report = [&](const QString &attribute) {
-        if (!item->isVisible())
-            return;
-        qWarning().noquote() << u"Flutter exporter: layer '%1': %2 is not supported and was omitted"_s
-                                    .arg(item->name(), attribute);
-    };
+    // Reported for hidden layers too, as the shared API and the other
+    // exporters do
+    const auto report = [&](const QString &attribute) { reportUnsupported(item, attribute); };
 
     QList<Element> strokes;
     for (const QPsdBorder *border : item->borders()) {
@@ -2488,7 +2491,7 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
 
         const QString blend = flutterBlendMode(mode);
         if (blend.isEmpty()) {
-            qWarning() << mode << "is not supported for a Flutter color overlay";
+            reportUnsupported(item, u"color overlay effect blend mode %1"_s.arg(flutterBlendName(mode)));
             continue;
         }
         // Other modes: the colour blended onto the content by a mode colour
@@ -2577,7 +2580,7 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
         blended.properties.insert("child"_L1, QVariant::fromValue(shadowElement));
         shadowElement = blended;
     } else if (shadowMode != QPsdBlend::Normal && shadowMode != QPsdBlend::Invalid) {
-        qWarning() << shadowMode << "is not supported for a Flutter drop shadow; drawn as normal";
+        reportUnsupported(item, u"drop shadow effect blend mode %1"_s.arg(flutterBlendName(shadowMode)));  // drawn as normal
     }
 
     Element shadowPositioned;
@@ -2600,6 +2603,170 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
     *element = stack;
 }
 
+namespace {
+// Photoshop's name of a blend mode, as in its Layers panel
+QString flutterBlendName(QPsdBlend::Mode mode)
+{
+    static const QHash<int, QString> names = {
+        { QPsdBlend::Dissolve, u"Dissolve"_s }, { QPsdBlend::Darken, u"Darken"_s },
+        { QPsdBlend::Multiply, u"Multiply"_s }, { QPsdBlend::ColorBurn, u"Color Burn"_s },
+        { QPsdBlend::LinearBurn, u"Linear Burn"_s }, { QPsdBlend::DarkerColor, u"Darker Color"_s },
+        { QPsdBlend::Lighten, u"Lighten"_s }, { QPsdBlend::Screen, u"Screen"_s },
+        { QPsdBlend::ColorDodge, u"Color Dodge"_s }, { QPsdBlend::LinearDodge, u"Linear Dodge"_s },
+        { QPsdBlend::LighterColor, u"Lighter Color"_s }, { QPsdBlend::Overlay, u"Overlay"_s },
+        { QPsdBlend::SoftLight, u"Soft Light"_s }, { QPsdBlend::HardLight, u"Hard Light"_s },
+        { QPsdBlend::VividLight, u"Vivid Light"_s }, { QPsdBlend::LinearLight, u"Linear Light"_s },
+        { QPsdBlend::PinLight, u"Pin Light"_s }, { QPsdBlend::HardMix, u"Hard Mix"_s },
+        { QPsdBlend::Difference, u"Difference"_s }, { QPsdBlend::Exclusion, u"Exclusion"_s },
+        { QPsdBlend::Subtract, u"Subtract"_s }, { QPsdBlend::Divide, u"Divide"_s },
+        { QPsdBlend::Hue, u"Hue"_s }, { QPsdBlend::Saturation, u"Saturation"_s },
+        { QPsdBlend::Color, u"Color"_s }, { QPsdBlend::Luminosity, u"Luminosity"_s },
+    };
+    return names.value(int(mode), u"Normal"_s);
+}
+
+// Photoshop's name of an adjustment layer kind (additional layer information key)
+QString flutterAdjustmentName(const QByteArray &key)
+{
+    static const QHash<QByteArray, QString> names = {
+        { "brit", u"Brightness/Contrast"_s }, { "CgEd", u"Brightness/Contrast"_s },
+        { "levl", u"Levels"_s }, { "curv", u"Curves"_s }, { "expA", u"Exposure"_s },
+        { "vibA", u"Vibrance"_s }, { "hue ", u"Hue/Saturation"_s }, { "hue2", u"Hue/Saturation"_s },
+        { "blnc", u"Color Balance"_s }, { "blwh", u"Black & White"_s }, { "phfl", u"Photo Filter"_s },
+        { "mixr", u"Channel Mixer"_s }, { "clrL", u"Color Lookup"_s }, { "nvrt", u"Invert"_s },
+        { "post", u"Posterize"_s }, { "thrs", u"Threshold"_s }, { "grdm", u"Gradient Map"_s },
+        { "selc", u"Selective Color"_s },
+    };
+    const auto it = names.constFind(key);
+    return it != names.constEnd() ? *it : QString::fromLatin1(key).trimmed();
+}
+
+// One enabled layer effect (lfx2 / lmfx descriptor key) and its attribute name
+struct FlutterEffect {
+    const char *key;
+    const char *multi;
+    const char *attribute;
+    bool enabledByDefault;
+};
+
+const FlutterEffect flutterEffects[] = {
+    { "DrSh", "dropShadowMulti", "drop shadow effect", true },
+    { "IrSh", "innerShadowMulti", "inner shadow effect", false },
+    { "OrGl", nullptr, "outer glow effect", false },
+    { "IrGl", nullptr, "inner glow effect", false },
+    { "ebbl", nullptr, "bevel and emboss effect", false },
+    { "ChFX", nullptr, "satin effect", false },
+    { "SoFi", "solidFillMulti", "color overlay effect", false },
+    { "GrFl", "gradientFillMulti", "gradient overlay effect", false },
+    { "patternFill", nullptr, "pattern overlay effect", false },
+    { "FrFX", "frameFXMulti", "stroke effect", false },
+};
+
+// The effects of the layer that are enabled, as keys of flutterEffects
+QList<const FlutterEffect *> enabledFlutterEffects(const QPsdAbstractLayerItem *item)
+{
+    QList<const FlutterEffect *> ret;
+    const auto info = item->record().additionalLayerInformation();
+    const QByteArray block = info.contains("lmfx") ? QByteArray("lmfx") : info.contains("lfx2") ? QByteArray("lfx2") : QByteArray();
+    if (block.isEmpty())
+        return ret;
+    const QVariant v = info.value(block);
+    if (!v.canConvert<QPsdDescriptor>())
+        return ret;
+    const auto fx = v.value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    if (block == "lmfx" && info.contains("lfx2")) {
+        const QVariant l = info.value("lfx2");
+        if (l.canConvert<QPsdDescriptor>() && !l.value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+            return ret;
+    }
+    for (const auto &effect : flutterEffects) {
+        QList<QHash<QByteArray, QVariant>> descriptors;
+        if (effect.multi && fx.contains(effect.multi)) {
+            for (const auto &d : fx.value(effect.multi).toList()) {
+                if (d.canConvert<QPsdDescriptor>())
+                    descriptors.append(d.value<QPsdDescriptor>().data());
+            }
+        }
+        if (descriptors.isEmpty() && fx.contains(effect.key)) {
+            const QVariant d = fx.value(effect.key);
+            if (d.canConvert<QPsdDescriptor>())
+                descriptors.append(d.value<QPsdDescriptor>().data());
+        }
+        for (const auto &data : descriptors) {
+            if (data.value("enab", effect.enabledByDefault).toBool()) {
+                ret.append(&effect);
+                break;
+            }
+        }
+    }
+    return ret;
+}
+} // namespace
+
+// What no output function of this exporter draws, reported with the layer
+// name; the element itself stays. Image layers: satin, inner glow and the
+// gradient overlay are painted into the layer image by saveLayerImage, and
+// the layer mask is applied to its pixels, so they are not reported here.
+// Shape layers: the geometry is the vector mask, and their fill carries the
+// gradient overlay and the colour overlay.
+void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return;
+    const auto type = item->type();
+    if (type == QPsdAbstractLayerItem::Adjustment)
+        return;
+
+    for (const FlutterEffect *effect : enabledFlutterEffects(item)) {
+        const QByteArray key = effect->key;
+        bool drawn = false;
+        if (key == "DrSh") {
+            drawn = type != QPsdAbstractLayerItem::Folder;
+        } else if (key == "SoFi") {
+            drawn = type != QPsdAbstractLayerItem::Folder;      // text: recoloured; reported where not normal
+        } else if (key == "FrFX") {
+            drawn = type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image;
+        } else if (key == "patternFill") {
+            drawn = type == QPsdAbstractLayerItem::Image;       // shapes report it in outputShape
+        } else if (key == "GrFl") {
+            drawn = type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image;
+        } else if (key == "ChFX" || key == "IrGl") {
+            drawn = type == QPsdAbstractLayerItem::Image;
+        }
+        if (!drawn)
+            reportUnsupported(item, QString::fromLatin1(effect->attribute));
+    }
+    if (type == QPsdAbstractLayerItem::Text) {
+        // Only a Color Overlay in normal mode recolours the glyphs
+        for (const auto &effect : item->effects()) {
+            if (effect.canConvert<QPsdSofiEffect>()) {
+                const auto mode = effect.value<QPsdSofiEffect>().blendMode();
+                if (mode != QPsdBlend::Normal && mode != QPsdBlend::Invalid)
+                    reportUnsupported(item, u"color overlay effect blend mode %1"_s.arg(flutterBlendName(mode)));
+            }
+        }
+    }
+    if (item->layerBlur() > 0)
+        reportUnsupported(item, u"layer blur"_s);
+
+    // A raster mask is applied to the pixels of image layers and reported
+    // for shapes by outputShapeMasks; the others have no place for it
+    if (!item->layerMask().isNull()
+        && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder))
+        reportUnsupported(item, u"layer mask"_s);
+    // A shape's vector mask is its geometry
+    if (type != QPsdAbstractLayerItem::Shape
+        && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
+        reportUnsupported(item, u"vector mask"_s);
+    if (type == QPsdAbstractLayerItem::Shape
+        && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        && item->vectorMaskFeather() > 0)
+        reportUnsupported(item, u"vector mask feather"_s);
+}
+
 bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
 {
     const auto *item = model()->layerItem(index);
@@ -2614,6 +2781,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
     // button emits its content, so don't emit this layer standalone.
     if (isMergedSource(index))
         return true;
+
+    if (type == QPsdExporterTreeItemModel::ExportHint::Embed
+        || type == QPsdExporterTreeItemModel::ExportHint::Native)
+        reportOmissions(index);
 
     switch (type) {
     case QPsdExporterTreeItemModel::ExportHint::Embed: {
@@ -2680,7 +2851,11 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 return true;
             }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);
-            if (params.type < 0 || parent->children.isEmpty())
+            if (params.type < 0) {
+                reportUnsupported(item, u"adjustment layer %1"_s.arg(flutterAdjustmentName(adj ? adj->adjustmentKey() : QByteArray())));
+                return true;
+            }
+            if (parent->children.isEmpty())
                 return true;
 
             const auto *guiModel = model()->guiLayerTreeItemModel();
@@ -2938,7 +3113,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                         element.properties.insert("child", QVariant::fromValue(imageElem));
                         break; }
                     default:
-                        qWarning() << i->type() << "is not supported";
+                        reportUnsupported(i, u"native button content layer"_s);
                     }
                 }
             } else {
