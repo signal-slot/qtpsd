@@ -2547,9 +2547,22 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         // The component's use site (outputBase() below) carries the layer's
         // opacity and visibility; the root of the component must not apply
         // them a second time
-        component.styles.removeIf([](const StyleProperty &style) {
+        const auto notAtUseSite = [](const StyleProperty &style) {
             return style.name == "opacity"_L1 || style.name == "display"_L1;
-        });
+        };
+        component.styles.removeIf(notAtUseSite);
+        for (QList<Element> *siblings : { &component.below, &component.above }) {
+            for (Element &sibling : *siblings)
+                sibling.styles.removeIf(notAtUseSite);
+        }
+        // An image with shadow Views next to it (outputImage()): the
+        // component's root holds them all
+        if (!component.below.isEmpty() || !component.above.isEmpty()) {
+            Element root;
+            root.type = "View"_L1;
+            appendElement(&root, component);
+            component = root;
+        }
 
         // Handle base element wrapping
         switch (hint.baseElement) {
