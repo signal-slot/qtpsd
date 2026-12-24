@@ -1,12 +1,10 @@
-# Unsupported-attribute report
+# Unsupported attributes in exports
 
-## Policy
-
-Owner decision, 2026-12-23: what an export target cannot express natively
-stays unsupported. Exporters never rasterize (bake to an image) a layer, text,
-path, fill, gradient, stroke, effect, blend or the whole screen to imitate
-Photoshop. They keep the element, omit only the unsupported attribute and
-report it with the layer name and the attribute. Nothing is dropped silently.
+Policy (owner, 2026-12-23; details in [export_policy.md](export_policy.md)):
+what a target cannot express natively stays unsupported. Exporters never
+rasterize (bake to an image) a layer, text, path, fill, gradient, stroke,
+effect, blend mode or the whole screen to imitate Photoshop. They keep the
+element, omit only the unsupported attribute, and report it.
 
 Images an exporter may still write:
 
@@ -16,73 +14,88 @@ Images an exporter may still write:
 - the merged image of a PSD without layers
 - layers a person marked for image export with an export hint
 
-Anything else that becomes an image is a bug. See also
-[export_policy.md](export_policy.md) and
-[export_unsupported_inventory.md](export_unsupported_inventory.md).
+Because nothing is baked to match Photoshop, similarity scores are lower than
+they used to be. See [updating_similarity_report.md](updating_similarity_report.md).
 
-## API
+## API for exporters
 
 Declared in `src/psdexporter/qpsdexporterplugin.h`, implemented in
-`src/psdexporter/qpsdexporterplugin.cpp`, all on `QPsdExporterPlugin`:
+`src/psdexporter/qpsdexporterplugin.cpp`:
 
 ```cpp
-struct UnsupportedAttribute { QString layerName; QString attribute; };
-
 void reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const;
 void reportUnsupported(const QString &layerName, const QString &attribute) const;
 QList<UnsupportedAttribute> unsupportedAttributes() const;
-static QString unsupportedReportFileName();
-void beginUnsupportedReport(const QString &reportDir) const;   // protected
+static QString unsupportedReportFileName();   // "unsupported_attributes.txt"
+void beginUnsupportedReport(const QString &reportDir) const;  // protected
 ```
 
-`reportUnsupported()` does three things:
+`QPsdExporterPlugin::UnsupportedAttribute` has the members `layerName` and
+`attribute`.
 
-1. Emits a warning:
-   `<exporter name> exporter: layer '<layer name>': <attribute> is not supported and was omitted`
-2. Records the (layer, attribute) pair once; repeats are ignored.
-   `unsupportedAttributes()` returns them in report order, without
-   duplicates, for the last export.
-3. Appends one line to the report file in the export root.
+`reportUnsupported()`:
 
-`unsupportedReportFileName()` returns `unsupported_attributes.txt`. Each line
-is the layer name, a tab, the attribute and a newline:
+- emits `qWarning` with the text
+  `<exporter name> exporter: layer '<layer name>': <attribute> is not supported and was omitted`
+  on every call;
+- records the (layer name, attribute) pair once; repeats are not added again;
+- appends one line to `unsupported_attributes.txt` in the export root, for a
+  pair recorded for the first time.
+
+`unsupportedAttributes()` returns what the last export reported, in report
+order, without duplicates.
+
+### Writing a new exporter
+
+1. Call `initializeExport()`, which calls `beginUnsupportedReport(to)`. This
+   clears the list and removes a stale `unsupported_attributes.txt` from the
+   export root. A file-type exporter with no export root (Figma, JSON) calls
+   `beginUnsupportedReport({})` itself: the report then stays in memory and
+   no file is written.
+2. When the target cannot express an attribute of a layer, keep the element,
+   leave the attribute out and call `reportUnsupported(item, u"<attribute>"_s)`.
+   Use the attribute names the other exporters already use (for example
+   `gradient fill`, `stroke`, `outer glow effect`, `satin effect`).
+3. Do not bake the attribute into an image. `saveLayerImage()` takes a
+   `LayerImageEffects` argument: with the default `OmitEffects` it saves the
+   layer's own pixels and reports satin, inner glow and gradient overlay;
+   `BakeEffects` is only for an image a person asked for by export hint.
+
+## Report file format
+
+`unsupported_attributes.txt` is UTF-8, one entry per line:
 
 ```
 <layer name>\t<attribute>\n
 ```
 
-`beginUnsupportedReport()` clears the list and removes a stale report file.
-`initializeExport()` calls it with its `to` directory. With an empty
-directory (file exporters) the report stays in memory only.
+A tab separates the two fields. Entries are in report order and each pair
+appears once. The file exists only when at least one attribute was reported;
+a new export removes the file of the previous one. Example (from
+`tests/auto/psdexporter/unsupported_report`):
 
-The shared `saveLayerImage()` path reports `satin effect`,
-`inner glow effect` and `gradient overlay effect` when it leaves them out
-(`LayerImageEffects::OmitEffects`, the default). `BakeEffects` is only for
-images a person asked for by export hint.
+```
+A	stroke
+B	stroke
+A	outer glow
+```
 
-## Where people see it
+## GUI
 
-- The file `unsupported_attributes.txt` in the export directory.
-- The psdexporter GUI lists the entries after an export. The lines are built
-  by `unsupportedAttributeLines()` in `src/apps/psdexporter/unsupportedlines.h`
-  as `"<layer>: <attribute>"` and shown from `src/apps/psdexporter/psdwidget.cpp`.
+`src/apps/psdexporter/psdwidget.cpp` reads `unsupportedAttributes()` after a
+successful export and turns each entry into a line `<layer name>: <attribute>`
+with `unsupportedAttributeLines()` (`src/apps/psdexporter/unsupportedlines.h`).
 
-## Writing a new exporter
+- File-type exporters: the "Export Complete" box gets the informative text
+  "%n attribute(s) are not supported by this target and were left out." and
+  the lines as detailed text.
+- Other exporters, when something was omitted: a non-modal, dismissable
+  warning box "Exported to %1. %n attribute(s) are not supported by this
+  target and were left out (also listed in unsupported_attributes.txt)." with
+  the lines as detailed text.
+- Nothing omitted: no extra text and no box.
 
-- Call `initializeExport()` (or `beginUnsupportedReport()`) at the start of
-  the export so the list and file are reset.
-- When the target cannot express an attribute, keep the element, leave out the
-  attribute and call `reportUnsupported(item, ...)`. Never drop the whole
-  layer and never write an image to imitate the look.
-- Reuse an attribute string that existing exporters already use for the same
-  thing, so the report reads the same across targets.
-- Call `saveLayerImage()` with the default `OmitEffects` unless the layer is
-  an export-hint image.
-- Add a test that the element is kept, the attribute is reported and no
-  generated image appears.
+## Tests
 
-## Effect on similarity scores
-
-Omitted attributes lower the similarity score against Photoshop's merged
-composite. This is expected under the policy. See
-[updating_similarity_report.md](updating_similarity_report.md).
+`tests/auto/psdexporter/unsupported_report` tests the API: warning text, file
+content, de-duplication, stale file removal and the in-memory-only mode.
