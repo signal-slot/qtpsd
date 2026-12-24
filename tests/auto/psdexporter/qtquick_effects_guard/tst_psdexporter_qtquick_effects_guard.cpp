@@ -30,7 +30,7 @@ using namespace Qt::Literals::StringLiterals;
 // rendered offscreen in-process and compared with the Photoshop-merged Image Data decoded by qtpsd, using the
 // metric of scripts/measure_exporter_similarity.sh (compareImages below is
 // the one of tst_psdexporter_similarity). The minimum is the score
-// measured after the effect fixes minus about 2 points.
+// measured on Linux offscreen minus 1.5 points (CI also runs Windows and macOS).
 //
 // Under the no-rasterization policy (owner, 2026-12-23) effects Qt Quick
 // items cannot draw are left out and reported instead of being baked into
@@ -50,37 +50,37 @@ struct Guard {
 static const Guard guards[] = {
     {"color_overlay", 0.0},             // policy: 2.98 (MultiEffect colorization stripped)
     {"color_overlay_blendmode", 53.4}, // policy: 55.44 (non-Normal overlay reported)
-    {"combined_3", 92.1},
-    {"disabled", 98.0},
-    {"drop_shadow", 92.8},
-    {"drop_shadow_knockout", 89.6},
-    {"drop_shadow_noise", 98.0},
-    {"drop_shadow_spread", 98.0},
-    {"global_light", 98.0},
+    {"combined_3", 92.6},
+    {"disabled", 98.5},
+    {"drop_shadow", 93.2},
+    {"drop_shadow_knockout", 90.1},
+    {"drop_shadow_noise", 98.5},
+    {"drop_shadow_spread", 98.5},
+    {"global_light", 98.5},
     {"gradient_overlay", 0.0}, // policy: gradient overlay omitted, see below
     {"gradient_overlay2", 0.0}, // policy
     {"inner_glow", 91.4}, // policy
     {"inner_glow_center", 13.3}, // policy
-    {"inner_shadow", 92.7},
-    {"knockout_deep", 98.0},
-    {"knockout_shallow", 98.0},
+    {"inner_shadow", 93.2},
+    {"knockout_deep", 98.5},
+    {"knockout_shallow", 98.5},
     {"multiple_effects", 19.6},        // policy: 21.62
-    {"multiple_styled_layers", 94.9},
-    {"outer_glow", 98.0},
-    {"outer_glow_spread", 98.0},
+    {"multiple_styled_layers", 95.3},
+    {"outer_glow", 98.5},
+    {"outer_glow_spread", 98.5},
     {"satin", 10.8}, // policy
-    {"scaled", 92.8},
-    {"stroke_center", 97.5},
-    {"stroke_effect", 98.0},
-    {"stroke_gradient", 98.0},
-    {"stroke_inside", 98.0},
-    {"stroke_outside", 98.0},
-    {"gradient_overlay_classic", 98.0},
-    {"gradient_overlay_linear", 98.0},
-    {"gradient_overlay_perceptual", 98.0},
-    {"gradient_overlay_perceptual_radial", 96.5},
-    {"gradient_overlay_smooth", 98.0},
-    {"gradient_overlay_stripes", 98.0},
+    {"scaled", 93.2},
+    {"stroke_center", 97.9},
+    {"stroke_effect", 98.5},
+    {"stroke_gradient", 98.5},
+    {"stroke_inside", 98.5},
+    {"stroke_outside", 98.5},
+    {"gradient_overlay_classic", 98.5},
+    {"gradient_overlay_linear", 98.5},
+    {"gradient_overlay_perceptual", 98.5},
+    {"gradient_overlay_perceptual_radial", 97.0},
+    {"gradient_overlay_smooth", 98.5},
+    {"gradient_overlay_stripes", 98.5},
     {"pattern_overlay_angle", 0.0},     // policy: 1.36 (pattern overlay reported)
     {"stroke_gradient_smooth", 74.0},  // policy: 76.09 (gradient stroke reported)
     {"stroke_gradient_stripes", 57.5}, // policy: 59.56 (gradient stroke reported)
