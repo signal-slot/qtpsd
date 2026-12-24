@@ -78,7 +78,9 @@ static const Row rows[] = {
     {"text/baseline_shift.psd", 97},
     {"text/bold.psd", 98.2},
     {"text/drop_shadow.psd", 98.9},
-    {"text/emoji.psd", 99},
+    // Color emoji are no longer baked from the layer raster (no-rasterization
+    // policy, owner 2026-12-23): the score of the Text, minus 1.0
+    {"text/emoji.psd", 65.3},
     {"text/faux_bold.psd", 98.1},
     {"text/faux_italic.psd", 98},
     {"text/horizontal_scale.psd", 94.7},

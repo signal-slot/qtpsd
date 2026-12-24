@@ -423,7 +423,9 @@ void tst_QtQuickTextStyles::fauxBold()
 }
 
 // Color emoji: Photoshop draws them from NotoColorEmoji-SVG, which no Text
-// can use, so the layer's own raster is exported as an Image
+// can use. Under the no-rasterization policy (owner, 2026-12-23) the layer
+// stays a Text, its color glyphs are reported, and no image of the layer is
+// written (the only Image is the background layer)
 void tst_QtQuickTextStyles::emoji()
 {
     QTemporaryDir out;
@@ -433,24 +435,16 @@ void tst_QtQuickTextStyles::emoji()
     // The floors were measured with the faces of TextFace::measuredFaces
     QPSD_REQUIRE_FACES(TextFace::qmlMismatch(exported.dir, m_zoo + "/emoji.psd"_L1,
                                              TextFace::measuredFaces(true)));
-    QVERIFY(!exported.qml.contains(u"Text {"_s));
-    // The first Image is the background; the text layer follows it
+    QVERIFY(exported.qml.contains(u"Text {"_s));
     static const QRegularExpression imageSource(u"Image \\{[^}]*source: \"(images/[^\"]+)\"[^}]*\\}"_s);
     QStringList sources;
     for (auto it = imageSource.globalMatch(exported.qml); it.hasNext();)
         sources.append(it.next().captured(1));
-    QCOMPARE(sources.size(), 2);
-    const QImage layer(exported.dir + "/" + sources.last());
-    QVERIFY(!layer.isNull());
-    // The raster carries the colors of the emoji
-    bool colored = false;
-    for (int y = 0; y < layer.height() && !colored; ++y) {
-        for (int x = 0; x < layer.width() && !colored; ++x) {
-            const QColor c = layer.pixelColor(x, y);
-            colored = c.alpha() > 128 && c.hsvSaturation() > 128;
-        }
-    }
-    QVERIFY(colored);
+    QCOMPARE(sources.size(), 1);
+
+    QFile report(exported.dir + "/"_L1 + QPsdExporterPlugin::unsupportedReportFileName());
+    QVERIFY(report.open(QIODevice::ReadOnly));
+    QVERIFY(QString::fromUtf8(report.readAll()).contains(u"\tcolor emoji glyphs"_s));
 
     const QImage truth = imageData(u"emoji"_s);
     const QImage rendered = render(exported.dir, truth.size());
@@ -460,7 +454,9 @@ void tst_QtQuickTextStyles::emoji()
         rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/emoji.png");
     const double s = compareImages(rendered, truth);
     qInfo().noquote() << "emoji similarity" << QString::number(s, 'f', 2);
-    QVERIFY2(s >= 99.0, qPrintable(QString::number(s, 'f', 2)));
+    // The score of the Text, not of the layer raster (about 99) that is no
+    // longer exported; measured minus about two points
+    QVERIFY2(s >= 64.0, qPrintable(QString::number(s, 'f', 2)));
 }
 
 // Paragraph text with several runs: only the whitespace around the whole

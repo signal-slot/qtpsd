@@ -199,16 +199,13 @@ void tst_QtQuickTextEmoji::emojiQml()
     QVERIFY(!dir.isEmpty());
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
-    // The exporter draws emoji from Photoshop's own raster of the layer: a
-    // Text with the colour emoji family scores about 66 against the merged
-    // composite, the raster about 98. Either form must carry the emoji.
-    const bool asText = qml.contains(u"font.family: \"%1\""_s.arg(emojiFamily));
-    const bool asImage = qml.contains("Image {"_L1);
-    QVERIFY2(asText || asImage, "emoji exported neither as a Text in the emoji family nor as an Image");
-    if (asText) {
-        for (const QString &t : std::as_const(emojiTexts))
-            QVERIFY2(qml.contains(qmlText(t)), qPrintable(t));
-    }
+    // No-rasterization policy (owner, 2026-12-23): the emoji stay a Text in
+    // the colour emoji family found here; the layer is never baked from
+    // Photoshop's raster (the colour glyphs are reported as unsupported).
+    QVERIFY2(qml.contains(u"font.family: \"%1\""_s.arg(emojiFamily)),
+             "emoji not exported as a Text in the emoji family");
+    for (const QString &t : std::as_const(emojiTexts))
+        QVERIFY2(qml.contains(qmlText(t)), qPrintable(t));
 }
 
 // The render is close to Photoshop's merged composite
@@ -218,7 +215,10 @@ void tst_QtQuickTextEmoji::emojiRender()
     QVERIFY(out.isValid());
     const QString dir = exportPsd(u"emoji"_s, out);
     QVERIFY(!dir.isEmpty());
-    // The floor was measured with the faces of TextFace::measuredFaces
+    // The floor was measured with the faces of TextFace::measuredFaces. It
+    // is the score of the Text (66.4 measured on ed501514 plus the
+    // raster-orphans change, minus about two points): the layer raster that
+    // scored about 98 is no longer exported (no-rasterization policy)
     QPSD_REQUIRE_FACES(TextFace::qmlMismatch(dir, m_zoo + "/emoji.psd"_L1,
                                              TextFace::measuredFaces(false)));
     const QImage truth = imageData(u"emoji"_s);
@@ -229,7 +229,7 @@ void tst_QtQuickTextEmoji::emojiRender()
         QSKIP(qPrintable(skipReason));
     const double score = compareImages(truth, rendered);
     qInfo() << "emoji similarity" << score;
-    QVERIFY2(score >= 95.0, qPrintable(QString::number(score)));
+    QVERIFY2(score >= 64.0, qPrintable(QString::number(score)));
 }
 
 // Same metric as tst_PsdExporterSimilarity::compareImages.

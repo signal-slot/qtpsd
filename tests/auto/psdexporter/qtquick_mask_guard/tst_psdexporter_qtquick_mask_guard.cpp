@@ -73,9 +73,14 @@ struct Row { const char *file; double minimum; };
 // mask/multiple_masks.psd scores 43.13 and vector_mask_density.psd 100 on
 // Linux offscreen; their floors are the measured score minus 1.5, rounded down.
 static const Row rows[] = {
-    {"mask/clipping_chain.psd", 98},
-    {"mask/clipping_mask.psd", 98},
-    {"mask/clipping_mask_chain.psd", 98},
+    // Clipped layers are no longer baked cut by their base layer's
+    // alpha (no-rasterization policy, owner 2026-12-23): they are
+    // drawn unclipped and "clipping mask" is reported, so these
+    // floors are the scores measured with that change minus about
+    // two points
+    {"mask/clipping_chain.psd", 35},
+    {"mask/clipping_mask.psd", 24},
+    {"mask/clipping_mask_chain.psd", 48},
     {"mask/density.psd", 98},
     {"mask/disabled.psd", 98},
     {"mask/feather.psd", 98},
