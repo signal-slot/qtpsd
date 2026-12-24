@@ -516,6 +516,7 @@ int main(int argc, char *argv[])
                     qCritical() << "Export failed";
                     return 1;
                 }
+                reportUnsupported(exportPlugin);
                 qInfo() << "Export completed successfully";
             }
             return 0;
