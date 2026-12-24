@@ -20,13 +20,13 @@
 #include <cmath>
 #include <tuple>
 
-// Regression test for pattern fills on vector shape layers in the QtQuick
-// export. The exporter used to emit the shape's path with no fill at all
-// (the pattern has no Qt Quick item), leaving the shape blank. The
-// Photoshop-authored psd-zoo/shape/pattern_fill_angle.psd is exported,
-// rendered offscreen and compared with the Photoshop-merged Image Data
-// (decoded by qtpsd), over the whole canvas and inside the shape's path
-// bounds, where the pattern pixels are.
+// Pattern fills on vector shape layers in the QtQuick export. Qt Quick has no
+// tiled, rotated image fill for a path, so under the no-rasterization policy
+// (owner, 2026-12-23) the pattern of psd-zoo/shape/pattern_fill_angle.psd is
+// left out and reported: the shape stays a native item without a fill and no
+// image stands in for it. The Photoshop-authored file is exported, rendered
+// offscreen and compared with the Photoshop-merged Image Data (decoded by
+// qtpsd); the floor only guards against regressions of what is still drawn.
 
 // Same metric as tests/auto/psdexporter/similarity (percent).
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -207,11 +207,11 @@ void tst_QtQuickShapePattern::patternShape_data()
     QTest::addColumn<QString>("name");
     QTest::addColumn<double>("angle");   // degrees, as decoded from the pattern fill
     QTest::addColumn<double>("scale");   // factor, as decoded from the pattern fill
-    QTest::addColumn<double>("minimum"); // percent, whole canvas and inside the path
+    QTest::addColumn<double>("minimum"); // percent, whole canvas
 
-    // Scores before the fix: 59.87 (canvas), 59.69 (inside the path).
-    // After: 100, 100.
-    QTest::newRow("pattern_fill_angle") << u"pattern_fill_angle"_s << 30.0 << 1.0 << 98.0;
+    // Measured 59.87 with the pattern left out (100 while the shape was
+    // painted into an image, which the policy no longer allows)
+    QTest::newRow("pattern_fill_angle") << u"pattern_fill_angle"_s << 30.0 << 1.0 << 57.0;
 }
 
 void tst_QtQuickShapePattern::patternShape()
@@ -262,6 +262,19 @@ void tst_QtQuickShapePattern::patternShape()
     QDir().mkpath(dir);
     QVERIFY(exporter->exportTo(&model, dir, config));
 
+    // The circle is kept as a native item, the pattern is reported, and the
+    // only image is the background layer's own
+    QFile qmlFile(dir + "/MainWindow.ui.qml");
+    QVERIFY(qmlFile.open(QIODevice::ReadOnly));
+    const QString qml = QString::fromUtf8(qmlFile.readAll());
+    QVERIFY2(qml.contains(u"radius: "_s), qPrintable(qml));
+    QCOMPARE(qml.count(u"Image {"_s), 1);
+    QCOMPARE(QDir(dir + "/images").entryList(QDir::Files).size(), 1);
+    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected = {
+        { shape->name(), u"pattern fill"_s },
+    };
+    QCOMPARE(exporter->unsupportedAttributes(), expected);
+
     QQuickView view;
     view.setSource(QUrl::fromLocalFile(dir + "/MainWindow.ui.qml"));
     if (view.status() != QQuickView::Ready)
@@ -284,10 +297,8 @@ void tst_QtQuickShapePattern::patternShape()
         rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/" + name + ".png");
 
     const double score = compareImages(truth, rendered);
-    const double inside = compareImages(truth.copy(pathBounds), rendered.copy(pathBounds));
-    qInfo() << name << "score" << score << "inside the path" << inside;
+    qInfo() << name << "score" << score;
     QVERIFY2(score >= minimum, qPrintable(QStringLiteral("%1 < %2").arg(score).arg(minimum)));
-    QVERIFY2(inside >= minimum, qPrintable(QStringLiteral("inside the path %1 < %2").arg(inside).arg(minimum)));
 }
 
 QTEST_MAIN(tst_QtQuickShapePattern)
