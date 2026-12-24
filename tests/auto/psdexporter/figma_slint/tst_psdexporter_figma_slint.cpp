@@ -18,6 +18,8 @@ private slots:
     void exportWithoutHints();
     void exportWithFolderIds();
     void positionsWithoutHints();
+    void roundedClip_data();
+    void roundedClip();
 
 private:
     QString m_json;
@@ -71,7 +73,7 @@ QList<SlintElement> parseSlint(const QString &text)
     QList<int> stack;
     static const QRegularExpression open(u"(?:^|\\s)([A-Z][A-Za-z0-9]*)\\s*(?:[a-z0-9-]+\\s*:=\\s*)?\\{\\s*$"_s);
     static const QRegularExpression openId(u"([a-z0-9-]+)\\s*:=\\s*([A-Z][A-Za-z0-9]*)\\s*\\{\\s*$"_s);
-    static const QRegularExpression prop(u"^\\s*(x|y|width|height)\\s*:\\s*(-?[0-9.]+)px;"_s);
+    static const QRegularExpression prop(u"^\\s*(x|y|width|height|border-radius)\\s*:\\s*(-?[0-9.]+)px;"_s);
     for (const QString &raw : text.split(u'\n')) {
         const QString line = raw.trimmed();
         if (line == "}"_L1 || line == "};"_L1) {
@@ -96,6 +98,8 @@ QList<SlintElement> parseSlint(const QString &text)
         }
         if (auto m = prop.match(line); m.hasMatch() && !stack.isEmpty())
             els[stack.last()].props.insert(m.captured(1), m.captured(2).toDouble());
+        if (line == "clip: true;"_L1 && !stack.isEmpty())
+            els[stack.last()].props.insert("clip"_L1, 1);
     }
     for (int i = 0; i < els.size(); ++i) {
         const int p = els[i].parent;
@@ -157,6 +161,87 @@ void tst_PsdExporterFigmaSlint::positionsWithoutHints()
     QCOMPARE(cells.size(), 3);
     for (int n = 0; n < 3; ++n)
         QCOMPARE(els[cells[n]].abs - row.abs, QPointF(20 + 160 * n, 20));
+}
+
+void tst_PsdExporterFigmaSlint::roundedClip_data()
+{
+    QTest::addColumn<bool>("hinted");
+    QTest::newRow("no hints") << false;
+    QTest::newRow("folder ids") << true;
+}
+
+// A frame with clipsContent and a corner radius becomes a Rectangle with the
+// same border-radius and clip: true; Slint clips children to that shape
+// natively. Judged from the generated .slint text, not from pixels.
+void tst_PsdExporterFigmaSlint::roundedClip()
+{
+    QFETCH(bool, hinted);
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    if (hinted)
+        FigmaSynthetic::addFolderIds(&model);
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const auto src = QString::fromUtf8(f.readAll());
+    const auto els = parseSlint(src);
+
+    // sizes and radii come from the document so that no frame size is hardcoded
+    QFile jf(m_json);
+    QVERIFY(jf.open(QIODevice::ReadOnly));
+    const auto doc = QJsonDocument::fromJson(jf.readAll()).object();
+    QMultiMap<QString, QPair<double, double>> wanted; // name -> (size, radius)
+    std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &n) {
+        const auto name = n["name"_L1].toString();
+        if (n["type"_L1].toString() != "COMPONENT"_L1
+            && (name == "Frame A"_L1 || name == "Frame B"_L1 || name == "Card"_L1 || name == "Badge"_L1))
+            wanted.insert(name, { n["size"_L1].toObject()["x"_L1].toDouble(), n["cornerRadius"_L1].toDouble() });
+        for (const auto &c : n["children"_L1].toArray())
+            walk(c.toObject());
+    };
+    walk(doc.contains("document"_L1) ? doc["document"_L1].toObject() : doc);
+    QCOMPARE(wanted.size(), 4);
+
+    for (auto it = wanted.cbegin(); it != wanted.cend(); ++it) {
+        const double size = it.value().first;
+        const double radius = it.value().second;
+        QVERIFY2(radius > 0, qPrintable(it.key()));
+        bool found = false;
+        for (const auto &e : els) {
+            if (e.props.contains("clip"_L1) && qFuzzyCompare(e.props.value("width"_L1) + 1, size + 1)
+                && qFuzzyCompare(e.props.value("height"_L1) + 1, size + 1)
+                && qFuzzyCompare(e.props.value("border-radius"_L1) + 1, radius + 1))
+                found = true;
+        }
+        QVERIFY2(found, qPrintable(u"no clipping Rectangle for %1 (%2, radius %3)"_s.arg(it.key()).arg(size).arg(radius)));
+    }
+    // two frames of the same size: Frame A and Frame B both clip
+    int clipCount = 0;
+    for (const auto &e : els)
+        clipCount += e.props.contains("clip"_L1);
+    QVERIFY(clipCount >= 4);
+
+    // the frame fill is emitted as an inner background shape that has the frame's radius
+    for (const QString &name : { u"Frame A"_s, u"Frame B"_s }) {
+        const auto [size, radius] = wanted.value(name);
+        bool background = false;
+        for (const auto &e : els) {
+            background |= !e.props.contains("clip"_L1) && e.parent >= 0
+                && els[e.parent].props.contains("clip"_L1)
+                && qFuzzyCompare(e.props.value("width"_L1) + 1, size + 1)
+                && qFuzzyCompare(e.props.value("border-radius"_L1) + 1, radius + 1);
+        }
+        QVERIFY2(background, qPrintable(name + " background has no border-radius"_L1));
+    }
+
+    // the clips are native: the images directory holds only the Figma image fills, none for the frames
+    const QStringList images = QDir(out.filePath("images")).entryList(QDir::Files);
+    for (const QString &img : images) {
+        QVERIFY2(!img.contains("frame"_L1, Qt::CaseInsensitive), qPrintable(img));
+        QVERIFY2(!img.contains("card"_L1, Qt::CaseInsensitive), qPrintable(img));
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)
