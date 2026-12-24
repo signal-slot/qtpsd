@@ -413,21 +413,53 @@ void QPsdExporterPlugin::applyFillOpacity(QImage &image, qreal fillOpacity)
     }
 }
 
-// Satin and inner glow have no counterpart in the exporter targets, so they
-// are rasterized into the layer image as QPsdView renders them
-// (src/psdwidget/qpsdimageitem.cpp): after the layer mask, clipped to the
-// image's own coverage, and before the gradient overlay. Exporters that bake
-// such layers from the merged image (QPsdLayerBake) never reach this.
-static void applyInnerEffects(QImage &image, const QPsdAbstractLayerItem *item)
+// Layer effects that no export target can express natively and that only
+// saveLayerImage() used to paint into the saved layer image: satin, inner
+// glow and gradient overlay (QPsdAbstractLayerItem::gradient() is built from
+// the gradient overlay effect too). By the policy of 2026-12-23
+// (docs/export_policy.md) they are left out of the image and reported,
+// except for an image a person asked for by export hint, which keeps them
+// as QPsdView renders them (src/psdwidget/qpsdimageitem.cpp): after the
+// layer mask, clipped to the image's own coverage, satin and inner glow
+// before the gradient overlay.
+static void applyLayerImageEffects(QImage &image, const QPsdAbstractLayerItem *item)
 {
     const QCborMap satin = item->satin();
     const QCborMap innerGlow = item->innerGlow();
-    if (image.isNull() || (satin.isEmpty() && innerGlow.isEmpty()))
-        return;
-    image = QtPsdGui::applyInnerEffects(image, satin, innerGlow);
+    if (!image.isNull() && (!satin.isEmpty() || !innerGlow.isEmpty()))
+        image = QtPsdGui::applyInnerEffects(image, satin, innerGlow);
+    image = item->applyGradient(image);
 }
 
-QString QPsdExporterPlugin::saveLayerImage(const QPsdImageLayerItem *image) const
+bool QPsdExporterPlugin::isMergedSourceLayer(const QPsdAbstractLayerItem *item) const
+{
+    const auto *m = model();
+    if (!item || !m)
+        return false;
+    for (const auto &index : std::as_const(mergedSourceIndices)) {
+        if (m->layerItem(index) == item)
+            return true;
+    }
+    return false;
+}
+
+void QPsdExporterPlugin::finishLayerImage(QImage &image, const QPsdAbstractLayerItem *item,
+                                          LayerImageEffects effects) const
+{
+    if (effects == LayerImageEffects::BakeEffects || isMergedSourceLayer(item)) {
+        applyLayerImageEffects(image, item);
+        return;
+    }
+    if (!item->satin().isEmpty())
+        reportUnsupported(item, u"satin effect"_s);
+    if (!item->innerGlow().isEmpty())
+        reportUnsupported(item, u"inner glow effect"_s);
+    if (item->hasGradientOverlay() || item->gradient())
+        reportUnsupported(item, u"gradient overlay effect"_s);
+}
+
+QString QPsdExporterPlugin::saveLayerImage(const QPsdImageLayerItem *image,
+                                           LayerImageEffects effects) const
 {
     const qreal fillOpacity = image->fillOpacity();
     const bool hasEffects = !image->dropShadow().isEmpty() || !image->effects().isEmpty() || image->border();
@@ -450,8 +482,7 @@ QString QPsdExporterPlugin::saveLayerImage(const QPsdImageLayerItem *image) cons
                 applyLayerMask(qimage, linkedMask, image->layerMaskRect(), image->rect(),
                                image->layerMaskDefaultColor(), image->layerMaskDensity());
             }
-            applyInnerEffects(qimage, image);
-            qimage = image->applyGradient(qimage);
+            finishLayerImage(qimage, image, effects);
             QByteArray format = linkedFile.type.trimmed();
             name = imageStore.save(imageFileName(linkedFile.name, QString::fromLatin1(format.constData()), linkedFile.uniqueId), qimage, format.constData());
             done = !name.isEmpty();
@@ -470,18 +501,18 @@ QString QPsdExporterPlugin::saveLayerImage(const QPsdImageLayerItem *image) cons
             applyLayerMask(qimage, mask, image->layerMaskRect(), image->rect(),
                            image->layerMaskDefaultColor(), image->layerMaskDensity());
         }
-        applyInnerEffects(qimage, image);
-        qimage = image->applyGradient(qimage);
+        finishLayerImage(qimage, image, effects);
         name = imageStore.save(imageFileName(image->name(), "PNG"_L1), qimage, "PNG");
     }
 
     return name;
 }
 
-QString QPsdExporterPlugin::saveLayerImage(const QPsdAbstractLayerItem *item) const
+QString QPsdExporterPlugin::saveLayerImage(const QPsdAbstractLayerItem *item,
+                                           LayerImageEffects effects) const
 {
     if (item->type() == QPsdAbstractLayerItem::Image) {
-        return saveLayerImage(dynamic_cast<const QPsdImageLayerItem *>(item));
+        return saveLayerImage(dynamic_cast<const QPsdImageLayerItem *>(item), effects);
     }
     const qreal fillOpacity = item->fillOpacity();
     const bool hasEffects = !item->dropShadow().isEmpty() || !item->effects().isEmpty() || item->border();
@@ -499,8 +530,7 @@ QString QPsdExporterPlugin::saveLayerImage(const QPsdAbstractLayerItem *item) co
         applyLayerMask(qimage, mask, item->layerMaskRect(), item->rect(),
                        item->layerMaskDefaultColor(), item->layerMaskDensity());
     }
-    applyInnerEffects(qimage, item);
-    qimage = item->applyGradient(qimage);
+    finishLayerImage(qimage, item, effects);
     return imageStore.save(imageFileName(item->name(), "PNG"_L1), qimage, "PNG");
 }
 

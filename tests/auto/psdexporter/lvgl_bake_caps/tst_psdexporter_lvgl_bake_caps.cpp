@@ -247,8 +247,10 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects()
 void tst_PsdExporterLvglBakeCaps::nativeOverlays_data()
 {
     QTest::addColumn<QString>("file");
-    QTest::newRow("color_overlay") << u"effect/color_overlay.psd"_s;
-    QTest::newRow("gradient_overlay") << u"effect/gradient_overlay.psd"_s;
+    QTest::addColumn<QString>("omitted");
+    QTest::newRow("color_overlay") << u"effect/color_overlay.psd"_s << QString();
+    QTest::newRow("gradient_overlay") << u"effect/gradient_overlay.psd"_s
+                                      << u"gradient overlay effect"_s;
 }
 
 // A gradient overlay on a shape drawn as lv_obj is left out and reported
@@ -267,11 +269,14 @@ void tst_PsdExporterLvglBakeCaps::shapeGradientOverlay()
     QCOMPARE(plugin->unsupportedAttributes(), expected);
 }
 
-// A Normal color overlay is LVGL's image recolor; the gradient overlay is
-// in the layer image. Neither is reported and nothing is baked.
+// A Normal color overlay is LVGL's image recolor and is not reported. LVGL
+// cannot draw a gradient overlay on an image, so the layer image keeps its
+// own pixels without it and "gradient overlay effect" is reported (policy of
+// 2026-12-23, docs/export_policy.md). Nothing is baked in either case.
 void tst_PsdExporterLvglBakeCaps::nativeOverlays()
 {
     QFETCH(QString, file);
+    QFETCH(QString, omitted);
 
     auto doc = load(file);
     const auto &model = doc->model;
@@ -283,8 +288,20 @@ void tst_PsdExporterLvglBakeCaps::nativeOverlays()
     QVERIFY2(baked.isEmpty(), qPrintable(baked.join(u", "_s)));
     QVERIFY(!QFile::exists(dir.filePath(u"images/merged.png"_s)));
     QVERIFY(!source.images.isEmpty());
-    for (const auto &u : plugin->unsupportedAttributes())
+    bool omittedReported = false;
+    for (const auto &u : plugin->unsupportedAttributes()) {
+        if (!omitted.isEmpty() && u.attribute == omitted) {
+            omittedReported = true;
+            continue;
+        }
         QVERIFY2(!u.attribute.contains("overlay"_L1), qPrintable(u.layerName + u": "_s + u.attribute));
+    }
+    if (!omitted.isEmpty()) {
+        QVERIFY2(omittedReported, qPrintable(u"'%1' is not reported"_s.arg(omitted)));
+        QFile report(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+        QVERIFY(report.open(QIODevice::ReadOnly | QIODevice::Text));
+        QVERIFY(QString::fromUtf8(report.readAll()).contains(omitted));
+    }
     if (file.contains("color_overlay"_L1))
         QVERIFY(source.code.contains("lv_obj_set_style_image_recolor("_L1));
     checkPngFiles(dir);
