@@ -219,11 +219,11 @@ vector masks only.
 | ID | Location | What is rasterized | Condition | Tests | Status | Attribute | Item |
 |---|---|---|---|---|---|---|---|
 | W1 | `swiftui.cpp` `outputImage` :591-629 (`saveImageAsset` :111) | Image layer pixels (linked or raw), with fill opacity (when effects exist) | Every image layer | regression goldens `simple/*.expects/SwiftUI` | kept (image layer) | — | — |
-| W2 | `swiftui.cpp` `outputImage` :613, :626 (`applyGradient`) | Gradient overlay painted into the image asset | Image layer with a gradient overlay | none | remove | `gradient overlay effect` | other |
+| W2 | `swiftui.cpp` `outputImage` :613, :626 (`applyGradient`) | Gradient overlay painted into the image asset | Image layer with a gradient overlay | none | removed: `applyGradient` call dropped, the asset is the plain image; reported through the effect list | `gradient overlay effect` | swiftui-images |
 | W3 | `swiftui.cpp` `outputText` / `outputShape` | Nothing: text and shapes are native views. No image fallback | — | — | not a fallback | — | — |
 | G1 | `figma.cpp` `buildNode` :623-634 → `imageToBase64` :293 | Image layer pixels (linked image if available) embedded as base64 PNG | Every image layer | regression goldens `*.expects/figma` | kept (image layer / linked image) | — | — |
 | I1 | `images.cpp` `exportTo` :28-110 | Image layers written as files (raw linked data, linked image or raster). Text and shapes are not written | Every image layer | regression goldens `*.expects/images` | kept: image layers and linked images are this exporter's purpose | — | — |
-| I2 | `images.cpp` :56, :65, :70-77, :88 (`applyGradient`) | Gradient overlay (and `gradient()`) painted into the written image. When the layer has `gradient()`, the raw linked file is replaced by a PNG | Image layer with a gradient overlay or `gradient()` | none | remove (D-3): write the raw image or raw linked data | `gradient overlay effect` | other |
+| I2 | `images.cpp` :56, :65, :70-77, :88 (`applyGradient`) | Gradient overlay (and `gradient()`) painted into the written image. When the layer has `gradient()`, the raw linked file is replaced by a PNG | Image layer with a gradient overlay or `gradient()` | none | removed: writes the raw image or raw linked data; reported with reportUnsupported | `gradient overlay effect` / `gradient fill` | swiftui-images |
 | J1 | `json.cpp` | No images | — | regression goldens `*.expects/json` | not a fallback | — | — |
 | T1 | `tmpl/tmpl.cpp` | Writes image layers. It is a template that `src/plugins/psdexporter/CMakeLists.txt` does not build | — | — | not built; no change | — | — |
 
