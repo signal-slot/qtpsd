@@ -253,6 +253,15 @@ bool QPsdExporterReactNativePlugin::outputBase(const QModelIndex &index, Element
     if (auto opac = displayOpacity(item))
         element->styles.append({"opacity"_L1, *opac});
 
+    // The blend mode of a layer is native where React Native has one (a
+    // group's is emitted by outputFolder(); the omission of the rest is
+    // reported by reportUnsupported()). The outer View or Svg blends with
+    // what lies below inside the nearest isolated ancestor.
+    if (item && item->type() != QPsdAbstractLayerItem::Folder) {
+        if (const QString mix = mixBlendModeValue(item->record().blendMode()); !mix.isEmpty())
+            element->styles.append({"mixBlendMode"_L1, mix});
+    }
+
     return true;
 }
 
@@ -1643,7 +1652,7 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         const auto blend = groupBlendMode(item);
         if (!isPlainBlendMode(blend) && mixBlendModeValue(blend).isEmpty())
             reportOmitted(item, u"group blend mode %1"_s.arg(blendModeName(blend)));
-    } else if (const auto blendMode = item->record().blendMode(); !isPlainBlendMode(blendMode)) {
+    } else if (const auto blendMode = item->record().blendMode(); !isPlainBlendMode(blendMode) && mixBlendModeValue(blendMode).isEmpty()) {
         reportOmitted(item, u"blend mode %1"_s.arg(blendModeName(blendMode)));
     }
     if (item->record().clipping() == QPsdLayerRecord::NonBase) {
