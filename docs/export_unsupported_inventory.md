@@ -387,3 +387,62 @@ need no removal:
 Kept and never to be removed: B3, Q2, Q4, Q5, Q6, Q12, Q22, S10, S11 (image),
 S12, L7, L8, L9 (image), F6, F7, F8, F9 (image), F10, F11, R3 (image), R4, R5,
 W1, G1, I1.
+
+---
+
+## Image writes found by the grep (raster-orphans)
+
+Every hit of
+
+```
+grep -rnE "\.save\(|saveLayerImage|QImageWriter|imageStore\.save|toBase64" \
+    src/plugins/psdexporter src/psdexporter src/apps
+```
+
+on `main` at `ed501514` (the same lines as at `965d900f`), matched to an
+entry above or given its own entry here. Lines are those of that commit. Hits in comments and declarations
+(`slint.cpp` :308, :1244, :1353, :1370; `lvgl.cpp` :337, :803;
+`qpsdexporterplugin.h` :91, :136, :138; `qpsdexporterplugin.cpp` :417;
+`qpsdqmlexporterplugin.cpp` :3093; `reactnative.cpp` :1731) write nothing and
+are not listed.
+
+Status: **removed** (the image write is gone; the element is kept and the
+attribute reported), **kept** (an allowed exception or not an image of a
+layer), or **question** (the code cannot settle it; none so far).
+
+| Hit | Entry | Status | Reason |
+|---|---|---|---|
+| `figma.cpp` :603-604 (`imageToBase64`) | G1 | kept | Image layer pixels or linked image embedded in the Figma file |
+| `flutter/qtpsd_stroke.dart` :54 (`canvas.save()`) | X1 | kept | Not an image write: Dart `Canvas.save()` pushes the canvas state while the app runs |
+| `slint.cpp` :346 (`merged.png`) | S10 | kept | Merged image of a PSD with no layers |
+| `slint.cpp` :616 (`saveLayerImage(i)`) | S12 | kept | Export hint: the Native Button's `imageSource` |
+| `slint.cpp` :1240 (`saveLayerImage(image)`) | S11 | kept | Image layer |
+| `swiftui.cpp` :456 (`saveImageAsset`) | W1 | kept | Image layer (W2's gradient overlay is removed) |
+| `lvgl.cpp` :415 (`merged.png`) | L7 | kept | Merged image of a PSD with no layers |
+| `lvgl.cpp` :443 (`img.save`) | L8 | kept | Re-saves exported 16-bit PNGs as 8-bit; format conversion |
+| `lvgl.cpp` :681 (`saveLayerImage(source)`) | X2 | kept | Export hint: the image or shape layer a Native Button names as `imageSource` (hint-lvgl, commit 70a37904) |
+| `lvgl.cpp` :1219 (`outputShapeImage`) | X3 | kept | No caller on this commit (L5a-L5f removed by lvgl-paths). The function's comment keeps it only for a shape a person marks for image export; it draws nothing to imitate Photoshop. Dead code; removing it is left to the LVGL owner |
+| `lvgl.cpp` :1239 (`saveLayerImage(image)`) | L9 | kept | Image layer |
+| `images.cpp` :62, :65, :70, :83 | I1 | kept | Image layers and linked images, this exporter's purpose (I2's gradient overlay is removed) |
+| `tmpl/tmpl.cpp` :34 | T1 | kept | Template, not built |
+| `qpsdexporterplugin.cpp` :461-534 (`saveLayerImage`, :487, :505, :534) | B1-B4 | kept | Saves the layer's own pixels; satin, inner glow and gradient overlay are no longer painted (B1/B2 removed); callers are listed per exporter |
+| `qpsdimagestore.cpp` :117 | B6 | kept | Only encodes images other code hands it |
+| `reactnative.cpp` :1121 (`pattern_<id>.png`) | X4 | kept | Pattern fill image: the pattern tile only, drawn inside the native SVG path as a `<Pattern>` (D-2). When there is no tile, `pattern fill` is reported |
+| `reactnative.cpp` :1624 (`saveLayerImage(image)`) | R3, R4 | kept | Image layer, and since hint-reactnative also the image or shape layer a person marked as a Native Button's `imageSource` |
+| `reactnative.cpp` :2302 (`merged.png`) | R5 | kept | Merged image of a PSD with no layers (`rowCount() == 0`) |
+| `flutter.cpp` :1978 (`saveLayerImage(image)`) | F9 | kept | Image layer |
+| `flutter.cpp` :2073 (`<name>_pattern.png`) | F6 | kept | Pattern overlay's pattern tile, blended at run time |
+| `flutter.cpp` :2701, :2708 (`_lut`, `_weight`) | F7 | kept | LUT and weight images for the run-time adjustment shader |
+| `flutter.cpp` :2931 (`saveLayerImage(i)`) | F10 | kept | Export hint: Native Button `imageSource` |
+| `flutter.cpp` :3157 (`merged.png`) | F11 | kept | Merged image of a PSD with no layers |
+| `qpsdqmlexporterplugin.cpp` :178 (`merged.png`) | Q2 | kept | Merged image of a PSD with no layers |
+| `qpsdqmlexporterplugin.cpp` :877 | Q5 | kept | Pattern fill layer tiled from its pattern image |
+| `qpsdqmlexporterplugin.cpp` :1431, :1519, :1564, :1806 | Q6 | kept | LUT and weight images for adjustment shaders (:1806 is the weight of the Camera Raw Clarity/Dehaze shader chain, added after the inventory) |
+| `qpsdqmlexporterplugin.cpp` :2105 (`saveLayerImage(textLayer)`) | Q7 | removed | Warped or color emoji text was baked from the layer raster into an `Image` (qml-effects, commit da196874, had not touched it). Removed by raster-orphans: the layer stays a `Text`; `text warp` is reported, and Qt for MCUs (no colour emoji font) reports `emoji glyphs`. Test: policy_qtquick_orphans (QtQuick, NoGPU, Qt for MCUs) |
+| `qpsdqmlexporterplugin.cpp` :3606 | Q12 | kept | Pattern fill of a fill layer without a path, tiled from its pattern image |
+| `qpsdqmlexporterplugin.cpp` :4458 (`saveLayerImage(image)`) | Q15 | kept | Image layer |
+| `qpsdqmlexporterplugin.cpp` :4618 (clipped layer) | Q3 | removed | The clipped layer (text, shape or image) was baked, cut by the base layer's alpha, into an `Image` (qml-effects, commit da196874, had not touched it). Removed (raster-orphans; native mask from main 11ee0d2b): the layer's own native element is emitted (an image layer stays its own layer image, Q15). Qt Quick masks it natively by its base layer (ShaderEffectSource + MultiEffect); NoGPU, Qt for MCUs, or a base without an element report `clipping mask`. A clipped folder, dropped silently before, is now emitted too. Test: policy_qtquick_orphans (QtQuick, NoGPU, Qt for MCUs) |
+| `qpsdqmlexporterplugin.cpp` :4696 (`<name>_mask.png`) | Q4 | kept | Layer mask data feeding the native MultiEffect mask |
+| `qpsdqmlexporterplugin.cpp` :4864 (`saveLayerImage(i)`) | Q22 | kept | Export hint: Native Button `imageSource` |
+| `src/apps/psdexporter/psdwidget.cpp` :1109 (`d->model.save()`) | X5 | kept | Not an image write: saves the export hints of the tree model |
+| `src/apps/figma2png/main.cpp` :110 (`image.save`) | X6 | kept | Not an exporter: the `figma2png` tool's whole output is a preview render of a Figma file through `QPsdScene`. It writes no export of a target and imitates nothing in one |
