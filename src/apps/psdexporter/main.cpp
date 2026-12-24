@@ -4,6 +4,7 @@
 #include <QtWidgets/QApplication>
 #include "mainwindow.h"
 #include "psdtreeitemmodel.h"
+#include "unsupportedlines.h"
 
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QFileInfo>
@@ -74,6 +75,19 @@ static QSize parseResolution(const QString &resolution, bool *ok = nullptr)
 
     if (ok) *ok = false;
     return QSize(); // Invalid
+}
+
+// Print what the exporter left out as "layer: attribute" warnings.
+static void reportUnsupported(QPsdExporterPlugin *exporter)
+{
+    const auto list = exporter->unsupportedAttributes();
+    if (list.isEmpty())
+        return;
+    const auto lines = unsupportedAttributeLines(list);
+    for (const auto &line : lines)
+        qWarning().noquote() << "Unsupported:" << line;
+    qWarning().noquote() << lines.size() << "attribute(s) are not supported by this target and were left out; listed in"
+                         << QPsdExporterPlugin::unsupportedReportFileName() << "in the export";
 }
 
 static int runAutoExport(const QString &input, const QString &type, const QString &outdir,
@@ -166,6 +180,7 @@ static int runAutoExport(const QString &input, const QString &type, const QStrin
         return 1;
     }
 
+    reportUnsupported(plugin);
     qInfo() << "Export completed successfully";
     return 0;
 }
@@ -272,6 +287,7 @@ static int runAutoImport(const QString &importType, const QString &source, const
                 qCritical() << "Export failed";
                 return 1;
             }
+            reportUnsupported(exporter);
             qInfo() << "Export completed successfully";
         }
     }
