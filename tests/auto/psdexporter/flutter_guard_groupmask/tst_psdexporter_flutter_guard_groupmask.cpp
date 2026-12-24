@@ -72,12 +72,12 @@ static const Row rows[] = {
     {"mask/mask_disabled.psd", 98.5},
     {"mask/mask_inverted.psd", 98.5},
     {"mask/multiple_layer_masks.psd", 98.5},
-    {"mask/multiple_masks.psd", 40.5},  // no-rasterization policy (owner 2026-12-23): the shape's layer mask left out and reported; measured 42.10 on 2026-12-24
+    {"mask/multiple_masks.psd", 40.6},  // no-rasterization policy (owner 2026-12-23): the shape's layer mask left out and reported; measured 42.10 on 2026-12-24
     {"mask/vector_mask_combined.psd", 98.5},
     {"mask/vector_mask_density.psd", 98.5},
     {"mask/vector_mask_disabled.psd", 98.5},
     {"mask/vector_mask_ellipse.psd", 98.5},
-    {"mask/vector_mask_feather.psd", 90.8},
+    {"mask/vector_mask_feather.psd", 90.88},
     {"mask/vector_mask_rectangle.psd", 98.5},
     {"mask/vector_mask_triangle.psd", 98.5},
 };
