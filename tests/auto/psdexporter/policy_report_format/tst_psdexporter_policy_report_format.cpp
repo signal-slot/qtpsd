@@ -89,10 +89,6 @@ void tst_PsdExporterPolicyReportFormat::report_data()
                 << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
                 << QStringList{ u"outer glow effect"_s };
         }
-        // The QML exporters do not report the diamond gradient fill yet (plan
-        // item qml-fills, in review): no row until it lands.
-        if (e == PA::QtQuick || e == PA::QtQuickNoGPU || e == PA::QtForMCU)
-            continue;
         QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
             << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
             << QStringList{ u"diamond gradient fill"_s };
