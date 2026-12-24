@@ -24,6 +24,7 @@ private slots:
     void unsupportedAttribute_data();
     void unsupportedAttribute();
     void noLayersKeepsMergedImage();
+    void multiplyBlendIsNative();
 
 private:
     QTemporaryDir m_psdDir;
@@ -59,8 +60,7 @@ void tst_PsdExporterPolicyReactNative::unsupportedAttribute_data()
         << u"outer glow effect"_s << 2 << false;
     QTest::newRow("stroke effect") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
         << u"stroke effect"_s << 2 << false;
-    QTest::newRow("multiply blend") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
-        << u"blend mode Multiply"_s << 2 << true;
+    // Multiply is a native mixBlendMode (multiplyBlendIsNative)
     QTest::newRow("dissolve blend") << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
         << u"blend mode Dissolve"_s << 2 << true;
     QTest::newRow("text stroke") << QString::fromLatin1(PF::TextStrokeId) << QString::fromLatin1(PF::TextLayerName)
@@ -104,6 +104,25 @@ void tst_PsdExporterPolicyReactNative::noLayersKeepsMergedImage()
                                               m_psds.value(QString::fromLatin1(PF::NoLayersId)), &out);
     QVERIFY2(r.ok, qPrintable(r.error));
     QVERIFY2(!r.images.isEmpty(), "merged image of a PSD without layers is missing");
+}
+
+// Multiply is React Native's mixBlendMode: the layer keeps its element and
+// its blend, nothing is reported and nothing is baked
+void tst_PsdExporterPolicyReactNative::multiplyBlendIsNative()
+{
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::ReactNative,
+                                              m_psds.value(QString::fromLatin1(PF::MultiplyId)), &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY2(r.code.contains(u"mixBlendMode: 'multiply'"_s), qPrintable(r.code));
+    QVERIFY(!PA::isReported(r.unsupported, QString::fromLatin1(PF::MultiplyLayerName)));
+    const QString pixel = QString::fromLatin1(PF::PixelLayerName);
+    const QString layer = QString::fromLatin1(PF::MultiplyLayerName);
+    for (const QString &image : r.images) {
+        const QString name = QFileInfo(image).fileName();
+        QVERIFY2(PA::codeMentionsLayer(name, pixel) || PA::codeMentionsLayer(name, layer),
+                 qPrintable(u"generated image: "_s + image));
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterPolicyReactNative)

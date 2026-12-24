@@ -71,9 +71,9 @@ void tst_ReactNativeGroups::addRows()
     row("group/blend_multiply.psd", { u"mixBlendMode: 'multiply'"_s }, {}, "", 98.0);        // 100.00
     row("group/blend_mode.psd", { u"mixBlendMode: 'multiply'"_s }, {}, "", 98.0);            // 100.00
     row("group/nested_groups_blend.psd", { u"mixBlendMode: 'screen'"_s, u"mixBlendMode: 'multiply'"_s }, {}, "", 98.0); // 100.00
-    // A pass-through group emits no blend mode. Its Multiply layer is a
-    // per-layer blend (rn-blend), reported and drawn Normal for now.
-    row("group/passthrough.psd", {}, { u"mixBlendMode"_s }, "", 49.0);                       // 51.00
+    // A pass-through group emits no blend mode of its own; its Multiply layer
+    // is a native per-layer mixBlendMode (reactnative_blend)
+    row("group/passthrough.psd", { u"mixBlendMode: 'multiply'"_s }, {}, "", 49.0);                       // 51.00
 
     // Hidden layers and groups are display: 'none'
     row("layer/hidden.psd", { u"display: 'none'"_s }, {}, "", 98.0);                          // 100.00
