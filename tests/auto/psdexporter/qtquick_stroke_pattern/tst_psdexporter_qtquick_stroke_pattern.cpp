@@ -21,13 +21,14 @@
 #include <cmath>
 #include <tuple>
 
-// Regression test for pattern vector strokes on shape layers in the QtQuick
-// export. ShapePath can only stroke with a colour, so the pattern-filled
-// stroke of psd-zoo/shape/stroke_pattern_angle.psd (vstk with a pattern) came
-// out as a solid or missing stroke (score about 15). The layer is now
-// exported as Photoshop's own raster, which carries the stroke. The
-// Photoshop-authored file is exported, rendered offscreen and compared with
-// the Photoshop-merged Image Data (decoded by qtpsd).
+// Pattern vector strokes on shape layers in the QtQuick export. ShapePath and
+// Rectangle borders can only stroke with a colour, so under the
+// no-rasterization policy (owner, 2026-12-23) the pattern stroke of
+// psd-zoo/shape/stroke_pattern_angle.psd (vstk with a pattern) is left out and
+// reported; the shape keeps its own fill and no image stands in for the layer.
+// The Photoshop-authored file is exported, rendered offscreen and compared
+// with the Photoshop-merged Image Data (decoded by qtpsd); the floor only
+// guards against regressions of what is still drawn.
 
 // Same metric as tests/auto/psdexporter/similarity (percent).
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -207,7 +208,9 @@ void tst_QtQuickStrokePattern::patternStroke_data()
     QTest::addColumn<QString>("name");
     QTest::addColumn<double>("minimum"); // percent, whole canvas
 
-    QTest::newRow("stroke_pattern_angle") << u"stroke_pattern_angle"_s << 90.0;
+    // Measured 89.45 with the stroke left out (99+ while the layer was
+    // exported as Photoshop's raster, which the policy no longer allows)
+    QTest::newRow("stroke_pattern_angle") << u"stroke_pattern_angle"_s << 87.0;
 }
 
 void tst_QtQuickStrokePattern::patternStroke()
@@ -248,11 +251,22 @@ void tst_QtQuickStrokePattern::patternStroke()
     QDir().mkpath(dir);
     QVERIFY(exporter->exportTo(&model, dir, config));
 
-    // The stroke is not a plain solid stroke colour: the QML shows the raster
+    // The shape is a native item with its own fill colour; no image stands in
+    // for the layer (the only one is the background layer's own) and no solid
+    // colour for the pattern stroke
     QFile qmlFile(dir + "/MainWindow.ui.qml");
     QVERIFY(qmlFile.open(QIODevice::ReadOnly));
     const QString qml = QString::fromUtf8(qmlFile.readAll());
-    QVERIFY2(qml.contains(u"Image {"_s) && !qml.contains(u"ShapePath"_s), qPrintable(qml));
+    QCOMPARE(qml.count(u"Image {"_s), 1);
+    QCOMPARE(QDir(dir + "/images").entryList(QDir::Files).size(), 1);
+    QVERIFY2(!qml.contains(u"border."_s) && !qml.contains(u"strokeWidth: "_s + QString::number(shape->pen().widthF())),
+             qPrintable(qml));
+    QVERIFY(shape->brush().style() == Qt::SolidPattern);
+    QVERIFY2(qml.contains(shape->brush().color().name(QColor::HexArgb), Qt::CaseInsensitive), qPrintable(qml));
+    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected = {
+        { shape->name(), u"pattern stroke"_s },
+    };
+    QCOMPARE(exporter->unsupportedAttributes(), expected);
 
     QQuickView view;
     view.setSource(QUrl::fromLocalFile(dir + "/MainWindow.ui.qml"));

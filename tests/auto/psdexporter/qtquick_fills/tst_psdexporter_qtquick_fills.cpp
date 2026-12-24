@@ -189,7 +189,9 @@ void tst_QtQuickFills::fills_data()
 
     // name, minimum score in percent (measured - ~2 points).
     QTest::newRow("gradient_angle") << u"gradient_angle"_s << 98.0;
-    QTest::newRow("gradient_diamond") << u"gradient_diamond"_s << 98.0;
+    // Qt Quick has no diamond gradient: the fill is left out and reported
+    // (no-rasterization policy, see qtquick_fills_policy), so no floor
+    QTest::newRow("gradient_diamond") << u"gradient_diamond"_s << 0.0;
     QTest::newRow("gradient_dither") << u"gradient_dither"_s << 98.0;
     QTest::newRow("gradient_interp_all_stacked") << u"gradient_interp_all_stacked"_s << 98.0;
     QTest::newRow("gradient_interp_classic") << u"gradient_interp_classic"_s << 98.0;
@@ -198,7 +200,9 @@ void tst_QtQuickFills::fills_data()
     QTest::newRow("gradient_interp_linear_reverse_dither") << u"gradient_interp_linear_reverse_dither"_s << 98.0;
     QTest::newRow("gradient_interp_perceptual") << u"gradient_interp_perceptual"_s << 98.0;
     QTest::newRow("gradient_interp_perceptual_angle") << u"gradient_interp_perceptual_angle"_s << 98.0;
-    QTest::newRow("gradient_interp_perceptual_diamond") << u"gradient_interp_perceptual_diamond"_s << 98.0;
+    // Qt Quick has no diamond gradient: the fill is left out and reported
+    // (no-rasterization policy, see qtquick_fills_policy), so no floor
+    QTest::newRow("gradient_interp_perceptual_diamond") << u"gradient_interp_perceptual_diamond"_s << 0.0;
     QTest::newRow("gradient_interp_perceptual_radial") << u"gradient_interp_perceptual_radial"_s << 98.0;
     QTest::newRow("gradient_interp_perceptual_reflected") << u"gradient_interp_perceptual_reflected"_s << 98.0;
     QTest::newRow("gradient_interp_perceptual_scale_offset") << u"gradient_interp_perceptual_scale_offset"_s << 98.0;
