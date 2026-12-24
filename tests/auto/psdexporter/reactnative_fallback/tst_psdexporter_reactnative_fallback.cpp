@@ -86,11 +86,10 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     // A Normal colour overlay at full opacity is native (reactnative_effects)
     row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
         { u"layer 'ColorOverlayBlend': color overlay effect"_s });
-    row("effect/multiple_effects.psd", 19.5,  // 21.62
-        { u"layer 'MultiEffect': color overlay effect"_s,
-          u"layer 'MultiEffect': drop shadow effect"_s });
-    row("text/with_effect.psd", 77.5,  // 79.57
-        { u"layer 'STYLED': drop shadow effect"_s });
+    // Drop shadows are native boxShadow / textShadow (reactnative_effects)
+    row("effect/multiple_effects.psd", 26.0,  // 27.91
+        { u"layer 'MultiEffect': color overlay effect"_s });
+    row("text/with_effect.psd", 97.5, {});    // 99.99
     // A document without layers: the whole merged.png. Not rendered here,
     // ReactNativeCapture::exportAndCapture() refuses models without rows
     // (scripts/measure_exporter_similarity.sh measures it: 100.00)
@@ -192,12 +191,28 @@ void tst_ReactNativeFallback::structure()
     QCOMPARE(referencesMerged, layerless);
 
     // A layer with an omitted attribute keeps its element: one element per
-    // kept layer besides the root View
+    // kept layer besides the root View and the boxShadow Views next to an
+    // image layer (self-closing Views whose style has a boxShadow and no
+    // backgroundColor; an Image draws no boxShadow)
     if (!layerless) {
         static const QRegularExpression elementRe(u"<(View|Image|Text|Svg|TouchableOpacity)\\b"_s);
         int elements = -1;
         for (auto m = elementRe.globalMatch(tsx); m.hasNext(); m.next())
             ++elements;
+        static const QRegularExpression styleRe(u"^  (\\w+): \\{\\n(.*?)^  \\},$"_s,
+                                                QRegularExpression::MultilineOption
+                                                    | QRegularExpression::DotMatchesEverythingOption);
+        QStringList shadowStyles;
+        for (auto m = styleRe.globalMatch(tsx); m.hasNext();) {
+            const auto match = m.next();
+            if (match.captured(2).contains(u"boxShadow:"_s) && !match.captured(2).contains(u"backgroundColor:"_s))
+                shadowStyles.append(match.captured(1));
+        }
+        static const QRegularExpression shadowViewRe(u"<View style=\\{styles\\.(\\w+)\\} />"_s);
+        for (auto m = shadowViewRe.globalMatch(tsx); m.hasNext();) {
+            if (shadowStyles.contains(m.next().captured(1)))
+                --elements;
+        }
         QCOMPARE(elements, keptLayers(model));
     }
 
