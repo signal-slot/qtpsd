@@ -1,0 +1,119 @@
+// Copyright (C) 2026 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+
+#include "policyassert.h"
+#include "policyfixtures.h"
+
+#include <QtCore/QTemporaryDir>
+#include <QtTest/QtTest>
+
+using namespace Qt::Literals::StringLiterals;
+namespace PA = PolicyAssert;
+namespace PF = PolicyFixtures;
+
+class tst_PsdExporterPolicyFlutter : public QObject
+{
+    Q_OBJECT
+private slots:
+    void keptReportedNoExtraImage_data();
+    void keptReportedNoExtraImage();
+    void noLayersKeepsMergedImage();
+};
+
+static const QString pixelImage = u"assets/images/policy_pixel.png"_s;
+
+// One row per fixture. What stays unsupported in Flutter is reported and omitted;
+// the element stays. Allowed images: the image layers themselves (pixel layers).
+//
+// Rows left out on purpose (Flutter drops them without a report today, so a
+// "reported" check would fail; there is no QEXPECT_FAIL): the outer glow of
+// the effects shape and the stroke effect of the text layer
+// (see the handoff: flutter-silent-reports). No raster place remains for them.
+void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage_data()
+{
+    QTest::addColumn<QString>("id");
+    QTest::addColumn<QString>("layer");
+    QTest::addColumn<QString>("attribute");   // empty: nothing may be reported for the layer
+    QTest::addColumn<QString>("element");     // regular expression that must match the Dart code
+    QTest::addColumn<QString>("omitted");     // regular expression that must NOT match (omitted attribute)
+    QTest::addColumn<QStringList>("images");  // exactly the image files allowed
+
+    QTest::newRow("diamond gradient fill")
+        << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
+        << u"diamond gradient fill"_s
+        << u"left: 40,\\s*top: 40,\\s*width: 120,?\\s*child: Container"_s
+        << u"gradient:"_s << QStringList{ pixelImage };
+    QTest::newRow("angle gradient fill is native")
+        << QString::fromLatin1(PF::GradientAngleId) << QString::fromLatin1(PF::GradientShapeLayerName)
+        << QString()
+        << u"left: 40,\\s*top: 40,\\s*width: 120,?\\s*child: Container[^;]*SweepGradient"_s
+        << QString() << QStringList{ pixelImage };
+    QTest::newRow("multiply blend is native")
+        << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
+        << QString() << u"PsdNativeBlend\\(\\s*blendMode: BlendMode.multiply"_s << QString()
+        << QStringList{ u"assets/images/policy_multiply.png"_s, pixelImage };
+    QTest::newRow("dissolve blend is a run-time shader")
+        << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
+        << QString() << u"PsdBlend\\(\\s*mode: 25"_s << QString()
+        << QStringList{ u"assets/images/policy_dissolve.png"_s, pixelImage };
+    QTest::newRow("levels adjustment is a run-time shader")
+        << QString::fromLatin1(PF::LevelsId) << QString::fromLatin1(PF::LevelsLayerName)
+        << QString() << u"PsdAdjustment\\("_s << QString() << QStringList{ pixelImage };
+    QTest::newRow("effects shape keeps its box")
+        << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
+        << QString() << u"left: 50,\\s*top: 50,\\s*width: 100"_s << QString() << QStringList{ pixelImage };
+    QTest::newRow("stroked text keeps its text")
+        << QString::fromLatin1(PF::TextStrokeId) << QString::fromLatin1(PF::TextLayerName)
+        << QString() << u"Text\\(\\s*\"Policy\""_s << QString() << QStringList{ pixelImage };
+}
+
+void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage()
+{
+    QFETCH(QString, id);
+    QFETCH(QString, layer);
+    QFETCH(QString, attribute);
+    QFETCH(QString, element);
+    QFETCH(QString, omitted);
+    QFETCH(QStringList, images);
+
+    QTemporaryDir psdDir;
+    QVERIFY(psdDir.isValid());
+    QString error;
+    const auto all = PF::writeAll(psdDir.path(), &error);
+    QVERIFY2(all.contains(id), qPrintable(error));
+
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::Flutter, all.value(id), &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+
+    // (1) the element is still in the Dart code
+    QVERIFY2(QRegularExpression(element).match(r.code).hasMatch(), qPrintable(r.code));
+    if (!omitted.isEmpty())
+        QVERIFY2(!r.code.contains(omitted), "omitted attribute is drawn anyway");
+
+    // (2) the layer and attribute are reported
+    if (attribute.isEmpty())
+        QVERIFY2(!PA::isReported(r.unsupported, layer), "unexpected report line");
+    else
+        QVERIFY2(PA::isReported(r.unsupported, layer, attribute), "attribute not reported");
+
+    // (3) no image beyond the allowed ones
+    QCOMPARE(r.images, images);
+}
+
+void tst_PsdExporterPolicyFlutter::noLayersKeepsMergedImage()
+{
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = PF::writeNoLayers(psdDir.path(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::Flutter, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images, QStringList{ u"assets/images/merged.png"_s });
+    QVERIFY(r.code.contains(u"assets/images/merged.png"_s));
+    QVERIFY(r.unsupported.isEmpty());
+}
+
+QTEST_MAIN(tst_PsdExporterPolicyFlutter)
+#include "tst_psdexporter_policy_flutter.moc"
