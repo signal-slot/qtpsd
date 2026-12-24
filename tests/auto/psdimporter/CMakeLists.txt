@@ -3,3 +3,4 @@
 
 add_subdirectory(figma)
 add_subdirectory(figma_synthetic)
+add_subdirectory(figma_masks)
