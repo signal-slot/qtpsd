@@ -1578,7 +1578,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
 bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
     Q_UNUSED(imports);
-    const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
+    // Any layer type: an Image layer, or a layer a person marked as the
+    // image of a Native Button (imageSource), is exported as its PNG
+    const auto *image = model()->layerItem(imageIndex);
 
     QString name = saveLayerImage(image);
     // An empty layer has no image to show (an empty require() breaks the bundle)
@@ -1832,17 +1834,14 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
                         element.children.append(textElem);
                         break;
                     }
-                    case QPsdAbstractLayerItem::Image: {
+                    case QPsdAbstractLayerItem::Image:
+                    case QPsdAbstractLayerItem::Shape: {
+                        // The layer marked as the button's imageSource is
+                        // an image by export hint, whatever its type
                         Element imageElem;
                         outputImage(mergedIndex, &imageElem, imports);
                         if (!imageElem.type.isEmpty())
                             element.children.append(imageElem);
-                        break;
-                    }
-                    case QPsdAbstractLayerItem::Shape: {
-                        Element shapeElem;
-                        outputShape(mergedIndex, &shapeElem, imports);
-                        element.children.append(shapeElem);
                         break;
                     }
                     default:

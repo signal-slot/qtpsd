@@ -177,15 +177,14 @@ void tst_PsdExporterExportHintImage::exporters()
         << uR"(Button\([^;]*child:\s*Image\.asset\(\s*"assets/images/gradient_fill_1\.png")"_s
         << uR"(Container\(\s*decoration:\s*BoxDecoration\(\s*borderRadius:\s*BorderRadius\.circular\(40\),\s*color:\s*Color\.fromARGB\(255, 200, 60, 40\))"_s
         << QString() << QString();
-    // reactnative.cpp traverseTree(), Native Button: a Shape source is drawn
-    // with outputShape() inside the TouchableOpacity (only an Image layer
-    // goes through outputImage()), so the marked shape stays native.
+    // reactnative.cpp traverseTree(), Native Button: the source layer of any
+    // type goes through outputImage() (saveLayerImage) inside the
+    // TouchableOpacity.
     QTest::newRow("React Native")
         << "ReactNative"_ba << QByteArray()
         << uR"(<TouchableOpacity[^>]*>\s*<Image[^>]*require\('\.\./assets/images/gradient_fill_1\.png'\))"_s
         << uR"(backgroundColor:\s*'#C83C28',\s*borderRadius:\s*40)"_s
-        << u"React Native: Native Button draws a Shape imageSource with outputShape(), no PNG"_s
-        << u"React Native: Native Button draws a Shape imageSource with outputShape(), no image"_s;
+        << QString() << QString();
     // swiftui.cpp traverseTree(), Native Button: an empty Button, indexMergeMap
     // is never read; the imageSource layer is skipped as a merged source.
     QTest::newRow("SwiftUI")
