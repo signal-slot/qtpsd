@@ -156,17 +156,11 @@ void tst_PsdExporterExportHintImage::exporters()
         << uR"(Button\s*\{[^}]*icon\.source:\s*"images/gradient_fill_1\.png")"_s
         << uR"(Rectangle\s*\{\s*color:\s*"#ffc83c28"[^}]*radius:\s*40)"_s
         << QString() << QString();
-    // slint.cpp traverseTree(), Native Button: an Image child with the source
-    // layer's PNG. The code is right, but that branch calls saveLayerImage()
-    // without pointing imageStore at the export directory first (every other
-    // caller in slint.cpp does), so the PNG is never written.
     QTest::newRow("Slint")
         << "Slint"_ba << QByteArray()
         << uR"(Button\s*\{[^}]*Image\s*\{[^}]*@image-url\("images/gradient_fill_1\.png"\))"_s
         << uR"(Rectangle\s*\{\s*background:\s*#c83c28;\s*border-radius:\s*40px)"_s
-        << u"Slint: the Native Button branch saves the imageSource PNG through an imageStore "
-           "that has no directory yet, so the referenced PNG is not written"_s
-        << QString();
+        << QString() << QString();
     // lvgl.cpp traverseTree() handles Native like Component (the button layer
     // is emitted as its own type) and never reads indexMergeMap: the
     // imageSource layer is skipped as a merged source and lost.

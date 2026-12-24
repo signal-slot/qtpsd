@@ -612,6 +612,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                     case QPsdAbstractLayerItem::Image:
                     case QPsdAbstractLayerItem::Shape: {
                         Element imageElem;
+                        imageStore = QPsdImageStore(dir, "images"_L1);
                         const QString name = saveLayerImage(i);
                         imageElem.type = "Image"_L1;
                         imageElem.properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
