@@ -664,6 +664,46 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         element.id = id;
         outputBase(index, &element);
         drawn = {};
+
+        // A Native Button whose imageSource a person marked: that layer is
+        // exported as an image (export hint) and shown by the button
+        if (type == QPsdExporterTreeItemModel::ExportHint::Native
+            && (hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button
+                || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button_Highlighted)
+            && indexMergeMap.contains(index)) {
+            const auto mergedLayers = indexMergeMap.values(index);
+            for (const auto &mergedIndex : mergedLayers) {
+                const auto *source = model()->layerItem(mergedIndex);
+                if (!source || (source->type() != QPsdAbstractLayerItem::Image
+                                && source->type() != QPsdAbstractLayerItem::Shape))
+                    continue;
+                imageStore = QPsdImageStore(dir, "images"_L1);
+                const QString name = saveLayerImage(source);
+                if (name.isEmpty())
+                    continue;
+                const QString imageName = QFileInfo(name).completeBaseName();
+                exportedImages.append(qMakePair(imageName, name));
+                Element img;
+                img.type = "lv_image";
+                outputRect(QRect { QPoint { 0, 0 }, source->rect().size() }, &img);
+                img.attributes.insert("src", imageName);
+                element.children.append(img);
+            }
+            if (!element.children.isEmpty()) {
+                element.type = "lv_button";
+                element.attributes.insert("style_bg_opa", "0");
+                element.attributes.insert("style_border_width", "0");
+                element.attributes.insert("style_shadow_width", "0");
+                element.attributes.insert("style_pad_all", "0");
+                if (!hint.visible || !item->isVisible())
+                    element.attributes.insert("hidden", "true");
+                if (!id.isEmpty() && hint.properties.contains("visible"))
+                    exports->append({id, "bool"});
+                parent->children.append(element);
+                break;
+            }
+        }
+
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             reportOmissions(index);
