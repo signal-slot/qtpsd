@@ -80,9 +80,9 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         {});
     row("group/passthrough.psd", 49.0,  // 51.00
         { u"layer 'Content': blend mode Multiply"_s });
-    row("mask/clipping_chain.psd", 35.0,  // 37.21
-        { u"layer 'Clipped 1': clipping mask"_s,
-          u"layer 'Clipped 2': clipping mask"_s });
+    // A clip to an image base is a native alpha Mask (reactnative_masks)
+    row("mask/clipping_chain.psd", 98.0,  // 100.00
+        {});
     // A Normal colour overlay at full opacity is native (reactnative_effects)
     row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
         { u"layer 'ColorOverlayBlend': color overlay effect"_s });
