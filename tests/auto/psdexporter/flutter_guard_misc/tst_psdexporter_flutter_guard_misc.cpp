@@ -5,6 +5,7 @@
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdGui/QPsdTextLayerItem>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -36,6 +37,8 @@ private slots:
     void images();
     void danglingAssets_data() { addFiles(); }
     void danglingAssets();
+    void textWarp_data();
+    void textWarp();
 
 private:
     struct Node {
@@ -45,6 +48,8 @@ private:
         bool shown = true; // own eye and all ancestors
         bool empty = false; // decoded bounds are empty
         std::optional<qreal> opacity;
+        bool warped = false; // warped text layer
+        QString text;        // its text, whitespace removed
     };
     struct Export {
         bool ok = false;
@@ -52,6 +57,7 @@ private:
         QString dart;
         QSize size;
         QList<Node> nodes;
+        QList<QPsdExporterPlugin::UnsupportedAttribute> reported;
     };
     void addFiles();
     Export exportPsd(const QString &category, const QString &name);
@@ -107,6 +113,12 @@ void tst_FlutterGuardMisc::collect(const QPsdExporterTreeItemModel &model, const
         node.opacity = FileNames::displayOpacity(item);
         if (item->type() == QPsdAbstractLayerItem::Image)
             node.asset = FileNames::imageFileName(item->name(), "PNG");
+        if (const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item); text && text->isWarped()) {
+            node.warped = true;
+            for (const auto &run : text->runs())
+                node.text += run.text;
+            node.text.remove(QRegularExpression(u"\\s"_s));
+        }
         nodes->append(node);
         if (node.folder)
             collect(model, index, node.shown, nodes);
@@ -130,6 +142,7 @@ tst_FlutterGuardMisc::Export tst_FlutterGuardMisc::exportPsd(const QString &cate
     result.dir = m_out.filePath(category + "_" + name);
     QDir().mkpath(result.dir);
     result.ok = exporter->exportTo(&model, result.dir, config);
+    result.reported = exporter->unsupportedAttributes();
     QFile file(result.dir + "/main_window.dart");
     if (file.open(QIODevice::ReadOnly))
         result.dart = QString::fromUtf8(file.readAll());
@@ -278,6 +291,56 @@ void tst_FlutterGuardMisc::danglingAssets()
     QVERIFY(e.ok);
 
     QVERIFY2(!e.dart.contains(u"\"assets/images/\""_s), "empty asset path emitted");
+}
+
+void tst_FlutterGuardMisc::textWarp_data()
+{
+    QTest::addColumn<QString>("category");
+    QTest::addColumn<QString>("name");
+    const QDir dir(QStringLiteral(PSD_ZOO_DIR "/text_warp"));
+    for (const QString &file : dir.entryList({ "*.psd" }, QDir::Files, QDir::Name))
+        QTest::newRow(qPrintable(u"text_warp/"_s + file.chopped(4))) << u"text_warp"_s << file.chopped(4);
+}
+
+// Warped text (no-rasterization policy, owner 2026-12-23): Flutter's Text
+// cannot bend the baseline. The layer stays a native Text with its
+// characters, the warp is reported as 'text warp', and the layer is never
+// drawn from its Photoshop raster.
+void tst_FlutterGuardMisc::textWarp()
+{
+    QFETCH(QString, category);
+    QFETCH(QString, name);
+    const Export e = exportPsd(category, name);
+    QVERIFY(e.ok);
+
+    QStringList imageAssets;
+    int warped = 0;
+    for (const Node &node : e.nodes) {
+        if (!node.asset.isEmpty())
+            imageAssets << node.asset;
+        if (!node.warped)
+            continue;
+        ++warped;
+        QVERIFY2(e.reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ node.name, u"text warp"_s }),
+                 qPrintable(u"text warp of %1 is not reported"_s.arg(node.name)));
+        QVERIFY2(!QFileInfo::exists(e.dir + "/assets/images/"_L1 + FileNames::imageFileName(node.name, "PNG")),
+                 qPrintable(u"warped text %1 is drawn from an image"_s.arg(node.name)));
+        if (!node.text.isEmpty()) {
+            // The characters are in the Dart string literals (runs may be
+            // split over several TextSpans)
+            QVERIFY2(e.dart.contains("Text("_L1), qPrintable(e.dart));
+            static const QRegularExpression literal(u"\"((?:[^\"\\\\]|\\\\.)*)\""_s);
+            QString literals;
+            for (auto it = literal.globalMatch(e.dart); it.hasNext();)
+                literals += it.next().captured(1);
+            literals.remove(QRegularExpression(u"\\s"_s));
+            QVERIFY2(literals.contains(node.text), qPrintable(node.text));
+        }
+    }
+    QVERIFY2(warped > 0, "no warped text layer decoded");
+    // No generated image: the only assets are the file's image layers
+    for (const QString &asset : QDir(e.dir + "/assets/images"_L1).entryList(QDir::Files))
+        QVERIFY2(imageAssets.contains(asset), qPrintable(u"generated image "_s + asset));
 }
 
 QTEST_MAIN(tst_FlutterGuardMisc)

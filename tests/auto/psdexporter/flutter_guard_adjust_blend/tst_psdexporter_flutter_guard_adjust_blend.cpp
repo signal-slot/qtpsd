@@ -4,7 +4,6 @@
 #include <QtPsdCore/qpsdblend.h>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
-#include <QtPsdExporter/qpsdlayerbake.h>
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -45,15 +44,17 @@ private:
         bool shown = true; // own eye and all ancestors
         QPsdBlend::Mode blend = QPsdBlend::Normal;
         std::optional<qreal> opacity;
-        // Grain adjustment: exported as its region of the merged composite,
-        // which already holds its blend mode and opacity
-        QString grainAsset;
+        // Grain adjustment: unsupported in Flutter (no-rasterization policy,
+        // owner 2026-12-23); left out with its blend mode and opacity and
+        // reported as 'adjustment layer Grain'
+        bool grain = false;
     };
     struct Export {
         bool ok = false;
         QString dir;
         QString dart;
         QList<Node> nodes;
+        QList<QPsdExporterPlugin::UnsupportedAttribute> reported;
     };
     void addFiles();
     Export exportPsd(const QString &category, const QString &name);
@@ -110,7 +111,7 @@ void tst_FlutterGuardAdjustBlend::collect(const QPsdExporterTreeItemModel &model
         if (item->type() == QPsdAbstractLayerItem::Image)
             node.asset = FileNames::imageFileName(item->name(), "PNG");
         if (const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item); adj && adj->adjustmentKey() == "grnA")
-            node.grainAsset = QPsdLayerBake::bakedFileName(item->name(), item->id());
+            node.grain = true;
         nodes->append(node);
         if (node.folder)
             collect(model, index, node.shown, nodes);
@@ -133,6 +134,7 @@ tst_FlutterGuardAdjustBlend::Export tst_FlutterGuardAdjustBlend::exportPsd(const
     result.dir = m_out.filePath(category + "_" + name);
     QDir().mkpath(result.dir);
     result.ok = exporter->exportTo(&model, result.dir, config);
+    result.reported = exporter->unsupportedAttributes();
     QFile file(result.dir + "/main_window.dart");
     if (file.open(QIODevice::ReadOnly))
         result.dart = QString::fromUtf8(file.readAll());
@@ -226,12 +228,12 @@ void tst_FlutterGuardAdjustBlend::blendModes()
         if (node.folder || !node.shown)
             continue;
         const QString native = nativeBlend(node.blend);
-        if (!node.grainAsset.isEmpty()) {
-            // The Grain adjustment (Overlay in grain_blend_overlay) is the
-            // merged composite of its region, blend mode included
-            if (!native.isEmpty() || isShaderBlend(node.blend))
-                QVERIFY2(e.dart.contains(u"\"assets/images/%1\""_s.arg(node.grainAsset)),
-                         qPrintable(u"grain layer %1 is not emitted"_s.arg(node.name)));
+        if (node.grain) {
+            // The Grain adjustment (Overlay in grain_blend_overlay) is left
+            // out with its blend mode, reported and never baked
+            QVERIFY2(e.reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ node.name, u"adjustment layer Grain"_s }),
+                     qPrintable(u"grain layer %1 is not reported"_s.arg(node.name)));
+            QVERIFY2(!e.dart.contains(u"_baked.png"_s), qPrintable(u"grain layer %1 is baked"_s.arg(node.name)));
         } else if (!native.isEmpty()) {
             QVERIFY2(e.dart.contains(u"PsdNativeBlend("_s) && e.dart.contains(native),
                      qPrintable(u"layer %1: %2 is not emitted"_s.arg(node.name, native)));
@@ -246,7 +248,7 @@ void tst_FlutterGuardAdjustBlend::blendModes()
     // pass-through
     bool anyBlend = false;
     for (const Node &node : e.nodes)
-        anyBlend |= !node.folder && node.grainAsset.isEmpty() && !nativeBlend(node.blend).isEmpty();
+        anyBlend |= !node.folder && !node.grain && !nativeBlend(node.blend).isEmpty();
     if (!anyBlend)
         QVERIFY2(!e.dart.contains(u"PsdNativeBlend("_s), "native blend emitted without a blend layer");
 }
@@ -260,7 +262,7 @@ void tst_FlutterGuardAdjustBlend::opacity()
 
     bool any = false;
     for (const Node &node : e.nodes)
-        any |= node.shown && node.opacity.has_value() && node.grainAsset.isEmpty();
+        any |= node.shown && node.opacity.has_value() && !node.grain;
     if (any) {
         // a blending layer carries its opacity in PsdNativeBlend's paint
         QVERIFY2(e.dart.contains(u"Opacity("_s) || e.dart.contains(u"PsdNativeBlend("_s),
@@ -272,12 +274,8 @@ void tst_FlutterGuardAdjustBlend::opacity()
     for (const Node &node : e.nodes) {
         if (!node.shown || !node.opacity)
             continue;
-        if (!node.grainAsset.isEmpty()) {
-            // The grain's opacity is part of the merged composite
-            QVERIFY2(e.dart.contains(u"\"assets/images/%1\""_s.arg(node.grainAsset)),
-                     qPrintable(u"grain layer %1 is not emitted"_s.arg(node.name)));
-            continue;
-        }
+        if (node.grain)
+            continue; // left out with the grain (see blendModes)
         bool found = false;
         auto it = re.globalMatch(e.dart);
         while (it.hasNext())

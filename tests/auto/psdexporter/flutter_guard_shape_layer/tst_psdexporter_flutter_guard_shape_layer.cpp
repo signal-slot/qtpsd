@@ -104,7 +104,7 @@ static const Row rows[] = {
     {"shape/multiple_paths.psd", 98.5},
     {"shape/no_fill.psd", 98.5},
     {"shape/path_bezier.psd", 98.5},
-    {"shape/pattern_fill_angle.psd", 98.5},
+    {"shape/pattern_fill_angle.psd", 58.5},  // no-rasterization policy (owner 2026-12-23): the pattern fill left out and reported; measured 59.87 on 2026-12-24
     {"shape/rect_full.psd", 98.5},
     {"shape/rect_small.psd", 98.5},
     {"shape/saved_path.psd", 98.5},
@@ -113,7 +113,7 @@ static const Row rows[] = {
     // measured 87.73 and 70.00, raise these floors with that fix.
     {"shape/stroke_gradient.psd", 86.5},
     {"shape/stroke_gradient_perceptual.psd", 68.5},
-    {"shape/stroke_pattern_angle.psd", 98.5},
+    {"shape/stroke_pattern_angle.psd", 88.0},  // no-rasterization policy (owner 2026-12-23): the pattern stroke left out and reported; measured 89.45 on 2026-12-24
     {"shape/vector_stroke.psd", 98.5},
 };
 

@@ -7,6 +7,7 @@
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/qpsdguiglobal.h>
 
+#include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
@@ -15,8 +16,12 @@
 #include <QtGui/QImage>
 #include <QtTest/QtTest>
 
-// Photoshop's diamond gradient (fill/gradient_diamond.psd) must be exported
-// as a rendering of the gradient, never as an opaque black fill.
+using namespace Qt::StringLiterals;
+
+// Photoshop's diamond gradient (fill/gradient_diamond.psd) has no Flutter
+// Gradient counterpart. Policy (owner, 2026-12-23): the shape stays a native
+// element without the fill, the fill is reported as 'diamond gradient fill',
+// and it is never baked into an image asset nor drawn as opaque black.
 class tst_FlutterDiamond : public QObject
 {
     Q_OBJECT
@@ -30,6 +35,7 @@ private:
     QString m_zoo;
     QTemporaryDir m_out;
     QImage m_truth;
+    QList<QPsdExporterPlugin::UnsupportedAttribute> m_reported;
 };
 
 void tst_FlutterDiamond::initTestCase()
@@ -54,6 +60,7 @@ bool tst_FlutterDiamond::exportPsd()
     auto exporter = QPsdExporterPlugin::plugin("Flutter");
     if (!exporter || !exporter->exportTo(&model, m_out.path(), config))
         return false;
+    m_reported = exporter->unsupportedAttributes();
     QPsdParser parser;
     parser.load(psd);
     m_truth = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
@@ -67,25 +74,22 @@ void tst_FlutterDiamond::dart()
     QVERIFY(file.open(QIODevice::ReadOnly));
     const QString code = QString::fromUtf8(file.readAll());
 
-    // the diamond is drawn from an image asset of the gradient ...
-    QVERIFY2(code.contains("Image.asset"), qPrintable(code));
+    // The shape is kept as a native element ...
+    QVERIFY2(code.contains("BoxDecoration(") || code.contains("ShapeDecoration("), qPrintable(code));
+    // ... its fill is reported ...
+    QVERIFY(m_reported.contains(QPsdExporterPlugin::UnsupportedAttribute{
+        u"Diamond Gradient"_s, u"diamond gradient fill"_s }));
     // ... and no layer is filled with opaque black
     QVERIFY2(!code.contains("Colors.black"), qPrintable(code));
     QVERIFY2(!code.contains(QRegularExpression("Color\\(0xff000000\\)")), qPrintable(code));
+    QVERIFY2(!code.contains("Color.fromARGB(255, 0, 0, 0)"), qPrintable(code));
 
-    // The asset shows the Photoshop gradient: first stop at the centre, and
-    // the colour changes towards the edge.
+    // No generated image: the only asset is the file's background image layer
+    const QStringList assets = QDir(m_out.filePath(u"assets/images"_s)).entryList(QDir::Files);
+    QCOMPARE(assets, QStringList{ u"background.png"_s });
     const QRegularExpression re("Image\\.asset\\(\\s*\"([^\"]+\\.png)\"");
-    QStringList pngs;
     for (auto it = re.globalMatch(code); it.hasNext();)
-        pngs << it.next().captured(1);
-    QVERIFY(!pngs.isEmpty());
-    const QImage layer(m_out.path() + "/" + pngs.last());
-    QVERIFY(!layer.isNull());
-    const QPoint c(layer.width() / 2, layer.height() / 2);
-    const QPoint e(2, layer.height() / 2);
-    QVERIFY(layer.pixelColor(c) != layer.pixelColor(e));
-    QVERIFY(layer.pixelColor(c).alpha() == 255);
+        QCOMPARE(it.next().captured(1), u"assets/images/background.png"_s);
 }
 
 // With a Flutter SDK, render the exported app and compare with the merged
@@ -130,9 +134,10 @@ void tst_FlutterDiamond::capture()
     }
     const double percent = 100.0 * (1.0 - diff / (3.0 * 255.0 * truth.width() * truth.height()));
     qInfo() << "gradient_diamond match" << percent;
-    // The raster asset of the sampled gradient is expected to match closely;
-    // not measured here (no Flutter SDK), so the floor is conservative.
-    QVERIFY2(percent >= 90.0, qPrintable(QString::number(percent)));
+    // The diamond fill is omitted (see dart()), so only the background
+    // matches: 52.69 % measured with the Flutter SDK on 2026-12-24. The floor
+    // guards against an opaque (e.g. black) box where the fill was.
+    QVERIFY2(percent >= 50.0, qPrintable(QString::number(percent)));
 }
 
 QTEST_MAIN(tst_FlutterDiamond)

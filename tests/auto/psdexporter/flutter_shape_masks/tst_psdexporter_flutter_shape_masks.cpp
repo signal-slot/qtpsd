@@ -28,7 +28,9 @@ using namespace Qt::StringLiterals;
 // decodes from them.
 //
 // - mask/multiple_masks: a red rectangle shape (its vector mask) with a user
-//   layer mask that keeps only the canvas centre.
+//   layer mask that keeps only the canvas centre. Flutter has no native
+//   raster mask; per the no-rasterization policy (owner, 2026-12-23) the
+//   shape stays native and unmasked and 'layer mask' is reported.
 // - mask/vector_mask_density: a blue rectangle shape whose vector mask has
 //   density 128, so Photoshop shows the fill outside the rectangle too, at
 //   (255 - 128) / 255 over the whole canvas.
@@ -54,6 +56,7 @@ private:
         const QPsdAbstractLayerItem *layer = nullptr;   // the masked shape
         const QPsdAbstractLayerItem *background = nullptr;
         QStringList blocks;                             // top-level Positioned, paint order
+        QList<QPsdExporterPlugin::UnsupportedAttribute> reported;
     };
     bool exportPsd(const QString &file, Export *out);
 
@@ -216,8 +219,10 @@ bool tst_FlutterShapeMasks::exportPsd(const QString &file, Export *out)
     out->dir = m_out.filePath(QString(file).replace(u'/', u'_'));
     if (!QDir().mkpath(out->dir))
         return false;
-    if (!QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, out->dir, config))
+    auto *exporter = QPsdExporterPlugin::plugin("Flutter");
+    if (!exporter->exportTo(&model, out->dir, config))
         return false;
+    out->reported = exporter->unsupportedAttributes();
     QFile dartFile(out->dir + "/main_window.dart");
     if (!dartFile.open(QIODevice::ReadOnly))
         return false;
@@ -227,9 +232,9 @@ bool tst_FlutterShapeMasks::exportPsd(const QString &file, Export *out)
     return !out->merged.isNull();
 }
 
-// The user layer mask of a shape layer must reach the export: the shape is
-// drawn from its raster with the mask applied, and that raster composited
-// over the background gives Photoshop's merged Image Data.
+// The user layer mask of a shape layer cannot be expressed natively: the
+// shape stays a native decoration, the mask is left out and reported, and
+// the shape is not drawn from its (masked) layer raster.
 void tst_FlutterShapeMasks::layerMask()
 {
     Export e;
@@ -240,7 +245,6 @@ void tst_FlutterShapeMasks::layerMask()
     const QRect maskRect = shape->layerMaskRect();
     // The mask hides part of the shape; otherwise the test proves nothing
     QVERIFY(rect.contains(maskRect) && rect != maskRect);
-    QCOMPARE(shape->layerMaskDefaultColor(), quint8(0));
 
     QCOMPARE(e.blocks.size(), 2);
     const QString &block = e.blocks.at(1);
@@ -249,37 +253,20 @@ void tst_FlutterShapeMasks::layerMask()
     QCOMPARE(numArg(block, "width"), double(rect.width()));
     QCOMPARE(numArg(block, "height"), double(rect.height()));
 
-    // (1) The mask is present: the layer is an asset, not a bare decoration
-    // that would paint the whole rectangle
-    static const QRegularExpression assetRe(u"Image\\.asset\\(\\s*\"assets/images/([^\"]+)\""_s);
-    const auto m = assetRe.match(block);
-    QVERIFY2(m.hasMatch(), qPrintable("masked shape is not drawn from its masked raster:\n" + block));
-    QVERIFY2(!block.contains("BoxDecoration(") && !block.contains("ShapeDecoration("),
-             qPrintable("masked shape still emits an unmasked decoration:\n" + block));
-    QImage asset(e.dir + "/assets/images/" + m.captured(1));
-    QVERIFY2(!asset.isNull(), "asset missing");
-    QCOMPARE(asset.size(), rect.size());
-    asset = asset.convertToFormat(QImage::Format_ARGB32);
+    // Kept: a native decoration in the shape's red ...
+    QVERIFY2(block.contains("BoxDecoration(") || block.contains("ShapeDecoration("), qPrintable(block));
+    QVERIFY2(block.contains("Color.fromARGB(255, 255, 0, 0)"), qPrintable(block));
+    // ... not drawn from an image
+    QVERIFY2(!block.contains("Image.asset("), qPrintable(block));
+    const QStringList assets = QDir(e.dir + "/assets/images"_L1).entryList(QDir::Files);
+    QCOMPARE(assets.size(), 1); // the background image layer only
+    QVERIFY2(e.blocks.at(0).contains(u"assets/images/"_s + assets.first()), qPrintable(e.blocks.at(0)));
 
-    // The asset is transparent outside the mask and opaque inside it
-    const QPoint outsideMask = QPoint(maskRect.left() - 10, maskRect.center().y()) - rect.topLeft();
-    const QPoint insideMask = maskRect.center() - rect.topLeft();
-    QCOMPARE(qAlpha(asset.pixel(outsideMask)), 0);
-    QCOMPARE(qAlpha(asset.pixel(insideMask)), 255);
-
-    // Composited over the background it is Photoshop's merged Image Data,
-    // edge pixels of the mask included
-    QImage composite = e.background->image().convertToFormat(QImage::Format_ARGB32);
-    QCOMPARE(composite.size(), e.merged.size());
-    {
-        QPainter p(&composite);
-        p.drawImage(rect.topLeft(), asset);
-    }
-    int worst = 0;
-    for (int y = 0; y < composite.height(); ++y)
-        for (int x = 0; x < composite.width(); ++x)
-            worst = qMax(worst, maxChannelDiff(composite.pixel(x, y), e.merged.pixel(x, y)));
-    QVERIFY2(worst <= 2, qPrintable(u"masked shape differs from Photoshop by %1"_s.arg(worst)));
+    // Reported with the layer name
+    QVERIFY(e.reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ shape->name(), u"layer mask"_s }));
+    QFile report(e.dir + u'/' + QPsdExporterPlugin::unsupportedReportFileName());
+    QVERIFY(report.open(QIODevice::ReadOnly));
+    QVERIFY(QString::fromUtf8(report.readAll()).split(u'\n').contains(shape->name() + "\tlayer mask"_L1));
 }
 
 // Vector mask density 128: the fill also covers the canvas outside the
@@ -365,10 +352,11 @@ void tst_FlutterShapeMasks::capture_data()
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("floor");          // whole canvas, %
     QTest::addColumn<double>("edgeFloor");      // 4-pixel band around the mask edge, %
-    // Floors: the C++ rasterisation of the emitted Dart (see the tests
-    // above) reaches 100 on both; 2 points of margin. Re-measure on a
-    // machine with Flutter and tighten if needed.
-    QTest::newRow("multiple_masks") << u"mask/multiple_masks"_s << 98.0 << 98.0;
+    // Floors: measured with the Flutter SDK minus 2 points. multiple_masks
+    // measured whole 59.39, edge 48.08 on 2026-12-24 with the layer mask
+    // left out (no-rasterization policy, owner 2026-12-23); the lower score
+    // is the correct outcome. vector_mask_density measured 100 / 100.
+    QTest::newRow("multiple_masks") << u"mask/multiple_masks"_s << 57.0 << 46.0;
     QTest::newRow("vector_mask_density") << u"mask/vector_mask_density"_s << 98.0 << 98.0;
 }
 

@@ -195,7 +195,7 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
         if (item->type() == QPsdAbstractLayerItem::Folder)
             collectText(model, index, out);
         const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item);
-        // Warped text is exported as the layer raster, not as Text
+        // Warped text is laid out unwarped and reported (flutter_guard_misc textWarp)
         if (!text || text->isWarped())
             continue;
         Expected e;

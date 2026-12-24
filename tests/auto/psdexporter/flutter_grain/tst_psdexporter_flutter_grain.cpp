@@ -3,7 +3,6 @@
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
-#include <QtPsdExporter/qpsdlayerbake.h>
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -20,24 +19,18 @@
 
 using namespace Qt::StringLiterals;
 
-// Grain adjustment layers (grnA) in the Flutter export, checked against
-// Photoshop: the merged Image Data of the Photoshop-authored psd-zoo
-// adjustment/grain*.psd files (plus the two other psd-zoo files with a grain
-// layer) and the layer facts qtpsd decodes from them.
+// Grain adjustment layers (grnA) in the Flutter export, read from the
+// Photoshop-authored psd-zoo adjustment/grain*.psd files (plus the two other
+// psd-zoo files with a grain layer).
 //
-// Photoshop's grain noise cannot be generated in Flutter, so the exporter
-// emits the grain layer as its region of the merged composite, positioned in
-// canvas coordinates at the grain layer's z-position (above the layers it
-// changes, which stay native underneath). Before this the layer was dropped
-// and the export showed the content without any grain, blend mode or
-// opacity of the grain layer.
+// Photoshop's grain noise cannot be generated in Flutter. Policy (owner,
+// 2026-12-23): it stays unsupported. The exporter neither cuts the grain's
+// region out of the merged composite nor bakes it otherwise; it reports
+// 'adjustment layer Grain' for each visible grain layer, and the layers the
+// grain would change stay native. A hidden grain changes nothing and is not
+// reported.
 //
-// When a layer drawn natively above the grain changes the region again (an
-// Invert adjustment in clarity_grain_stacked), placing the composite there
-// would apply it twice, so the grain is still left out.
-//
-// The Dart is parsed as text and the assets are compared with the merged
-// Image Data, so no Flutter SDK is needed.
+// The Dart is parsed as text, so no Flutter SDK is needed.
 class tst_FlutterGrain : public QObject
 {
     Q_OBJECT
@@ -65,6 +58,7 @@ private:
         QSize canvas;
         QList<Grain> grains;
         QStringList assetsBelow; // raster assets of visible siblings below the grain
+        QList<QPsdExporterPlugin::UnsupportedAttribute> reported;
     };
     bool exportPsd(const QString &file, Export *out);
     void collect(const QPsdGuiLayerTreeItemModel &guiModel, const QPsdExporterTreeItemModel &model,
@@ -93,12 +87,12 @@ void tst_FlutterGrain::initTestCase()
 
 void tst_FlutterGrain::addFiles()
 {
-    // file, grain row in its parent, clipped, visible, exported
+    // file, grain row in its parent, clipped, visible, reported
     QTest::addColumn<QString>("file");
     QTest::addColumn<int>("row");
     QTest::addColumn<bool>("clipped");
     QTest::addColumn<bool>("visible");
-    QTest::addColumn<bool>("exported");
+    QTest::addColumn<bool>("reported");
     const QDir dir(m_zoo + "/adjustment"_L1);
     for (const QString &file : dir.entryList({ "grain*.psd" }, QDir::Files, QDir::Name)) {
         const QString name = file.chopped(4);
@@ -111,7 +105,7 @@ void tst_FlutterGrain::addFiles()
             << u"document/artboard_with_text_and_adjustment"_s << 0 << false << true << true;
     // Below an Invert adjustment the export draws natively
     QTest::newRow("clarity_grain_stacked")
-            << u"adjustment/clarity_grain_stacked"_s << 1 << false << true << false;
+            << u"adjustment/clarity_grain_stacked"_s << 1 << false << true << true;
 }
 
 void tst_FlutterGrain::collect(const QPsdGuiLayerTreeItemModel &guiModel, const QPsdExporterTreeItemModel &model,
@@ -163,8 +157,10 @@ bool tst_FlutterGrain::exportPsd(const QString &file, Export *out)
     out->dir = m_out.filePath(QString(file).replace(u'/', u'_'));
     if (!QDir().mkpath(out->dir))
         return false;
-    if (!QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, out->dir, config))
+    auto *exporter = QPsdExporterPlugin::plugin("Flutter");
+    if (!exporter->exportTo(&model, out->dir, config))
         return false;
+    out->reported = exporter->unsupportedAttributes();
     QFile dartFile(out->dir + "/main_window.dart");
     if (!dartFile.open(QIODevice::ReadOnly))
         return false;
@@ -179,7 +175,7 @@ void tst_FlutterGrain::decoded_data()
 }
 
 // What qtpsd decodes from each Photoshop file: one Grain adjustment layer
-// and a merged Image Data of canvas size to cut from.
+// and a merged Image Data of canvas size.
 void tst_FlutterGrain::decoded()
 {
     QFETCH(QString, file);
@@ -200,86 +196,37 @@ void tst_FlutterGrain::exported_data()
     addFiles();
 }
 
-static qreal numberProp(const QString &text, const QString &prop)
-{
-    static const QRegularExpression re(u"\\b(left|top|width|height):\\s*(-?[0-9.]+)"_s);
-    auto it = re.globalMatch(text);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        if (m.captured(1) == prop)
-            return m.captured(2).toDouble();
-    }
-    return qQNaN();
-}
-
 void tst_FlutterGrain::exported()
 {
     QFETCH(QString, file);
-    QFETCH(bool, exported);
+    QFETCH(bool, reported);
     Export e;
     QVERIFY(exportPsd(file, &e));
     QCOMPARE(e.grains.size(), 1);
     const Grain &g = e.grains.first();
-    const QString asset = QPsdLayerBake::bakedFileName(g.name, g.id);
-    const QString ref = u"\"assets/images/%1\""_s.arg(asset);
-    const QString path = e.dir + "/assets/images/" + asset;
 
-    if (!exported) {
-        // A hidden grain changes nothing in Photoshop's composite; below a
-        // native Invert the composite would be inverted twice
-        QVERIFY2(!e.dart.contains(ref), qPrintable(e.dart));
-        QVERIFY(!QFileInfo::exists(path));
-        return;
+    // Reported with the layer name, once a visible grain is left out
+    const QPsdExporterPlugin::UnsupportedAttribute entry{ g.name, u"adjustment layer Grain"_s };
+    QCOMPARE(e.reported.contains(entry), reported);
+    QFile report(e.dir + u'/' + QPsdExporterPlugin::unsupportedReportFileName());
+    if (reported) {
+        QVERIFY(report.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(report.readAll()).split(u'\n').contains(g.name + "\tadjustment layer Grain"_L1));
     }
 
-    // Emitted once, above every layer it changes
-    QCOMPARE(e.dart.count(ref), 1);
-    const qsizetype pos = e.dart.indexOf(ref);
+    // No generated image: nothing baked, nothing named after the grain
+    const QStringList assets = QDir(e.dir + "/assets/images"_L1).entryList(QDir::Files);
+    const QString grainAsset = FileNames::imageFileName(g.name, "PNG");
+    for (const QString &asset : assets) {
+        QVERIFY2(!asset.endsWith("_baked.png"_L1), qPrintable(asset));
+        QVERIFY2(asset != grainAsset, qPrintable(asset));
+    }
+    QVERIFY2(!e.dart.contains("_baked.png"_L1), qPrintable(e.dart));
+
+    // The layers the grain would change stay native, as their own assets
     for (const QString &below : std::as_const(e.assetsBelow)) {
-        const qsizetype b = e.dart.indexOf(u"\"assets/images/%1\""_s.arg(below));
-        QVERIFY2(b >= 0, qPrintable(below));
-        QVERIFY2(b < pos, qPrintable(u"%1 is painted above the grain"_s.arg(below)));
-    }
-    // ... with full opacity and Normal blending: both are in the composite
-    const qsizetype positioned = e.dart.lastIndexOf("Positioned("_L1, pos);
-    QVERIFY(positioned >= 0);
-    const QString wrapper = e.dart.mid(positioned, pos - positioned);
-    QVERIFY2(!wrapper.contains("Opacity("_L1) && !wrapper.contains("PsdNativeBlend("_L1)
-                     && !wrapper.contains("Visibility("_L1),
-             qPrintable(wrapper));
-
-    // The asset is Photoshop's merged Image Data, pixel for pixel
-    const QImage baked = QImage(path).convertToFormat(QImage::Format_ARGB32);
-    QVERIFY2(!baked.isNull(), qPrintable(path));
-    const QRect rect(qRound(numberProp(wrapper, "left"_L1)), qRound(numberProp(wrapper, "top"_L1)),
-                     qRound(numberProp(wrapper, "width"_L1)), qRound(numberProp(wrapper, "height"_L1)));
-    QCOMPARE(rect.size(), baked.size());
-    QVERIFY(QRect(QPoint(), e.canvas).contains(rect));
-    int covered = 0;
-    for (int y = 0; y < baked.height(); ++y) {
-        for (int x = 0; x < baked.width(); ++x) {
-            const QRgb b = baked.pixel(x, y);
-            if (!qAlpha(b))
-                continue;
-            ++covered;
-            const QRgb m = e.merged.pixel(rect.x() + x, rect.y() + y);
-            if (b != m)
-                QFAIL(qPrintable(u"pixel %1,%2: %3 != merged %4"_s.arg(rect.x() + x).arg(rect.y() + y)
-                                         .arg(b, 8, 16, u'0').arg(m, 8, 16, u'0')));
-        }
-    }
-
-    if (g.clipped) {
-        // Only the clipping base is grained
-        QVERIFY(covered > 0);
-        QVERIFY2(g.baseRect.contains(rect), qPrintable(u"%1,%2 %3x%4"_s.arg(rect.x()).arg(rect.y())
-                                                            .arg(rect.width()).arg(rect.height())));
-    } else if (g.topLevel) {
-        // An unclipped top-level grain changes the whole canvas
-        QCOMPARE(rect, QRect(QPoint(), e.canvas));
-        QCOMPARE(covered, e.canvas.width() * e.canvas.height());
-    } else {
-        QVERIFY(covered > 0);
+        QVERIFY2(e.dart.contains(u"\"assets/images/%1\""_s.arg(below)), qPrintable(below));
+        QVERIFY2(assets.contains(below), qPrintable(below));
     }
 }
 

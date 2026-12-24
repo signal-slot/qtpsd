@@ -91,8 +91,12 @@ void tst_PsdExporterFlutterNative::noFill()
     const QString dart = exportDart("shape/no_fill.psd", &dir);
     if (dart.isEmpty())
         QSKIP("psd-zoo submodule not available");
-    // The stroke-only shape is emitted as its own asset, never a filled box
-    QVERIFY(dart.contains("no_fill_stroke_only.png"));
+    // The stroke-only shape is drawn natively (its red stroke as a Border),
+    // never from its layer raster and never as a filled box
+    QVERIFY(!dart.contains("no_fill_stroke_only.png"));
+    QVERIFY(!QFileInfo::exists(dir.filePath("assets/images/no_fill_stroke_only.png")));
+    QVERIFY(dart.contains("Border.all("));
+    QVERIFY(dart.contains("color: Color.fromARGB(255, 255, 0, 0)"));
     QVERIFY(!dart.contains("color: Color.fromARGB(255, 0, 0, 0)"));
 }
 
