@@ -1,5 +1,5 @@
 {
-  "name": "Synthetic masks",
+  "name": "SyntheticMasks",
   "lastModified": "2026-01-01T00:00:00Z",
   "version": "1",
   "role": "owner",
@@ -20,25 +20,25 @@
         },
         "children": [
           {
-            "id": "0:2",
+            "id": "2:12",
             "name": "Section 1",
             "type": "SECTION",
             "visible": true,
             "absoluteBoundingBox": {
               "x": 100,
               "y": 100,
-              "width": 1300,
-              "height": 1000
+              "width": 1000,
+              "height": 700
             },
             "absoluteRenderBounds": {
               "x": 100,
               "y": 100,
-              "width": 1300,
-              "height": 1000
+              "width": 1000,
+              "height": 700
             },
             "size": {
-              "x": 1300,
-              "y": 1000
+              "x": 1000,
+              "y": 700
             },
             "relativeTransform": [
               [
@@ -76,36 +76,36 @@
             "sectionContentsHidden": false,
             "children": [
               {
-                "id": "1:10",
+                "id": "2:2",
                 "name": "Photo Card",
                 "type": "INSTANCE",
                 "visible": true,
                 "absoluteBoundingBox": {
-                  "x": 140,
-                  "y": 140,
+                  "x": 160,
+                  "y": 160,
                   "width": 300,
-                  "height": 300
+                  "height": 200
                 },
                 "absoluteRenderBounds": {
-                  "x": 140,
-                  "y": 140,
+                  "x": 160,
+                  "y": 160,
                   "width": 300,
-                  "height": 300
+                  "height": 200
                 },
                 "size": {
                   "x": 300,
-                  "y": 300
+                  "y": 200
                 },
                 "relativeTransform": [
                   [
                     1,
                     0,
-                    40
+                    60
                   ],
                   [
                     0,
                     1,
-                    40
+                    60
                   ]
                 ],
                 "fills": [
@@ -125,42 +125,41 @@
                   "horizontal": "LEFT"
                 },
                 "effects": [],
-                "cornerRadius": 40,
+                "cornerRadius": 32,
                 "clipsContent": true,
-                "componentId": "9:1",
                 "cornerSmoothing": 0,
                 "children": [
                   {
-                    "id": "1:11",
-                    "name": "Photo Dot",
+                    "id": "2:1",
+                    "name": "Photo Tag",
                     "type": "RECTANGLE",
                     "visible": true,
                     "absoluteBoundingBox": {
-                      "x": 340,
-                      "y": 340,
+                      "x": 380,
+                      "y": 310,
                       "width": 160,
-                      "height": 160
+                      "height": 100
                     },
                     "absoluteRenderBounds": {
-                      "x": 340,
-                      "y": 340,
+                      "x": 380,
+                      "y": 310,
                       "width": 160,
-                      "height": 160
+                      "height": 100
                     },
                     "size": {
                       "x": 160,
-                      "y": 160
+                      "y": 100
                     },
                     "relativeTransform": [
                       [
                         1,
                         0,
-                        200
+                        220
                       ],
                       [
                         0,
                         1,
-                        200
+                        150
                       ]
                     ],
                     "fills": [
@@ -168,9 +167,9 @@
                         "blendMode": "NORMAL",
                         "type": "SOLID",
                         "color": {
-                          "r": 0.2,
-                          "g": 0.6,
-                          "b": 0.9,
+                          "r": 0.9,
+                          "g": 0.2,
+                          "b": 0.2,
                           "a": 1
                         }
                       }
@@ -178,7 +177,7 @@
                     "strokes": [],
                     "strokeWeight": 1,
                     "strokeAlign": "INSIDE",
-                    "blendMode": "NORMAL",
+                    "blendMode": "PASS_THROUGH",
                     "constraints": {
                       "vertical": "TOP",
                       "horizontal": "LEFT"
@@ -186,7 +185,7 @@
                     "effects": [],
                     "fillGeometry": [
                       {
-                        "path": "M0 0L160 0L160 160L0 160L0 0Z",
+                        "path": "M0 0L160 0L160 100 L0 100 L0 0Z",
                         "windingRule": "NONZERO"
                       }
                     ]
@@ -194,36 +193,36 @@
                 ]
               },
               {
-                "id": "1:20",
-                "name": "Corner Panel",
+                "id": "2:4",
+                "name": "Corner Frame",
                 "type": "FRAME",
                 "visible": true,
                 "absoluteBoundingBox": {
-                  "x": 500,
-                  "y": 140,
+                  "x": 520,
+                  "y": 160,
                   "width": 300,
-                  "height": 300
+                  "height": 200
                 },
                 "absoluteRenderBounds": {
-                  "x": 500,
-                  "y": 140,
+                  "x": 520,
+                  "y": 160,
                   "width": 300,
-                  "height": 300
+                  "height": 200
                 },
                 "size": {
                   "x": 300,
-                  "y": 300
+                  "y": 200
                 },
                 "relativeTransform": [
                   [
                     1,
                     0,
-                    400
+                    420
                   ],
                   [
                     0,
                     1,
-                    40
+                    60
                   ]
                 ],
                 "fills": [
@@ -248,45 +247,45 @@
                 },
                 "effects": [],
                 "rectangleCornerRadii": [
-                  60,
-                  0,
-                  30,
+                  40,
+                  8,
+                  24,
                   0
                 ],
                 "clipsContent": true,
                 "cornerSmoothing": 0,
                 "children": [
                   {
-                    "id": "1:21",
-                    "name": "Sticker",
+                    "id": "2:3",
+                    "name": "Sticking Rect",
                     "type": "RECTANGLE",
                     "visible": true,
                     "absoluteBoundingBox": {
-                      "x": 440,
-                      "y": 80,
+                      "x": 720,
+                      "y": 280,
                       "width": 200,
-                      "height": 200
+                      "height": 150
                     },
                     "absoluteRenderBounds": {
-                      "x": 440,
-                      "y": 80,
+                      "x": 720,
+                      "y": 280,
                       "width": 200,
-                      "height": 200
+                      "height": 150
                     },
                     "size": {
                       "x": 200,
-                      "y": 200
+                      "y": 150
                     },
                     "relativeTransform": [
                       [
                         1,
                         0,
-                        -60
+                        200
                       ],
                       [
                         0,
                         1,
-                        -60
+                        120
                       ]
                     ],
                     "fills": [
@@ -294,9 +293,9 @@
                         "blendMode": "NORMAL",
                         "type": "SOLID",
                         "color": {
-                          "r": 0.9,
-                          "g": 0.1,
-                          "b": 0.1,
+                          "r": 0.2,
+                          "g": 0.4,
+                          "b": 0.9,
                           "a": 1
                         }
                       }
@@ -304,7 +303,7 @@
                     "strokes": [],
                     "strokeWeight": 1,
                     "strokeAlign": "INSIDE",
-                    "blendMode": "NORMAL",
+                    "blendMode": "PASS_THROUGH",
                     "constraints": {
                       "vertical": "TOP",
                       "horizontal": "LEFT"
@@ -312,7 +311,7 @@
                     "effects": [],
                     "fillGeometry": [
                       {
-                        "path": "M0 0L200 0L200 200L0 200L0 0Z",
+                        "path": "M0 0L200 0L200 150 L0 150 L0 0Z",
                         "windingRule": "NONZERO"
                       }
                     ]
@@ -320,36 +319,36 @@
                 ]
               },
               {
-                "id": "1:30",
-                "name": "Outline Pill",
+                "id": "2:6",
+                "name": "Outline Frame",
                 "type": "FRAME",
                 "visible": true,
                 "absoluteBoundingBox": {
-                  "x": 140,
-                  "y": 500,
+                  "x": 160,
+                  "y": 420,
                   "width": 300,
-                  "height": 100
+                  "height": 80
                 },
                 "absoluteRenderBounds": {
-                  "x": 140,
-                  "y": 500,
+                  "x": 160,
+                  "y": 420,
                   "width": 300,
-                  "height": 100
+                  "height": 80
                 },
                 "size": {
                   "x": 300,
-                  "y": 100
+                  "y": 80
                 },
                 "relativeTransform": [
                   [
                     1,
                     0,
-                    40
+                    60
                   ],
                   [
                     0,
                     1,
-                    400
+                    320
                   ]
                 ],
                 "fills": [],
@@ -373,30 +372,30 @@
                   "horizontal": "LEFT"
                 },
                 "effects": [],
-                "cornerRadius": 50,
+                "cornerRadius": 20,
                 "clipsContent": false,
                 "cornerSmoothing": 0,
                 "children": [
                   {
-                    "id": "1:31",
-                    "name": "Caption",
+                    "id": "2:5",
+                    "name": "Outline Label",
                     "type": "TEXT",
                     "visible": true,
                     "absoluteBoundingBox": {
-                      "x": 160,
-                      "y": 520,
+                      "x": 180,
+                      "y": 435,
                       "width": 260,
-                      "height": 60
+                      "height": 50
                     },
                     "absoluteRenderBounds": {
-                      "x": 160,
-                      "y": 520,
+                      "x": 180,
+                      "y": 435,
                       "width": 260,
-                      "height": 60
+                      "height": 50
                     },
                     "size": {
                       "x": 260,
-                      "y": 60
+                      "y": 50
                     },
                     "relativeTransform": [
                       [
@@ -407,7 +406,7 @@
                       [
                         0,
                         1,
-                        20
+                        15
                       ]
                     ],
                     "fills": [
@@ -425,13 +424,13 @@
                     "strokes": [],
                     "strokeWeight": 1,
                     "strokeAlign": "INSIDE",
-                    "blendMode": "NORMAL",
+                    "blendMode": "PASS_THROUGH",
                     "constraints": {
                       "vertical": "TOP",
                       "horizontal": "LEFT"
                     },
                     "effects": [],
-                    "characters": "Caption",
+                    "characters": "Outline",
                     "style": {
                       "fontFamily": "Inter",
                       "fontPostScriptName": "Inter-Medium",
@@ -445,41 +444,42 @@
                       "textAutoResize": "NONE"
                     },
                     "characterStyleOverrides": [],
+                    "styleOverrides": {},
                     "styleOverrideTable": {}
                   }
                 ]
               },
               {
-                "id": "1:40",
+                "id": "2:8",
                 "name": "Circle Clip",
                 "type": "FRAME",
                 "visible": true,
                 "absoluteBoundingBox": {
-                  "x": 500,
-                  "y": 500,
-                  "width": 300,
-                  "height": 300
+                  "x": 520,
+                  "y": 420,
+                  "width": 240,
+                  "height": 240
                 },
                 "absoluteRenderBounds": {
-                  "x": 500,
-                  "y": 500,
-                  "width": 300,
-                  "height": 300
+                  "x": 520,
+                  "y": 420,
+                  "width": 240,
+                  "height": 240
                 },
                 "size": {
-                  "x": 300,
-                  "y": 300
+                  "x": 240,
+                  "y": 240
                 },
                 "relativeTransform": [
                   [
                     1,
                     0,
-                    400
+                    420
                   ],
                   [
                     0,
                     1,
-                    400
+                    320
                   ]
                 ],
                 "fills": [
@@ -503,30 +503,30 @@
                   "horizontal": "LEFT"
                 },
                 "effects": [],
-                "cornerRadius": 150,
+                "cornerRadius": 120,
                 "clipsContent": true,
                 "cornerSmoothing": 0,
                 "children": [
                   {
-                    "id": "1:41",
-                    "name": "Circle Bleed",
+                    "id": "2:7",
+                    "name": "Circle Photo",
                     "type": "RECTANGLE",
                     "visible": true,
                     "absoluteBoundingBox": {
-                      "x": 460,
-                      "y": 600,
-                      "width": 380,
-                      "height": 100
+                      "x": 480,
+                      "y": 460,
+                      "width": 320,
+                      "height": 160
                     },
                     "absoluteRenderBounds": {
-                      "x": 460,
-                      "y": 600,
-                      "width": 380,
-                      "height": 100
+                      "x": 480,
+                      "y": 460,
+                      "width": 320,
+                      "height": 160
                     },
                     "size": {
-                      "x": 380,
-                      "y": 100
+                      "x": 320,
+                      "y": 160
                     },
                     "relativeTransform": [
                       [
@@ -537,25 +537,21 @@
                       [
                         0,
                         1,
-                        100
+                        40
                       ]
                     ],
                     "fills": [
                       {
                         "blendMode": "NORMAL",
-                        "type": "SOLID",
-                        "color": {
-                          "r": 0.1,
-                          "g": 0.7,
-                          "b": 0.3,
-                          "a": 1
-                        }
+                        "type": "IMAGE",
+                        "scaleMode": "FILL",
+                        "imageRef": "img1"
                       }
                     ],
                     "strokes": [],
                     "strokeWeight": 1,
                     "strokeAlign": "INSIDE",
-                    "blendMode": "NORMAL",
+                    "blendMode": "PASS_THROUGH",
                     "constraints": {
                       "vertical": "TOP",
                       "horizontal": "LEFT"
@@ -563,7 +559,7 @@
                     "effects": [],
                     "fillGeometry": [
                       {
-                        "path": "M0 0L380 0L380 100L0 100L0 0Z",
+                        "path": "M0 0L320 0L320 160 L0 160 L0 0Z",
                         "windingRule": "NONZERO"
                       }
                     ]
@@ -571,39 +567,50 @@
                 ]
               },
               {
-                "id": "1:50",
-                "name": "Path Clip",
+                "id": "2:11",
+                "name": "Mask Frame",
                 "type": "FRAME",
                 "visible": true,
                 "absoluteBoundingBox": {
-                  "x": 880,
-                  "y": 500,
-                  "width": 200,
+                  "x": 160,
+                  "y": 540,
+                  "width": 240,
                   "height": 200
                 },
                 "absoluteRenderBounds": {
-                  "x": 880,
-                  "y": 500,
-                  "width": 200,
+                  "x": 160,
+                  "y": 540,
+                  "width": 240,
                   "height": 200
                 },
                 "size": {
-                  "x": 200,
+                  "x": 240,
                   "y": 200
                 },
                 "relativeTransform": [
                   [
                     1,
                     0,
-                    780
+                    60
                   ],
                   [
                     0,
                     1,
-                    400
+                    440
                   ]
                 ],
-                "fills": [],
+                "fills": [
+                  {
+                    "blendMode": "NORMAL",
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.95,
+                      "g": 0.95,
+                      "b": 0.95,
+                      "a": 1
+                    }
+                  }
+                ],
                 "strokes": [],
                 "strokeWeight": 1,
                 "strokeAlign": "INSIDE",
@@ -616,36 +623,36 @@
                 "clipsContent": false,
                 "children": [
                   {
-                    "id": "1:51",
+                    "id": "2:9",
                     "name": "Triangle Mask",
                     "type": "VECTOR",
                     "visible": true,
                     "absoluteBoundingBox": {
-                      "x": 880,
-                      "y": 500,
+                      "x": 180,
+                      "y": 560,
                       "width": 200,
-                      "height": 200
+                      "height": 160
                     },
                     "absoluteRenderBounds": {
-                      "x": 880,
-                      "y": 500,
+                      "x": 180,
+                      "y": 560,
                       "width": 200,
-                      "height": 200
+                      "height": 160
                     },
                     "size": {
                       "x": 200,
-                      "y": 200
+                      "y": 160
                     },
                     "relativeTransform": [
                       [
                         1,
                         0,
-                        0
+                        20
                       ],
                       [
                         0,
                         1,
-                        0
+                        20
                       ]
                     ],
                     "fills": [
@@ -663,7 +670,7 @@
                     "strokes": [],
                     "strokeWeight": 1,
                     "strokeAlign": "INSIDE",
-                    "blendMode": "NORMAL",
+                    "blendMode": "PASS_THROUGH",
                     "constraints": {
                       "vertical": "TOP",
                       "horizontal": "LEFT"
@@ -673,60 +680,56 @@
                     "maskType": "ALPHA",
                     "fillGeometry": [
                       {
-                        "path": "M100 0L200 200L0 200L100 0Z",
+                        "path": "M100 0L200 160L0 160L100 0Z",
                         "windingRule": "NONZERO"
                       }
                     ]
                   },
                   {
-                    "id": "1:52",
-                    "name": "Masked Fill",
+                    "id": "2:10",
+                    "name": "Masked Rect",
                     "type": "RECTANGLE",
                     "visible": true,
                     "absoluteBoundingBox": {
-                      "x": 860,
-                      "y": 480,
+                      "x": 160,
+                      "y": 540,
                       "width": 240,
-                      "height": 240
+                      "height": 200
                     },
                     "absoluteRenderBounds": {
-                      "x": 860,
-                      "y": 480,
+                      "x": 160,
+                      "y": 540,
                       "width": 240,
-                      "height": 240
+                      "height": 200
                     },
                     "size": {
                       "x": 240,
-                      "y": 240
+                      "y": 200
                     },
                     "relativeTransform": [
                       [
                         1,
                         0,
-                        -20
+                        0
                       ],
                       [
                         0,
                         1,
-                        -20
+                        0
                       ]
                     ],
                     "fills": [
                       {
                         "blendMode": "NORMAL",
-                        "type": "SOLID",
-                        "color": {
-                          "r": 0.6,
-                          "g": 0.2,
-                          "b": 0.8,
-                          "a": 1
-                        }
+                        "type": "IMAGE",
+                        "scaleMode": "FILL",
+                        "imageRef": "img1"
                       }
                     ],
                     "strokes": [],
                     "strokeWeight": 1,
                     "strokeAlign": "INSIDE",
-                    "blendMode": "NORMAL",
+                    "blendMode": "PASS_THROUGH",
                     "constraints": {
                       "vertical": "TOP",
                       "horizontal": "LEFT"
@@ -734,7 +737,7 @@
                     "effects": [],
                     "fillGeometry": [
                       {
-                        "path": "M0 0L240 0L240 240L0 240L0 0Z",
+                        "path": "M0 0L240 0L240 200 L0 200 L0 0Z",
                         "windingRule": "NONZERO"
                       }
                     ]
