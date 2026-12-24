@@ -343,7 +343,6 @@ private:
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
-        bool layerImage = false; // the layer image of saveLayerImage
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // a group clipped by its vector mask
@@ -1353,8 +1352,6 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
 
     // saveLayerImage paints none of the effects Slint cannot draw; they are
     // reported by reportOmissions
-    drawn.layerImage = true;
-
     element->type = "Image";
     if (!outputBase(imageIndex, element, imports))
         return false;
