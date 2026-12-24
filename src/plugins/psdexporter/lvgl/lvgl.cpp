@@ -334,7 +334,7 @@ private:
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
-        bool layerImage = false;   // the layer image of saveLayerImage
+        bool layerImage = false;   // saveLayerImage wrote the layer's own pixels as an image
         bool colorOverlay = false; // the Normal color overlay as recolor or text color
         bool stroke = false;       // the stroke effect as a border (wrapBorder)
         bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
@@ -800,7 +800,9 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         case LvglEffect::InnerGlow:
         case LvglEffect::Satin:
         case LvglEffect::GradientOverlay:
-            // Painted into the layer image by saveLayerImage
+            // Not baked: saveLayerImage writes the layer's pixels only and
+            // reports these effects itself through reportUnsupported, so
+            // they are not reported a second time here
             isDrawn = drawn.layerImage;
             break;
         case LvglEffect::ColorOverlay:
