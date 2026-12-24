@@ -18,6 +18,8 @@
 #include <QtGui/QImage>
 #include <QtTest/QtTest>
 
+#include "../../shared/textface.h"
+
 using namespace Qt::StringLiterals;
 
 // Guard suite for the Flutter export of every Photoshop-authored .psd in
@@ -57,6 +59,7 @@ private:
         QString firstColor;
         QRectF rect;
         QString name;
+        QString faceProblem;          // why the position is not pinned
     };
     static void collectText(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
                             QList<Expected> *out);
@@ -201,10 +204,18 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
         Expected e;
         e.name = text->name();
         e.rect = text->rect();
+        // The Positioned box is laid out with the metrics of the face the
+        // host resolved: pin it only with the faces the tolerances were
+        // measured with (a layout check, so with any font engine)
+        auto faces = TextFace::measuredFaces(false);
+        for (auto &face : faces)
+            face.anyEngine = true;
         // A layer without any visible text (nobreak.psd) is still exported,
         // with the style of its first run
         const auto runs = text->runs();
         for (const auto &run : runs) {
+            if (e.faceProblem.isEmpty())
+                e.faceProblem = TextFace::runMismatch(run, faces);
             QString runText = run.text;
             if (run.fontCaps == 2)
                 runText = runText.toUpper();
@@ -451,7 +462,11 @@ void tst_FlutterTextGuard::structure()
         // (nobreak.psd decodes an empty rect: Photoshop has no glyphs to bound)
         // (emoji.psd: the line box of the fallback emoji font depends on the
         // fonts installed on the machine, so its vertical position is not pinned)
-        QVERIFY2(e.rect.isEmpty() || file.endsWith(u"emoji.psd"_s)
+        // (a face other than the measured one, e.g. Arial for a missing
+        // Roboto on Windows, has another ascent and line gap: not pinned)
+        if (!e.faceProblem.isEmpty())
+            qInfo().noquote() << tag << "position not pinned:" << e.faceProblem;
+        QVERIFY2(e.rect.isEmpty() || file.endsWith(u"emoji.psd"_s) || !e.faceProblem.isEmpty()
                      || (qAbs(left - e.rect.left()) <= kPositionToleranceX
                          && qAbs(top - e.rect.top()) <= kPositionToleranceY),
                  qPrintable(QString::fromLatin1(tag) + u"at %1,%2, decoded rect %3,%4"_s
