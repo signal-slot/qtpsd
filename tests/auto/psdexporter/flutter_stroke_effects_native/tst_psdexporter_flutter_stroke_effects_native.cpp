@@ -31,9 +31,9 @@ using namespace Qt::StringLiterals;
 //
 // A solid stroke is drawn by Flutter itself: a Border.all with the stroke's
 // colour, width and strokeAlign (inside, centre, outside) over the layer's
-// box. A gradient or pattern stroke has no native Flutter counterpart (a
-// BorderSide and a Paint stroke are one colour): the layer stays, the stroke
-// is left out and reported as
+// box. A gradient stroke is drawn by the QtPsdStroke widget (see
+// flutter_stroke_effects). A pattern stroke has no native Flutter counterpart:
+// the layer stays, the stroke is left out and reported as
 //   Flutter exporter: layer '<layer>': <attribute> is not supported and was omitted
 // No stroke is ever rasterized into an asset.
 //
@@ -289,18 +289,13 @@ void tst_FlutterStrokeEffectsNative::unsupportedStroke_data()
     QTest::addColumn<QString>("file");
     QTest::addColumn<int>("fillType");
     QTest::addColumn<QString>("attribute");
-    QTest::newRow("gradient on an image layer") << u"effect/stroke_gradient.psd"_s
-                                                << int(QPsdBorder::Gradient) << u"gradient stroke effect"_s;
-    QTest::newRow("gradient on an ellipse") << u"effect/stroke_gradient_smooth.psd"_s
-                                            << int(QPsdBorder::Gradient) << u"gradient stroke effect"_s;
-    QTest::newRow("gradient on a rectangle") << u"effect/stroke_gradient_stripes.psd"_s
-                                             << int(QPsdBorder::Gradient) << u"gradient stroke effect"_s;
     QTest::newRow("pattern on an ellipse") << u"effect/stroke_pattern_angle.psd"_s
                                            << int(QPsdBorder::Pattern) << u"pattern stroke effect"_s;
 }
 
-// Gradient and pattern strokes have no native Flutter counterpart: the
-// layer stays, the stroke is omitted and reported
+// A pattern stroke has no native Flutter counterpart (gradient strokes are
+// drawn by QtPsdStroke, see flutter_stroke_effects): the layer stays, the
+// stroke is omitted and reported
 void tst_FlutterStrokeEffectsNative::unsupportedStroke()
 {
     QFETCH(QString, file);

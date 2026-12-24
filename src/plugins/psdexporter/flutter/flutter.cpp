@@ -30,6 +30,7 @@
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtPsdGui/qpsdadjustments.h>
+#include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -2123,8 +2124,8 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
         if (!border || !border->isEnable() || border->size() <= 0 || border->opacity() <= 0)
             continue;
         // A Flutter BorderSide or Paint stroke is one solid colour
-        if (border->fillType() == QPsdBorder::Gradient) {
-            report(u"gradient stroke effect"_s);
+        if (border->fillType() == QPsdBorder::Gradient && border->gradientType() == "Dmnd") {
+            report(u"diamond gradient stroke effect"_s);
             continue;
         }
         if (border->fillType() == QPsdBorder::Pattern) {
@@ -2201,7 +2202,100 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
         }
 
         Element stroke;
-        if (box) {
+        if (border->fillType() == QPsdBorder::Gradient) {
+            // Drawn by QtPsdStroke: the outline stroked with a Flutter
+            // gradient
+            QPainterPath gradientOutline = outline;
+            if (box) {
+                gradientOutline = QPainterPath();
+                if (radius > 0)
+                    gradientOutline.addRoundedRect(*box, radius, radius);
+                else
+                    gradientOutline.addRect(*box);
+            }
+            const QRectF layerRect(QPointF(0, 0), QSizeF(item->rect().size()));
+            const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                                  border->isGradientReversed());
+            QGradientStops stops = QtPsdGui::gradientStops(spec);
+            if (gradientOutline.isEmpty() || layerRect.isEmpty() || stops.isEmpty()) {
+                report(u"gradient stroke effect"_s);
+                continue;
+            }
+            const QByteArray type = border->gradientType();
+            // The gradient box of Photoshop: the content bounds grown by
+            // the part of the stroke outside of them
+            const qreal outset = border->position() == QPsdBorder::Outer ? size
+                    : border->position() == QPsdBorder::Center ? size / 2.0 : 0.0;
+            const QRectF gbox = layerRect.adjusted(-outset, -outset, outset, outset);
+            const auto align = [&](const QPointF &p) {
+                return u"Alignment(%1, %2)"_s.arg((p.x() - gbox.left()) * 2 / gbox.width() - 1)
+                                              .arg((p.y() - gbox.top()) * 2 / gbox.height() - 1);
+            };
+            const qreal angle = qDegreesToRadians(border->gradientAngle());
+            const qreal scale = border->gradientScale();
+            const QPointF dir(std::cos(angle), -std::sin(angle));
+            const QPointF c = gbox.center();
+            Element gradient;
+            if (type == "Rdl ") {
+                gradient.type = "RadialGradient"_L1;
+                gradient.properties.insert("center"_L1, align(c));
+                gradient.properties.insert("radius"_L1, std::hypot(gbox.width() / 2, gbox.height() / 2) * scale
+                                                         / std::min(gbox.width(), gbox.height()));
+            } else if (type == "Angl") {
+                gradient.type = "SweepGradient"_L1;
+                gradient.properties.insert("center"_L1, align(c));
+                // Counterclockwise from the angle in Photoshop; Flutter
+                // sweeps clockwise: start at -angle, stops reversed
+                qreal start = std::fmod(-angle, 2 * M_PI);
+                if (start < 0)
+                    start += 2 * M_PI;
+                gradient.properties.insert("startAngle"_L1, start);
+                gradient.properties.insert("endAngle"_L1, start + 2 * M_PI);
+                QGradientStops reversed;
+                for (auto s = stops.crbegin(); s != stops.crend(); ++s)
+                    reversed.append({ 1.0 - s->first, s->second });
+                stops = reversed;
+            } else {
+                const qreal lin = std::max(1e-6, (std::abs(gbox.width() * dir.x()) + std::abs(gbox.height() * dir.y())) * scale);
+                gradient.type = "LinearGradient"_L1;
+                gradient.properties.insert("begin"_L1, align(c - dir * lin / 2));
+                gradient.properties.insert("end"_L1, align(c + dir * lin / 2));
+                if (type == "Rflc") {
+                    // Mirrored about the centre
+                    QGradientStops mirrored;
+                    for (auto s = stops.crbegin(); s != stops.crend(); ++s)
+                        mirrored.append({ 0.5 - s->first / 2, s->second });
+                    for (const auto &s : std::as_const(stops))
+                        mirrored.append({ 0.5 + s.first / 2, s.second });
+                    stops = mirrored;
+                }
+            }
+            QVariantList positions;
+            QVariantList colors;
+            for (const auto &s : std::as_const(stops)) {
+                positions.append(s.first);
+                colors.append(colorValue(s.second));
+            }
+            gradient.properties.insert("stops"_L1, positions);
+            gradient.properties.insert("colors"_L1, colors);
+
+            Element widget;
+            widget.type = "QtPsdStroke"_L1;
+            outputPathProp(gradientOutline, &widget, imports, exports);
+            widget.properties.insert("width"_L1, size * unitScale);
+            widget.properties.insert("position"_L1, border->position() == QPsdBorder::Outer ? 0
+                                                        : border->position() == QPsdBorder::Inner ? 1 : 2);
+            if (border->opacity() < 1.0)
+                widget.properties.insert("opacity"_L1, std::clamp(border->opacity(), 0.0, 1.0));
+            widget.properties.insert("gradient"_L1, QVariant::fromValue(gradient));
+            widget.properties.insert("gradientRect"_L1, u"Rect.fromLTWH(%1, %2, %3, %4)"_s
+                .arg(gbox.x() * horizontalScale).arg(gbox.y() * verticalScale)
+                .arg(gbox.width() * horizontalScale).arg(gbox.height() * verticalScale));
+            saveStaticFile("qtpsd_stroke.dart"_L1);
+            imports->insert(u"./qtpsd_stroke.dart"_s);
+            stroke.type = "Positioned.fill"_L1;
+            stroke.properties.insert("child"_L1, QVariant::fromValue(widget));
+        } else if (box) {
             Element side;
             side.type = "Border.all"_L1;
             side.properties.insert("color"_L1, colorValue(color));
