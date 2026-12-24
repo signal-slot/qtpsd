@@ -9,6 +9,8 @@
 // the text is now an lv_label at the layer's place, no image of the text is
 // written, and what the label leaves out is reported for the layer.
 
+#include "../shared/policyassert.h"
+
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -113,24 +115,29 @@ void tst_PsdExporterLvglTextRaster::initTestCase()
 void tst_PsdExporterLvglTextRaster::textRaster_data()
 {
     QTest::addColumn<QString>("psd");
+    // What the label leaves out, as unsupported_attributes.txt must name it
+    // for the text layer (sorted). Roboto is not bundled, so every fixture
+    // reports its font family; anything else the label draws natively.
+    QTest::addColumn<QStringList>("omitted");
     // Roboto 48 px: LVGL would draw lv_font_montserrat_48 instead
-    QTest::newRow("canvas/portrait") << u"canvas/portrait.psd"_s;
-    QTest::newRow("canvas/landscape") << u"canvas/landscape.psd"_s;
+    QTest::newRow("canvas/portrait") << u"canvas/portrait.psd"_s << QStringList { u"font family Roboto-Regular"_s };
+    QTest::newRow("canvas/landscape") << u"canvas/landscape.psd"_s << QStringList { u"font family Roboto-Regular"_s };
     // Tracking, decorations and anti-aliasing modes lv_label has no match for
-    QTest::newRow("text/tracking") << u"text/tracking.psd"_s;
-    QTest::newRow("text/underline") << u"text/underline.psd"_s;
-    QTest::newRow("text/strikethrough") << u"text/strikethrough.psd"_s;
-    QTest::newRow("text/anti_alias_none") << u"text/anti_alias_none.psd"_s;
-    QTest::newRow("text/anti_alias_strong") << u"text/anti_alias_strong.psd"_s;
+    QTest::newRow("text/tracking") << u"text/tracking.psd"_s << QStringList { u"font family Roboto-Regular"_s };
+    QTest::newRow("text/underline") << u"text/underline.psd"_s << QStringList { u"font family Roboto-Regular"_s };
+    QTest::newRow("text/strikethrough") << u"text/strikethrough.psd"_s << QStringList { u"font family Roboto-Regular"_s };
+    QTest::newRow("text/anti_alias_none") << u"text/anti_alias_none.psd"_s << QStringList { u"anti-aliasing None"_s, u"font family Roboto-Regular"_s };
+    QTest::newRow("text/anti_alias_strong") << u"text/anti_alias_strong.psd"_s << QStringList { u"anti-aliasing Strong"_s, u"font family Roboto-Regular"_s };
     // Small dark text on white, where the text gamma matters most
-    QTest::newRow("text/small_font") << u"text/small_font.psd"_s;
+    QTest::newRow("text/small_font") << u"text/small_font.psd"_s << QStringList { u"font family Roboto-Regular"_s };
     // Light text on a dark background: the remap goes the other way
-    QTest::newRow("text/white_on_black") << u"text/white_on_black.psd"_s;
+    QTest::newRow("text/white_on_black") << u"text/white_on_black.psd"_s << QStringList { u"font family Roboto-Regular"_s };
 }
 
 void tst_PsdExporterLvglTextRaster::textRaster()
 {
     QFETCH(QString, psd);
+    QFETCH(QStringList, omitted);
 
     QPsdGuiLayerTreeItemModel guiModel;
     QPsdExporterTreeItemModel model;
@@ -181,13 +188,34 @@ void tst_PsdExporterLvglTextRaster::textRaster()
                  || label->width == 0,
              qPrintable(u"label at %1,%2"_s.arg(label->x).arg(label->y)));
 
-    // The Roboto text is drawn with Montserrat: the font is reported
-    bool reported = false;
+    // No generated image stands in for the text layer: every image written
+    // is not the text layer's (by name; the PNG content was compared above)
+    const QStringList written = PolicyAssert::listImageFiles(dir.absolutePath());
+    const QString snake = text.name.toLower().replace(u' ', u'_');
+    for (const QString &image : written)
+        QVERIFY2(!QFileInfo(image).completeBaseName().contains(snake, Qt::CaseInsensitive),
+                 qPrintable(image + u" is generated for the text layer"_s));
+
+    // unsupported_attributes.txt is exactly the omitted attributes of the
+    // text layer, each named with the layer; no other layer is reported
+    const auto report = PolicyAssert::readUnsupportedReport(dir.absolutePath());
+    QStringList reported;
+    for (const auto &entry : report) {
+        QCOMPARE(entry.first, text.name);
+        reported.append(entry.second);
+    }
+    reported.sort();
+    QStringList expected = omitted;
+    expected.sort();
+    QCOMPARE(reported, expected);
+    // The warning (in-memory list) agrees with the file
+    QStringList warned;
     for (const auto &u : QPsdExporterPlugin::plugin("LVGL")->unsupportedAttributes()) {
         QCOMPARE(u.layerName, text.name);
-        reported |= u.attribute.startsWith("font family "_L1);
+        warned.append(u.attribute);
     }
-    QVERIFY(reported);
+    warned.sort();
+    QCOMPARE(warned, expected);
 }
 
 QTEST_MAIN(tst_PsdExporterLvglTextRaster)
