@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
+#include <QtPsdExporter/qpsdunsupportednames.h>
 #include <QtPsdCore/QPsdTypeToolObjectSetting>
 #include <QtPsdCore/QPsdEngineDataParser>
 
@@ -19,6 +20,8 @@
 #include <QtPsdGui/QPsdBorder>
 
 QT_BEGIN_NAMESPACE
+
+using namespace QPsdUnsupportedNames;
 
 class QPsdExporterJsonPlugin : public QPsdExporterPlugin
 {
@@ -41,153 +44,6 @@ private:
     void reportOmissions(const QPsdAbstractLayerItem *item) const;
 };
 
-namespace {
-
-// The attribute names follow docs/export_unsupported_inventory.md.
-
-QPsdBlend::Mode effectiveBlendMode(const QPsdAbstractLayerItem *item)
-{
-    if (item->type() == QPsdAbstractLayerItem::Folder) {
-        // A group's blend mode lives in its section divider (lsdk, else lsct)
-        const auto ali = item->record().additionalLayerInformation();
-        for (const QByteArray &key : { QByteArray("lsdk"), QByteArray("lsct") }) {
-            if (ali.contains(key)) {
-                const auto mode = ali.value(key).value<QPsdSectionDividerSetting>().key();
-                if (mode != QPsdBlend::Invalid)
-                    return mode;
-            }
-        }
-    }
-    return item->record().blendMode();
-}
-
-QString blendModeName(QPsdBlend::Mode mode)
-{
-    static const char *const names[] = {
-        "Invalid", "PassThrough", "Normal", "Dissolve", "Darken", "Multiply", "ColorBurn",
-        "LinearBurn", "DarkerColor", "Lighten", "Screen", "ColorDodge", "LinearDodge",
-        "LighterColor", "Overlay", "SoftLight", "HardLight", "VividLight", "LinearLight",
-        "PinLight", "HardMix", "Difference", "Exclusion", "Subtract", "Divide", "Hue",
-        "Saturation", "Color", "Luminosity",
-    };
-    static_assert(std::size(names) == QPsdBlend::Luminosity + 1);
-    if (mode >= 0 && mode < int(std::size(names)))
-        return QString::fromLatin1(names[mode]);
-    return QString::fromLatin1(QPsdBlend::toKey(mode)).trimmed();
-}
-
-QString adjustmentKindName(const QByteArray &key)
-{
-    static const std::pair<const char *, const char *> names[] = {
-        { "brit", "Brightness/Contrast" }, { "levl", "Levels" }, { "curv", "Curves" },
-        { "expA", "Exposure" }, { "vibA", "Vibrance" }, { "hue2", "Hue/Saturation" },
-        { "blnc", "Color Balance" }, { "blwh", "Black & White" }, { "phfl", "Photo Filter" },
-        { "mixr", "Channel Mixer" }, { "clrL", "Color Lookup" }, { "nvrt", "Invert" },
-        { "post", "Posterize" }, { "thrs", "Threshold" }, { "grdm", "Gradient Map" },
-        { "selc", "Selective Color" }, { "grnA", "Grain" },
-    };
-    for (const auto &[k, name] : names) {
-        if (key == k)
-            return QString::fromLatin1(name);
-    }
-    return {};
-}
-
-// The enabled layer effects (name, instance count) in Photoshop's order:
-// lmfx before lfx2, the legacy lrFX only without either; none when
-// masterFXSwitch hides them
-QList<std::pair<QString, int>> enabledEffects(const QPsdAbstractLayerItem *item)
-{
-    QList<std::pair<QString, int>> ret;
-    auto add = [&](const char *name, int count) {
-        if (count > 0)
-            ret.append({ QString::fromLatin1(name), count });
-    };
-    const auto info = item->record().additionalLayerInformation();
-    const QByteArray key = info.contains("lmfx") ? QByteArray("lmfx")
-        : info.contains("lfx2")                  ? QByteArray("lfx2")
-                                                 : QByteArray();
-    if (!key.isEmpty()) {
-        const QVariant v = info.value(key);
-        if (!v.canConvert<QPsdDescriptor>())
-            return ret;
-        const auto fx = v.value<QPsdDescriptor>().data();
-        if (!fx.value("masterFXSwitch", true).toBool())
-            return ret;
-        if (key == "lmfx" && info.contains("lfx2")) {
-            const QVariant l = info.value("lfx2");
-            if (l.canConvert<QPsdDescriptor>()
-                && !l.value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
-                return ret;
-        }
-        struct Kind {
-            const char *single;
-            const char *multi;
-            const char *name;
-            bool enabledByDefault;
-        };
-        static const Kind kinds[] = {
-            { "DrSh", "dropShadowMulti", "drop shadow effect", true },
-            { "IrSh", "innerShadowMulti", "inner shadow effect", false },
-            { "OrGl", nullptr, "outer glow effect", false },
-            { "IrGl", nullptr, "inner glow effect", false },
-            { "ebbl", nullptr, "bevel and emboss effect", false },
-            { "ChFX", nullptr, "satin effect", false },
-            { "SoFi", "solidFillMulti", "color overlay effect", false },
-            { "GrFl", "gradientFillMulti", "gradient overlay effect", false },
-            { "patternFill", nullptr, "pattern overlay effect", false },
-            { "FrFX", "frameFXMulti", "stroke effect", false },
-        };
-        for (const auto &kind : kinds) {
-            QList<QHash<QByteArray, QVariant>> descriptors;
-            if (kind.multi && fx.contains(kind.multi)) {
-                for (const auto &d : fx.value(kind.multi).toList()) {
-                    if (d.canConvert<QPsdDescriptor>())
-                        descriptors.append(d.value<QPsdDescriptor>().data());
-                }
-            }
-            if (descriptors.isEmpty() && fx.contains(kind.single)) {
-                const QVariant d = fx.value(kind.single);
-                if (d.canConvert<QPsdDescriptor>())
-                    descriptors.append(d.value<QPsdDescriptor>().data());
-            }
-            int count = 0;
-            for (const auto &data : descriptors) {
-                if (data.value("enab", kind.enabledByDefault).toBool())
-                    ++count;
-            }
-            add(kind.name, count);
-        }
-        return ret;
-    }
-
-    int dropShadow = 0, innerShadow = 0, innerGlow = 0, outerGlow = 0, bevel = 0, colorOverlay = 0;
-    for (const QVariant &v : item->effects()) {
-        if (v.metaType() == QMetaType::fromType<QPsdShadowEffect>()) {
-            const auto e = v.value<QPsdShadowEffect>();
-            if (e.isEnabled())
-                ++(e.type() == QPsdAbstractEffect::InnerShadow ? innerShadow : dropShadow);
-        } else if (v.metaType() == QMetaType::fromType<QPsdIglwEffect>()) {
-            innerGlow += v.value<QPsdIglwEffect>().isEnabled();
-        } else if (v.metaType() == QMetaType::fromType<QPsdOglwEffect>()) {
-            outerGlow += v.value<QPsdOglwEffect>().isEnabled();
-        } else if (v.metaType() == QMetaType::fromType<QPsdBevlEffect>()) {
-            bevel += v.value<QPsdBevlEffect>().isEnabled();
-        } else if (v.metaType() == QMetaType::fromType<QPsdSofiEffect>()) {
-            colorOverlay += v.value<QPsdSofiEffect>().isEnabled();
-        }
-    }
-    add("drop shadow effect", dropShadow);
-    add("inner shadow effect", innerShadow);
-    add("outer glow effect", outerGlow);
-    add("inner glow effect", innerGlow);
-    add("bevel and emboss effect", bevel);
-    add("color overlay effect", colorOverlay);
-    return ret;
-}
-
-} // namespace
-
 // What the JSON of a layer does not carry. The element stays; the omitted
 // attribute is reported with the layer name. Data that is written (opacity,
 // fill opacity, the vector mask path, the gradient, the text runs and the
@@ -196,9 +52,7 @@ QList<std::pair<QString, int>> enabledEffects(const QPsdAbstractLayerItem *item)
 void QPsdExporterJsonPlugin::reportOmissions(const QPsdAbstractLayerItem *item) const
 {
     if (item->type() == QPsdAbstractLayerItem::Adjustment) {
-        const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
-        const QString kind = adjustment ? adjustmentKindName(adjustment->adjustmentKey()) : QString();
-        reportUnsupported(item, kind.isEmpty() ? u"adjustment layer"_s : u"adjustment layer %1"_s.arg(kind));
+        reportUnsupported(item, QPsdUnsupportedNames::adjustmentLayerAttribute(item));
         return;
     }
 
@@ -215,7 +69,12 @@ void QPsdExporterJsonPlugin::reportOmissions(const QPsdAbstractLayerItem *item) 
 
     const auto *border = item->border();
     const bool strokeWritten = border && border->isEnable();
-    for (const auto &[name, count] : enabledEffects(item)) {
+    const auto effects = QPsdUnsupportedNames::enabledLayerEffects(item);
+    for (int effect = 0; effect < QPsdUnsupportedNames::LayerEffectCount; ++effect) {
+        const int count = effects.count[effect];
+        if (count == 0)
+            continue;
+        const QString name = QPsdUnsupportedNames::layerEffectName(QPsdUnsupportedNames::LayerEffect(effect));
         if (name == "stroke effect"_L1 && strokeWritten && count == 1)
             continue;
         if (name == "gradient overlay effect"_L1 && item->gradient())
