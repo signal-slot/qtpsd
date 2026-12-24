@@ -1613,6 +1613,26 @@ bool QPsdExporterSwiftUIPlugin::exportTo(const QPsdExporterTreeItemModel *model,
             return false;
     }
 
+    // Flattened PSD: with no layers, the merged image is the asset shown
+    if (rootElement.children.isEmpty()) {
+        const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
+        if (!merged.isNull()) {
+            const QString name = sanitizeImageName(u"merged"_s);
+            if (saveImageAsset(name, merged)) {
+                Element img;
+                img.type = "Image";
+                img.properties.insert("imageName", name);
+                const qreal w = canvasSize().width() * horizontalScale;
+                const qreal h = canvasSize().height() * verticalScale;
+                img.modifiers.append(".resizable()");
+                img.modifiers.append(".aspectRatio(contentMode: .fit)");
+                img.modifiers.append(u".frame(width: %1, height: %2)"_s.arg(w, 0, 'f', 1).arg(h, 0, 'f', 1));
+                img.modifiers.append(u".position(x: %1, y: %2)"_s.arg(w / 2, 0, 'f', 1).arg(h / 2, 0, 'f', 1));
+                rootElement.children.append(img);
+            }
+        }
+    }
+
     return saveTo("MainView", &rootElement, imports, exports);
 }
 

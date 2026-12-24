@@ -209,7 +209,7 @@ void tst_PsdExporterSwiftUIUnsupported::fixtures_data()
         << QStringList {}
         << QStringList {}
         << QStringList {}
-        << QStringList {};
+        << QStringList { u"merged"_s }; // the merged image asset
 }
 
 void tst_PsdExporterSwiftUIUnsupported::fixtures()
