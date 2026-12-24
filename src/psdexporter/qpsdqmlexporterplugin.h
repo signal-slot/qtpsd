@@ -124,6 +124,11 @@ protected:
     // "ColorBurn", ...).
     static QString blendModeName(QPsdBlend::Mode mode);
 
+    // The kind of an adjustment layer as named in unsupported-attribute
+    // reports ("adjustment layer <Kind>": "Levels", "Curves", ...), from its
+    // additional layer information key.
+    static QString adjustmentKindName(const QByteArray &key);
+
     // Resolve a layer-property colour to either a `Theme.<token>` identifier
     // (when the layer carries a Variables binding for `propertyKey`, e.g.
     // "fill" or "stroke") or the literal `"#aarrggbb"` form. Callers append

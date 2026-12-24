@@ -11,6 +11,11 @@
 // Normal) and reported as "<layer> / blend mode <Name>". QtQuick with a blend
 // shader (EffectMaker) still draws the blend natively and reports nothing.
 //
+// Attributes the QML exporters used to drop without a report are reported
+// too: effects of text layers, a vector mask in NoGPU / Qt for MCUs, a vector
+// mask feather without MultiEffect, and the text features the Qt for MCUs
+// Text leaves out. The element stays and no image is generated for it.
+//
 // Fixtures are written with QPsdWriter (../shared/policyfixtures.h); they are
 // no ground truth and nothing here compares pixels.
 
@@ -30,6 +35,9 @@ using namespace Qt::StringLiterals;
 namespace {
 
 using Unsupported = QPsdExporterPlugin::UnsupportedAttribute;
+
+// The pixel layer with a vector mask written by vectorMaskKeptAndReported()
+constexpr char MaskedLayerName[] = "Policy Masked Pixel";
 
 // Every PNG of the export, relative to its root
 QStringList pngsIn(const QString &dir)
@@ -79,6 +87,15 @@ private slots:
     void noLayersKeepsMergedImage_data();
     void noLayersKeepsMergedImage();
 
+    // Attributes that used to be dropped without a report
+    void textEffectKeptAndReported_data();
+    void textEffectKeptAndReported();
+    void vectorMaskKeptAndReported_data();
+    void vectorMaskKeptAndReported();
+    void vectorMaskFeatherReported();
+    void mcuTextFeatureReported_data();
+    void mcuTextFeatureReported();
+
 private:
     // Exports psd with the plugin `key` (and, if set, its effectMode);
     // returns the plugin used, nullptr on failure
@@ -88,6 +105,7 @@ private:
     QTemporaryDir m_fixtures;
     QString m_multiply;
     QString m_noLayers;
+    QString m_textStroke;
 };
 
 void tst_PsdExporterQtQuickUnsupported::initTestCase()
@@ -98,6 +116,8 @@ void tst_PsdExporterQtQuickUnsupported::initTestCase()
     QVERIFY2(!m_multiply.isEmpty(), qPrintable(error));
     m_noLayers = PolicyFixtures::writeNoLayers(m_fixtures.path(), &error);
     QVERIFY2(!m_noLayers.isEmpty(), qPrintable(error));
+    m_textStroke = PolicyFixtures::writeTextStroke(m_fixtures.path(), &error);
+    QVERIFY2(!m_textStroke.isEmpty(), qPrintable(error));
 }
 
 QPsdExporterPlugin *tst_PsdExporterQtQuickUnsupported::exportPsd(const QString &psd, const QByteArray &key,
@@ -280,6 +300,189 @@ void tst_PsdExporterQtQuickUnsupported::noLayersKeepsMergedImage()
     const QString qml = generatedQml(out.path());
     QVERIFY2(qml.contains(u"source: \"images/merged.png\""_s), qPrintable(qml));
     QVERIFY(exporter->unsupportedAttributes().isEmpty());
+}
+
+void tst_PsdExporterQtQuickUnsupported::textEffectKeptAndReported_data()
+{
+    QTest::addColumn<QByteArray>("key");
+    QTest::addColumn<QByteArray>("effectMode");
+
+    QTest::newRow("QtQuick EffectMaker") << "QtQuick"_ba << "EffectMaker"_ba;
+    QTest::newRow("QtQuick Qt5Effects") << "QtQuick"_ba << "Qt5Effects"_ba;
+    QTest::newRow("QtQuick NoGPU") << "QtQuick"_ba << "NoGPU"_ba;
+    QTest::newRow("Qt for MCUs") << "QtForMCU"_ba << QByteArray();
+}
+
+// A stroke effect on a text layer: no Text draws it. The Text is kept, the
+// stroke is reported by layer name and nothing is rasterized.
+void tst_PsdExporterQtQuickUnsupported::textEffectKeptAndReported()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, effectMode);
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(m_textStroke, key, effectMode, out.path());
+    QVERIFY(exporter);
+
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(qml.contains(u"Text {"_s), qPrintable(qml));
+    QVERIFY2(qml.contains(u"text: \"%1\""_s.arg(QString::fromLatin1(PolicyFixtures::TextContent))), qPrintable(qml));
+    // Only the pixel layer's own PNG
+    QCOMPARE(pngsIn(out.path()), QStringList({ u"images/policy_pixel.png"_s }));
+
+    const Unsupported stroke{ QString::fromLatin1(PolicyFixtures::TextLayerName), u"stroke effect"_s };
+    QVERIFY2(exporter->unsupportedAttributes().contains(stroke),
+             qPrintable(readFile(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()))));
+    const QString report = readFile(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QVERIFY2(report.contains(u"Policy Stroked Text\tstroke effect\n"_s), qPrintable(report));
+}
+
+void tst_PsdExporterQtQuickUnsupported::vectorMaskKeptAndReported_data()
+{
+    blendLayerKeptAndReported_data();
+}
+
+// A pixel layer with a vector mask (a rectangle inside the layer), written
+// like the shared fixtures (../shared/policyfixtures.h: no ground truth).
+// NoGPU and Qt for MCUs draw no mask: the layer is kept unmasked, the mask
+// is reported by layer name and nothing is rasterized.
+void tst_PsdExporterQtQuickUnsupported::vectorMaskKeptAndReported()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, effectMode);
+
+    using namespace PolicyFixtures;
+    using namespace PolicyFixtures::detail;
+    const QRect maskRect(QPoint(70, 70), QPoint(129, 129));
+    const Layer masked = makeLayer(MaskedLayerName, FeatureRect, MultiplyColor, {
+        { "lyid", layerId(FeatureLayerId) },
+        { "vmsk", rectangleVectorMask(maskRect) },
+    });
+    QString error;
+    const QString psd = write(m_fixtures.path(), u"policy_masked_pixel.psd"_s,
+                              { pixelLayer(), masked }, mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    // The fixture is read as a pixel layer with a vector mask
+    {
+        QPsdGuiLayerTreeItemModel guiModel;
+        QPsdExporterTreeItemModel model;
+        model.setSourceModel(&guiModel);
+        model.load(psd);
+        QCOMPARE(model.rowCount({}), 2);
+        const auto *item = model.layerItem(model.index(0, 0, {}));
+        QVERIFY(item);
+        QCOMPARE(item->name(), QString::fromLatin1(MaskedLayerName));
+        QCOMPARE(item->type(), QPsdAbstractLayerItem::Image);
+        QVERIFY(item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None);
+    }
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(psd, key, effectMode, out.path());
+    QVERIFY(exporter);
+
+    // The layer is kept as its own image, unmasked, and nothing else is written
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(qml.contains(u"\"images/policy_masked_pixel.png\""_s), qPrintable(qml));
+    QVERIFY2(!qml.contains(u"maskSource"_s), qPrintable(qml));
+    QVERIFY2(!qml.contains(u"clip: true"_s), qPrintable(qml));
+    QCOMPARE(pngsIn(out.path()), QStringList({ u"images/policy_masked_pixel.png"_s, u"images/policy_pixel.png"_s }));
+
+    const QList<Unsupported> expected = {
+        { QString::fromLatin1(MaskedLayerName), u"vector mask"_s },
+    };
+    QCOMPARE(exporter->unsupportedAttributes(), expected);
+    const QString report = readFile(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QCOMPARE(report, u"Policy Masked Pixel\tvector mask\n"_s);
+}
+
+// The Photoshop-authored psd-zoo file mask/vector_mask_feather.psd: a shape
+// with a feathered vector mask. Qt5Compat has no blur for it: the shape is
+// kept with a hard edge and the feather is reported.
+void tst_PsdExporterQtQuickUnsupported::vectorMaskFeatherReported()
+{
+    const QString psd = QStringLiteral(PSD_ZOO_DIR) + u"/mask/vector_mask_feather.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("psd-zoo submodule is not checked out");
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(psd, "QtQuick"_ba, "Qt5Effects"_ba, out.path());
+    QVERIFY(exporter);
+
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(qml.contains(u"Shape {"_s) || qml.contains(u"Rectangle {"_s), qPrintable(qml));
+    const QString report = readFile(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    QVERIFY2(exporter->unsupportedAttributes().contains(Unsupported{ u"Feathered Vector"_s, u"vector mask feather"_s }),
+             qPrintable(report));
+    QVERIFY2(report.contains(u"Feathered Vector\tvector mask feather\n"_s), qPrintable(report));
+    // Only the background image layer is written
+    QCOMPARE(pngsIn(out.path()).size(), 1);
+}
+
+void tst_PsdExporterQtQuickUnsupported::mcuTextFeatureReported_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("attribute");
+
+    QTest::newRow("vertical") << u"text/vertical.psd"_s << u"vertical text"_s;
+    QTest::newRow("baseline shift") << u"text/baseline_shift.psd"_s << u"baseline shift"_s;
+    QTest::newRow("horizontal scale") << u"text/horizontal_scale.psd"_s << u"glyph scale"_s;
+    QTest::newRow("rotated") << u"text/rotated.psd"_s << u"text transform"_s;
+    QTest::newRow("list") << u"text/list_bullet.psd"_s << u"list marker"_s;
+}
+
+// Photoshop-authored psd-zoo text files: Qt for MCUs' Text sets font,
+// colour and decorations only. The text stays a Text and what it leaves
+// out is reported on the text layer.
+void tst_PsdExporterQtQuickUnsupported::mcuTextFeatureReported()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, attribute);
+
+    const QString psd = QStringLiteral(PSD_ZOO_DIR) + u'/' + file;
+    if (!QFileInfo::exists(psd))
+        QSKIP("psd-zoo submodule is not checked out");
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QStringList texts;
+    qsizetype imageLayers = 0;
+    std::function<void(const QModelIndex &)> scan = [&](const QModelIndex &parent) {
+        for (int r = 0; r < model.rowCount(parent); ++r) {
+            const QModelIndex index = model.index(r, 0, parent);
+            const auto *item = model.layerItem(index);
+            QVERIFY(item);
+            if (item->type() == QPsdAbstractLayerItem::Text)
+                texts.append(item->name());
+            else if (item->type() == QPsdAbstractLayerItem::Image)
+                ++imageLayers;
+            scan(index);
+        }
+    };
+    scan({});
+    QVERIFY(!texts.isEmpty());
+
+    QTemporaryDir out;
+    out.setAutoRemove(!qEnvironmentVariableIsSet("QTPSD_KEEP_EXPORTS"));
+    auto *exporter = exportPsd(psd, "QtForMCU"_ba, QByteArray(), out.path());
+    QVERIFY(exporter);
+
+    const auto reported = exporter->unsupportedAttributes();
+    const QString report = readFile(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+    const bool onText = std::any_of(reported.cbegin(), reported.cend(), [&](const Unsupported &u) {
+        return u.attribute == attribute && texts.contains(u.layerName);
+    });
+    QVERIFY2(onText, qPrintable(report));
+
+    // The text is not rasterized: a Text, and PNGs for image layers only
+    const QString qml = generatedQml(out.path());
+    QVERIFY2(qml.contains(u"Text {"_s), qPrintable(qml));
+    QCOMPARE(pngsIn(out.path()).size(), imageLayers);
 }
 
 QTEST_MAIN(tst_PsdExporterQtQuickUnsupported)

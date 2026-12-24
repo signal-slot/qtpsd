@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 #include <QtPsdExporter/qpsdqmlexporterplugin.h>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/qpsdtextlayeritem.h>
 
 #include <QtCore/QDir>
@@ -341,8 +342,13 @@ protected:
             child.properties.remove(u"property string blendMode"_s);
     }
 
-    // No ShaderEffect: adjustment layers cannot be rendered at runtime.
-    void applyAdjustmentLayer(const QPsdAbstractLayerItem * /*item*/, Element * /*parent*/, ImportData * /*imports*/, const QPsdAbstractLayerItem * /*clipBase*/ = nullptr) const override {
+    // No ShaderEffect: adjustment layers cannot be rendered at runtime. The
+    // layers below stay unadjusted; the adjustment is reported.
+    void applyAdjustmentLayer(const QPsdAbstractLayerItem *item, Element * /*parent*/, ImportData * /*imports*/, const QPsdAbstractLayerItem * /*clipBase*/ = nullptr) const override {
+        const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+        if (!adjustment)
+            return;
+        reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(adjustment->adjustmentKey())));
     }
 
 private:
