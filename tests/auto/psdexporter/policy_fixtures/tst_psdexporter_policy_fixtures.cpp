@@ -12,6 +12,7 @@
 #include <QtPsdCore/QPsdParser>
 #include <QtPsdCore/QPsdTypeToolObjectSetting>
 #include <QtPsdCore/QPsdVectorMaskSetting>
+#include <QtPsdCore/QPsdVectorStrokeData>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
@@ -92,6 +93,10 @@ private slots:
     void textStroke();
     void adjustment();
     void noLayers();
+    void strokeShape_data();
+    void strokeShape();
+    void customText_data();
+    void customText();
 
 private:
     QTemporaryDir m_dir;
@@ -331,6 +336,101 @@ void tst_PsdExporterPolicyFixtures::noLayers()
     Tree tree(path);
     QCOMPARE(tree.model.size(), QSize(PF::CanvasWidth, PF::CanvasHeight));
     QVERIFY(tree.items.isEmpty());
+}
+
+void tst_PsdExporterPolicyFixtures::strokeShape_data()
+{
+    QTest::addColumn<bool>("vstk");
+    QTest::addColumn<bool>("dashed");
+    QTest::addColumn<bool>("overlay");
+    QTest::addColumn<int>("fillOpacity");
+    QTest::newRow("plain") << false << false << false << 255;
+    QTest::newRow("solid_stroke") << true << false << false << 255;
+    QTest::newRow("dashed_stroke") << true << true << false << 255;
+    QTest::newRow("fill_opacity") << false << false << true << 128;
+    QTest::newRow("all") << true << true << true << 100;
+}
+
+void tst_PsdExporterPolicyFixtures::strokeShape()
+{
+    QFETCH(bool, vstk);
+    QFETCH(bool, dashed);
+    QFETCH(bool, overlay);
+    QFETCH(int, fillOpacity);
+    PF::StrokeShapeOptions options;
+    options.vectorStroke = vstk;
+    options.dashed = dashed;
+    options.colorOverlay = overlay;
+    options.fillOpacity = quint8(fillOpacity);
+    QString error;
+    const QString path = PF::writeStrokeShape(m_dir.path(), u"stroke_shape.psd"_s, options, &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+
+    QPsdParser parser;
+    parser.load(path);
+    const auto record = recordNamed(parser, PF::StrokeShapeLayerName);
+    const auto ali = record.additionalLayerInformation();
+    QCOMPARE(ali.contains("vstk"), vstk);
+    QCOMPARE(ali.contains("iOpa"), fillOpacity != 255);
+    QCOMPARE(effectEnabled(record, "SoFi"), overlay);
+    if (fillOpacity != 255)
+        QCOMPARE(ali.value("iOpa").value<quint8>(), quint8(fillOpacity));
+    if (vstk) {
+        const auto stroke = ali.value("vstk").value<QPsdVectorStrokeData>();
+        QVERIFY(stroke.strokeEnabled());
+        QCOMPARE(stroke.strokeStyleLineWidth().value(), 4.0);
+        QCOMPARE(stroke.strokeStyleLineDashSet().size(), dashed ? 2 : 0);
+    }
+
+    Tree tree(path);
+    const auto *item = tree.items.value(QString::fromLatin1(PF::StrokeShapeLayerName));
+    QVERIFY(item);
+    QCOMPARE(item->type(), QPsdAbstractLayerItem::Shape);
+    if (fillOpacity != 255 && overlay)
+        QCOMPARE(qRound(item->fillOpacity() * 255), fillOpacity);
+}
+
+void tst_PsdExporterPolicyFixtures::customText_data()
+{
+    QTest::addColumn<double>("tracking");
+    QTest::addColumn<double>("leading");
+    QTest::addColumn<bool>("paragraph");
+    QTest::newRow("plain") << 0.0 << 0.0 << false;
+    QTest::newRow("tracking") << 100.0 << 0.0 << false;
+    QTest::newRow("leading") << 0.0 << 40.0 << false;
+    QTest::newRow("paragraph") << 0.0 << 0.0 << true;
+}
+
+void tst_PsdExporterPolicyFixtures::customText()
+{
+    QFETCH(double, tracking);
+    QFETCH(double, leading);
+    QFETCH(bool, paragraph);
+    PF::CustomTextOptions options;
+    options.tracking = tracking;
+    options.leading = leading;
+    options.paragraph = paragraph;
+    QString error;
+    const QString path = PF::writeCustomText(m_dir.path(), u"custom_text.psd"_s, options, &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+
+    QPsdParser parser;
+    parser.load(path);
+    const auto record = recordNamed(parser, PF::CustomTextLayerName);
+    const auto tysh = record.additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    QCOMPARE(tysh.textData().data().value("Txt ").toString(), QString::fromLatin1(PF::TextContent));
+
+    Tree tree(path);
+    const auto *item = tree.items.value(QString::fromLatin1(PF::CustomTextLayerName));
+    QVERIFY(item);
+    QCOMPARE(item->type(), QPsdAbstractLayerItem::Text);
+    const auto *text = static_cast<const QPsdTextLayerItem *>(item);
+    QString content;
+    for (const auto &run : text->runs())
+        content += run.text;
+    QCOMPARE(content.trimmed(), QString::fromLatin1(PF::TextContent));
+    if (leading > 0.0)
+        QVERIFY(text->runs().first().lineHeight > 0);
 }
 
 QTEST_MAIN(tst_PsdExporterPolicyFixtures)

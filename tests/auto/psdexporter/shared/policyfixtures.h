@@ -102,6 +102,7 @@
 #include <QtPsdCore/QPsdLayerRecord>
 #include <QtPsdCore/QPsdTypeToolObjectSetting>
 #include <QtPsdCore/QPsdUnitFloat>
+#include <QtPsdCore/QPsdVectorStrokeData>
 #include <QtPsdWriter/QPsdWriter>
 
 #include <QtCore/QBuffer>
@@ -154,6 +155,11 @@ inline constexpr char DissolveId[] = "dissolve";
 inline constexpr char TextStrokeId[] = "text_stroke";
 inline constexpr char LevelsId[] = "levels";
 inline constexpr char NoLayersId[] = "no_layers";
+
+// Extra fixtures (not part of writeAll()): the writers below take the file
+// name from the caller
+inline constexpr char StrokeShapeLayerName[] = "Policy Stroke Shape";
+inline constexpr char CustomTextLayerName[] = "Policy Custom Text";
 
 enum class GradientKind { Diamond, Angle };
 
@@ -746,6 +752,219 @@ inline QMap<QString, QString> writeAll(const QString &dir, QString *error = null
     add(LevelsId, writeAdjustment(dir, &e), e);
     add(NoLayersId, writeNoLayers(dir, &e), e);
     return paths;
+}
+
+
+// ---------------------------------------------------------------------------
+// Extra writers (not in writeAll()): vector stroke (vstk), fill opacity (iOpa)
+// and custom text. Same conventions as above: generated data only, pixel
+// caches transparent, merged image a placeholder.
+
+// Options of writeStrokeShape(). A vstk is written when `vectorStroke` is set.
+struct StrokeShapeOptions {
+    bool colorOverlay = false;   // lfx2 SoFi; makes fill opacity a separate value
+    quint8 fillOpacity = 255;    // iOpa is written when not 255
+    bool vectorStroke = false;   // write a vstk
+    bool dashed = false;         // vstk dash set 4,2
+    double strokeWidth = 4.0;    // vstk width in px
+    QColor strokeColor = Qt::red;
+};
+
+// Options of writeCustomText()
+struct CustomTextOptions {
+    QString text = QString::fromLatin1(TextContent);
+    double tracking = 0.0;       // style Tracking, written when not 0
+    double leading = 0.0;        // style Leading, written when > 0 (AutoLeading false)
+    bool paragraph = false;      // box text: Rendered/Shapes/Children BoxBounds
+    double fontSize = 24.0;
+    QColor color = QColor(20, 60, 220);
+};
+
+namespace detail {
+
+// A 'vstk' value: the strokeStyle descriptor serialized like the file section
+inline QVariant vectorStroke(const StrokeShapeOptions &o)
+{
+    const QVariantList dashes = o.dashed
+            ? QVariantList { unitFloat("#Nne", 4.0), unitFloat("#Nne", 2.0) }
+            : QVariantList {};
+    const QPsdDescriptor d = descriptor("strokeStyle", {
+        { "strokeStyleVersion", 2 },
+        { "strokeEnabled", true },
+        { "fillEnabled", true },
+        { "strokeStyleLineWidth", unitFloat("#Pxl", o.strokeWidth) },
+        { "strokeStyleLineDashOffset", unitFloat("#Pnt", 0.0) },
+        { "strokeStyleMiterLimit", 100.0 },
+        { "strokeStyleLineCapType", enumValue("strokeStyleLineCapType", "strokeStyleButtCap") },
+        { "strokeStyleLineJoinType", enumValue("strokeStyleLineJoinType", "strokeStyleMiterJoin") },
+        { "strokeStyleLineAlignment", enumValue("strokeStyleLineAlignment", "strokeStyleAlignInside") },
+        { "strokeStyleScaleLock", false },
+        { "strokeStyleStrokeAdjust", false },
+        { "strokeStyleLineDashSet", dashes },
+        { "strokeStyleBlendMode", enumValue("BlnM", "Nrml") },
+        { "strokeStyleOpacity", unitFloat("#Prc", 100.0) },
+        { "strokeStyleContent", var(descriptor("solidColorLayer", { { "Clr ", rgb(o.strokeColor) } })) },
+        { "strokeStyleResolution", 72.0 },
+    });
+    QByteArray bytes = u32(16); // version
+    QBuffer out(&bytes);
+    out.open(QIODevice::Append);
+    d.write(&out);
+    out.close();
+    QBuffer in(&bytes);
+    in.open(QIODevice::ReadOnly);
+    return QVariant::fromValue(QPsdVectorStrokeData(&in, quint32(bytes.size())));
+}
+
+inline QVariant customTypeTool(const CustomTextOptions &o, const QPointF &origin,
+                               const QRectF &bounds)
+{
+    const QCborArray fill { 1.0, o.color.redF(), o.color.greenF(), o.color.blueF() };
+    const QCborMap fillColor { { u"Type"_s, 1 }, { u"Values"_s, fill } };
+    QCborMap styleData {
+        { u"Font"_s, 0 },
+        { u"FontSize"_s, o.fontSize },
+        { u"AutoKerning"_s, true },
+        { u"FillColor"_s, fillColor },
+    };
+    if (o.tracking != 0.0)
+        styleData.insert(u"Tracking"_s, o.tracking);
+    if (o.leading > 0.0) {
+        styleData.insert(u"AutoLeading"_s, false);
+        styleData.insert(u"Leading"_s, o.leading);
+    }
+    const qint64 length = o.text.size() + 1;
+    QCborMap engineDict {
+        { u"Editor"_s, QCborMap { { u"Text"_s, o.text + u'\r' } } },
+        { u"ParagraphRun"_s, QCborMap {
+              { u"RunArray"_s, QCborArray { QCborMap {
+                    { u"ParagraphSheet"_s, QCborMap {
+                          { u"DefaultStyleSheet"_s, 0 },
+                          { u"Properties"_s, QCborMap { { u"Justification"_s, 0 } } },
+                      } },
+                } } },
+              { u"RunLengthArray"_s, QCborArray { length } },
+              { u"IsJoinable"_s, 1 },
+          } },
+        { u"StyleRun"_s, QCborMap {
+              { u"RunArray"_s, QCborArray { QCborMap {
+                    { u"StyleSheet"_s, QCborMap { { u"StyleSheetData"_s, styleData } } },
+                } } },
+              { u"RunLengthArray"_s, QCborArray { length } },
+              { u"IsJoinable"_s, 2 },
+          } },
+        { u"AntiAlias"_s, 4 },
+        { u"UseFractionalGlyphWidths"_s, true },
+    };
+    if (o.paragraph) {
+        const QCborMap child {
+            { u"ShapeType"_s, 1 },
+            { u"Cookie"_s, QCborMap { { u"Photoshop"_s, QCborMap {
+                  { u"BoxBounds"_s, QCborArray { bounds.left(), bounds.top(), bounds.right(), bounds.bottom() } },
+              } } } },
+        };
+        engineDict.insert(u"Rendered"_s, QCborMap { { u"Shapes"_s, QCborMap {
+            { u"Children"_s, QCborArray { child } },
+        } } });
+    }
+    const QCborMap resources {
+        { u"FontSet"_s, QCborArray { QCborMap {
+              { u"Name"_s, u"ArialMT"_s },
+              { u"Script"_s, 0 },
+              { u"FontType"_s, 1 },
+              { u"Synthetic"_s, 0 },
+          } } },
+        { u"StyleSheetSet"_s, QCborArray { QCborMap {
+              { u"Name"_s, u"Normal RGB"_s },
+              { u"StyleSheetData"_s, styleData },
+          } } },
+    };
+    const QCborMap root {
+        { u"EngineDict"_s, engineDict },
+        { u"ResourceDict"_s, resources },
+        { u"DocumentResources"_s, resources },
+    };
+    QByteArray engine = "\n\n";
+    engineMap(engine, root, 0);
+
+    const auto box = [&](const QByteArray &classID) {
+        return var(descriptor(classID, {
+            { "Left", unitFloat("#Pnt", bounds.left()) },
+            { "Top ", unitFloat("#Pnt", bounds.top()) },
+            { "Rght", unitFloat("#Pnt", bounds.right()) },
+            { "Btom", unitFloat("#Pnt", bounds.bottom()) },
+        }));
+    };
+    const QPsdDescriptor textData = descriptor("TxLr", {
+        { "Txt ", o.text },
+        { "textGridding", enumValue("textGridding", "None") },
+        { "Ornt", enumValue("Ornt", "Hrzn") },
+        { "AntA", enumValue("Annt", "antiAliasSharp") },
+        { "bounds", box("bounds") },
+        { "boundingBox", box("boundingBox") },
+        { "TextIndex", 0 },
+        { "EngineData", engine },
+    });
+    const QPsdDescriptor warpData = descriptor("warp", {
+        { "warpStyle", enumValue("warpStyle", "warpNone") },
+        { "warpValue", 0.0 },
+        { "warpPerspective", 0.0 },
+        { "warpPerspectiveOther", 0.0 },
+        { "warpRotate", enumValue("Ornt", "Hrzn") },
+    });
+    QPsdTypeToolObjectSetting tysh;
+    tysh.setTransform({ 1.0, 0.0, 0.0, 1.0, origin.x(), origin.y() });
+    tysh.setTextData(textData);
+    tysh.setWarpData(warpData);
+    tysh.setRectF(bounds);
+    return QVariant::fromValue(tysh);
+}
+
+} // namespace detail
+
+// Shape layer StrokeShapeLayerName (solid fill + vector mask FeatureRect) over
+// the pixel layer, with the options' colour overlay, fill opacity (iOpa) and
+// vector stroke (vstk)
+inline QString writeStrokeShape(const QString &dir, const QString &fileName,
+                                const StrokeShapeOptions &options = {}, QString *error = nullptr)
+{
+    using namespace detail;
+    QHash<QByteArray, QVariant> ali {
+        { "lyid", layerId(FeatureLayerId) },
+        { "SoCo", var(descriptor("null", { { "Clr ", rgb(EffectsShapeFillColor) } })) },
+        { "vmsk", rectangleVectorMask(FeatureRect) },
+    };
+    if (options.colorOverlay)
+        ali.insert("lfx2", effects({ { "SoFi", var(descriptor("SoFi", {
+            { "enab", true },
+            { "present", true },
+            { "showInDialog", true },
+            { "Md  ", enumValue("BlnM", "Nrml") },
+            { "Opct", unitFloat("#Prc", 100.0) },
+            { "Clr ", rgb(Qt::green) },
+        })) } }));
+    if (options.fillOpacity != 255)
+        ali.insert("iOpa", QVariant::fromValue(options.fillOpacity));
+    if (options.vectorStroke)
+        ali.insert("vstk", vectorStroke(options));
+    const Layer shape = makeLayer(StrokeShapeLayerName, FeatureRect, QColor(), ali);
+    return write(dir, fileName, { pixelLayer(), shape }, mergedImage(), error);
+}
+
+// Text layer CustomTextLayerName with the options' text, tracking, leading and
+// paragraph (box) form, over the pixel layer
+inline QString writeCustomText(const QString &dir, const QString &fileName,
+                               const CustomTextOptions &options = {}, QString *error = nullptr)
+{
+    using namespace detail;
+    const QPointF origin(40, 100);
+    const QRectF bounds(QPointF(0, -24), QPointF(120, 6));
+    const QRect rect = bounds.translated(origin).toAlignedRect();
+    const Layer text = makeLayer(CustomTextLayerName, rect, QColor(), {
+        { "lyid", layerId(FeatureLayerId) },
+        { "TySh", customTypeTool(options, origin, bounds) },
+    });
+    return write(dir, fileName, { pixelLayer(), text }, mergedImage(), error);
 }
 
 } // namespace PolicyFixtures
