@@ -1013,6 +1013,10 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     const bool hasEffects = !image->dropShadow().isEmpty() || !image->effects().isEmpty() || image->border();
     const bool needsFillOpacity = hasEffects && fillOpacity < 1.0;
 
+    // Policy: the gradient overlay is not painted into the asset
+    if (image->hasGradientOverlay())
+        reportUnsupported(image, u"gradient overlay effect"_s);
+
     QString name;
     bool done = false;
     const auto linkedFile = image->linkedFile();
@@ -1025,7 +1029,6 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
             if (needsFillOpacity) {
                 applyFillOpacity(qimage, fillOpacity);
             }
-            qimage = image->applyGradient(qimage);
             name = sanitizeImageName(QFileInfo(linkedFile.name).baseName(), linkedFile.uniqueId);
             done = saveImageAsset(name, qimage);
         }
@@ -1038,7 +1041,6 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
         if (needsFillOpacity) {
             applyFillOpacity(qimage, fillOpacity);
         }
-        qimage = image->applyGradient(qimage);
         name = sanitizeImageName(image->name());
         saveImageAsset(name, qimage);
     }
