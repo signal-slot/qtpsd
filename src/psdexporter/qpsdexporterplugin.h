@@ -107,6 +107,9 @@ public:
     // Report an attribute that was omitted because the target cannot
     // express it. Emits a warning, records the (layer, attribute) pair once
     // and appends it to unsupportedReportFileName() in the export root.
+    // An item with an empty name is reported as "<unnamed layer #ID>" (ID is
+    // the item's layer id), or "<unnamed layer>" for a null item. Hidden
+    // layers are reported like visible ones.
     void reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const;
     void reportUnsupported(const QString &layerName, const QString &attribute) const;
     // What the last export reported, in report order, without duplicates.

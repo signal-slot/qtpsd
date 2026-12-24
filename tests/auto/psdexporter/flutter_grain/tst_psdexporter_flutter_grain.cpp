@@ -98,7 +98,7 @@ void tst_FlutterGrain::addFiles()
         const QString name = file.chopped(4);
         const bool visible = name != "grain_hidden"_L1;
         QTest::newRow(qPrintable(name)) << u"adjustment/"_s + name << 0
-                                        << (name == "grain_clipped"_L1) << visible << visible;
+                                        << (name == "grain_clipped"_L1) << visible << true; // hidden is reported too
     }
     // Inside an artboard
     QTest::newRow("artboard_with_text_and_adjustment")
@@ -205,7 +205,7 @@ void tst_FlutterGrain::exported()
     QCOMPARE(e.grains.size(), 1);
     const Grain &g = e.grains.first();
 
-    // Reported with the layer name, once a visible grain is left out
+    // Reported with the layer name, also for a hidden grain
     const QPsdExporterPlugin::UnsupportedAttribute entry{ g.name, u"adjustment layer Grain"_s };
     QCOMPARE(e.reported.contains(entry), reported);
     QFile report(e.dir + u'/' + QPsdExporterPlugin::unsupportedReportFileName());

@@ -174,7 +174,10 @@ void QPsdExporterPlugin::beginUnsupportedReport(const QString &reportDir) const
 
 void QPsdExporterPlugin::reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const
 {
-    reportUnsupported(item ? item->name() : QString(), attribute);
+    QString label = item ? item->name() : QString();
+    if (label.isEmpty())
+        label = item ? u"<unnamed layer #%1>"_s.arg(item->id()) : u"<unnamed layer>"_s;
+    reportUnsupported(label, attribute);
 }
 
 void QPsdExporterPlugin::reportUnsupported(const QString &layerName, const QString &attribute) const

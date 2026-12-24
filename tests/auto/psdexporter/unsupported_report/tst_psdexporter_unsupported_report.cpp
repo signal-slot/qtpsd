@@ -7,6 +7,8 @@
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 
+#include "policyfixtures.h"
+
 #include <functional>
 #include <memory>
 
@@ -97,6 +99,8 @@ private slots:
     void reportFileContent();
     void noFileWhenNothingReported();
     void resetBetweenExports();
+    void unnamedItemLabel();
+    void hiddenLayerIsReported();
 
 private:
     std::unique_ptr<Document> doc;
@@ -231,6 +235,64 @@ void tst_PsdExporterUnsupportedReport::resetBetweenExports()
     // A second plugin instance starts empty and does not see another's list.
     ReportingExporter other;
     QVERIFY(other.unsupportedAttributes().isEmpty());
+}
+
+// An item without a name is labelled "<unnamed layer #ID>" in the warning,
+// the list and the report file
+void tst_PsdExporterUnsupportedReport::unnamedItemLabel()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    auto unnamed = load(u"shape/circle.psd"_s);
+    auto *item = const_cast<QPsdAbstractLayerItem *>(firstLayer(unnamed->model));
+    QVERIFY(item);
+    item->setName(QString());
+    item->setId(42);
+    ReportingExporter exporter;
+    exporter.reports = [&](const QPsdExporterPlugin *p) {
+        p->reportUnsupported(item, u"gradient fill"_s);
+    };
+    const QString label = u"<unnamed layer #42>"_s;
+    expectWarning(warning(label, u"gradient fill"_s));
+    QVERIFY(exporter.exportTo(&unnamed->model, tmp.path(), {}));
+    const QList<Entry> expected { { label, u"gradient fill"_s } };
+    QCOMPARE(exporter.unsupportedAttributes(), expected);
+    QCOMPARE(readReport(QDir(tmp.path())), "<unnamed layer #42>\tgradient fill\n"_ba);
+}
+
+// A layer hidden by its export hint is reported like a visible one (Figma)
+void tst_PsdExporterUnsupportedReport::hiddenLayerIsReported()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QString error;
+    const QString psd = PolicyFixtures::writeEffectsShape(tmp.filePath(u"psd"_s), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    auto *plugin = QPsdExporterPlugin::plugin("figma");
+    QVERIFY(plugin);
+    QList<Entry> reports[2];
+    for (int hidden = 0; hidden < 2; ++hidden) {
+        QPsdGuiLayerTreeItemModel gui;
+        QPsdExporterTreeItemModel model;
+        model.setSourceModel(&gui);
+        model.load(psd);
+        if (hidden) {
+            for (int row = 0; row < model.rowCount(); ++row) {
+                const QModelIndex index = model.index(row, 0);
+                auto hint = model.layerHint(index);
+                hint.visible = false;
+                model.setLayerHint(index, hint);
+            }
+        }
+        QPsdExporterPlugin::ExportConfig config;
+        config.targetSize = model.size();
+        QVERIFY(QDir().mkpath(tmp.filePath(u"out%1"_s.arg(hidden))));
+        QVERIFY(plugin->exportTo(&model, tmp.filePath(u"out%1/export.figma.json"_s.arg(hidden)), config));
+        reports[hidden] = plugin->unsupportedAttributes();
+    }
+    QVERIFY(!reports[0].isEmpty());
+    QCOMPARE(reports[1], reports[0]);
 }
 
 QTEST_MAIN(tst_PsdExporterUnsupportedReport)
