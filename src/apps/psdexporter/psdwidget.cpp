@@ -6,6 +6,7 @@
 
 #include "psdtreeitemmodel.h"
 #include "exportdialog.h"
+#include "unsupportedlines.h"
 
 #include <QtPsdGui/QPsdFolderLayerItem>
 #include <QtPsdGui/QPsdTextLayerItem>
@@ -1266,9 +1267,7 @@ void PsdWidget::exportTo(QPsdExporterPlugin *exporter, QSettings *settings)
     }
 
     // Lines "layer: attribute" the exporter left out; empty when nothing was omitted.
-    QStringList unsupportedLines;
-    for (const auto &u : exporter->unsupportedAttributes())
-        unsupportedLines << tr("%1: %2").arg(u.layerName, u.attribute);
+    const QStringList unsupportedLines = unsupportedAttributeLines(exporter->unsupportedAttributes());
 
     if (exporter->exportType() == QPsdExporterPlugin::File) {
         QMessageBox msgBox(this);

@@ -9,6 +9,7 @@ qt_internal_add_app(psdexporter
         exportdialog.h exportdialog.cpp exportdialog.ui
         importerproject.h importerproject.cpp
         psdtreeitemmodel.h psdtreeitemmodel.cpp
+        unsupportedlines.h
     LIBRARIES
         Qt::Widgets
         Qt::PsdWidget
