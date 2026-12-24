@@ -84,11 +84,10 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     // A Normal colour overlay at full opacity is native (reactnative_effects)
     row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
         { u"layer 'ColorOverlayBlend': effect color overlay unsupported"_s });
-    row("effect/multiple_effects.psd", 19.5,  // 21.62
-        { u"layer 'MultiEffect': effect color overlay unsupported"_s,
-          u"layer 'MultiEffect': effect drop shadow unsupported"_s });
-    row("text/with_effect.psd", 77.5,  // 79.57
-        { u"layer 'STYLED': effect drop shadow unsupported"_s });
+    // Drop shadows are native boxShadow / textShadow (reactnative_effects)
+    row("effect/multiple_effects.psd", 26.0,  // 27.91
+        { u"layer 'MultiEffect': effect color overlay unsupported"_s });
+    row("text/with_effect.psd", 97.5, {});    // 99.99
     // A document without layers: the whole merged.png. Not rendered here,
     // ReactNativeCapture::exportAndCapture() refuses models without rows
     // (scripts/measure_exporter_similarity.sh measures it: 100.00)

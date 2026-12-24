@@ -13,6 +13,7 @@
 #include <cmath>
 #include <functional>
 #include <optional>
+#include <utility>
 
 #include <QtGui/QBrush>
 #include <QtGui/QConicalGradient>
@@ -26,9 +27,11 @@
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/qpsddescriptor.h>
 #include <QtPsdCore/qpsdenum.h>
+#include <QtPsdCore/qpsdunitfloat.h>
 #include <QtPsdCore/qpsdvectorstrokedata.h>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
+#include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -68,6 +71,10 @@ public:
         QList<StyleProperty> styles;
         QList<Element> children;
         QString textContent;
+        // Elements the parent draws right below and above this one (the
+        // boxShadow Views of an image layer, layerShadowStyles())
+        QList<Element> below;
+        QList<Element> above;
     };
 
 private:
@@ -101,6 +108,31 @@ private:
     QString outputSvgFill(const QPsdShapeLayerItem *shape, ShapeFill kind, Element *svg,
                           const std::function<QColor(const QColor &)> &color, bool *opaque) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    // Where the drop shadows, inner shadows and outer glows of a layer can
+    // be drawn natively (layerShadowStyles())
+    enum class ShadowTarget {
+        None,       // nowhere: every one is reported
+        View,       // the box of a View (boxShadow, inset for inner shadows)
+        Text,       // the glyphs of a Text (textShadow*, one shadow)
+    };
+    // The boxShadow entries of a View target, outside the box and inset
+    struct BoxShadows {
+        QStringList outer;
+        QStringList inset;
+    };
+    BoxShadows outputShadows(const QPsdAbstractLayerItem *item, ShadowTarget target, Element *element,
+                             const QString &reason = {}) const;
+    static void appendBoxShadow(Element *element, const QStringList &entries);
+    // Append element to the children of parent between its below and above
+    static void appendElement(Element *parent, Element element)
+    {
+        parent->children.append(std::exchange(element.below, {}));
+        const QList<Element> above = std::exchange(element.above, {});
+        parent->children.append(element);
+        parent->children.append(above);
+    }
+    QString outputSvgStroke(const QPsdShapeLayerItem *shape, const QPsdBorder *effect, const QRectF &effectBox,
+                            Element *svg, const std::function<QColor(const QColor &)> &color) const;
     void reportUnsupported(const QModelIndex &index) const;
     QString outputPathData(const QPainterPath &path) const;
 
@@ -605,6 +637,8 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         horizontalAlignmentString(firstRun.alignment, {"'left'"_L1, "'right'"_L1, "'center'"_L1, "'justify'"_L1})});
     // Android adds the font's extra top/bottom padding unless told not to
     element->styles.append({"includeFontPadding"_L1, "false"_L1});
+    // A drop shadow (or outer glow) of the glyphs; nested spans inherit it
+    outputShadows(text, ShadowTarget::Text, element);
     return true;
 }
 
@@ -752,6 +786,7 @@ const QList<QLatin1StringView> &svgPropOrder()
         "cx"_L1, "cy"_L1, "r"_L1, "fx"_L1, "fy"_L1,
         "width"_L1, "height"_L1, "offset"_L1, "stopColor"_L1, "stopOpacity"_L1,
         "gradientTransform"_L1, "patternTransform"_L1, "preserveAspectRatio"_L1, "href"_L1,
+        "transform"_L1,
     };
     return order;
 }
@@ -771,6 +806,38 @@ QList<QPsdExporterReactNativePlugin::Element> svgStops(const QGradientStops &sto
         ret.append(s);
     }
     return ret;
+}
+
+// Make paint the SVG LinearGradient or RadialGradient of g (geometry in
+// layer pixels, the export scale in gradientTransform, colours mapped by
+// color); false for the other gradient types
+bool svgGradientPaint(const QGradient *g, const QTransform &exportScale, const std::function<QColor(const QColor &)> &color,
+                      QPsdExporterReactNativePlugin::Element *paint)
+{
+    if (g->type() == QGradient::LinearGradient) {
+        const auto *linear = static_cast<const QLinearGradient *>(g);
+        paint->type = "LinearGradient"_L1;
+        paint->props.insert("x1"_L1, svgNumber(linear->start().x()));
+        paint->props.insert("y1"_L1, svgNumber(linear->start().y()));
+        paint->props.insert("x2"_L1, svgNumber(linear->finalStop().x()));
+        paint->props.insert("y2"_L1, svgNumber(linear->finalStop().y()));
+    } else if (g->type() == QGradient::RadialGradient) {
+        const auto *radial = static_cast<const QRadialGradient *>(g);
+        paint->type = "RadialGradient"_L1;
+        paint->props.insert("cx"_L1, svgNumber(radial->center().x()));
+        paint->props.insert("cy"_L1, svgNumber(radial->center().y()));
+        paint->props.insert("r"_L1, svgNumber(radial->radius()));
+        paint->props.insert("fx"_L1, svgNumber(radial->focalPoint().x()));
+        paint->props.insert("fy"_L1, svgNumber(radial->focalPoint().y()));
+    } else {
+        return false;
+    }
+    paint->props.insert("gradientUnits"_L1, u"userSpaceOnUse"_s);
+    const QString transform = svgTransform(exportScale);
+    if (!transform.isEmpty())
+        paint->props.insert("gradientTransform"_L1, transform);
+    paint->children = svgStops(g->stops(), color);
+    return true;
 }
 
 // The GdFl descriptor of a gradient fill layer (empty without one)
@@ -804,6 +871,231 @@ const QPsdBorder *nativeImageBorder(const QPsdAbstractLayerItem *item)
         || item->borders().size() > 1)
         return nullptr;
     return border;
+}
+
+// The stroke effect of a shape layer React Native draws as the shape's own
+// SVG stroke: one enabled stroke on a shape without a vector stroke (the
+// effect then follows the shape's outline), filled with one colour, a
+// linear, radial or reflected gradient, or a pattern whose image is there
+const QPsdBorder *shapeStrokeEffect(const QPsdAbstractLayerItem *item, const QPsdGuiLayerTreeItemModel *gui)
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    if (!shape || shape->pen().style() != Qt::NoPen
+        || !QPsdLayerBake::layerEffects(item).testFlag(QPsdLayerBake::Capabilities::Stroke))
+        return nullptr;
+    const auto *border = item->border();
+    if (!border || !border->isEnable() || border->size() <= 0 || item->borders().size() > 1)
+        return nullptr;
+    switch (border->fillType()) {
+    case QPsdBorder::Solid:
+        return border;
+    case QPsdBorder::Gradient: {
+        const QByteArray type = border->gradientType();
+        if (type != "Lnr " && type != "Rdl " && type != "Rflc")
+            return nullptr;
+        const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                               border->isGradientReversed());
+        return spec.colorStops.isEmpty() ? nullptr : border;
+    }
+    case QPsdBorder::Pattern:
+        if (!border->patternFill() || !gui || gui->patternImage(border->patternFill()->patternID()).isNull())
+            return nullptr;
+        return border;
+    }
+    return nullptr;
+}
+
+// ---- Layer shadows (boxShadow, textShadow) -----------------------------------
+// Drop shadow, inner shadow and outer glow as Photoshop stores them in the
+// lfx2/lmfx descriptor. React Native draws them natively where their shape
+// is the box of a View (boxShadow, inset for the inner shadow) or the glyphs
+// of a Text (textShadow*); the rest is left out and reported.
+
+struct LayerShadow
+{
+    enum Kind { Drop, Inner, OuterGlow };
+    Kind kind = Drop;
+    QColor color = Qt::black;
+    QPsdBlend::Mode blendMode = QPsdBlend::Multiply;
+    qreal opacity = 0.75;
+    qreal angle = 120;      // light angle, counter-clockwise from +x
+    qreal distance = 0;
+    qreal size = 0;
+    qreal spread = 0;       // spread / choke, 0-1
+    qreal noise = 0;        // 0-1
+    bool linearContour = true;
+    bool gradientGlow = false;
+    bool knockout = true;   // drop shadow: "Layer Knocks Out Drop Shadow"
+};
+
+qreal descriptorNumber(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue = 0)
+{
+    const auto it = data.constFind(key);
+    if (it == data.constEnd())
+        return defaultValue;
+    if (it->metaType() == QMetaType::fromType<QPsdUnitFloat>())
+        return it->value<QPsdUnitFloat>().value();
+    bool ok = false;
+    const qreal v = it->toDouble(&ok);
+    return ok && std::isfinite(v) ? v : defaultValue;
+}
+
+// The colour of an effect descriptor (RGBC, Grsc, CMYC or HSBC)
+QColor effectColor(const QHash<QByteArray, QVariant> &data, const QColor &defaultColor)
+{
+    const auto it = data.constFind("Clr ");
+    if (it == data.constEnd() || !it->canConvert<QPsdDescriptor>())
+        return defaultColor;
+    const auto descriptor = it->value<QPsdDescriptor>();
+    const auto c = descriptor.data();
+    const auto unit = [&](const char *key, qreal scale) {
+        return std::clamp(descriptorNumber(c, key) / scale, 0.0, 1.0);
+    };
+    if (descriptor.classID() == "Grsc") {
+        const qreal k = unit("Gry ", 100);
+        return QColor::fromRgbF(1 - k, 1 - k, 1 - k);
+    }
+    if (descriptor.classID() == "CMYC")
+        return QColor::fromCmykF(unit("Cyn ", 100), unit("Mgnt", 100), unit("Ylw ", 100), unit("Blck", 100)).toRgb();
+    if (descriptor.classID() == "HSBC")
+        return QColor::fromHsvF(unit("H   ", 360), unit("Strt", 100), unit("Brgh", 100)).toRgb();
+    return QColor::fromRgbF(unit("Rd  ", 255), unit("Grn ", 255), unit("Bl  ", 255));
+}
+
+// Is the contour (transfer curve) of an effect the linear default
+bool linearContour(const QHash<QByteArray, QVariant> &data)
+{
+    const auto it = data.constFind("TrnS");
+    if (it == data.constEnd() || !it->canConvert<QPsdDescriptor>())
+        return true;
+    const auto points = it->value<QPsdDescriptor>().data().value("Crv ").toList();
+    for (const auto &point : points) {
+        const auto p = point.value<QPsdDescriptor>().data();
+        if (qAbs(descriptorNumber(p, "Hrzn") - descriptorNumber(p, "Vrtc")) > 0.5)
+            return false;
+    }
+    return true;
+}
+
+// The enabled drop shadows, inner shadows and outer glows of the layer (lmfx
+// with every instance, else lfx2), with the global light applied. Layers
+// with the legacy lrFX block only have none here (reported as unsupported).
+// handled tells whether the layer's shadow effects were read at all.
+QList<LayerShadow> layerShadows(const QPsdAbstractLayerItem *item, qreal globalAngle, bool *handled)
+{
+    QList<LayerShadow> ret;
+    *handled = false;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    for (const char *candidate : { "lmfx", "lfx2" }) {
+        if (info.contains(candidate) && info.value(candidate).canConvert<QPsdDescriptor>()) {
+            key = candidate;
+            break;
+        }
+    }
+    if (key.isEmpty())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    *handled = true;
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    const struct {
+        LayerShadow::Kind kind;
+        QByteArray single;
+        QByteArray multi;
+    } kinds[] = {
+        { LayerShadow::Drop, "DrSh", "dropShadowMulti" },
+        { LayerShadow::Inner, "IrSh", "innerShadowMulti" },
+        { LayerShadow::OuterGlow, "OrGl", "" },
+    };
+    for (const auto &k : kinds) {
+        QVariantList entries;
+        if (!k.multi.isEmpty() && fx.contains(k.multi))
+            entries = fx.value(k.multi).toList();
+        else if (fx.contains(k.single))
+            entries.append(fx.value(k.single));
+        for (const auto &entry : entries) {
+            if (!entry.canConvert<QPsdDescriptor>())
+                continue;
+            const auto data = entry.value<QPsdDescriptor>().data();
+            if (!data.value("enab", true).toBool())
+                continue;
+            LayerShadow s;
+            s.kind = k.kind;
+            const bool glow = k.kind == LayerShadow::OuterGlow;
+            s.color = effectColor(data, glow ? QColor(255, 255, 190) : QColor(Qt::black));
+            const QByteArray mode = data.value("Md  ").value<QPsdEnum>().value();
+            s.blendMode = mode.isEmpty() ? (glow ? QPsdBlend::Screen : QPsdBlend::Multiply) : QPsdBlend::from(mode);
+            s.opacity = std::clamp(descriptorNumber(data, "Opct", 100) / 100, 0.0, 1.0);
+            s.angle = data.value("uglg", false).toBool() ? globalAngle : descriptorNumber(data, "lagl", 120);
+            s.distance = std::clamp(descriptorNumber(data, "Dstn"), 0.0, 30000.0);
+            s.size = std::clamp(descriptorNumber(data, "blur"), 0.0, 250.0);
+            s.spread = std::clamp(descriptorNumber(data, "Ckmt") / 100, 0.0, 1.0);
+            s.noise = std::clamp(descriptorNumber(data, "Nose") / 100, 0.0, 1.0);
+            s.linearContour = linearContour(data);
+            s.knockout = data.value("layerConceals", true).toBool();
+            // An outer glow filled with a gradient instead of its colour
+            s.gradientGlow = glow && data.contains("Grad") && !data.contains("Clr ");
+            ret.append(s);
+        }
+    }
+    return ret;
+}
+
+// "drop shadow", "inner shadow", "outer glow"
+QString shadowName(const LayerShadow &s)
+{
+    switch (s.kind) {
+    case LayerShadow::Drop: return u"drop shadow"_s;
+    case LayerShadow::Inner: return u"inner shadow"_s;
+    case LayerShadow::OuterGlow: return u"outer glow"_s;
+    }
+    return {};
+}
+
+QString blendModeName(QPsdBlend::Mode mode);
+
+// Why React Native cannot draw the shadow with Normal compositing (empty
+// when it can): a drop or inner shadow blending with Multiply in black is
+// the same as Normal black; any other mode, a gradient glow or a glow not
+// blending Normal is left out
+QString shadowBlendProblem(const LayerShadow &s)
+{
+    if (s.gradientGlow)
+        return u"gradient"_s;
+    if (s.blendMode == QPsdBlend::Normal || s.blendMode == QPsdBlend::Invalid)
+        return {};
+    if (s.kind != LayerShadow::OuterGlow && s.blendMode == QPsdBlend::Multiply && s.color.lightness() == 0)
+        return {};
+    return u"blend mode %1"_s.arg(blendModeName(s.blendMode));
+}
+
+// The shadow offset from the light angle and distance (the shadow falls
+// away from the light)
+QPointF shadowOffset(const LayerShadow &s)
+{
+    if (s.kind == LayerShadow::OuterGlow)
+        return {};
+    const qreal a = qDegreesToRadians(s.angle);
+    return QPointF(-std::cos(a) * s.distance, std::sin(a) * s.distance);
+}
+
+// Is the alpha of the layer pixels its whole rect (every pixel opaque)
+bool opaqueRect(const QImage &image)
+{
+    if (image.isNull())
+        return false;
+    if (!image.hasAlphaChannel())
+        return true;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            if (qAlpha(line[x]) != 255)
+                return false;
+        }
+    }
+    return true;
 }
 
 // "Multiply", "Overlay", ...
@@ -894,29 +1186,8 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
 
     if (kind == ShapeFill::Gradient) {
         const QGradient *g = shape->brush().gradient();
-        if (!g)
+        if (!g || !svgGradientPaint(g, exportScale, color, &paint))
             return u"none"_s;
-        paint.props.insert("gradientUnits"_L1, u"userSpaceOnUse"_s);
-        if (g->type() == QGradient::LinearGradient) {
-            const auto *linear = static_cast<const QLinearGradient *>(g);
-            paint.type = "LinearGradient"_L1;
-            paint.props.insert("x1"_L1, svgNumber(linear->start().x()));
-            paint.props.insert("y1"_L1, svgNumber(linear->start().y()));
-            paint.props.insert("x2"_L1, svgNumber(linear->finalStop().x()));
-            paint.props.insert("y2"_L1, svgNumber(linear->finalStop().y()));
-        } else {
-            const auto *radial = static_cast<const QRadialGradient *>(g);
-            paint.type = "RadialGradient"_L1;
-            paint.props.insert("cx"_L1, svgNumber(radial->center().x()));
-            paint.props.insert("cy"_L1, svgNumber(radial->center().y()));
-            paint.props.insert("r"_L1, svgNumber(radial->radius()));
-            paint.props.insert("fx"_L1, svgNumber(radial->focalPoint().x()));
-            paint.props.insert("fy"_L1, svgNumber(radial->focalPoint().y()));
-        }
-        const QString transform = svgTransform(exportScale);
-        if (!transform.isEmpty())
-            paint.props.insert("gradientTransform"_L1, transform);
-        paint.children = svgStops(g->stops(), color);
         *opaque = std::all_of(g->stops().cbegin(), g->stops().cend(), [&](const QGradientStop &stop) {
             return color(stop.second).alpha() == 255;
         });
@@ -961,15 +1232,258 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
     return svgUrl(id);
 }
 
+// The drop shadows, inner shadows and outer glows of the layer, natively
+// where target can draw them:
+//  View  boxShadow on the element (drop shadows and outer glows outside the
+//        box, inner shadows inset), the element's box being the layer's alpha
+//  Text  textShadowColor/Offset/Radius for one drop shadow (else one outer
+//        glow) on the glyphs
+// What blends other than Normal (or Multiply in black, which is the same),
+// and everything with target None (reason says why), is left out and
+// reported, as is any attribute the native shadow lacks (noise, contour,
+// the spread of a text shadow).
+//
+// Photoshop spreads the alpha by size × spread and blurs it by the rest of
+// the size; CSS and React Native spread by spreadDistance and blur with a
+// Gaussian whose extent is blurRadius.
+QPsdExporterReactNativePlugin::BoxShadows QPsdExporterReactNativePlugin::outputShadows(
+    const QPsdAbstractLayerItem *item, ShadowTarget target, Element *element, const QString &reason) const
+{
+    BoxShadows ret;
+    bool handled = false;
+    const auto shadows = layerShadows(item, model()->guiLayerTreeItemModel()->globalLightAngle(), &handled);
+    if (shadows.isEmpty())
+        return ret;
+
+    // The one shadow a Text draws
+    qsizetype textShadow = -1;
+    if (target == ShadowTarget::Text) {
+        for (const auto kind : { LayerShadow::Drop, LayerShadow::OuterGlow }) {
+            for (qsizetype i = 0; i < shadows.size() && textShadow < 0; ++i) {
+                if (shadows.at(i).kind == kind && shadowBlendProblem(shadows.at(i)).isEmpty())
+                    textShadow = i;
+            }
+        }
+    }
+
+    const auto num = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
+    for (qsizetype i = 0; i < shadows.size(); ++i) {
+        const LayerShadow &s = shadows.at(i);
+        const QString name = shadowName(s);
+        // With "Transparency Shapes Layer" off the effect shape is the whole
+        // canvas, so the layer knocks its drop shadow out everywhere:
+        // Photoshop draws nothing (psd-zoo layer/transparency_shapes_layer)
+        if (s.kind == LayerShadow::Drop && s.knockout && !item->transparencyShapesLayer())
+            continue;
+        if (target == ShadowTarget::None) {
+            reportOmitted(item, u"effect %1 %2 unsupported, omitted"_s.arg(name, reason));
+            continue;
+        }
+        if (const QString problem = shadowBlendProblem(s); !problem.isEmpty()) {
+            reportOmitted(item, u"effect %1 %2 unsupported, omitted"_s.arg(name, problem));
+            continue;
+        }
+        if (target == ShadowTarget::Text && i != textShadow) {
+            reportOmitted(item, s.kind == LayerShadow::Inner
+                              ? u"effect inner shadow on text unsupported, omitted"_s
+                              : u"effect %1 beyond the one text shadow unsupported, omitted"_s.arg(name));
+            continue;
+        }
+        if (s.noise > 0)
+            reportOmitted(item, u"effect %1 noise unsupported, ignored"_s.arg(name));
+        if (!s.linearContour)
+            reportOmitted(item, u"effect %1 contour unsupported, drawn linear"_s.arg(name));
+
+        QColor color = s.color;
+        color.setAlphaF(s.opacity);
+        const QPointF offset = shadowOffset(s);
+        const qreal blur = s.size * (1 - s.spread) * unitScale;
+        const qreal spread = s.size * s.spread * unitScale;
+        if (target == ShadowTarget::Text) {
+            if (s.spread > 0)
+                reportOmitted(item, u"effect %1 spread on text unsupported, ignored"_s.arg(name));
+            element->styles.append({"textShadowColor"_L1, colorValue(color)});
+            element->styles.append({"textShadowOffset"_L1, u"{ width: %1, height: %2 }"_s
+                                        .arg(num(offset.x() * horizontalScale), num(offset.y() * verticalScale))});
+            element->styles.append({"textShadowRadius"_L1, qRound(blur * 100) / 100.0});
+            continue;
+        }
+        const QString entry = u"{ offsetX: %1, offsetY: %2, blurRadius: %3, spreadDistance: %4, color: %5%6 }"_s
+                                  .arg(num(offset.x() * horizontalScale), num(offset.y() * verticalScale),
+                                       num(blur), num(spread), colorValue(color),
+                                       s.kind == LayerShadow::Inner ? u", inset: true"_s : QString());
+        (s.kind == LayerShadow::Inner ? ret.inset : ret.outer).append(entry);
+    }
+    return ret;
+}
+
+// A boxShadow style of the entries (none when empty)
+void QPsdExporterReactNativePlugin::appendBoxShadow(Element *element, const QStringList &entries)
+{
+    if (!entries.isEmpty())
+        element->styles.append({"boxShadow"_L1, u"[%1]"_s.arg(entries.join(", "_L1))});
+}
+
+// The SVG paint of a gradient or pattern vector stroke, added to the Defs of
+// svg with the id svgId(shape, "stroke"); returns the stroke attribute value
+// ("none" when there is nothing to paint). The geometry is in layer pixels
+// like the fill's (outputSvgFill()); color maps each colour (a native colour
+// overlay). The stroke opacity of a gradient is in its stops, that of a
+// pattern in the pen colour (strokeOpacity, set by the caller).
+QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdShapeLayerItem *shape, const QPsdBorder *effect,
+                                                       const QRectF &effectBox, Element *svg,
+                                                       const std::function<QColor(const QColor &)> &color) const
+{
+    const QString id = svgId(shape, "stroke"_L1);
+    const QTransform exportScale = QTransform::fromScale(horizontalScale, verticalScale);
+    Element paint;
+    paint.props.insert("id"_L1, id);
+
+    // The paint of the stroke effect (shapeStrokeEffect()), else of the
+    // vector stroke
+    std::optional<QLinearGradient> effectLinear;
+    std::optional<QRadialGradient> effectRadial;
+    const QGradient *g = nullptr;
+    QString patternId;
+    qreal patternScale = 1;
+    qreal patternAngle = 0;
+    QPointF patternPhase;
+    if (effect && effect->fillType() == QPsdBorder::Gradient) {
+        // Laid out over effectBox, as Photoshop does (QPsdStrokeRasterizer)
+        const auto spec = QtPsdGui::gradientSpecFromDescriptor(effect->gradient(), effect->gradientMethod(),
+                                                               effect->isGradientReversed());
+        QGradientStops stops = QtPsdGui::gradientStops(spec);
+        const QByteArray type = effect->gradientType();
+        const qreal a = qDegreesToRadians(effect->gradientAngle());
+        const QPointF dir(std::cos(a), -std::sin(a));
+        const QPointF c = effectBox.center();
+        const qreal scale = effect->gradientScale();
+        if (type == "Rdl ") {
+            const qreal r = qMax(1e-6, std::hypot(effectBox.width() / 2, effectBox.height() / 2) * scale);
+            effectRadial.emplace(c, r, c);
+            effectRadial->setStops(stops);
+            g = &*effectRadial;
+        } else {
+            const qreal length = qMax(1e-6, (qAbs(effectBox.width() * dir.x()) + qAbs(effectBox.height() * dir.y())) * scale);
+            if (type == "Rflc") {
+                // The stops from the centre out, mirrored on both sides
+                QGradientStops mirrored;
+                for (auto it = stops.crbegin(); it != stops.crend(); ++it)
+                    mirrored.append({ (1 - it->first) / 2, it->second });
+                for (const auto &stop : std::as_const(stops))
+                    mirrored.append({ 0.5 + stop.first / 2, stop.second });
+                stops = mirrored;
+            }
+            effectLinear.emplace(c - dir * length / 2, c + dir * length / 2);
+            effectLinear->setStops(stops);
+            g = &*effectLinear;
+        }
+    } else if (effect && effect->fillType() == QPsdBorder::Pattern && effect->patternFill()) {
+        const auto *fill = effect->patternFill();
+        patternId = fill->patternID();
+        patternScale = fill->scale() / 100;
+        patternAngle = fill->angle();
+        patternPhase = fill->phase();
+    } else if (!effect) {
+        g = shape->pen().brush().gradient();
+        patternId = shape->strokePatternId();
+        patternScale = shape->strokePatternScale();
+        patternAngle = shape->strokePatternAngle();
+        patternPhase = shape->strokePatternPhase();
+    }
+
+    if (g) {
+        if (!svgGradientPaint(g, exportScale, color, &paint))
+            return u"none"_s;
+    } else if (!patternId.isEmpty()) {
+        // A tile of the pattern image anchored on the document origin,
+        // scaled, rotated by the angle and shifted by the phase, as
+        // QPsdShapeItem paints the stroke
+        const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
+        const QString name = tile.isNull() ? QString()
+            : imageStore.save(imageFileName(u"pattern_%1"_s.arg(patternId), "PNG"_L1), tile, "PNG");
+        if (name.isEmpty())
+            return u"none"_s;
+        const qreal scale = patternScale > 0 ? patternScale : 1;
+        const int width = qMax(1, qRound(tile.width() * scale));
+        const int height = qMax(1, qRound(tile.height() * scale));
+        paint.type = "Pattern"_L1;
+        paint.props.insert("patternUnits"_L1, u"userSpaceOnUse"_s);
+        paint.props.insert("width"_L1, width);
+        paint.props.insert("height"_L1, height);
+        const QTransform t = QPsdPatternFill::brushTransform(patternAngle, patternPhase,
+                                                             -QPointF(shape->rect().topLeft()));
+        const QString transform = svgTransform(t * exportScale);
+        if (!transform.isEmpty())
+            paint.props.insert("patternTransform"_L1, transform);
+        Element image;
+        image.type = "SvgImage"_L1;
+        image.props.insert("width"_L1, width);
+        image.props.insert("height"_L1, height);
+        image.props.insert("preserveAspectRatio"_L1, u"none"_s);
+        image.props.insert("href"_L1, imagePath(name));
+        paint.children.append(image);
+    } else {
+        return u"none"_s;
+    }
+    svgDefs(svg).children.append(paint);
+    return svgUrl(id);
+}
+
 bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     auto path = shape->pathInfo();
 
-    // A gradient or a pattern fill is an SVG paint: a rectangle (or the
-    // whole layer) is then drawn as an Svg path as well
+    // The stroke React Native draws: one colour (a View border, an SVG
+    // stroke), or a linear, radial or pattern SVG paint (outputSvgStroke()).
+    // Other gradient strokes are left out and reported; the fill and the
+    // shape stay native either way.
+    QPen pen = shape->pen();
+    auto strokeAlignment = shape->strokeAlignment();
+    bool hasStroke = pen.style() != Qt::NoPen;
+    bool svgStroke = false;
+    if (hasStroke && !shape->strokePatternId().isEmpty()) {
+        if (model()->guiLayerTreeItemModel()->patternImage(shape->strokePatternId()).isNull()) {
+            reportOmitted(shape, u"pattern stroke image missing, stroke omitted"_s);
+            hasStroke = false;
+        } else {
+            if (nativeColorOverlay(shape))
+                reportOmitted(shape, u"effect color overlay over a pattern stroke unsupported, omitted"_s);
+            svgStroke = true;
+        }
+    } else if (const QGradient *g = pen.brush().gradient(); hasStroke && g
+               && (g->type() == QGradient::LinearGradient || g->type() == QGradient::RadialGradient)) {
+        svgStroke = true;
+    } else if (hasStroke && (pen.brush().gradient() || pen.brush().style() == Qt::TexturePattern)) {
+        reportOmitted(shape, u"gradient stroke type unsupported, stroke omitted"_s);
+        hasStroke = false;
+    }
+
+    // A stroke effect of a shape without a vector stroke follows the shape's
+    // outline, so it is drawn as the shape's own SVG stroke. Its band is a
+    // dilation of the shape: round joins. The colour overlay lies below it.
+    const QPsdBorder *strokeEffect = shapeStrokeEffect(shape, model()->guiLayerTreeItemModel());
+    if (strokeEffect) {
+        QColor color = strokeEffect->fillType() == QPsdBorder::Solid ? strokeEffect->color() : QColor(Qt::black);
+        color.setAlphaF(color.alphaF() * std::clamp(strokeEffect->opacity(), 0.0, 1.0));
+        pen = QPen(color, strokeEffect->size(), Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin);
+        switch (strokeEffect->position()) {
+        case QPsdBorder::Outer: strokeAlignment = QPsdShapeLayerItem::StrokeOutside; break;
+        case QPsdBorder::Center: strokeAlignment = QPsdShapeLayerItem::StrokeCenter; break;
+        case QPsdBorder::Inner: strokeAlignment = QPsdShapeLayerItem::StrokeInside; break;
+        }
+        hasStroke = true;
+        svgStroke = strokeEffect->fillType() != QPsdBorder::Solid;
+        if (strokeEffect->blendMode() != QPsdBlend::Normal && strokeEffect->blendMode() != QPsdBlend::Invalid)
+            reportOmitted(shape, u"stroke effect blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(strokeEffect->blendMode())));
+    }
+
+    // A gradient or a pattern fill or stroke is an SVG paint: a rectangle (or
+    // the whole layer) is then drawn as an Svg path as well
     const ShapeFill fill = shapeFill(shape);
-    const bool svgPaint = fill == ShapeFill::Gradient || fill == ShapeFill::Pattern;
+    const bool svgFill = fill == ShapeFill::Gradient || fill == ShapeFill::Pattern;
+    const bool svgPaint = svgFill || svgStroke || strokeEffect;
     if (svgPaint && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
         const QRectF r = path.type == QPsdAbstractLayerItem::PathInfo::None || path.rect.isEmpty()
             ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
@@ -982,24 +1496,13 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         path.path = p;
     }
 
-    // The stroke React Native draws: one colour (a View border, an SVG
-    // stroke). A gradient or pattern stroke is left out and reported; the
-    // fill and the shape stay native either way.
-    const QPen pen = shape->pen();
-    bool hasStroke = pen.style() != Qt::NoPen;
     QColor strokeColor = pen.color();
-    if (hasStroke && !shape->strokePatternId().isEmpty()) {
-        reportOmitted(shape, u"pattern stroke unsupported, stroke omitted"_s);
-        hasStroke = false;
-    } else if (hasStroke && (pen.brush().gradient() || pen.brush().style() == Qt::TexturePattern)) {
-        reportOmitted(shape, u"gradient stroke unsupported, stroke omitted"_s);
-        hasStroke = false;
-    }
     // The gradient overlay that replaces the fill
     // (QPsdAbstractLayerItem::gradient()) is drawn in one colour of it
     if (shape->gradient())
         reportOmitted(shape, u"effect gradient overlay unsupported, drawn in one colour"_s);
-    strokeColor = withColorOverlay(shape, strokeColor);
+    if (!strokeEffect)
+        strokeColor = withColorOverlay(shape, strokeColor);
     const auto fillColor = [&](const QColor &c) { return withColorOverlay(shape, c); };
 
     switch (path.type) {
@@ -1120,7 +1623,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
 
         // Fill color
         bool opaqueFill = false;
-        if (svgPaint) {
+        if (svgFill) {
             pathElement.props.insert("fill"_L1, outputSvgFill(shape, fill, element, fillColor, &opaqueFill));
         } else if (fill == ShapeFill::Omitted) {
             pathElement.props.insert("fill"_L1, "none"_L1);
@@ -1150,7 +1653,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         // half on the wrong side cut away: by a clip to the path (inside), by
         // the opaque fill drawn over it (outside) or by a mask that hides the
         // path's interior (outside, fill not opaque).
-        const auto alignment = shape->strokeAlignment();
+        const auto alignment = strokeAlignment;
         const bool aligned = alignment != QPsdShapeLayerItem::StrokeCenter;
         const bool strokeBelowFill = alignment == QPsdShapeLayerItem::StrokeOutside && opaqueFill;
 
@@ -1159,6 +1662,26 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         const QRect layerRect = computeBaseRect(shapeIndex, {});
         element->props.insert("width"_L1, qMax(element->props.value("width"_L1).toInt(), qRound(layerRect.width() * horizontalScale)));
         element->props.insert("height"_L1, qMax(element->props.value("height"_L1).toInt(), qRound(layerRect.height() * verticalScale)));
+        // A stroke effect reaches out of the layer rect, which holds the
+        // shape only: the Svg grows by the band outside it and a G moves the
+        // content in (whole pixels, so that the Svg stays on the pixel grid)
+        QPoint grow;
+        if (strokeEffect && alignment != QPsdShapeLayerItem::StrokeInside) {
+            const qreal out = alignment == QPsdShapeLayerItem::StrokeOutside ? pen.widthF() : pen.widthF() / 2;
+            grow = QPoint(qCeil(out * horizontalScale), qCeil(out * verticalScale));
+            element->props.insert("width"_L1, element->props.value("width"_L1).toInt() + 2 * grow.x());
+            element->props.insert("height"_L1, element->props.value("height"_L1).toInt() + 2 * grow.y());
+            for (auto &style : element->styles) {
+                if (style.name == "left"_L1)
+                    style.value = style.value.toInt() - grow.x();
+                else if (style.name == "top"_L1)
+                    style.value = style.value.toInt() - grow.y();
+                else if (style.name == "width"_L1)
+                    style.value = element->props.value("width"_L1).toInt();
+                else if (style.name == "height"_L1)
+                    style.value = element->props.value("height"_L1).toInt();
+            }
+        }
 
         const qreal width = qMax(qreal(1.0), pen.widthF()) * (aligned ? 2 : 1);
         const auto num = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
@@ -1166,7 +1689,26 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         Element strokeElement = pathElement;
         if (aligned)
             strokeElement.props.insert("fill"_L1, "none"_L1);
-        strokeElement.props.insert("stroke"_L1, strokeColor.name().toUpper());
+        if (svgStroke) {
+            // A gradient's opacity is in its stops, a pattern's in the pen
+            // A stroke effect's gradient spans the shape grown by the band
+            // outside it
+            QRectF effectBox;
+            if (strokeEffect) {
+                const qreal out = alignment == QPsdShapeLayerItem::StrokeOutside ? pen.widthF()
+                    : alignment == QPsdShapeLayerItem::StrokeCenter              ? pen.widthF() / 2
+                                                                                 : 0;
+                effectBox = path.path.boundingRect().adjusted(-out, -out, out, out);
+            }
+            const auto identity = [](const QColor &c) { return c; };
+            strokeElement.props.insert("stroke"_L1, strokeEffect
+                ? outputSvgStroke(shape, strokeEffect, effectBox, element, identity)
+                : outputSvgStroke(shape, nullptr, {}, element, fillColor));
+            if (shape->pen().brush().gradient())
+                strokeColor.setAlpha(255);
+        } else {
+            strokeElement.props.insert("stroke"_L1, strokeColor.name().toUpper());
+        }
         if (strokeColor.alpha() != 255)
             strokeElement.props.insert("strokeOpacity"_L1, num(strokeColor.alphaF()));
         strokeElement.props.insert("strokeWidth"_L1, num(width * unitScale));
@@ -1215,6 +1757,13 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
                 clip.props.insert("height"_L1, element->props.value("height"_L1));
                 Element all;
                 all.type = "Rect"_L1;
+                if (!grow.isNull()) {
+                    // In the user space of the G (grow)
+                    for (Element *e : { &clip, &all }) {
+                        e->props.insert("x"_L1, -grow.x());
+                        e->props.insert("y"_L1, -grow.y());
+                    }
+                }
                 all.props.insert("width"_L1, element->props.value("width"_L1));
                 all.props.insert("height"_L1, element->props.value("height"_L1));
                 all.props.insert("fill"_L1, "white"_L1);
@@ -1235,11 +1784,34 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
                 element->children.append(pathElement);
             element->children.append(strokeElement);
         }
+        if (!grow.isNull()) {
+            Element group;
+            group.type = "G"_L1;
+            group.props.insert("transform"_L1, u"translate(%1 %2)"_s.arg(grow.x()).arg(grow.y()));
+            for (qsizetype i = element->children.size() - 1; i >= 0; --i) {
+                if (element->children.at(i).type != "Defs"_L1)
+                    group.children.prepend(element->children.takeAt(i));
+            }
+            element->children.append(group);
+        }
         break;
     }
     default:
         break;
     }
+
+    // Shadows and glows follow the box of a filled View (a border lies
+    // inside it); an Svg path or a View without a fill has no such box
+    const bool filledView = element->type == "View"_L1
+        && std::any_of(element->styles.cbegin(), element->styles.cend(), [](const StyleProperty &style) {
+               return style.name == "backgroundColor"_L1;
+           });
+    if (filledView) {
+        const auto shadows = outputShadows(shape, ShadowTarget::View, element);
+        appendBoxShadow(element, shadows.outer + shadows.inset);
+    } else
+        outputShadows(shape, ShadowTarget::None, element,
+                      element->type == "Svg"_L1 ? u"on an Svg path"_s : u"on a shape without a fill"_s);
 
     return true;
 }
@@ -1313,6 +1885,34 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
             reportOmitted(image, u"stroke effect blend mode %1 unsupported, drawn Normal"_s.arg(blendModeName(border->blendMode())));
     }
 
+    // Shadows and glows of pixels that fill the layer rect follow the box of
+    // the Image (grown by its border). An Image draws no boxShadow, so the
+    // shadows are Views of the same box: one below for the drop shadows and
+    // outer glows, one above for the inner shadows (inset over the pixels).
+    if (!opaqueRect(image->image()) || !image->layerMask().isNull()) {
+        outputShadows(image, ShadowTarget::None, element, u"on pixels that do not fill the layer rect"_s);
+        return true;
+    }
+    Element shadows;
+    shadows.type = "View"_L1;
+    for (const auto &style : std::as_const(element->styles)) {
+        if (style.name == "position"_L1 || style.name == "left"_L1 || style.name == "top"_L1
+            || style.name == "width"_L1 || style.name == "height"_L1
+            || style.name == "display"_L1 || style.name == "opacity"_L1)
+            shadows.styles.append(style);
+    }
+    const auto boxShadows = outputShadows(image, ShadowTarget::View, &shadows);
+    if (!boxShadows.outer.isEmpty()) {
+        Element below = shadows;
+        appendBoxShadow(&below, boxShadows.outer);
+        element->below.append(below);
+    }
+    if (!boxShadows.inset.isEmpty()) {
+        Element above = shadows;
+        appendBoxShadow(&above, boxShadows.inset);
+        element->above.append(above);
+    }
+
     return true;
 }
 
@@ -1345,6 +1945,10 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     if (decision.reasons.testFlag(QPsdLayerBake::VectorMask))
         reportOmitted(item, u"vector mask unsupported, omitted"_s);
     if (decision.reasons.testFlag(QPsdLayerBake::Effect)) {
+        // Drop shadows, inner shadows and outer glows read from lfx2/lmfx
+        // are drawn or reported by outputShadows()
+        bool shadowsHandled = false;
+        layerShadows(item, 0, &shadowsHandled);
         static const std::pair<QPsdLayerBake::Capabilities::Effect, const char *> names[] = {
             { QPsdLayerBake::Capabilities::DropShadow, "drop shadow" },
             { QPsdLayerBake::Capabilities::InnerShadow, "inner shadow" },
@@ -1374,6 +1978,15 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
                 continue;
             // A one-colour stroke effect of an image layer is a View border
             if (effect == QPsdLayerBake::Capabilities::Stroke && nativeImageBorder(item))
+                continue;
+            // The stroke effect of a shape is its SVG stroke (outputShape())
+            if (effect == QPsdLayerBake::Capabilities::Stroke
+                && shapeStrokeEffect(item, model()->guiLayerTreeItemModel()))
+                continue;
+            if (shadowsHandled
+                && (effect == QPsdLayerBake::Capabilities::DropShadow
+                    || effect == QPsdLayerBake::Capabilities::InnerShadow
+                    || effect == QPsdLayerBake::Capabilities::OuterGlow))
                 continue;
             reportOmitted(item, u"effect %1 unsupported, omitted"_s.arg(QLatin1StringView(name)));
         }
@@ -1465,12 +2078,16 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             element.styles = innerStyles;
             element.id.clear();
 
+            const QList<Element> below = std::exchange(element.below, {});
+            const QList<Element> above = std::exchange(element.above, {});
             touchable.children.append(element);
 
             exports->append({"() => void"_L1, u"on%1Press"_s.arg(toUpperCamelCase(hint.id)), QVariant()});
+            parent->children.append(below);
             parent->children.append(touchable);
+            parent->children.append(above);
         } else {
-            parent->children.append(element);
+            appendElement(parent, element);
         }
         break;
     }
@@ -1504,7 +2121,7 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
                         Element imageElem;
                         outputImage(mergedIndex, &imageElem, imports);
                         if (!imageElem.type.isEmpty())
-                            element.children.append(imageElem);
+                            appendElement(&element, imageElem);
                         break;
                     }
                     case QPsdAbstractLayerItem::Shape: {
@@ -1632,6 +2249,7 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             static const QStringList svgTypes = {
                 u"Path"_s, u"Rect"_s, u"Circle"_s, u"Defs"_s, u"ClipPath"_s, u"Mask"_s,
                 u"LinearGradient"_s, u"RadialGradient"_s, u"Stop"_s, u"Pattern"_s, u"SvgImage"_s,
+                u"G"_s,
             };
             // react-native-svg's Image would clash with React Native's
             const QString import = elem->type == "SvgImage"_L1 ? u"Image as SvgImage"_s : elem->type;
@@ -1782,7 +2400,8 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
         } else if (elem->type == "Defs"_L1 || elem->type == "ClipPath"_L1 || elem->type == "Mask"_L1
                    || elem->type == "Rect"_L1 || elem->type == "LinearGradient"_L1
                    || elem->type == "RadialGradient"_L1 || elem->type == "Stop"_L1
-                   || elem->type == "Pattern"_L1 || elem->type == "SvgImage"_L1) {
+                   || elem->type == "Pattern"_L1 || elem->type == "SvgImage"_L1
+                   || elem->type == "G"_L1) {
             // SVG definitions and their content (svgDefs()): string props
             // as attribute strings, numbers and href as expressions
             result += indentStr + "<" + elem->type;
