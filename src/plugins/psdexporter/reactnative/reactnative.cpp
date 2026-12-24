@@ -364,6 +364,34 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
         ret << u"list marker"_s;
     if (emoji)
         ret << u"color emoji glyphs"_s;
+
+    // What the <Text> style has no property for, or takes once for the whole
+    // text: ligature flags, paragraph indents and spacing, the last line of
+    // a justified paragraph
+    // (Sharp, Crisp and Smooth are the ordinary smoothing of any text
+    // renderer; None and Strong are the ones a <Text> cannot choose)
+    switch (text->antiAliasMethod()) {
+    case QPsdTextLayerItem::AntiAliasMethod::None: ret << u"anti-aliasing None"_s; break;
+    case QPsdTextLayerItem::AntiAliasMethod::Strong: ret << u"anti-aliasing Strong"_s; break;
+    default: break;
+    }
+    const auto nonZero = [](qreal v) { return qAbs(v) > 0.001; };
+    bool ligatures = false, indent = false, spacing = false, lastLine = false;
+    for (const auto &run : runs) {
+        ligatures = ligatures || !run.ligatures || run.discretionaryLigatures;
+        indent = indent || nonZero(run.firstLineIndent) || nonZero(run.startIndent) || nonZero(run.endIndent);
+        spacing = spacing || nonZero(run.spaceBefore) || nonZero(run.spaceAfter);
+        if (run.alignment & Qt::AlignJustify)
+            lastLine = lastLine || run.justifyAll || run.lastLineAlignment != Qt::AlignLeft;
+    }
+    if (ligatures)
+        ret << u"ligatures"_s;
+    if (indent)
+        ret << u"paragraph indent"_s;
+    if (spacing)
+        ret << u"paragraph spacing"_s;
+    if (lastLine)
+        ret << u"justified last line"_s;
     return ret;
 }
 
@@ -1271,6 +1299,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         element->type = "View"_L1;
         if (!outputBase(shapeIndex, element))
             return false;
+        // A shape without a path has no outline to stroke
+        if (hasStroke)
+            reportOmitted(shape, u"stroke"_s);
 
         // Background color (a gradient or pattern fill is an Svg path)
         if (const QGradient *overlay = shape->gradient()) {
@@ -1339,6 +1370,14 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             if (pen.style() == Qt::CustomDashLine && !pen.dashPattern().isEmpty()) {
                 // A View border has only React Native's own dash pattern
                 reportOmitted(shape, u"dash pattern"_s);
+            }
+            // A View border has square corners; a round or bevel join of
+            // the stroke is not drawn (rounded corners are borderRadius)
+            if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle) {
+                if (pen.joinStyle() == Qt::RoundJoin)
+                    reportOmitted(shape, u"stroke join Round"_s);
+                else if (pen.joinStyle() == Qt::BevelJoin)
+                    reportOmitted(shape, u"stroke join Bevel"_s);
             }
         }
 
