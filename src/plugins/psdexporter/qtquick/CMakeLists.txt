@@ -19,4 +19,5 @@ qt_internal_add_resource(QPsdExporterQtQuickPlugin "qtquick"
         qtquick.png
         blend.frag.qsb
         adjustment.frag.qsb
+        cameraraw.frag.qsb
 )

@@ -36,7 +36,7 @@ signals:
     void effectModeChanged(EffectMode effectMode);
 
 protected:
-    // Copy the bundled blend / adjustment shaders into the output directory
+    // Copy the bundled blend / adjustment / Camera Raw shaders into the output directory
     // when the traversal emitted ShaderEffect items that reference them.
     void onAfterExport(const ExportConfig & /*config*/) const override {
         if (m_needsBlendShader) {
@@ -56,6 +56,15 @@ protected:
                     output.write(shader.readAll());
             }
             m_needsAdjustmentShader = false;
+        }
+        if (m_needsCameraRawShader) {
+            QFile shader(":/qtquick/cameraraw.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("cameraraw.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsCameraRawShader = false;
         }
     }
 
