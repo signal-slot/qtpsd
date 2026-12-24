@@ -85,9 +85,11 @@ void tst_PsdExporterSlintTextEffects::listWithEffect()
         QVERIFY2(!image.contains("_baked"_L1), qPrintable(image));
     QVERIFY2(exported.images.size() <= 1, qPrintable(exported.images.join(u", "_s))); // the background
 
-    // The markers are reported; the drop shadow is drawn natively
+    // The markers are reported. The text has several runs: Slint draws
+    // their shadow colour as an outline, which is no drop shadow, so the
+    // drop shadow is reported too
     QVERIFY(exported.reports.contains(QPsdExporterPlugin::UnsupportedAttribute { exported.textLayer, u"list marker"_s }));
-    QVERIFY(!exported.reports.contains(QPsdExporterPlugin::UnsupportedAttribute { exported.textLayer, u"drop shadow effect"_s }));
+    QVERIFY(exported.reports.contains(QPsdExporterPlugin::UnsupportedAttribute { exported.textLayer, u"drop shadow effect"_s }));
 }
 
 // List text without layer effects is a native Text as well

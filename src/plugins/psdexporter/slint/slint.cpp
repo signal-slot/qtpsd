@@ -43,7 +43,7 @@ static QString colorToSlint(const QColor &color)
 
 // What Slint draws natively: Normal blending only, no adjustment layers, no
 // clipping masks, no masks on vector elements, texts or groups (a group is
-// clipped only by a full-size rectangular vector mask), and of the layer
+// clipped only by a full-size (rounded) rectangular vector mask), and of the layer
 // effects only a drop shadow on rectangles and texts and the stroke of an
 // image layer. What Slint cannot draw stays unsupported: the layer keeps its
 // native element, only the attribute is left out and reported
@@ -240,13 +240,13 @@ QString slintAdjustmentName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
-// A group's vector mask Slint draws: a full-size rectangle clips the group
-// (outputFolder)
+// A group's vector mask Slint draws: a full-size rectangle or rounded
+// rectangle clips the group (outputFolder)
 bool slintFolderClips(const QPsdAbstractLayerItem *item)
 {
     const auto mask = item->vectorMask();
-    return mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle
-        && mask.radius <= 0
+    return ((mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle && mask.radius <= 0)
+            || (mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && mask.radius > 0))
         && mask.rect.topLeft() == QPointF(0, 0)
         && mask.rect.size() == item->rect().size();
 }
@@ -720,6 +720,10 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             }
 
             break; }
+        case QPsdAbstractLayerItem::Adjustment:
+            // As in Embed: nothing is emitted, the layer is reported
+            reportOmissions(index);
+            return true;
         case QPsdAbstractLayerItem::Image: {
             generated = outputImage(index, &component, &i);
             if (!id.isEmpty()) {
@@ -794,8 +798,16 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         element->properties.insert("color", "#000000");
         return true;
     }
-    // A shadow Text (one run) or a stroke standing in for it (several runs)
-    drawn.dropShadow = shadow.has_value();
+    // One run: a shadow Text, offset but not blurred or spread. Several
+    // runs: a stroke is drawn instead, which is no drop shadow, so the
+    // effect counts as left out (reportOmissions)
+    drawn.dropShadow = shadow.has_value() && runs.size() == 1;
+    if (drawn.dropShadow) {
+        if (shadow->blur > 0)
+            reportUnsupported(text, u"drop shadow blur"_s);
+        if (shadow->spread > 0.001)
+            reportUnsupported(text, u"drop shadow spread"_s);
+    }
     if (runs.size() == 1) {
         const auto run = runs.first();
         QRect rect = computeTextBounds(text);
@@ -1014,6 +1026,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         const auto shapeShadow = parseDropShadow(shape->dropShadow());
         if (shapeShadow) {
             drawn.dropShadow = true;
+            if (shapeShadow->spread > 0.001)
+                reportUnsupported(shape, u"drop shadow spread"_s);
             element2.properties.insert("drop-shadow-color", shapeShadow->color.name(QColor::HexArgb));
             const auto offset = dropShadowOffset(*shapeShadow, true);
             element2.properties.insert("drop-shadow-offset-x", u"%1px"_s.ARGF(offset.x()));
@@ -1241,6 +1255,15 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
     const auto *border = image->border();
     if (border && border->isEnable()) {
         drawn.stroke = true;
+        // The border is a solid colour at full opacity, blended normally
+        if (border->fillType() == QPsdBorder::Gradient)
+            reportUnsupported(image, u"gradient stroke effect"_s);
+        else if (border->fillType() == QPsdBorder::Pattern)
+            reportUnsupported(image, u"pattern stroke effect"_s);
+        if (border->opacity() < 1.0)
+            reportUnsupported(image, u"stroke effect opacity"_s);
+        if (!slintIsPlainBlend(border->blendMode()))
+            reportUnsupported(image, u"stroke effect blend mode %1"_s.arg(slintBlendName(border->blendMode())));
         const qreal bw = border->size() * unitScale;
         Element wrapper;
         wrapper.type = "Rectangle";
@@ -1347,6 +1370,13 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
     }
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
+
+    // With effects, outputBase() uses the layer opacity only; image layers
+    // get the fill opacity in their pixels (saveLayerImage)
+    if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Text)
+        && computeEffectiveOpacity(item).hasEffects && item->fillOpacity() < 1.0) {
+        reportUnsupported(item, u"fill opacity"_s);
+    }
 }
 
 // Reports what a Slint Text cannot draw of a text layer. Faux bold and faux
@@ -1361,6 +1391,17 @@ void QPsdExporterSlintPlugin::reportTextOmissions(const QPsdTextLayerItem *text)
     };
     if (text->isWarped())
         omit(u"text warp"_s);
+    if (!text->textPath().isEmpty())
+        omit(u"text on path"_s);
+    if (text->orientation() == Qt::Vertical)
+        omit(u"vertical text"_s);
+    {
+        const auto aa = text->antiAliasMethod();
+        if (aa == QPsdTextLayerItem::AntiAliasMethod::None)
+            omit(u"anti-aliasing None"_s);
+        else if (aa == QPsdTextLayerItem::AntiAliasMethod::Strong)
+            omit(u"anti-aliasing Strong"_s);
+    }
     {
         // A uniform scale is folded into the font size
         const QTransform t = text->transform();
@@ -1371,9 +1412,29 @@ void QPsdExporterSlintPlugin::reportTextOmissions(const QPsdTextLayerItem *text)
     const auto isEmoji = [](char32_t c) {
         return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
     };
-    for (const auto &run : text->runs()) {
+    const auto runs = text->runs();
+    QString fullText;
+    for (const auto &run : runs)
+        fullText += run.text;
+    const bool multiLine = fullText.trimmed().contains(u'\n');
+    for (const auto &run : runs) {
         if (run.fontCaps == 1)
             omit(u"small caps"_s);
+        // A Slint Text has no text decoration, line height, justification,
+        // paragraph indents or paragraph spacing
+        if (run.underline)
+            omit(u"underline"_s);
+        if (run.strikethrough)
+            omit(u"strikethrough"_s);
+        if (multiLine && run.lineHeight > 0)
+            omit(u"leading"_s);
+        if ((run.alignment & Qt::AlignHorizontal_Mask) == Qt::AlignJustify)
+            omit(u"text justification"_s);
+        if (qAbs(run.firstLineIndent) > 0.001 || qAbs(run.startIndent) > 0.001
+            || qAbs(run.endIndent) > 0.001)
+            omit(u"paragraph indent"_s);
+        if (multiLine && (qAbs(run.spaceBefore) > 0.001 || qAbs(run.spaceAfter) > 0.001))
+            omit(u"paragraph spacing"_s);
         if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
             omit(u"glyph scale"_s);
         if (qAbs(run.baselineShift) > 0.001)
@@ -1449,8 +1510,37 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                 omitted = true;
                 break;
             }
-            if (omitted)
+            if (omitted) {
                 reportUnsupported(shape, u"stroke"_s);
+            } else {
+                // The stroke is drawn as a solid line with Slint's default
+                // caps and joins; a Path, and the elliptic Path, centre it
+                // on the outline; a Rectangle's border and a Path's stroke
+                // take the colour without its alpha
+                const bool isPath = ellipse || path.type == QPsdAbstractLayerItem::PathInfo::Path;
+                if (pen.style() != Qt::SolidLine)
+                    reportUnsupported(shape, u"stroke dash"_s);
+                if (path.type == QPsdAbstractLayerItem::PathInfo::Path) {
+                    if (pen.capStyle() == Qt::RoundCap)
+                        reportUnsupported(shape, u"stroke cap Round"_s);
+                    else if (pen.capStyle() == Qt::SquareCap)
+                        reportUnsupported(shape, u"stroke cap Square"_s);
+                }
+                if (path.type != QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
+                    if (pen.joinStyle() == Qt::RoundJoin)
+                        reportUnsupported(shape, u"stroke join Round"_s);
+                    else if (pen.joinStyle() == Qt::BevelJoin)
+                        reportUnsupported(shape, u"stroke join Bevel"_s);
+                }
+                if (isPath) {
+                    if (shape->strokeAlignment() == QPsdShapeLayerItem::StrokeInside)
+                        reportUnsupported(shape, u"stroke alignment Inside"_s);
+                    else if (shape->strokeAlignment() == QPsdShapeLayerItem::StrokeOutside)
+                        reportUnsupported(shape, u"stroke alignment Outside"_s);
+                }
+                if (!ellipse && pen.color().alpha() < 255)
+                    reportUnsupported(shape, u"stroke opacity"_s);
+            }
         }
     }
 
