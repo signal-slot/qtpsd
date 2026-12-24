@@ -166,12 +166,6 @@ void tst_PsdExporterSwiftUIKept::noLayersWritesMergedImage()
     QVERIFY(run(psd, out.path(), &r));
 
     // (e) the merged image is written as the one asset and shown by Image("...").
-    // Known gap: the SwiftUI exporter walks the (empty) layer tree only and
-    // writes nothing for a document without layers (no mergedImage() use, unlike
-    // Slint, Flutter, LVGL and React Native). Fixing it needs a change in
-    // swiftui.cpp, outside this test item; QEXPECT_FAIL turns into an XPASS
-    // (a failure) once it is fixed, so the marker gets removed then.
-    QEXPECT_FAIL("", "SwiftUI exporter does not write the merged image of a document without layers", Abort);
     QCOMPARE(r.pngs.size(), 1);
     QVERIFY2(!r.imageNames.isEmpty(), qPrintable(r.code));
     const QImage image(r.pngs.first());
