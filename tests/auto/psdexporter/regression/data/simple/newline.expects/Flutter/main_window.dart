@@ -52,7 +52,7 @@ class MainWindow extends StatelessWidget {
                               ),
                               Positioned(
                                 height: 98,
-                                left: 2,
+                                left: 0.5,
                                 top: 1.84015,
                                 width: 160,
                                 child: Text(
@@ -75,7 +75,7 @@ class MainWindow extends StatelessWidget {
                               ),
                               Positioned(
                                 height: 98,
-                                left: 169,
+                                left: 167.5,
                                 top: 1.84015,
                                 width: 144,
                                 child: Text.rich(
@@ -140,7 +140,7 @@ class MainWindow extends StatelessWidget {
                               ),
                               Positioned(
                                 height: 98,
-                                left: 25,
+                                left: 23.5,
                                 top: 101.84,
                                 width: 86,
                                 child: Text(
@@ -163,7 +163,7 @@ class MainWindow extends StatelessWidget {
                               ),
                               Positioned(
                                 height: 116,
-                                left: 160,
+                                left: 158.8,
                                 top: 100.784,
                                 width: 158,
                                 child: Text(

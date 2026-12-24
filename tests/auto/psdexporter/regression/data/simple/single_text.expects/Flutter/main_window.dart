@@ -35,7 +35,7 @@ class MainWindow extends StatelessWidget {
                             children: [
                               Positioned(
                                 height: 49,
-                                left: 50,
+                                left: 48.5,
                                 top: 71.8401,
                                 width: 160,
                                 child: Text(

@@ -660,6 +660,17 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
         default: rect.moveLeft(originX); break;
         }
     }
+    // SkParagraph puts half of the letter spacing before each glyph, so
+    // tracked text starts letterSpacing / 2 to the right of its frame
+    if (const auto runs = item->runs(); !runs.isEmpty()
+        && runs.first().font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        const qreal fontSize = runs.first().font.pointSizeF();
+        qreal ls = runs.first().font.letterSpacing();
+        if (fontSize > 0)
+            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
+        if (qAbs(ls) > 0.01)
+            rect.translate(-ls / 2.0, 0);
+    }
     // Vertical text: the box of the column, with the horizontal line
     // turned into it by a RotatedBox (see outputText)
     if (isVerticalText(item))
