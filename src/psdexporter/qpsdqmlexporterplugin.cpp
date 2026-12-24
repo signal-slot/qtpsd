@@ -1254,6 +1254,11 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
             data.insert(QString::fromLatin1(it.key()), it.value());
     }
 
+    if (key == "clrd") {
+        applyCameraRawAdjustment(item, data, parent, clipBase);
+        return;
+    }
+
     // Wrap all existing children into a source Item
     const QString sourceId = u"_adj_src_%1"_s.arg(m_adjustmentCounter++);
     Element wrapper;
@@ -1472,8 +1477,7 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
         setFloat("vibrance", data.value(u"vibrance"_s).toDouble() / 100.0);
         setFloat("vibranceSat", data.value(u"Strt"_s).toDouble() / 100.0);
     } else {
-        // Unknown adjustment type — skip, and say so: a spatial filter such as
-        // Camera Raw (clrd: Clarity/Dehaze) has no shader here
+        // Unknown adjustment type — skip, and say so
         qWarning().noquote() << u"qtquick exporter: adjustment layer '%1' (%2) is not exported: no shader for it"_s
                                     .arg(item->name(), QString::fromLatin1(key));
         parent->children = wrapper.children;
@@ -1519,6 +1523,242 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
     wrapper.layers.append(effect);
     parent->children.append(wrapper);
     m_needsAdjustmentShader = true;
+}
+
+// Camera Raw filter (clrd): Clarity, then Dehaze, ported from QPsdView
+// (QtPsdGui applyClarity / applyDehaze in src/psdgui/qpsdadjustments.cpp, fitted
+// against the Photoshop composites of psd-zoo adjustment/clarity_* and
+// dehaze_*). Neighbourhood filters cannot be a single per-pixel shader, so the
+// layers below are rendered into a texture and run through a chain of
+// ShaderEffect passes of cameraraw.frag.qsb, each rendered into a float
+// ShaderEffectSource at canvas resolution:
+//   clarity > 0: down (luma box mean to <= 64 px), blurh/blurv (Gaussian with
+//     sigma = the larger canvas side), clarity (midtone local contrast)
+//   dehaze != 0: dark (dark channel), reduceN (atmospheric light A: the mean
+//     colour of the texels with the brightest dark channel, 8x8 blocks down
+//     to one texel)
+//   dehaze > 0: rimh/rimv (Gaussian sigma 13.5 of luma), rim (darken-only
+//     local contrast), trans (raw transmission), boxh/boxv + coef +
+//     coefh/coefv (guided filter, radius 20, eps 0.0007)
+//   final: the dehazed colour (or haze added for dehaze < 0), mixed with the
+//     layers below by the layer opacity and the weight mask.
+// The software scene graph ignores ShaderEffect; there the layers below stay
+// visible (GraphicsInfo.api) and the adjustment is simply not applied.
+void QPsdQmlExporterPlugin::applyCameraRawAdjustment(const QPsdAbstractLayerItem *item, const QVariantMap &data, Element *parent, const QPsdAbstractLayerItem *clipBase) const
+{
+    const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+    if (!adj || parent->children.isEmpty())
+        return;
+
+    const qreal clarity = qBound(-100.0, data.value(u"clarity"_s).toDouble(), 100.0);
+    const qreal dehaze = qBound(-100.0, data.value(u"dehaze"_s).toDouble(), 100.0);
+    // Negative clarity has no fitted model (QPsdView leaves it out too: on
+    // clarity_negative Photoshop's change is within about one level)
+    if (clarity < 0.0)
+        reportUnsupported(item, u"Camera Raw negative clarity"_s);
+    // The psd-zoo descriptors hold only these two; other Camera Raw settings
+    // have no shader pass here
+    for (auto it = data.cbegin(); it != data.cend(); ++it) {
+        if (it.key() != "clarity"_L1 && it.key() != "dehaze"_L1)
+            reportUnsupported(item, u"Camera Raw %1"_s.arg(it.key()));
+    }
+    const bool doClarity = clarity > 0.0;
+    if (!doClarity && dehaze == 0.0)
+        return;
+
+    const int n = m_adjustmentCounter++;
+    const int w = qMax(1, canvasSize().width());
+    const int h = qMax(1, canvasSize().height());
+    const auto textureSize = [](int tw, int th) { return u"Qt.size(%1, %2)"_s.arg(tw).arg(th); };
+    const QString none = u"ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }"_s;
+    // Standard deviation of the three box passes QPsdView blurs with (box
+    // radius round((sqrt(4 sigma^2 + 1) - 1) / 2))
+    const auto threeBoxSigma = [](qreal sigma) {
+        const int r = qMax(1, qRound((std::sqrt(4.0 * sigma * sigma + 1.0) - 1.0) / 2.0));
+        return std::sqrt(((2.0 * r + 1.0) * (2.0 * r + 1.0) - 1.0) / 4.0);
+    };
+
+    // The layers below, rendered at canvas resolution
+    Element content;
+    content.type = "Item";
+    content.id = u"_adj_src_%1"_s.arg(n);
+    content.properties.insert("anchors.fill", "parent");
+    content.children = parent->children;
+    parent->children.clear();
+    parent->children.append(content);
+
+    const QString sourceTexture = u"_cr_%1_src"_s.arg(n);
+    {
+        Element source;
+        source.type = "ShaderEffectSource";
+        source.id = sourceTexture;
+        source.properties.insert("anchors.fill", "parent");
+        source.properties.insert("sourceItem", content.id);
+        source.properties.insert("hideSource", u"GraphicsInfo.api !== GraphicsInfo.Software"_s);
+        source.properties.insert("visible", false);
+        source.properties.insert("textureSize", textureSize(w, h));
+        parent->children.append(source);
+    }
+
+    // A ShaderEffect running cameraraw.frag.qsb; every uniform and sampler is
+    // declared (a declared sampler without a property renders black)
+    const auto makeEffect = [&](const QString &id, int pass, const QVariantHash &values) {
+        Element effect;
+        effect.type = "ShaderEffect";
+        effect.id = id;
+        effect.properties.insert("anchors.fill", "parent");
+        effect.properties.insert("fragmentShader", u"\"cameraraw.frag.qsb\""_s);
+        effect.properties.insert("property int crPass", pass);
+        for (const auto *name : { "imgPremul", "lumaIn", "dirX", "dirY", "sigma", "radius", "lowW", "lowH",
+                                  "strength", "expo", "eps", "finalMode", "useWeightMask" }) {
+            effect.properties.insert(u"property real %1"_s.arg(QLatin1String(name)), 0.0);
+        }
+        for (const auto *name : { "inW", "outW" })
+            effect.properties.insert(u"property real %1"_s.arg(QLatin1String(name)), qreal(w));
+        for (const auto *name : { "inH", "outH" })
+            effect.properties.insert(u"property real %1"_s.arg(QLatin1String(name)), qreal(h));
+        effect.properties.insert("property real cell", 1.0);
+        effect.properties.insert("property real adjWeight", 1.0);
+        for (const auto *name : { "source", "image", "aux", "light", "weightMask" })
+            effect.properties.insert(u"property var %1"_s.arg(QLatin1String(name)), none);
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            const bool sampler = it.value().typeId() == QMetaType::QString;
+            effect.properties.insert(u"property %1 %2"_s.arg(sampler ? "var"_L1 : "real"_L1, it.key()), it.value());
+        }
+        return effect;
+    };
+    // An intermediate pass, rendered into a float texture of outW x outH
+    // texels; returns the texture's id
+    const auto addPass = [&](const QString &name, int pass, int outW, int outH, QVariantHash values) {
+        values.insert(u"outW"_s, qreal(outW));
+        values.insert(u"outH"_s, qreal(outH));
+        Element effect = makeEffect(u"_cr_%1_%2"_s.arg(n).arg(name), pass, values);
+        effect.properties.insert("blending", false);
+        Element texture;
+        texture.type = "ShaderEffectSource";
+        texture.id = effect.id + "_tex"_L1;
+        texture.properties.insert("anchors.fill", "parent");
+        texture.properties.insert("sourceItem", effect.id);
+        texture.properties.insert("hideSource", true);
+        texture.properties.insert("visible", false);
+        texture.properties.insert("format", u"ShaderEffectSource.RGBA32F"_s);
+        texture.properties.insert("textureSize", textureSize(outW, outH));
+        parent->children.append(effect);
+        parent->children.append(texture);
+        return texture.id;
+    };
+    // Pass numbers of cameraraw.frag
+    enum { DownLuma, Blur, Clarity, Dark, Reduce, Rim, Trans, Box, Coef, Final };
+
+    // Clarity: Y' = Y + 0.8 * amount / 100 * (Y - G(Y)) * w(Y), G a Gaussian
+    // with sigma = the larger canvas side, computed on a luma grid of at most
+    // 64 texels a side (the blur is far wider than a grid cell)
+    QString image = sourceTexture;
+    qreal imagePremultiplied = 1.0;
+    if (doClarity) {
+        const int cell = qBound(1, int(std::ceil(qMax(w, h) / 64.0)), 64);
+        const int lowW = (w + cell - 1) / cell;
+        const int lowH = (h + cell - 1) / cell;
+        const qreal sigma = threeBoxSigma(qMax(w, h)) / cell;
+        const qreal radius = qMin(255.0, std::ceil(4.0 * sigma));
+        const QString down = addPass(u"down"_s, DownLuma, lowW, lowH,
+            { { u"image"_s, sourceTexture }, { u"imgPremul"_s, 1.0 }, { u"cell"_s, qreal(cell) } });
+        const QString blurH = addPass(u"blurh"_s, Blur, lowW, lowH,
+            { { u"image"_s, down }, { u"inW"_s, qreal(lowW) }, { u"inH"_s, qreal(lowH) },
+              { u"dirX"_s, 1.0 }, { u"sigma"_s, sigma }, { u"radius"_s, radius } });
+        const QString blurV = addPass(u"blurv"_s, Blur, lowW, lowH,
+            { { u"image"_s, blurH }, { u"inW"_s, qreal(lowW) }, { u"inH"_s, qreal(lowH) },
+              { u"dirY"_s, 1.0 }, { u"sigma"_s, sigma }, { u"radius"_s, radius } });
+        image = addPass(u"clarity"_s, Clarity, w, h,
+            { { u"image"_s, sourceTexture }, { u"imgPremul"_s, 1.0 }, { u"aux"_s, blurV },
+              { u"cell"_s, qreal(cell) }, { u"lowW"_s, qreal(lowW) }, { u"lowH"_s, qreal(lowH) },
+              { u"strength"_s, 0.8 * clarity / 100.0 } });
+        imagePremultiplied = 0.0;
+    }
+
+    // clarity and dehaze are not uniforms; they document the Camera Raw amounts
+    QVariantHash finalValues { { u"source"_s, sourceTexture }, { u"image"_s, image },
+                               { u"imgPremul"_s, imagePremultiplied },
+                               { u"clarity"_s, clarity }, { u"dehaze"_s, dehaze } };
+    if (dehaze != 0.0) {
+        // Atmospheric light from the dark channel of the clarity result
+        QString light = addPass(u"dark"_s, Dark, w, h,
+            { { u"image"_s, image }, { u"imgPremul"_s, imagePremultiplied } });
+        constexpr int ReduceBlock = 8;
+        int inW = w;
+        int inH = h;
+        for (int step = 0; inW > 1 || inH > 1; ++step) {
+            const int outW = (inW + ReduceBlock - 1) / ReduceBlock;
+            const int outH = (inH + ReduceBlock - 1) / ReduceBlock;
+            light = addPass(u"reduce%1"_s.arg(step), Reduce, outW, outH,
+                { { u"image"_s, light }, { u"inW"_s, qreal(inW) }, { u"inH"_s, qreal(inH) },
+                  { u"cell"_s, qreal(ReduceBlock) } });
+            inW = outW;
+            inH = outH;
+        }
+        finalValues.insert(u"light"_s, light);
+
+        const qreal a = dehaze / 100.0;
+        if (dehaze > 0.0) {
+            // Darken-only rim step, then dark channel prior haze removal with a
+            // guided-filter refined transmission
+            const qreal rimSigma = threeBoxSigma(13.0);
+            const qreal rimRadius = std::ceil(4.0 * rimSigma);
+            const QString rimH = addPass(u"rimh"_s, Blur, w, h,
+                { { u"image"_s, image }, { u"imgPremul"_s, imagePremultiplied }, { u"lumaIn"_s, 1.0 },
+                  { u"dirX"_s, 1.0 }, { u"sigma"_s, rimSigma }, { u"radius"_s, rimRadius } });
+            const QString rimV = addPass(u"rimv"_s, Blur, w, h,
+                { { u"image"_s, rimH }, { u"dirY"_s, 1.0 }, { u"sigma"_s, rimSigma }, { u"radius"_s, rimRadius } });
+            const QString rim = addPass(u"rim"_s, Rim, w, h,
+                { { u"image"_s, image }, { u"imgPremul"_s, imagePremultiplied }, { u"aux"_s, rimV },
+                  { u"strength"_s, 1.4 * a * a } });
+            const QString trans = addPass(u"trans"_s, Trans, w, h,
+                { { u"image"_s, rim }, { u"light"_s, light },
+                  { u"strength"_s, qMin(0.97, std::sqrt(a)) }, { u"expo"_s, 1.4 * (1.0 - a) } });
+            constexpr qreal GuidedRadius = 20.0;
+            const QString boxH = addPass(u"boxh"_s, Box, w, h,
+                { { u"image"_s, trans }, { u"dirX"_s, 1.0 }, { u"radius"_s, GuidedRadius } });
+            const QString boxV = addPass(u"boxv"_s, Box, w, h,
+                { { u"image"_s, boxH }, { u"dirY"_s, 1.0 }, { u"radius"_s, GuidedRadius } });
+            const QString coef = addPass(u"coef"_s, Coef, w, h,
+                { { u"image"_s, boxV }, { u"eps"_s, 0.0007 } });
+            const QString coefH = addPass(u"coefh"_s, Box, w, h,
+                { { u"image"_s, coef }, { u"dirX"_s, 1.0 }, { u"radius"_s, GuidedRadius } });
+            const QString coefV = addPass(u"coefv"_s, Box, w, h,
+                { { u"image"_s, coefH }, { u"dirY"_s, 1.0 }, { u"radius"_s, GuidedRadius } });
+            finalValues.insert(u"image"_s, rim);
+            finalValues.insert(u"imgPremul"_s, 0.0);
+            finalValues.insert(u"aux"_s, coefV);
+            finalValues.insert(u"finalMode"_s, 1.0);
+        } else {
+            // Haze added towards A, less on saturated colours
+            finalValues.insert(u"strength"_s, 1.08 * -a);
+            finalValues.insert(u"finalMode"_s, 2.0);
+        }
+    }
+
+    // Weight the result by the raster mask and clipping-base coverage (plus
+    // the layer opacity), as the other adjustments
+    finalValues.insert(u"adjWeight"_s, adj->opacity());
+    const QImage weight = QtPsdGui::adjustmentWeightMask(adj, clipBase, canvasSize());
+    if (!weight.isNull()) {
+        const QString weightName = imageStore.save(imageFileName(item->name() + "_weight"_L1, "PNG"_L1), weight, "PNG");
+        if (!weightName.isEmpty()) {
+            Element weightItem;
+            weightItem.type = "Image";
+            weightItem.id = u"_adj_weight_%1"_s.arg(n);
+            weightItem.properties.insert("source", u"\"images/%1\""_s.arg(weightName));
+            weightItem.properties.insert("visible", false);
+            parent->children.append(weightItem);
+            finalValues.insert(u"weightMask"_s, weightItem.id);
+            finalValues.insert(u"useWeightMask"_s, 1.0);
+        }
+    }
+
+    Element result = makeEffect(u"_cr_%1_final"_s.arg(n), Final, finalValues);
+    result.properties.insert("visible", u"GraphicsInfo.api !== GraphicsInfo.Software"_s);
+    parent->children.append(result);
+    m_needsCameraRawShader = true;
 }
 
 namespace {

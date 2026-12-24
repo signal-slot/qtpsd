@@ -146,6 +146,12 @@ protected:
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 
+    // Camera Raw filter adjustment (clrd: Clarity and Dehaze), a chain of
+    // ShaderEffect passes running cameraraw.frag.qsb over the layers below.
+    // Called by applyAdjustmentLayer() with the decoded descriptor.
+    void applyCameraRawAdjustment(const QPsdAbstractLayerItem *item, const QVariantMap &data, Element *parent, const QPsdAbstractLayerItem *clipBase) const;
+    mutable bool m_needsCameraRawShader = false;
+
     // ---------- Shared mutable state ---------------------------------------
 
     mutable int m_blendCounter = 0;
