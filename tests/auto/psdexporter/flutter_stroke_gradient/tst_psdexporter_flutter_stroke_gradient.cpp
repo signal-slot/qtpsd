@@ -79,9 +79,12 @@ void tst_FlutterStrokeGradient::gradientStrokeExport()
     QVERIFY(QDir().mkpath(dir));
     // The omission is reported with the layer name and the attribute
     QTest::ignoreMessage(QtWarningMsg,
-        QRegularExpression(u"flutter exporter: shape layer '%1': gradient/texture stroke is not exported"_s
+        QRegularExpression(u"Flutter exporter: layer '%1': gradient stroke is not supported and was omitted"_s
                                .arg(QRegularExpression::escape(name))));
-    QVERIFY(QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, dir, config));
+    auto *exporter = QPsdExporterPlugin::plugin("Flutter");
+    QVERIFY(exporter->exportTo(&model, dir, config));
+    QVERIFY(exporter->unsupportedAttributes().contains(
+        QPsdExporterPlugin::UnsupportedAttribute{ name, u"gradient stroke"_s }));
 
     QFile f(dir + "/main_window.dart");
     QVERIFY(f.open(QIODevice::ReadOnly));

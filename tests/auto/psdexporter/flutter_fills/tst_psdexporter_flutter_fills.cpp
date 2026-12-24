@@ -1,37 +1,43 @@
 // Copyright (C) 2026 Signal Slot Inc.
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
-#include <QtPsdCore/QPsdParser>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdShapeLayerItem>
-#include <QtPsdGui/qpsdguiglobal.h>
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
-#include <QtGui/QImage>
-#include <QtGui/QPainter>
 #include <QtTest/QtTest>
 
-#include <algorithm>
+#include <functional>
 
-// Pattern fills, sampled brushes (diamond gradient) and shapes without a fill
-// cannot be expressed as a Flutter BoxDecoration. The exporter draws the
-// layer raster instead, which must match Photoshop's merged Image Data.
+using namespace Qt::StringLiterals;
+
+// Pattern fills, sampled brushes (the diamond gradient) and shapes without a
+// fill cannot be expressed as a Flutter BoxDecoration colour or gradient.
+// Policy (owner, 2026-12-23): the shape stays a native element, only the
+// fill is left out and reported as layer name + attribute, and nothing is
+// drawn from the layer raster or baked into a generated image. A shape
+// without a fill has nothing to omit: its stroke is drawn natively.
 class tst_FlutterFills : public QObject
 {
     Q_OBJECT
 private slots:
     void initTestCase();
-    void rasterFill_data();
-    void rasterFill();
+    void nativeFill_data();
+    void nativeFill();
 
 private:
     QString m_zoo;
+};
+
+struct FileNames : QPsdExporterPlugin
+{
+    using QPsdExporterPlugin::imageFileName;
 };
 
 static void collectShapes(const QAbstractItemModel *model, const QModelIndex &parent,
@@ -53,19 +59,19 @@ void tst_FlutterFills::initTestCase()
     QVERIFY(QPsdExporterPlugin::keys().contains("Flutter"));
 }
 
-void tst_FlutterFills::rasterFill_data()
+void tst_FlutterFills::nativeFill_data()
 {
     QTest::addColumn<QString>("file");
-    QTest::addColumn<double>("minimum");
-    QTest::newRow("pattern") << "fill/pattern" << 0.97;
-    QTest::newRow("no_fill") << "shape/no_fill" << 0.97;
-    QTest::newRow("gradient_diamond") << "fill/gradient_diamond" << 0.97;
+    QTest::addColumn<QString>("attribute"); // empty: nothing to report
+    QTest::newRow("pattern") << "fill/pattern" << "pattern fill";
+    QTest::newRow("no_fill") << "shape/no_fill" << QString();
+    QTest::newRow("gradient_diamond") << "fill/gradient_diamond" << "diamond gradient fill";
 }
 
-void tst_FlutterFills::rasterFill()
+void tst_FlutterFills::nativeFill()
 {
     QFETCH(QString, file);
-    QFETCH(double, minimum);
+    QFETCH(QString, attribute);
     const QString psd = m_zoo + "/" + file + ".psd";
     if (!QFileInfo::exists(psd))
         QSKIP("psd file missing");
@@ -74,6 +80,11 @@ void tst_FlutterFills::rasterFill()
     QPsdExporterTreeItemModel model;
     model.setSourceModel(&guiModel);
     model.load(psd);
+    QList<const QPsdShapeLayerItem *> shapes;
+    collectShapes(&guiModel, {}, &guiModel, &shapes);
+    QVERIFY(!shapes.isEmpty());
+    const QPsdShapeLayerItem *shape = shapes.last();
+    const QString name = shape->name();
 
     QTemporaryDir out;
     QVERIFY(out.isValid());
@@ -81,60 +92,57 @@ void tst_FlutterFills::rasterFill()
     config.targetSize = model.size();
     auto exporter = QPsdExporterPlugin::plugin("Flutter");
     QVERIFY(exporter);
+    if (!attribute.isEmpty()) {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+            u"Flutter exporter: layer '%1': %2 is not supported and was omitted"_s
+                .arg(QRegularExpression::escape(name), QRegularExpression::escape(attribute))));
+    }
     QVERIFY(exporter->exportTo(&model, out.path(), config));
+
+    // Reported (or, without an omission, nothing reported for the shape)
+    const auto reported = exporter->unsupportedAttributes();
+    if (attribute.isEmpty()) {
+        for (const auto &r : reported)
+            QVERIFY2(r.layerName != name, qPrintable(r.attribute));
+    } else {
+        QVERIFY(reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ name, attribute }));
+        QFile report(out.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
+        QVERIFY(report.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(report.readAll()).split(u'\n').contains(name + u'\t' + attribute));
+    }
 
     QFile dart(out.path() + "/main_window.dart");
     QVERIFY(dart.open(QIODevice::ReadOnly));
     const QString code = QString::fromUtf8(dart.readAll());
-    QVERIFY2(code.contains("Image.asset"), qPrintable(code));
 
-    // The layer PNG referenced by the Dart code
-    QRegularExpression re("Image\\.asset\\(\\s*\"([^\"]+\\.png)\"");
-    const auto matches = re.globalMatch(code);
-    QStringList pngs;
-    for (auto it = matches; it.hasNext();)
-        pngs << it.next().captured(1);
-    QVERIFY2(!pngs.isEmpty(), qPrintable(code));
-
-    QList<const QPsdShapeLayerItem *> shapes;
-    collectShapes(&guiModel, {}, &guiModel, &shapes);
-    QVERIFY(!shapes.isEmpty());
-    const QRect rect = shapes.last()->rect();
-
-    QPsdParser parser;
-    parser.load(psd);
-    const QImage truth = QtPsdGui::imageDataToImage(parser.imageData(), parser.fileHeader(),
-                                                    parser.colorModeData(), QByteArray());
-    QVERIFY(!truth.isNull());
-
-    bool found = false;
-    std::reverse(pngs.begin(), pngs.end());
-    for (const QString &name : std::as_const(pngs)) { // last reference first: the shape, not the background
-        QImage layer(out.path() + "/" + name);
-        if (layer.isNull() || layer.size() != rect.size())
-            continue;
-        found = true;
-        // Composite on the white canvas the zoo documents use.
-        QImage x(layer.size(), QImage::Format_ARGB32_Premultiplied);
-        x.fill(Qt::white);
-        {
-            QPainter painter(&x);
-            painter.drawImage(0, 0, layer);
-        }
-        const QImage y = truth.copy(rect).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        double diff = 0;
-        for (int j = 0; j < x.height(); ++j) {
-            const QRgb *p = reinterpret_cast<const QRgb *>(x.constScanLine(j));
-            const QRgb *q = reinterpret_cast<const QRgb *>(y.constScanLine(j));
-            for (int i = 0; i < x.width(); ++i)
-                diff += qAbs(qRed(p[i]) - qRed(q[i])) + qAbs(qGreen(p[i]) - qGreen(q[i]))
-                      + qAbs(qBlue(p[i]) - qBlue(q[i]));
-        }
-        const double similarity = 1.0 - diff / (3.0 * 255.0 * x.width() * x.height());
-        QVERIFY2(similarity >= minimum, qPrintable(QString::number(similarity)));
-        break;
+    // Kept: the shape is a native decorated Container ...
+    QVERIFY2(code.contains("BoxDecoration(") || code.contains("ShapeDecoration("), qPrintable(code));
+    // ... never filled with opaque black for the fill it cannot express
+    QVERIFY2(!code.contains("color: Color.fromARGB(255, 0, 0, 0)"), qPrintable(code));
+    if (attribute.isEmpty()) {
+        // The stroke of the stroke-only shape is drawn natively
+        QVERIFY2(code.contains("Border.all(") || code.contains("QtPsdPathBorder("), qPrintable(code));
     }
-    QVERIFY2(found, qPrintable(pngs.join(",") + " rect " + QString::number(rect.width()) + "x" + QString::number(rect.height()) + " " + QDir(out.path()).entryList(QDir::AllEntries).join(",")));
+
+    // No generated image: the only assets are the file's image layers
+    QStringList imageLayers;
+    std::function<void(const QModelIndex &)> collectImages = [&](const QModelIndex &parent) {
+        for (int r = 0; r < guiModel.rowCount(parent); ++r) {
+            const QModelIndex index = guiModel.index(r, 0, parent);
+            const auto *item = guiModel.layerItem(index);
+            if (item && item->type() == QPsdAbstractLayerItem::Image)
+                imageLayers << FileNames::imageFileName(item->name(), u"PNG"_s);
+            collectImages(index);
+        }
+    };
+    collectImages({});
+    const QStringList assets = QDir(out.filePath(u"assets/images"_s)).entryList(QDir::Files);
+    for (const QString &asset : assets) {
+        QVERIFY2(imageLayers.contains(asset), qPrintable(u"generated image "_s + asset));
+    }
+    static const QRegularExpression re(u"Image\\.asset\\(\\s*\"assets/images/([^\"]+)\""_s);
+    for (auto it = re.globalMatch(code); it.hasNext();)
+        QVERIFY(assets.contains(it.next().captured(1)));
 }
 
 QTEST_MAIN(tst_FlutterFills)

@@ -26,16 +26,21 @@ using namespace Qt::StringLiterals;
 
 // Guards the Flutter export of patterns that a BoxDecoration cannot draw:
 // the Pattern Overlay effect (lfx2 patternFill, effect/pattern_overlay_angle)
-// and a vector stroke whose content is a pattern (vstk, shape/
-// stroke_pattern_angle). Both used to fall back to the solid fill or pen
-// colour (2.80% and 18.49% against the Photoshop Image Data).
+// on a shape layer and a vector stroke whose content is a pattern (vstk,
+// shape/stroke_pattern_angle).
+//
+// Policy (owner, 2026-12-23): what Flutter cannot express stays
+// unsupported. Both shapes used to be drawn from their Photoshop layer
+// raster; now each stays a native shape, the overlay or the stroke is left
+// out and reported ('pattern overlay effect', 'pattern stroke'), and no image
+// is generated for the shape. The pattern overlay of an image layer (a
+// pattern asset composited at run time, outputPatternOverlay) is not
+// affected.
 //
 // Without Flutter (always run): the facts qtpsd decodes from the
 // Photoshop-authored files (an enabled, rotated pattern overlay; a rotated
-// pattern stroke whose pattern qtpsd resolves), and that main_window.dart
-// draws the layer from an image asset instead of a solid colour: for the
-// overlay, a pattern asset composited with srcATop inside the layer's alpha;
-// for the stroke, the layer raster (no Border.all).
+// pattern stroke whose pattern qtpsd resolves) and what main_window.dart and
+// the report hold.
 //
 // With Flutter (QSKIP otherwise): both files are exported, captured with
 // scripts/flutter2png.sh and compared with the Photoshop-merged Image Data
@@ -63,6 +68,7 @@ private:
     QTemporaryDir m_out;
     QString m_flutter;
     bool m_report = false;
+    QList<QPsdExporterPlugin::UnsupportedAttribute> m_reported; // of the last exportFile()
 };
 
 struct PatternFile
@@ -71,11 +77,14 @@ struct PatternFile
     double minimum;
 };
 
-// Floors: measured with Flutter 3.50.2 (flutter_tester) minus two points
-// (both measured 100.00; before this export 2.80 and 18.49).
+// Floors: measured with the Flutter SDK of the task image (flutter_tester)
+// minus two points. Measured 2.80 and 89.45 on 2026-12-24 with the overlay
+// and the pattern stroke left out; 100.00 each while the shapes were drawn
+// from their layer raster, which the no-rasterization policy removed. The
+// lower scores are the correct outcome.
 static const PatternFile patternFiles[] = {
-    {"effect/pattern_overlay_angle.psd", 98},
-    {"shape/stroke_pattern_angle.psd", 98},
+    {"effect/pattern_overlay_angle.psd", 0.8},
+    {"shape/stroke_pattern_angle.psd", 87},
 };
 
 QString tst_FlutterPattern::readFile(const QString &path)
@@ -84,6 +93,17 @@ QString tst_FlutterPattern::readFile(const QString &path)
     if (!file.open(QIODevice::ReadOnly))
         return QString();
     return QString::fromUtf8(file.readAll().replace("\r\n", "\n"));
+}
+
+// The shape's assets: none may be generated, the only asset is the file's
+// background image layer
+static void verifyOnlyBackground(const QString &dir, const QString &dart)
+{
+    const QStringList assets = QDir(dir + "/assets/images"_L1).entryList(QDir::Files);
+    QCOMPARE(assets, QStringList{ u"background.png"_s });
+    static const QRegularExpression assetRe(uR"re(Image\.asset\(\s*"assets/images/([^"]+)")re"_s);
+    for (auto it = assetRe.globalMatch(dart); it.hasNext();)
+        QCOMPARE(it.next().captured(1), u"background.png"_s);
 }
 
 bool tst_FlutterPattern::exportFile(const QString &file, QString *dir)
@@ -99,7 +119,11 @@ bool tst_FlutterPattern::exportFile(const QString &file, QString *dir)
     *dir = m_out.filePath(QString(file).replace(u'/', u'_').replace(u".psd"_s, QString()));
     if (!QDir().mkpath(*dir))
         return false;
-    return QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, *dir, config);
+    auto *exporter = QPsdExporterPlugin::plugin("Flutter");
+    if (!exporter->exportTo(&model, *dir, config))
+        return false;
+    m_reported = exporter->unsupportedAttributes();
+    return true;
 }
 
 QImage tst_FlutterPattern::decodeImageData(const QString &psd)
@@ -252,19 +276,13 @@ void tst_FlutterPattern::patternOverlayExport()
     QVERIFY(exportFile(file, &dir));
     const QString dart = readFile(dir + "/main_window.dart");
     QVERIFY(!dart.isEmpty());
-    // The overlay is a tiled pattern asset of the layer size drawn with
-    // srcATop (inside the layer's alpha), right after the layer raster
-    static const QRegularExpression overlayRe(
-        uR"re(PsdNativeBlend\(\s*blendMode: BlendMode\.srcATop,\s*opacity: [0-9.]+,\s*child: Image\.asset\(\s*"assets/images/([^"]+_pattern\.png)")re"_s);
-    const auto m = overlayRe.match(dart);
-    QVERIFY2(m.hasMatch(), qPrintable(dart));
-    const QImage tiled(dir + "/assets/images/" + m.captured(1));
-    QVERIFY2(!tiled.isNull(), "pattern asset missing");
-    QCOMPARE(tiled.size(), layer->rect().size());
-    // Tiled across the whole layer rect (the pattern tile is smaller)
-    QVERIFY(tiled.convertToFormat(QImage::Format_ARGB32).pixel(tiled.width() - 1, tiled.height() - 1) >> 24);
-    // The old fallback: the layer's solid colour as a BoxDecoration
-    QVERIFY(!dart.contains("BoxDecoration"));
+    // The shape stays a native element; the overlay is left out, reported
+    // and not drawn from an image
+    QVERIFY2(dart.contains("BoxDecoration("), qPrintable(dart));
+    QVERIFY(!dart.contains("_pattern.png"));
+    QVERIFY(!dart.contains("PsdNativeBlend("));
+    QVERIFY(m_reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ layer->name(), u"pattern overlay effect"_s }));
+    verifyOnlyBackground(dir, dart);
 }
 
 void tst_FlutterPattern::patternStrokeExport()
@@ -293,13 +311,13 @@ void tst_FlutterPattern::patternStrokeExport()
     QVERIFY(exportFile(file, &dir));
     const QString dart = readFile(dir + "/main_window.dart");
     QVERIFY(!dart.isEmpty());
-    // The old fallback: a Border.all in the pen's solid colour
+    // The shape stays a native element; the stroke is left out (never a
+    // Border.all in the pen's solid colour), reported and not drawn from an
+    // image
+    QVERIFY2(dart.contains("BoxDecoration(") || dart.contains("ShapeDecoration("), qPrintable(dart));
     QVERIFY(!dart.contains("Border.all"));
-    static const QRegularExpression assetRe(uR"re(Image\.asset\(\s*"assets/images/([^"]+)")re"_s);
-    int assets = 0;
-    for (auto it = assetRe.globalMatch(dart); it.hasNext(); it.next())
-        ++assets;
-    QVERIFY2(assets >= 2, "the shape is not drawn from its raster"); // background + shape
+    QVERIFY(m_reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ shape->name(), u"pattern stroke"_s }));
+    verifyOnlyBackground(dir, dart);
 }
 
 void tst_FlutterPattern::capture_data()

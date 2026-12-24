@@ -3,7 +3,6 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
-#include <QtPsdExporter/qpsdlayerbake.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -111,8 +110,8 @@ private:
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
-    // Color overlay and drop shadow of a raster layer, which the baked
-    // asset does not carry
+    // Color overlay and drop shadow of a raster layer, drawn natively over
+    // the layer's image asset
     void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // Pattern Overlay effect (lfx2 patternFill) over the layer raster
     // element: the pattern tiled over the layer rect as an asset,
@@ -131,10 +130,6 @@ private:
     bool outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
-
-    // Grain adjustment layer: the Photoshop-merged composite over the
-    // region the grain changes, emitted at the layer's z-position
-    bool outputGrain(const QModelIndex &index, Element *element) const;
 
     // Photoshop blend modes Flutter's BlendMode covers natively
     static QString flutterBlendMode(QPsdBlend::Mode mode);
@@ -608,11 +603,11 @@ int rotatedFirstAlignment(const QPsdTextLayerItem *text)
     return runs.isEmpty() ? int(Qt::AlignLeft) : int(runs.first().alignment & Qt::AlignHorizontal_Mask);
 }
 
-// Vertical point text (Photoshop's vertical type tool). Warped text is the
-// layer raster; vertical paragraph (box) text is not handled yet.
+// Vertical point text (Photoshop's vertical type tool). Vertical paragraph
+// (box) text is not handled yet.
 bool isVerticalText(const QPsdTextLayerItem *text)
 {
-    return text->orientation() == Qt::Vertical && !text->isWarped()
+    return text->orientation() == Qt::Vertical
         && text->textType() != QPsdTextLayerItem::TextType::ParagraphText;
 }
 
@@ -638,14 +633,12 @@ qreal halfCapHeight(const QFont &font, qreal pixelSize)
 bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &index, Element *element) const
 {
     const auto *item = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
-    // Warped text is exported as the layer raster; position it by the layer
-    // rect so the Positioned box matches the image dimensions
-    QRectF rect = item->isWarped() ? item->rect() : computeTextBounds(item);
+    // Warped text is laid out unwarped (outputText reports the warp)
+    QRectF rect = computeTextBounds(item);
     // Place the first baseline where Photoshop has it
-    if (!item->isWarped())
-        rect.translate(0, textTopShift(item));
+    rect.translate(0, textTopShift(item));
     // Baseline shift (positive = up) when every run has the same
-    if (!item->isWarped()) {
+    {
         const auto runs = item->runs();
         if (!runs.isEmpty()) {
             const qreal shift = runs.first().baselineShift;
@@ -659,7 +652,7 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
     // Rotated text: place the unrotated text frame so the text origin (the
     // start of the first baseline) is where Photoshop has it; the Text is
     // rotated about that point (see outputText)
-    if (!item->isWarped() && isRotatedText(item)) {
+    if (isRotatedText(item)) {
         const qreal originX = item->textOrigin().x();
         switch (static_cast<Qt::Alignment>(rotatedFirstAlignment(item))) {
         case Qt::AlignHCenter: rect.moveLeft(originX - rect.width() / 2.0); break;
@@ -759,68 +752,6 @@ bool QPsdExporterFlutterPlugin::outputFolder(const QModelIndex &folderIndex, Ele
     board.children.append(positioned);
     element->properties.insert("child", QVariant::fromValue(board));
 
-    return true;
-}
-
-// Photoshop's Grain adjustment (grnA: amount, size, seed) adds procedural
-// noise whose generator is not documented, so neither psd_adjustment.frag
-// nor a Flutter widget can reproduce it. The layer is exported as its region
-// of the Photoshop-merged composite (QPsdLayerBake): what lies below it, or
-// its clipping base, with the grain, its blend mode and its opacity already
-// applied. The content below stays native underneath. When the bake would
-// not reproduce the composite (something above changes the region again),
-// the grain is left out as before and a warning tells why.
-bool QPsdExporterFlutterPlugin::outputGrain(const QModelIndex &index, Element *element) const
-{
-    const auto *item = model()->layerItem(index);
-    if (!item)
-        return false;
-    // Nothing else in the Flutter export is baked: every layer above the
-    // grain is drawn natively (adjustments through psd_adjustment.frag), so
-    // any of them that changes the region makes the bake inexact
-    static const QPsdLayerBake::Capabilities caps = [] {
-        using Caps = QPsdLayerBake::Capabilities;
-        Caps c;
-        for (int m = QPsdBlend::Dissolve; m <= QPsdBlend::Luminosity; ++m) {
-            c.blendModes.insert(QPsdBlend::Mode(m));
-            c.groupBlendModes.insert(QPsdBlend::Mode(m));
-            c.overlayBlendModes.insert(QPsdBlend::Mode(m));
-        }
-        c.adjustments = true;
-        c.clipping = true;
-        c.layerMasks = true;
-        c.vectorMasks = true;
-        c.effects = Caps::AllEffects;
-        return c;
-    }();
-    const auto result = QPsdLayerBake::bake(model(), index, caps);
-    if (result.isNull())
-        return false;
-    if (!result.exact) {
-        qWarning().noquote() << u"flutter exporter: grain layer '%1' is not exported; its bake is not exact: %2"_s
-                                    .arg(item->name(), result.inexactReason);
-        return false;
-    }
-
-    // Scaled like the other layer images (saveLayerImage)
-    QSize scaledSize;
-    if (imageScaling)
-        scaledSize = QSize(qMax(1, qRound(result.rect.width() * horizontalScale)),
-                           qMax(1, qRound(result.rect.height() * verticalScale)));
-    const QString name = QPsdLayerBake::save(imageStore, item->name(), result, item->id(), scaledSize);
-    if (name.isEmpty())
-        return false;
-
-    Element image;
-    image.type = "Image.asset"_L1;
-    image.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
-    outputRectProp(result.rect, &image);
-    image.properties.insert("fit"_L1, "BoxFit.fill"_L1);
-
-    // Canvas coordinates, like outputPositioned()
-    element->type = "Positioned"_L1;
-    outputRectProp(result.rect, element, false, true);
-    element->properties.insert("child"_L1, QVariant::fromValue(image));
     return true;
 }
 
@@ -1177,18 +1108,10 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
 
-    // Warped text: the layer raster contains Photoshop's warped rendering,
-    // which run-based Text widgets cannot reproduce
-    if (text->isWarped()) {
-        const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(text));
-        if (!name.isEmpty()) {
-            element->type = "Image.asset";
-            element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
-            outputRectProp(text->rect(), element);
-            element->properties.insert("fit", "BoxFit.contain");
-            return true;
-        }
-    }
+    // Warped text: run-based Text widgets cannot bend the baseline; the
+    // text is exported unwarped
+    if (text->isWarped())
+        reportUnsupported(text, u"text warp"_s);
 
     const bool isParagraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
     const auto runs = text->runs();
@@ -1708,43 +1631,12 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     if (!shape)
         return false;
-    const auto hint = model()->layerHint(shapeIndex);
     const QRect rect = shape->rect();
 
-    // A user (raster) layer mask: Flutter has no vector equivalent, so draw
-    // the layer's own raster with the mask applied by saveLayerImage().
-    // An element that already is the layer raster has the mask in it.
-    if (!shape->layerMask().isNull() && !shape->image().isNull()
-        && element->type != "Image.asset"_L1) {
-        const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
-        if (!name.isEmpty()) {
-            Element image;
-            image.type = "Image.asset"_L1;
-            image.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
-            outputRectProp(rect, &image);
-            image.properties.insert("fit"_L1, "BoxFit.contain"_L1);
-
-            const auto id = toLowerCamelCase(hint.id);
-            if (!id.isEmpty() && hint.interactive) {
-                // Keep the tap handler outputShape() exported
-                const PropertyInfo prop { "void Function()?"_L1, "on_%1_Tap"_L1, hint.id };
-                Element inkWell;
-                inkWell.type = "InkWell"_L1;
-                inkWell.properties.insert("onTap"_L1, prop.name());
-                inkWell.properties.insert("child"_L1, QVariant::fromValue(image));
-                Element material;
-                material.type = "Material"_L1;
-                material.properties.insert("type"_L1, "MaterialType.transparency"_L1);
-                material.properties.insert("child"_L1, QVariant::fromValue(inkWell));
-                *element = material;
-            } else {
-                *element = image;
-            }
-        }
-        // The vector mask density below would also need the user mask
-        // applied to the outside area; not handled.
-        return true;
-    }
+    // A user (raster) layer mask: Flutter has no vector equivalent. The
+    // shape stays native and unmasked.
+    if (!shape->layerMask().isNull())
+        reportUnsupported(shape, u"layer mask"_s);
 
     // Vector mask density: a shape is its fill clipped by the vector mask.
     // Below full density Photoshop shows the fill outside the vector mask
@@ -1823,56 +1715,24 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     const auto path = shape->pathInfo();
     const auto id = toLowerCamelCase(hint.id);
 
-    // Fills Flutter cannot express (pattern fills, sampled brushes such as
-    // the diamond gradient) and shapes without any fill have no usable
-    // BoxDecoration color: draw the layer's own raster instead.
-    // A pattern stroke (vstk with a pattern) and a Pattern Overlay have no
-    // BoxDecoration counterpart either (a Border is one solid colour):
-    // Photoshop's layer raster carries the fill and the pattern stroke, and
-    // traverseTree() composites the overlay over it (outputPatternOverlay).
-    const bool patternContent = (!shape->strokePatternId().isEmpty() && shape->pen().style() != Qt::NoPen)
-        || !patternOverlayImage(shape).isNull();
-    if (!effectiveGradient(shape) || patternContent) {
-        const Qt::BrushStyle style = shape->brush().style();
-        const bool inexpressible = !shape->vscgPatternId().isEmpty()
-            || style == Qt::NoBrush
-            || (style != Qt::SolidPattern && style != Qt::LinearGradientPattern
-                && style != Qt::RadialGradientPattern && style != Qt::ConicalGradientPattern);
-        if ((inexpressible || patternContent) && !shape->image().isNull()) {
-            const QString name = saveLayerImage(static_cast<const QPsdAbstractLayerItem *>(shape));
-            element->type = "Image.asset";
-            element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
-            outputRectProp(shape->rect(), element);
-            element->properties.insert("fit", "BoxFit.contain");
-            return true;
-        }
-        // A sampled brush (the diamond gradient is a texture of distances
-        // max(|dx|,|dy|) in the gradient's frame, built by PsdGui) without a
-        // layer raster: bake the brush into an image asset of the rect.
-        if (style == Qt::TexturePattern && !shape->rect().isEmpty()) {
-            QImage baked(shape->rect().size(), QImage::Format_ARGB32_Premultiplied);
-            if (!baked.isNull()) {
-                baked.fill(Qt::transparent);
-                QPainter painter(&baked);
-                painter.fillRect(baked.rect(), shape->brush());
-                painter.end();
-                const QString name = imageStore.save(imageFileName(shape->name(), "PNG"_L1), baked, "PNG");
-                if (!name.isEmpty()) {
-                    element->type = "Image.asset";
-                    element->noNamedParam = u"\"%1\""_s.arg(imagePath(name));
-                    outputRectProp(shape->rect(), element);
-                    element->properties.insert("fit", "BoxFit.contain");
-                    return true;
-                }
-            }
-        }
-        // Any other brush Flutter cannot express: never paint opaque black.
-        if (inexpressible) {
-            element->type = "SizedBox"_L1;
-            outputRectProp(shape->rect(), element);
-            return true;
+    // What Flutter cannot express stays unsupported: the shape keeps its
+    // geometry (and whatever else it can draw natively); only the
+    // attribute is left out and reported, never drawn from a raster.
+    const Qt::BrushStyle brushStyle = shape->brush().style();
+    if (!effectiveGradient(shape)) {
+        if (!shape->vscgPatternId().isEmpty()) {
+            reportUnsupported(shape, u"pattern fill"_s);
+        } else if (brushStyle == Qt::TexturePattern) {
+            // The sampled brush PsdGui builds for Photoshop's diamond gradient
+            reportUnsupported(shape, u"diamond gradient fill"_s);
+        } else if (brushStyle != Qt::NoBrush && brushStyle != Qt::SolidPattern) {
+            reportUnsupported(shape, u"fill"_s);
         }
     }
+    // A Pattern Overlay is composited over a layer raster only
+    // (outputPatternOverlay); a native shape has none
+    if (!patternOverlayImage(shape).isNull())
+        reportUnsupported(shape, u"pattern overlay effect"_s);
 
     Element containerElement;
     if (!id.isEmpty()) {
@@ -1883,16 +1743,21 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
 
     Element decorationElement;
 
-    // A Border is one solid colour: a stroke painted with a gradient or a
-    // texture cannot be expressed. Keep the shape and omit the stroke; never
-    // bake it (and never fall back to a black Border).
-    const bool unsupportedStroke = shape->pen().style() != Qt::NoPen
-        && (shape->pen().brush().gradient()
-            || shape->pen().brush().style() == Qt::TexturePattern);
-    if (unsupportedStroke) {
-        qWarning().noquote() << u"flutter exporter: shape layer '%1': gradient/texture stroke is not exported"_s
-                                    .arg(shape->name());
+    // A Border is one solid colour: a stroke painted with a gradient, a
+    // texture or a pattern cannot be expressed. Keep the shape and omit the
+    // stroke; never bake it (and never fall back to a black Border).
+    QString unsupportedStrokeAttribute;
+    if (shape->pen().style() != Qt::NoPen) {
+        if (!shape->strokePatternId().isEmpty())
+            unsupportedStrokeAttribute = u"pattern stroke"_s;
+        else if (shape->pen().brush().gradient())
+            unsupportedStrokeAttribute = u"gradient stroke"_s;
+        else if (shape->pen().brush().style() == Qt::TexturePattern)
+            unsupportedStrokeAttribute = u"diamond gradient stroke"_s;
     }
+    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty();
+    if (unsupportedStroke)
+        reportUnsupported(shape, unsupportedStrokeAttribute);
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
@@ -1935,7 +1800,7 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         Element gradientElement;
         outputGradient(g, shape->rect(), &gradientElement);
         decorationElement.properties.insert("gradient"_L1, QVariant::fromValue(gradientElement));
-    } else if (shape->brush().style() != Qt::NoBrush) {
+    } else if (brushStyle == Qt::SolidPattern) {
         decorationElement.properties.insert("color"_L1, colorValue(shape->brush().color()));
     }
 
@@ -2586,10 +2451,11 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (!hint.visible || !item->isVisible())
                 return true;
             const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+            // Photoshop's Grain adjustment (grnA: amount, size, seed) adds
+            // procedural noise whose generator is not documented, so neither
+            // psd_adjustment.frag nor a Flutter widget can reproduce it
             if (adj && adj->adjustmentKey() == "grnA") {
-                Element grain;
-                if (outputGrain(index, &grain))
-                    parent->children.append(grain);
+                reportUnsupported(item, u"adjustment layer Grain"_s);
                 return true;
             }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);

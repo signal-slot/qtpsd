@@ -64,10 +64,10 @@ static const Row rows[] = {
     {"psb/grayscale.psb", 98.5},
     {"psb/group_nested.psb", 98.5},
     {"psb/lab.psb", 98.5},
-    {"psb/layer_mask.psb", 98.5},
+    {"psb/layer_mask.psb", 83.5},  // no-rasterization policy (owner 2026-12-23): the shape's layer mask left out and reported; measured 84.92 on 2026-12-24
     {"psb/layers.psb", 98.5},
     {"psb/many_layers.psb", 98.5},
-    {"psb/pattern_fill.psb", 98.5},
+    {"psb/pattern_fill.psb", 57.0},  // no-rasterization policy (owner 2026-12-23): the pattern fill left out and reported; measured 58.49 on 2026-12-24
     {"psb/smart_object.psb", 98.5},
     {"psb/tall_40000.psb", 98.5},
     {"psb/text_and_effects.psb", 93.5},
