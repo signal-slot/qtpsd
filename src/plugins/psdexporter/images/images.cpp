@@ -46,9 +46,11 @@ bool QPsdExporterImagesPlugin::exportTo(const QPsdExporterTreeItemModel *model, 
                 break; }
             case QPsdAbstractLayerItem::Image: {
                 const auto *imageItem = dynamic_cast<const QPsdImageLayerItem *>(item);
-                // A gradient overlay is never painted into the image
-                if (imageItem->gradient() || imageItem->hasGradientOverlay())
-                    reportUnsupported(imageItem, u"gradient overlay effect"_s);
+                // The gradient overlay is not painted into the written pixels
+                if (imageItem->hasGradientOverlay())
+                    reportUnsupported(item, u"gradient overlay effect"_s);
+                else if (imageItem->gradient())
+                    reportUnsupported(item, u"gradient fill"_s);
                 const auto linkedFile = imageItem->linkedFile();
                 if (!linkedFile.data.isEmpty()) {
                     const QFileInfo fi(linkedFile.name);
