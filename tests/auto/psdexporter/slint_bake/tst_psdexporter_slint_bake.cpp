@@ -175,11 +175,10 @@ void tst_PsdExporterSlintBake::zoo_data()
     QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
     QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
     QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << u"group blend mode Multiply"_s;
-    // Satin and inner glow of an image layer are painted into its image by
-    // the shared saveLayerImage (inventory B1, not part of the Slint
-    // exporter): not checked here ("*"), only that nothing is baked
-    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"*"_s;
-    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << u"*"_s;
+    // saveLayerImage no longer paints satin and inner glow into the image:
+    // they are reported and nothing is baked
+    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"satin effect"_s;
+    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << u"inner glow effect"_s;
     // Slint draws no drop shadow on an Image
     QTest::newRow("effect/drop_shadow") << u"effect/drop_shadow.psd"_s << u"drop shadow effect"_s;
     QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << u"color overlay effect"_s;
