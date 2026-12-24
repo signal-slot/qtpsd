@@ -2346,8 +2346,10 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         reportOmitted(item, u"vector mask"_s);
 
     const LayerEffects effects = enabledLayerEffects(item);
+    // (a group has no outputShadows(): its shadows are reported here)
     bool shadowsHandled = false;
     layerShadows(item, 0, &shadowsHandled);
+    shadowsHandled = shadowsHandled && item->type() != QPsdAbstractLayerItem::Folder;
     for (const auto &[effect, name] : layerEffectNames) {
         if (!effects.testFlag(effect))
             continue;

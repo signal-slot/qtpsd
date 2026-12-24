@@ -57,8 +57,8 @@ void tst_PsdExporterPolicyReactNative::unsupportedAttribute_data()
         << u"angle gradient fill"_s << 2 << false;
     QTest::newRow("outer glow effect") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
         << u"outer glow effect"_s << 2 << false;
-    QTest::newRow("stroke effect") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
-        << u"stroke effect"_s << 2 << false;
+    // (the one-colour stroke effect of that shape is its native SVG stroke,
+    // reactnative_effects; the stroke effect of a text is the row below)
     QTest::newRow("multiply blend") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
         << u"blend mode Multiply"_s << 2 << true;
     QTest::newRow("dissolve blend") << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
@@ -81,8 +81,8 @@ void tst_PsdExporterPolicyReactNative::unsupportedAttribute()
     const PA::ExportResult r = PA::exportWith(PA::ReactNative, m_psds.value(fixture), &out);
     QVERIFY2(r.ok, qPrintable(r.error));
 
-    // 1. the element is kept (Views, Texts and Images besides the root View)
-    const int tags = r.code.count(QRegularExpression(u"<(View|Text|Image)\\b"_s)) - 1;
+    // 1. the element is kept (Views, Texts, Images and Svgs besides the root View)
+    const int tags = r.code.count(QRegularExpression(u"<(View|Text|Image|Svg)\\b"_s)) - 1;
     QVERIFY2(tags == elements, qPrintable(r.code));
     // 2. the omission is reported with layer name and attribute
     QVERIFY2(PA::isReported(r.unsupported, layer, attribute),

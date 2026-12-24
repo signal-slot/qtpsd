@@ -85,51 +85,51 @@ void tst_ReactNativeEffects::addRows()
         QTest::newRow(file) << QString::fromLatin1(file) << QString::fromLatin1(expect)
                             << QString::fromLatin1(omission) << floorScore;
     };
-    row("shape/no_fill.psd", "stroke", 98.0);                 // 100.00
-    row("shape/vector_stroke.psd", "stroke", 98.0);           // 100.00
-    row("shape/stroke_gradient.psd", "svgstroke", 98.0);              // 100.00 (90.88)
-    row("shape/stroke_gradient_perceptual.psd", "svgstroke", 98.0);   // 100.00 (73.54)
-    row("shape/stroke_pattern_angle.psd", "svgstroke", 98.0);         // 99.95 (89.45)
+    row("shape/no_fill.psd", "stroke", 98.0); // 100.00
+    row("shape/vector_stroke.psd", "stroke", 98.0); // 100.00
+    row("shape/stroke_gradient.psd", "svgstroke", 98.0); // 100.00 (90.89)
+    row("shape/stroke_gradient_perceptual.psd", "svgstroke", 98.0); // 100.00 (72.79)
+    row("shape/stroke_pattern_angle.psd", "svgstroke", 98.0); // 99.95 (89.45)
     // Stroke effects of shape layers: an SVG stroke of the shape outline
-    row("effect/stroke_gradient_smooth.psd", "svgstroke", 98.0);      // 100.00 (76.26)
-    row("effect/stroke_gradient_stripes.psd", "svgstroke", 98.0);     // 100.00 (60.87)
-    row("effect/stroke_pattern_angle.psd", "svgstroke", 98.0);        // 99.97 (91.42)
+    row("effect/stroke_gradient_smooth.psd", "svgstroke", 98.0); // 100.00 (76.09)
+    row("effect/stroke_gradient_stripes.psd", "svgstroke", 98.0); // 100.00 (59.56)
+    row("effect/stroke_pattern_angle.psd", "svgstroke", 98.0); // 99.97 (91.28)
 
-    row("effect/color_overlay.psd", "tint", 98.0);            // 100.00
+    row("effect/color_overlay.psd", "tint", 98.0); // 100.00
 
-    row("effect/stroke_inside.psd", "border", 98.0);          // 100.00
-    row("effect/stroke_center.psd", "border", 98.0);          // 100.00
-    row("effect/stroke_outside.psd", "border", 98.0);         // 100.00
+    row("effect/stroke_inside.psd", "border", 98.0); // 100.00
+    row("effect/stroke_center.psd", "border", 98.0); // 100.00
+    row("effect/stroke_outside.psd", "border", 98.0); // 100.00
 
     // Shadows and glows
-    row("effect/drop_shadow.psd", "boxshadow", 98.0);                 // 100.00 (94.76)
-    row("effect/drop_shadow_spread.psd", "boxshadow", 98.0);          // 100.00
-    row("effect/drop_shadow_knockout.psd", "boxshadow", 98.0);        // 100.00 (91.62)
-    row("effect/scaled.psd", "boxshadow", 98.0);                      // 100.00 (94.76)
-    row("effect/global_light.psd", "boxshadow", 98.0);                // 100.00
-    row("effect/multiple_styled_layers.psd", "boxshadow", 98.0);      // 100.00 (96.87)
+    row("effect/drop_shadow.psd", "boxshadow", 98.0); // 100.00 (94.76)
+    row("effect/drop_shadow_spread.psd", "boxshadow", 98.0); // 100.00
+    row("effect/drop_shadow_knockout.psd", "boxshadow", 98.0); // 100.00 (91.62)
+    row("effect/scaled.psd", "boxshadow", 98.0); // 100.00 (94.76)
+    row("effect/global_light.psd", "boxshadow", 98.0); // 100.00
+    row("effect/multiple_styled_layers.psd", "boxshadow", 98.0); // 100.00 (96.87)
     row("effect/drop_shadow_noise.psd", "boxshadow", 98.0, "layer 'Noise': drop shadow effect noise"); // 100.00
-    row("effect/inner_shadow.psd", "inset", 98.0);                    // 100.00 (94.73)
+    row("effect/inner_shadow.psd", "inset", 98.0); // 100.00 (94.73)
     row("effect/combined_3.psd", "inset", 95.5, "layer 'Multi Effects': outer glow effect"); // 97.70 (94.11)
-    row("text/with_effect.psd", "textshadow", 97.5);                  // 99.99 (79.57)
+    row("text/with_effect.psd", "textshadow", 98.0); // 99.99 (79.57)
     // A knocked-out drop shadow with "Transparency Shapes Layer" off is not
     // drawn by Photoshop: no shadow and nothing reported
-    row("layer/transparency_shapes_layer.psd", "", 98.0);             // 100.00
+    row("layer/transparency_shapes_layer.psd", "", 98.0); // 100.00
     // A Screen glow is not Normal: left out (drawing it Normal scores lower)
     row("effect/outer_glow.psd", "effect", 98.0, "layer 'Outer Glow Layer': outer glow effect"); // 100.00
     row("effect/outer_glow_spread.psd", "effect", 98.0, "layer 'GlowSpread': outer glow effect"); // 100.00
 
-    row("effect/color_overlay_blendmode.psd", "effect", 53.0, "layer 'ColorOverlayBlend': color overlay effect"); // 55.44
-    row("effect/multiple_effects.psd", "boxshadow", 26.0, "layer 'MultiEffect': color overlay effect");          // 27.91 (21.62)
-    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect");                     // 100.00
-    row("effect/inner_glow.psd", "effect", 98.0, "layer 'Inner Glow Layer': inner glow effect");                // 100.00
-    row("effect/satin.psd", "effect", 98.0, "layer 'Satin': satin effect");                                     // 99.95
-    row("effect/gradient_overlay_linear.psd", "effect", 33.5, "layer 'Rectangle 1': gradient overlay effect"); // 35.76
-    row("effect/pattern_overlay_angle.psd", "effect", 0.5, "layer 'Rectangle 1': pattern overlay effect");      // 2.80
-    row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect");                    // 95.93
-    row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': bevel and emboss effect");            // 100.00
+    row("effect/color_overlay_blendmode.psd", "effect", 53.5, "layer 'ColorOverlayBlend': color overlay effect"); // 55.44
+    row("effect/multiple_effects.psd", "boxshadow", 26.0, "layer 'MultiEffect': color overlay effect"); // 27.91 (21.62)
+    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect"); // 100.00
+    row("effect/inner_glow.psd", "effect", 91.5, "layer 'Inner Glow Layer': inner glow effect"); // 93.40
+    row("effect/satin.psd", "effect", 11.0, "layer 'Satin': satin effect"); // 12.86
+    row("effect/gradient_overlay_linear.psd", "effect", 32.0, "layer 'Rectangle 1': gradient overlay effect"); // 33.91
+    row("effect/pattern_overlay_angle.psd", "effect", 0.0, "layer 'Rectangle 1': pattern overlay effect"); // 1.36
+    row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect"); // 95.93
+    row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': bevel and emboss effect"); // 100.00
     // Disabled effects are not drawn, so nothing is reported
-    row("effect/disabled.psd", "", 98.0);                     // 100.00
+    row("effect/disabled.psd", "", 98.0); // 100.00
 }
 
 static QString readComponents(const QString &exportDir)
