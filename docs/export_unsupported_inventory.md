@@ -218,12 +218,49 @@ vector masks only.
 
 | ID | Location | What is rasterized | Condition | Tests | Status | Attribute | Item |
 |---|---|---|---|---|---|---|---|
-| W1 | `swiftui.cpp` `outputImage` :591-629 (`saveImageAsset` :111) | Image layer pixels (linked or raw), with fill opacity (when effects exist) | Every image layer | regression goldens `simple/*.expects/SwiftUI` | kept (image layer) | — | — |
-| W2 | `swiftui.cpp` `outputImage` :613, :626 (`applyGradient`) | Gradient overlay painted into the image asset | Image layer with a gradient overlay | none | remove | `gradient overlay effect` | other |
-| W3 | `swiftui.cpp` `outputText` / `outputShape` | Nothing: text and shapes are native views. No image fallback | — | — | not a fallback | — | — |
-| G1 | `figma.cpp` `buildNode` :623-634 → `imageToBase64` :293 | Image layer pixels (linked image if available) embedded as base64 PNG | Every image layer | regression goldens `*.expects/figma` | kept (image layer / linked image) | — | — |
-| I1 | `images.cpp` `exportTo` :28-110 | Image layers written as files (raw linked data, linked image or raster). Text and shapes are not written | Every image layer | regression goldens `*.expects/images` | kept: image layers and linked images are this exporter's purpose | — | — |
-| I2 | `images.cpp` :56, :65, :70-77, :88 (`applyGradient`) | Gradient overlay (and `gradient()`) painted into the written image. When the layer has `gradient()`, the raw linked file is replaced by a PNG | Image layer with a gradient overlay or `gradient()` | none | remove (D-3): write the raw image or raw linked data | `gradient overlay effect` | other |
+| W1 | `swiftui.cpp` `outputImage` :1006-1076 (`saveImageAsset` :445) | Image layer pixels (linked or raw), with fill opacity (when effects exist) | Every image layer | regression goldens `simple/*.expects/SwiftUI`, swiftui_kept, swiftui_policy | kept (image layer) | — | — |
+| W2 | `swiftui.cpp` `outputImage` :1016-1018 (`applyGradient` is no longer called) | Was: gradient overlay painted into the image asset. Now the asset holds the plain layer pixels; `reportOmissions` skips the overlay on image layers (:1129-1132), so :1018 is the only report | Image layer with a gradient overlay (`hasGradientOverlay()`) | swiftui_policy | done: reported | `gradient overlay effect` | swiftui-gradient |
+| W3 | `swiftui.cpp` `outputText` / `outputShape` | Nothing: text and shapes are native views. No image fallback | — | swiftui_kept | not a fallback | — | — |
+| WB | `swiftui.cpp` `traverseTree` Native Button :1307-1352 | The button's `textSource` as `Text` (`outputText`), `imageSource` as an `Image` asset (`outputImage`, W1) or a native shape (`outputShape`), in one `ZStack` label; no `saveLayerImage` | Native Button with a source | swiftui_export_hint | kept (export hint) | — | swiftui-button |
+| W4 | `swiftui.cpp` `outputGradient` :770 (default case) | Gradient fill of a QGradient type with no SwiftUI form: no `.fill` | Shape with such a gradient | swiftui_unsupported | reported | `gradient fill` | swiftui-audit |
+| W5 | `swiftui.cpp` `outputShapeFill` :841 | Diamond gradient fill (qtpsd gives a radial approximation) | Shape with a Dmnd gradient fill | swiftui_unsupported | reported | `diamond gradient fill` | swiftui-audit |
+| W6 | `swiftui.cpp` `outputShapeFill` :849, :856 | Gradient drawn as a texture, or a noise gradient (no colour stops): no fill | Shape with such a fill | swiftui_unsupported | reported | `<kind> gradient fill` (`gradient fill` when the kind is unknown) | swiftui-audit |
+| W7 | `swiftui.cpp` `outputShapeFill` :854 | Pattern fill: no fill | Shape with a vscg pattern fill | swiftui_unsupported | reported | `pattern fill` | swiftui-audit |
+| W8 | `swiftui.cpp` `outputShapeStroke` :871, :875, :880 | Pattern, gradient and diamond gradient stroke: no stroke | Shape with such a stroke | swiftui_unsupported | reported | `pattern stroke`, `gradient stroke`, `diamond gradient stroke` | swiftui-audit |
+| W9 | `swiftui.cpp` `outputShapeStroke` :886 | Dashed stroke drawn solid | Shape with a non-solid pen | swiftui_unsupported | reported | `stroke dash` | swiftui-audit |
+| W10 | `swiftui.cpp` `outputShapeStroke` :889, :891, :895, :897 | Round and square caps (paths only) and round and bevel joins (not rounded rectangles) drawn as butt/miter | Shape stroke with such a cap or join | swiftui_unsupported | reported | `stroke cap Round`, `stroke cap Square`, `stroke join Round`, `stroke join Bevel` | swiftui-audit |
+| W11 | `swiftui.cpp` `outputShapeStroke` :906, :908, :919 | Inside or outside stroke alignment drawn centred (a path has no inset form; outside has no SwiftUI form) | Shape stroke with such an alignment | swiftui_unsupported | reported | `stroke alignment Inside`, `stroke alignment Outside` | swiftui-audit |
+| W12 | `swiftui.cpp` `reportOmissions` :1094 | Adjustment layer: no view | Adjustment layer | swiftui_unsupported | reported | `adjustment layer <Kind>` | swiftui-audit |
+| W13 | `swiftui.cpp` `reportOmissions` :1101 | Group blend mode: a SwiftUI Group hands its modifiers to each child, so every non-pass-through group blend is left out | Group with a blend other than Normal/Pass Through | swiftui_unsupported | reported | `group blend mode <Name>` | swiftui-audit |
+| W14 | `swiftui.cpp` `reportOmissions` :1105 (mapping `swiftUIBlendMode` :240) | Blend modes with no SwiftUI `BlendMode`: Dissolve, Darker Color, Lighter Color, Vivid Light, Linear Light, Pin Light, Hard Mix, Subtract, Divide | Layer with such a blend | swiftui_unsupported | reported | `blend mode <Name>` | swiftui-audit |
+| W15 | `swiftui.cpp` `reportOmissions` :1111 | Clipping mask: the layer is drawn unclipped | Clipped layer with a base layer below in the same group | swiftui_unsupported | reported | `clipping mask` | swiftui-audit |
+| W16 | `swiftui.cpp` `reportOmissions` :1115 | Raster layer mask not applied | Layer with a layer mask | swiftui_unsupported | reported | `layer mask` | swiftui-audit |
+| W17 | `swiftui.cpp` `reportOmissions` :1119, :1121, :1123 | Vector mask feather and density of a shape; the vector mask of a non-shape layer | Layer with such a vector mask | swiftui_unsupported | reported | `vector mask feather`, `vector mask density`, `vector mask` | swiftui-audit |
+| W18 | `swiftui.cpp` `reportOmissions` :1150-1157 | Stroke effects other than the one solid stroke `outputImage` draws as a border | Layer with more or other stroke effects | swiftui_unsupported | reported | `gradient stroke effect`, `pattern stroke effect`, `stroke effect` | swiftui-audit |
+| W19 | `swiftui.cpp` `reportOmissions` :1162 (names :52-61) | Drop shadow, inner shadow, outer glow, inner glow, bevel and emboss, satin, color overlay, pattern overlay; gradient overlay of a shape that does not draw it as the fill (never on images: W2) | Layer with such an effect | swiftui_unsupported | reported | `<effect> effect` | swiftui-audit |
+| W20 | `swiftui.cpp` `reportOmissions` :1165 | Layer blur | Layer with a blur | swiftui_unsupported | reported | `layer blur` | swiftui-audit |
+| W21 | `swiftui.cpp` `reportOmissions` :1171 | Fill opacity of a shape or text with effects (the view uses the layer opacity only) | Shape or text with effects and fill opacity < 1 | swiftui_unsupported | reported | `fill opacity` | swiftui-audit |
+| W22 | `swiftui.cpp` `reportTextOmissions` :1182-1199 | Text warp, text on path, vertical text, text transform (and rotation), anti-aliasing None and Strong | Text with such a feature | swiftui_unsupported | reported | `text warp`, `text on path`, `vertical text`, `text transform`, `text transform rotation`, `anti-aliasing None`, `anti-aliasing Strong` | swiftui-audit |
+| W23 | `swiftui.cpp` `reportTextOmissions` :1208-1220 | Glyph scale, baseline shift, leading, list marker; justification and alignment of multi-run text | Text with such a run attribute | swiftui_unsupported | reported | `glyph scale`, `baseline shift`, `leading`, `list marker`, `text justification`, `text alignment` | swiftui-audit |
+| G1 | `figma.cpp` `buildNode` :1010-1020 → `imageToBase64` :598 | Image layer pixels (linked image if available) embedded as base64 PNG | Every image layer | regression goldens `*.expects/figma`, figma_export_kept | kept (image layer / linked image) | — | — |
+| G2 | `figma.cpp` `reportOmissions` :1048 | Adjustment layer: no node | Adjustment layer | figma_export_report | reported | `adjustment layer <Kind>` (`adjustment layer` when unknown) | figma-audit |
+| G3 | `figma.cpp` `reportOmissions` :1053 | Layer of any other type: no node | Layer that is not text, shape, image, folder or adjustment | figma_export_report | reported | `layer` | figma-audit |
+| G4 | `figma.cpp` `reportOmissions` :1060 (mapping `figmaBlendMode` :113) | Blend modes Figma has no `blendMode` for: Dissolve, Darker Color, Lighter Color, Vivid Light, Linear Light, Pin Light, Hard Mix, Subtract, Divide | Layer or group with such a blend | figma_export_report | reported | `blend mode <Name>`, `group blend mode <Name>` | figma-audit |
+| G5 | `figma.cpp` `reportOmissions` :1070 | Clipping mask: the layer is drawn unclipped | Clipped layer with a base layer | figma_export_report | reported | `clipping mask` | figma-audit |
+| G6 | `figma.cpp` `reportOmissions` :1075 | Raster layer mask not applied (also not to the embedded image) | Layer with a layer mask | figma_export_report | reported | `layer mask` | figma-audit |
+| G7 | `figma.cpp` `reportOmissions` :1081 | Vector mask of a non-shape layer (a group's rectangle mask is a clipping FRAME and is not reported) | Layer with such a vector mask | figma_export_report | reported | `vector mask` | figma-audit |
+| G8 | `figma.cpp` `reportOmissions` :1095, :1097 | Drop or inner shadow that cannot be parsed; shadows beyond the first | Layer with such shadows | figma_export_report | reported | `drop shadow effect`, `inner shadow effect`, `multiple drop shadow effects`, `multiple inner shadow effects` | figma-audit |
+| G9 | `figma.cpp` `reportOmissions` :1102 | Outer glow, inner glow, bevel and emboss, satin, color overlay, pattern overlay, stroke effect; gradient overlay except on a shape (where it is the fill) | Layer with such an effect | figma_export_report | reported | `<effect> effect` | figma-audit |
+| G10 | `figma.cpp` `reportOmissions` :1110 | Fill opacity of a text or image layer with effects | Text or image with effects and fill opacity < 1 | figma_export_report | reported | `fill opacity` | figma-audit |
+| G11 | `figma.cpp` `figmaTextOmissions` :331-370, reported at :1114 | Text warp, vertical text, text on path, text transform, faux bold/italic, glyph scale, baseline shift, all caps, small caps, list marker | Text with such a feature | figma_export_report | reported | `text warp`, `vertical text`, `text on path`, `text transform`, `faux bold`, `faux italic`, `glyph scale`, `baseline shift`, `all caps`, `small caps`, `list marker` | figma-audit |
+| G12 | `figma.cpp` `buildShapeNode` :752 | Diamond gradient overlay effect (a radial approximation would draw a circle); the layer's own fill is kept | Shape with a Dmnd gradient overlay | figma_export_report | reported | `diamond gradient overlay effect` | figma-audit |
+| G13 | `figma.cpp` `buildShapeNode` :760, :774 | Diamond gradient fill (as QGradient or texture): empty fills | Shape with a diamond gradient fill | figma_export_report | reported | `diamond gradient fill` | figma-audit |
+| G14 | `figma.cpp` `buildShapeNode` :767, :783 | Gradient of an unknown type, or a noise gradient: empty fills | Shape with such a gradient | figma_export_report | reported | `gradient fill`, `noise gradient fill` | figma-audit |
+| G15 | `figma.cpp` `buildShapeNode` :774, :781 | Pattern fill: empty fills | Shape with a pattern fill | figma_export_report | reported | `pattern fill` | figma-audit |
+| G16 | `figma.cpp` `buildShapeNode` :791, :793 | Pattern or gradient stroke: no stroke paint | Shape with such a stroke | figma_export_report | reported | `pattern stroke`, `gradient stroke` | figma-audit |
+| G17 | `figma.cpp` `buildShapeNode` :804 | Dash offset (Figma has no offset) | Shape stroke with a dash offset | figma_export_report | reported | `dash offset` | figma-audit |
+| I1 | `images.cpp` `exportTo` :29-105 | Image layers written as files (raw linked data, linked image or raster). Text and shapes are not written | Every image layer | regression goldens `*.expects/images`, images_kept | kept: image layers and linked images are this exporter's purpose | — | — |
+| I2 | `images.cpp` `exportTo` :49-51 (`applyGradient` is no longer called) | Was: gradient overlay (and `gradient()`) painted into the written image, and the raw linked file replaced by a PNG. Now the raw linked data or the plain image is written (D-3) | Image layer with a gradient overlay or `gradient()` | images_policy | done: reported | `gradient overlay effect` | images-gradient |
 | J1 | `json.cpp` | No images | — | regression goldens `*.expects/json` | not a fallback | — | — |
 | T1 | `tmpl/tmpl.cpp` | Writes image layers. It is a template that `src/plugins/psdexporter/CMakeLists.txt` does not build | — | — | not built; no change | — | — |
 
@@ -260,7 +297,7 @@ or hidden layers (:361).
 | LVGL | `traverseTree` :337 | **not implemented**: no `indexMergeMap` use in `lvgl.cpp`. The source is skipped and never emitted (an existing silent drop, not a fallback) | :463-465 | Native/Component share the Embed-like branch :428-462, which **does** call `outputBaked` (L1) and `outputSoftVectorMask` (L6) |
 | Flutter | `traverseTree` :2029 | :2309-2329 `saveLayerImage(i)` for Image/Shape (F10) | :2471-2473 | Merged position: :566, :635 |
 | React Native | `traverseTree` :713 | :796-824: Image via `outputImage`, Shape natively (R4) | :891-893 | Merged position: :425. `needsRasterFallback` skips Merged text :645 |
-| SwiftUI | `traverseTree` :671 | **not implemented**: the Native Button emits an empty `Button`, and the source is skipped (an existing silent drop) | :787-789 | |
+| SwiftUI | `traverseTree` :1236 | :1307-1352 (WB): text → `Text` (`outputText`), Image → `Image` asset (`outputImage`), Shape → native shape (`outputShape`), as one `ZStack` label child of the `Button` (`traverseElement` :1437-1447), positions made relative to the button | :1405-1408 | Frame and `.position` of the button from its own rect :1309-1316. A source skipped by :1236 is not passed to `reportOmissions`, so omissions of the source layer are not reported |
 | Figma | — (no merge handling) | — | Skip only: `buildNode` :611 | Merged layers are exported in place |
 | JSON | — | — | Skip only: :93 | |
 | Images | — | — | none (writes every image layer) | |
@@ -331,8 +368,10 @@ need no removal:
   name the layer.
 - React Native: `outputShape` :509-590 draws a gradient as its first stop
   colour (`gradient fill`).
-- LVGL and SwiftUI: a Native Button's `imageSource`/`textSource` content is
-  never emitted (see the table above).
+- LVGL: a Native Button's `imageSource`/`textSource` content is never emitted
+  (see the table above). SwiftUI now emits it (WB), and reports every attribute
+  it leaves out (W4-W23, section 7). Figma and the JSON exporter report theirs
+  too (G2-G17).
 - Q2, S10, L7, F11, R5: the "no layers" merged fallback also fires when layers
   exist but none produced output (all hidden or skipped).
 
@@ -349,7 +388,7 @@ need no removal:
 | flutter | F1, F2, F3, F4 (all cases; (a) per D-2), F5 (remove) |
 | reactnative | R1, R2 (remove) |
 | remove-layerbake | B5 (after S1, S3, L1, L4, F1, R1 and R2 are gone) |
-| other | B1, B2 (shared `saveLayerImage`: remove, keeping the hint path per D-1; affects Q15, S11, L9, F9, R3); W2 (SwiftUI gradient overlay: remove); I2 (Images gradient overlay: remove, D-3) |
+| other | B1, B2 (shared `saveLayerImage`: remove, keeping the hint path per D-1; affects Q15, S11, L9, F9, R3); W2 (SwiftUI gradient overlay: done); I2 (Images gradient overlay: done, D-3) |
 
 Kept and never to be removed: B3, Q2, Q4, Q5, Q6, Q12, Q22, S10, S11 (image),
 S12, L7, L8, L9 (image), F6, F7, F8, F9 (image), F10, F11, R3 (image), R4, R5,
