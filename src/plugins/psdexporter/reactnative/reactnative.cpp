@@ -226,6 +226,22 @@ bool hasBlendedDescendant(const QPsdExporterTreeItemModel *model, const QModelIn
     return false;
 }
 
+// The fill opacity the content carries itself. Without effects the layer
+// opacity and the fill opacity are one multiplication (displayOpacity()). With
+// effects the style opacity is the layer opacity alone, which the effects keep,
+// and the fill opacity goes onto the content: the fill colour's alpha, an Svg
+// path's fillOpacity or a Text's colour alpha.
+qreal contentFillOpacity(const QPsdAbstractLayerItem *item)
+{
+    return (!item->dropShadow().isEmpty() || !item->effects().isEmpty()) ? std::clamp(item->fillOpacity(), 0.0, 1.0) : 1.0;
+}
+
+QColor withContentOpacity(QColor color, qreal opacity)
+{
+    color.setAlphaF(color.alphaF() * opacity);
+    return color;
+}
+
 } // namespace
 
 bool QPsdExporterReactNativePlugin::outputBase(const QModelIndex &index, Element *element, QRect rectBounds) const
@@ -490,6 +506,10 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         runs.removeLast();
     if (runs.isEmpty())
         return true;
+    if (const qreal fo = contentFillOpacity(text); fo < 1.0) {
+        for (auto &run : runs)
+            run.color = withContentOpacity(run.color, fo);
+    }
     {
         auto &first = runs.first().text;
         qsizetype i = 0;
@@ -1241,7 +1261,10 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     if (shape->gradient())
         reportOmitted(shape, u"gradient overlay effect"_s);
     strokeColor = withColorOverlay(shape, strokeColor);
+    const qreal contentOpacity = contentFillOpacity(shape);
     const auto fillColor = [&](const QColor &c) { return withColorOverlay(shape, c); };
+    // a View's fill carries the content opacity in its alpha; an Svg path in fillOpacity
+    const auto viewFillColor = [&](const QColor &c) { return withContentOpacity(fillColor(c), contentOpacity); };
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::None: {
@@ -1252,9 +1275,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         // Background color (a gradient or pattern fill is an Svg path)
         if (const QGradient *overlay = shape->gradient()) {
             if (!overlay->stops().isEmpty())
-                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(overlay->stops().first().second))});
+                element->styles.append({"backgroundColor"_L1, colorValue(viewFillColor(overlay->stops().first().second))});
         } else if (fill == ShapeFill::Plain && shape->brush() != Qt::NoBrush) {
-            element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
+            element->styles.append({"backgroundColor"_L1, colorValue(viewFillColor(shape->brush().color()))});
         }
         break;
     }
@@ -1304,9 +1327,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         if (const QGradient *overlay = shape->gradient()) {
             // The first colour of a gradient overlay (reported above)
             if (!overlay->stops().isEmpty())
-                element->styles.append({"backgroundColor"_L1, colorValue(fillColor(overlay->stops().first().second))});
+                element->styles.append({"backgroundColor"_L1, colorValue(viewFillColor(overlay->stops().first().second))});
         } else if (fill == ShapeFill::Plain && shape->brush() != Qt::NoBrush) {
-            element->styles.append({"backgroundColor"_L1, colorValue(fillColor(shape->brush().color()))});
+            element->styles.append({"backgroundColor"_L1, colorValue(viewFillColor(shape->brush().color()))});
         }
 
         // Border
@@ -1418,6 +1441,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             }
         }
 
+        if (contentOpacity < 1.0 && pathElement.props.value("fill"_L1).toString() != "none"_L1)
+            pathElement.props.insert("fillOpacity"_L1, QString::number(qRound(contentOpacity * 1000) / 1000.0));
+
         // The masked fill: a rect of the paint over the Svg, masked by the
         // path at full strength, by the density share elsewhere and with
         // the edge blurred by the feather; the path draws the stroke alone
@@ -1425,8 +1451,12 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             const QString paint = pathElement.props.value("fill"_L1).toString();
             pathElement.props.insert("fill"_L1, "none"_L1);
             opaqueFill = false;
-            if (paint != "none"_L1)
-                element->children.append(vectorMaskFill(shape, element, pathElement, paint, svgOrigin, unitScale));
+            if (paint != "none"_L1) {
+                Element maskedRect = vectorMaskFill(shape, element, pathElement, paint, svgOrigin, unitScale);
+                if (pathElement.props.contains("fillOpacity"_L1))
+                    maskedRect.props.insert("fillOpacity"_L1, pathElement.props.value("fillOpacity"_L1));
+                element->children.append(maskedRect);
+            }
         }
 
         if (!hasStroke) {
@@ -1556,6 +1586,9 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         return true;
 
     element->type = "Image"_L1;
+    // An Image has no opacity of its pixels apart from its effects'
+    if (contentFillOpacity(image) < 1.0)
+        reportOmitted(image, u"fill opacity unsupported with effects, layer opacity only"_s);
     const auto *border = nativeImageBorder(image);
     if (!border) {
         if (!outputBase(imageIndex, element))
@@ -1746,7 +1779,8 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             for (const auto &style : element.styles) {
                 if (style.name == "position"_L1 || style.name == "left"_L1 ||
                     style.name == "top"_L1 || style.name == "width"_L1 ||
-                    style.name == "height"_L1) {
+                    style.name == "height"_L1 || style.name == "opacity"_L1 ||
+                    style.name == "display"_L1) {
                     touchable.styles.append(style);
                 }
             }
@@ -1755,7 +1789,8 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
             QList<StyleProperty> innerStyles;
             for (const auto &style : element.styles) {
                 if (style.name != "position"_L1 && style.name != "left"_L1 &&
-                    style.name != "top"_L1) {
+                    style.name != "top"_L1 && style.name != "opacity"_L1 &&
+                    style.name != "display"_L1) {
                     innerStyles.append(style);
                 }
             }
@@ -1845,6 +1880,13 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         default:
             break;
         }
+
+        // The component's use site (outputBase() below) carries the layer's
+        // opacity and visibility; the root of the component must not apply
+        // them a second time
+        component.styles.removeIf([](const StyleProperty &style) {
+            return style.name == "opacity"_L1 || style.name == "display"_L1;
+        });
 
         // Handle base element wrapping
         switch (hint.baseElement) {
@@ -2066,6 +2108,8 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             if (elem->props.contains("fill"_L1)) {
                 result += indentStr + "  fill=\"" + elem->props.value("fill"_L1).toString() + "\"\n";
             }
+            if (elem->props.contains("fillOpacity"_L1))
+                result += indentStr + u"  fillOpacity={%1}\n"_s.arg(elem->props.value("fillOpacity"_L1).toString());
             if (elem->props.contains("stroke"_L1)) {
                 result += indentStr + "  stroke=\"" + elem->props.value("stroke"_L1).toString() + "\"\n";
             }
