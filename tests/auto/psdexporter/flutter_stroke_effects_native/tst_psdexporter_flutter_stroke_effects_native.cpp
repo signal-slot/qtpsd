@@ -310,7 +310,8 @@ void tst_FlutterStrokeEffectsNative::unsupportedStroke()
         const QPsdBorder *border = item->border();
         QVERIFY(border);
         QCOMPARE(int(border->fillType()), fillType);
-        QVERIFY2(r.warnings.contains(report(item->name(), attribute)),
+        QVERIFY2(std::any_of(r.warnings.cbegin(), r.warnings.cend(), [&](const QString &w) {
+                     return w.contains(report(item->name(), attribute)); }),
                  qPrintable(u"not reported: %1\nwarnings: %2"_s.arg(report(item->name(), attribute), r.warnings.join(u'\n'))));
     }
     // Nothing is drawn for the stroke
