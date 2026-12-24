@@ -4711,48 +4711,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             break;
         }
 
-        if (clipBaseSourceIndex.isValid()) {
-            const auto *baseItem = guiModel->layerItem(clipBaseSourceIndex);
-            if (baseItem && item) {
-                QImage clippedImg = item->image();
-                QImage baseAlpha = baseItem->image();
-                if (!clippedImg.isNull() && !baseAlpha.isNull()) {
-                    // Composite: show clipped layer only where base layer has content
-                    const QRect baseRect = baseItem->rect();
-                    const QRect clippedRect = item->rect();
-
-                    // Draw clipped layer, then mask with base alpha
-                    QImage result(clippedRect.size(), QImage::Format_ARGB32);
-                    result.fill(Qt::transparent);
-                    QPainter painter(&result);
-                    painter.drawImage(0, 0, clippedImg);
-                    // DestinationIn: keep destination pixels only where source has alpha
-                    painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-                    QImage baseMask(clippedRect.size(), QImage::Format_ARGB32);
-                    baseMask.fill(Qt::transparent);
-                    QPainter maskPainter(&baseMask);
-                    maskPainter.drawImage(baseRect.topLeft() - clippedRect.topLeft(), baseAlpha);
-                    maskPainter.end();
-                    painter.drawImage(0, 0, baseMask);
-                    painter.end();
-
-                    const QString name = imageStore.save(imageFileName(item->name(), "PNG"_L1), result, "PNG");
-                    if (!name.isEmpty()) {
-                        element.type = "Image";
-                        if (!outputBase(index, &element, imports))
-                            return false;
-                        element.properties.insert("source", u"\"images/%1\""_s.arg(name));
-                        element.properties.insert("fillMode", "Image.PreserveAspectFit");
-                        parent->children.append(element);
-                    }
-                } else {
-                    // A clipped layer without pixels of its own (a group)
-                    // or over a base without pixels is not drawn here
-                    reportUnsupported(item, u"clipping mask"_s);
-                }
-            }
-            break;
-        }
+        // A clipped layer is emitted as its own native element; the clip to
+        // its base layer's alpha is left out and reported, never baked by
+        // cutting the layer raster with the base layer's pixels
+        if (clipBaseSourceIndex.isValid() && item)
+            reportUnsupported(item, u"clipping mask"_s);
 
         bool generated = false;
         switch (item->type()) {
