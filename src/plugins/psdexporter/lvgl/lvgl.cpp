@@ -777,6 +777,14 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
     }
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
+
+    // With effects the fill opacity is applied to the layer image (image
+    // layers) or to the glyphs (text); a shape's fill and a group have no
+    // place for it
+    if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Folder)
+        && item->fillOpacity() < 1.0 && computeEffectiveOpacity(item).hasEffects) {
+        reportUnsupported(item, u"fill opacity"_s);
+    }
 }
 
 // LVGL has no vector mask density below full or feather: an lv_obj (or an
@@ -898,9 +906,26 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
         if (run.font.pointSizeF() != first.font.pointSizeF() || run.color != first.color
             || run.font.letterSpacing() != first.font.letterSpacing()
             || run.font.letterSpacingType() != first.font.letterSpacingType()
-            || run.underline != first.underline || run.strikethrough != first.strikethrough) {
+            || run.underline != first.underline || run.strikethrough != first.strikethrough
+            || run.alignment != first.alignment || run.lineHeight != first.lineHeight) {
             omit(u"mixed run styles"_s);
         }
+    }
+    {
+        // Tracking below half a pixel and the leading of wrapped paragraph
+        // text (no line break to space) do not reach the label (see outputText)
+        const QFont &f = first.font;
+        qreal ls = 0;
+        if (f.letterSpacingType() == QFont::AbsoluteSpacing)
+            ls = f.letterSpacing();
+        else if (f.letterSpacing() > 0.01)
+            ls = (f.letterSpacing() - 100.0) / 100.0 * f.pointSizeF();
+        if (qAbs(ls) > 0.01 && qRound(ls) == 0)
+            omit(u"tracking"_s);
+        if (first.lineHeight > 0 && text->textType() == QPsdTextLayerItem::TextType::ParagraphText
+            && !first.text.trimmed().contains(u'\n')
+            && qRound(first.lineHeight) != montserratMetrics(montserratSize(qRound(f.pointSizeF()))).lineHeight)
+            omit(u"leading"_s);
     }
     for (const QString &attribute : std::as_const(omitted))
         reportUnsupported(text, attribute);
@@ -1049,6 +1074,9 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             hasPen = false;
         }
     }
+    // LVGL borders are solid lines
+    if (hasPen && shape->pen().style() != Qt::SolidLine)
+        reportUnsupported(shape, u"stroke dash"_s);
 
     const QGradient *gradient = effectiveGradient(shape);
     bool hasFill = gradient || shape->brush().style() == Qt::SolidPattern;
