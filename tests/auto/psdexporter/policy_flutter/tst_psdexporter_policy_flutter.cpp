@@ -24,11 +24,6 @@ static const QString pixelImage = u"assets/images/policy_pixel.png"_s;
 
 // One row per fixture. What stays unsupported in Flutter is reported and omitted;
 // the element stays. Allowed images: the image layers themselves (pixel layers).
-//
-// Rows left out on purpose (Flutter drops them without a report today, so a
-// "reported" check would fail; there is no QEXPECT_FAIL): the outer glow of
-// the effects shape and the stroke effect of the text layer
-// (see the handoff: flutter-silent-reports). No raster place remains for them.
 void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage_data()
 {
     QTest::addColumn<QString>("id");
@@ -61,10 +56,10 @@ void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage_data()
         << QString() << u"PsdAdjustment\\("_s << QString() << QStringList{ pixelImage };
     QTest::newRow("effects shape keeps its box")
         << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
-        << QString() << u"left: 50,\\s*top: 50,\\s*width: 100"_s << QString() << QStringList{ pixelImage };
+        << u"outer glow effect"_s << u"left: 50,\\s*top: 50,\\s*width: 100"_s << QString() << QStringList{ pixelImage };
     QTest::newRow("stroked text keeps its text")
         << QString::fromLatin1(PF::TextStrokeId) << QString::fromLatin1(PF::TextLayerName)
-        << QString() << u"Text\\(\\s*\"Policy\""_s << QString() << QStringList{ pixelImage };
+        << u"stroke effect"_s << u"Text\\(\\s*\"Policy\""_s << QString() << QStringList{ pixelImage };
 }
 
 void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage()
