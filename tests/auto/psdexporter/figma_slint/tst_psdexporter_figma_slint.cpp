@@ -11,6 +11,7 @@
 #include <QtCore/QProcess>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QtMath>
+#include <QtGui/QPainterPath>
 #include <QtGui/QTransform>
 
 #include <cmath>
@@ -32,9 +33,16 @@ private slots:
     void rotationArcsStroke_data();
     void rotationArcsStroke();
     void rotationArcsPixels();
+    void maskClips_data();
+    void maskClips();
+    void maskClipsInexpressible();
+    void maskClipsWrapped();
+    void maskClipsPixels();
 
 private:
     QString m_json;
+    QString m_masks;
+    QTemporaryDir m_maskImages; // img1.png and the node images of masks.json
     QTemporaryDir m_images;
 };
 
@@ -42,6 +50,29 @@ void tst_PsdExporterFigmaSlint::initTestCase()
 {
     m_json = QFINDTESTDATA("../../shared/figma_synthetic/document.json");
     QVERIFY2(!m_json.isEmpty(), "document.json not found");
+    m_masks = QFINDTESTDATA("../../shared/figma_synthetic/masks.json");
+    QVERIFY2(!m_masks.isEmpty(), "masks.json not found");
+    // The offline importer reads an IMAGE fill of a FRAME or INSTANCE from
+    // <imageRef>.png and the picture of an image node (a RECTANGLE with an
+    // IMAGE fill) from <node id>.png: write the synthetic picture under both
+    QVERIFY(m_maskImages.isValid());
+    QVERIFY(FigmaSynthetic::writeImages(m_maskImages.path()));
+    {
+        QFile jf(m_masks);
+        QVERIFY(jf.open(QIODevice::ReadOnly));
+        std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &n) {
+            const auto fills = n["fills"_L1].toArray();
+            if (n["type"_L1].toString() == "RECTANGLE"_L1 && !fills.isEmpty()
+                && fills.at(0).toObject()["type"_L1].toString() == "IMAGE"_L1) {
+                const QString file = n["id"_L1].toString().replace(u':', u'_') + ".png"_L1;
+                QVERIFY(QFile::copy(QDir(m_maskImages.path()).filePath(u"img1.png"_s),
+                                    QDir(m_maskImages.path()).filePath(file)));
+            }
+            for (const auto &c : n["children"_L1].toArray())
+                walk(c.toObject());
+        };
+        walk(QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject());
+    }
     QVERIFY(m_images.isValid());
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
     QVERIFY(QPsdExporterPlugin::keys().contains("Slint"));
@@ -625,6 +656,523 @@ void tst_PsdExporterFigmaSlint::rotationArcsPixels()
             for (double v = 0.1; v <= 0.9; v += 0.05)
                 ink += light(pixel(t.map(QPointF(u * s.width(), v * s.height()))));
         QVERIFY2(ink >= 10, qPrintable(u"%1: %2 ink samples"_s.arg(node["name"_L1].toString()).arg(ink)));
+    }
+}
+
+namespace {
+// The masks.json nodes the mask tests use, read by name
+struct MaskFixture {
+    QJsonObject section, card, corner, outline, circle, maskFrame, maskedRect, triangle;
+};
+
+bool loadMaskFixture(const QString &json, MaskFixture *f)
+{
+    QFile jf(json);
+    if (!jf.open(QIODevice::ReadOnly))
+        return false;
+    const auto doc = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
+    f->section = findNode(doc, u"Section 1"_s);
+    f->card = findNode(doc, u"Photo Card"_s);
+    f->corner = findNode(doc, u"Corner Frame"_s);
+    f->outline = findNode(doc, u"Outline Frame"_s);
+    f->circle = findNode(doc, u"Circle Clip"_s);
+    f->maskFrame = findNode(doc, u"Mask Frame"_s);
+    f->maskedRect = findNode(doc, u"Masked Rect"_s);
+    f->triangle = findNode(doc, u"Triangle Mask"_s);
+    return !f->section.isEmpty() && !f->card.isEmpty() && !f->corner.isEmpty() && !f->outline.isEmpty()
+        && !f->circle.isEmpty() && !f->maskFrame.isEmpty() && !f->maskedRect.isEmpty()
+        && !f->triangle.isEmpty();
+}
+
+// The element of a direct child of the section: the one of the node's size
+// whose position in the section is the node's relativeTransform offset
+int findSectionChild(const QList<SlintElement> &els, int section, const QJsonObject &node)
+{
+    const QTransform t = relativeTransform(node);
+    const QSizeF size = nodeSize(node);
+    for (int i = 0; i < els.size(); ++i) {
+        const auto &e = els[i];
+        if (qAbs(e.props.value("width"_L1) - size.width()) <= 0.5
+            && qAbs(e.props.value("height"_L1) - size.height()) <= 0.5
+            && (e.abs - els[section].abs - QPointF(t.dx(), t.dy())).manhattanLength() <= 1) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The section's element: the Window's child of the section's size
+int findSection(const QList<SlintElement> &els, const QJsonObject &section)
+{
+    for (int i : findBySize(els, nodeSize(section).width(), nodeSize(section).height())) {
+        if (els[i].parent == 0)
+            return i;
+    }
+    return -1;
+}
+
+bool hasClipAncestor(const QList<SlintElement> &els, int i)
+{
+    for (int p = els[i].parent; p >= 0; p = els[p].parent) {
+        if (els[p].props.contains("clip"_L1))
+            return true;
+    }
+    return false;
+}
+
+int countDescendants(const QList<SlintElement> &els, int i, const QString &type)
+{
+    int n = 0;
+    for (int c : els[i].children)
+        n += (els[c].type == type) + countDescendants(els, c, type);
+    return n;
+}
+
+int countLayers(const QPsdExporterTreeItemModel *model, QPsdAbstractLayerItem::Type type,
+                const QModelIndex &parent = {})
+{
+    int n = 0;
+    for (int i = 0; i < model->rowCount(parent); ++i) {
+        const auto index = model->index(i, 0, parent);
+        n += model->layerItem(index)->type() == type;
+        n += countLayers(model, type, index);
+    }
+    return n;
+}
+
+struct MaskExport {
+    QList<SlintElement> els;
+    QString reported;
+    QStringList images;      // files in images/
+    QStringList imageSources; // images/... referenced by the .slint
+};
+
+bool exportMasks(const QPsdExporterTreeItemModel *model, QTemporaryDir *out, MaskExport *result)
+{
+    if (!out->isValid() || !FigmaSynthetic::exportWith("Slint", model, out->path()))
+        return false;
+    QFile f(out->filePath("MainWindow.slint"));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QString src = QString::fromUtf8(f.readAll());
+    result->els = parseSlint(src);
+    QFile report(out->filePath("unsupported_attributes.txt"));
+    result->reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()) : QString();
+    result->images = QDir(out->filePath("images")).entryList(QDir::Files);
+    static const QRegularExpression source(u"@image-url\\(\"images/([^\"]+)\"\\)"_s);
+    for (auto it = source.globalMatch(src); it.hasNext();)
+        result->imageSources.append(it.next().captured(1));
+    return true;
+}
+
+// The clip radii of an element in Figma order (tl, tr, br, bl)
+QList<double> clipRadii(const SlintElement &e)
+{
+    if (e.raw.contains(u"border-radius"_s)) {
+        const double r = e.props.value("border-radius"_L1);
+        return { r, r, r, r };
+    }
+    QList<double> radii;
+    for (const char *corner : { "top-left", "top-right", "bottom-right", "bottom-left" })
+        radii.append(rawNumber(e, u"border-%1-radius"_s.arg(QLatin1String(corner))));
+    return radii;
+}
+
+// The radii Figma draws for a node: rectangleCornerRadii, or cornerRadius
+// limited to half the shorter side
+QList<double> figmaRadii(const QJsonObject &node)
+{
+    QList<double> radii;
+    const auto perCorner = node["rectangleCornerRadii"_L1].toArray();
+    if (perCorner.size() == 4) {
+        for (const auto &r : perCorner)
+            radii.append(r.toDouble());
+        return radii;
+    }
+    const QSizeF size = nodeSize(node);
+    const double r = qMin(node["cornerRadius"_L1].toDouble(), qMin(size.width(), size.height()) / 2);
+    return { r, r, r, r };
+}
+
+QPainterPath figmaTriangle(const QJsonObject &triangle)
+{
+    // fillGeometry "M100 0L200 160L0 160L100 0Z" in the node's own space
+    QPainterPath path;
+    const QString d = triangle["fillGeometry"_L1].toArray().at(0).toObject()["path"_L1].toString();
+    static const QRegularExpression cmd(u"([ML])\\s*(-?[0-9.]+)[ ,]+(-?[0-9.]+)"_s);
+    for (auto it = cmd.globalMatch(d); it.hasNext();) {
+        const auto m = it.next();
+        const QPointF p(m.captured(2).toDouble(), m.captured(3).toDouble());
+        if (m.captured(1) == "M"_L1)
+            path.moveTo(p);
+        else
+            path.lineTo(p);
+    }
+    path.closeSubpath();
+    return path;
+}
+
+QPsdAbstractLayerItem *mutableLayer(QPsdExporterTreeItemModel *model, const QString &name)
+{
+    const auto index = FigmaSynthetic::findLayer(model, name);
+    // the model's items are not const; the test changes their vector mask
+    return index.isValid() ? const_cast<QPsdAbstractLayerItem *>(model->layerItem(index)) : nullptr;
+}
+} // namespace
+
+void tst_PsdExporterFigmaSlint::maskClips_data()
+{
+    QTest::addColumn<bool>("hinted");
+    QTest::newRow("no hints") << false;
+    QTest::newRow("folder ids") << true;
+}
+
+// The vector masks the importer gives clipping frames of masks.json are all
+// rounded rectangles: the uniform radius of Photo Card, the per-corner radii
+// of Corner Frame and the circle of Circle Clip. Each becomes the frame's own
+// Rectangle at the frame's place with clip: true and the frame's radii (one
+// border-radius, or the four border-*-radius properties), with the content
+// that sticks out inside it. Nothing of them is reported or written as an
+// image. The isMask triangle of Mask Frame has no native clip: its clipping is
+// reported and the masked image stays unclipped. Every expected value comes
+// from masks.json.
+void tst_PsdExporterFigmaSlint::maskClips()
+{
+    QFETCH(bool, hinted);
+    MaskFixture fx;
+    QVERIFY(loadMaskFixture(m_masks, &fx));
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_masks, m_maskImages.path()));
+    if (hinted)
+        FigmaSynthetic::addFolderIds(&model);
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+
+    const int section = findSection(els, fx.section);
+    QVERIFY(section >= 0);
+
+    struct Clip { QJsonObject node; int images; };
+    for (const auto &[node, images] : { Clip { fx.card, 1 }, Clip { fx.corner, 0 }, Clip { fx.circle, 1 } }) {
+        const QString name = node["name"_L1].toString();
+        QVERIFY2(node["clipsContent"_L1].toBool(), qPrintable(name));
+        const int e = findSectionChild(els, section, node);
+        QVERIFY2(e >= 0, qPrintable(name + " has no element at its place"_L1));
+        QVERIFY2(els[e].props.contains("clip"_L1), qPrintable(name + " does not clip"_L1));
+        QCOMPARE(clipRadii(els[e]), figmaRadii(node));
+        // the children that stick out are inside the clipping element
+        QVERIFY2(!els[e].children.isEmpty(), qPrintable(name));
+        // the image layers stay images; the frame is not one
+        QCOMPARE(countDescendants(els, e, u"Image"_s), images);
+        QVERIFY2(!ex.reported.contains(name + "\tvector mask"_L1), qPrintable(ex.reported));
+    }
+    // per-corner radii are written per corner
+    {
+        const int e = findSectionChild(els, section, fx.corner);
+        for (const char *corner : { "top-left", "top-right", "bottom-right", "bottom-left" })
+            QVERIFY(els[e].raw.contains(u"border-%1-radius"_s.arg(QLatin1String(corner))));
+        QVERIFY(!els[e].raw.contains(u"border-radius"_s));
+    }
+    // the circle: a radius of half the side
+    QCOMPARE(figmaRadii(fx.circle).first(), nodeSize(fx.circle).width() / 2);
+    QVERIFY(!ex.reported.contains("vector mask"_L1));
+
+    // Outline Frame does not clip; its rounded stroke is a border of the frame's box
+    {
+        QVERIFY(!fx.outline["clipsContent"_L1].toBool());
+        const int e = findSectionChild(els, section, fx.outline);
+        QVERIFY(e >= 0);
+        QVERIFY(!els[e].props.contains("clip"_L1));
+        const int stroke = findChildElement(els, e, u"Rectangle"_s, QRectF(QPointF(0, 0), nodeSize(fx.outline)));
+        QVERIFY(stroke >= 0);
+        QCOMPARE(els[stroke].props.value("border-radius"_L1), fx.outline["cornerRadius"_L1].toDouble());
+        QVERIFY(!els[stroke].props.contains("clip"_L1));
+    }
+
+    // Mask Frame: the isMask triangle cannot clip natively. The masked image
+    // is kept unclipped and the clipping is reported with its layer name.
+    {
+        QVERIFY(fx.triangle["isMask"_L1].toBool());
+        const int e = findSectionChild(els, section, fx.maskFrame);
+        QVERIFY(e >= 0);
+        QVERIFY(!els[e].props.contains("clip"_L1));
+        QCOMPARE(countDescendants(els, e, u"Image"_s), 1);
+        for (int i = 0; i < els.size(); ++i) {
+            if (els[i].type == "Image"_L1 && els[i].parent == e)
+                QVERIFY(!hasClipAncestor(els, i));
+        }
+        QVERIFY2(ex.reported.contains(fx.maskedRect["name"_L1].toString() + "\tclipping mask"_L1),
+                 qPrintable(ex.reported));
+    }
+
+    // No image stands in for a clip: every image file is the picture of an
+    // image layer, referenced by an Image element
+    QVERIFY(ex.images.size() <= countLayers(&model, QPsdAbstractLayerItem::Image));
+    for (const QString &img : ex.images)
+        QVERIFY2(ex.imageSources.contains(img), qPrintable(img));
+    int imageElements = 0;
+    for (const auto &e : els)
+        imageElements += e.type == "Image"_L1;
+    QCOMPARE(imageElements, countLayers(&model, QPsdAbstractLayerItem::Image));
+}
+
+// Masks Slint cannot clip to stay omitted and are reported with the layer
+// name: a triangle (the isMask path of masks.json, put on Mask Frame as its
+// vector mask), an ellipse that is not a circle and a rectangle with chamfered
+// corners. Their layers keep their elements unclipped, and no image is
+// written for them.
+void tst_PsdExporterFigmaSlint::maskClipsInexpressible()
+{
+    MaskFixture fx;
+    QVERIFY(loadMaskFixture(m_masks, &fx));
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_masks, m_maskImages.path()));
+    const int imagesBefore = countLayers(&model, QPsdAbstractLayerItem::Image);
+
+    using PathInfo = QPsdAbstractLayerItem::PathInfo;
+    // the triangle in Mask Frame's space
+    {
+        auto *frame = mutableLayer(&model, u"Mask Frame"_s);
+        QVERIFY(frame);
+        PathInfo info;
+        info.type = PathInfo::Path;
+        const QTransform t = relativeTransform(fx.triangle);
+        info.path = figmaTriangle(fx.triangle).translated(t.dx(), t.dy());
+        info.rect = info.path.boundingRect();
+        frame->setVectorMask(info);
+    }
+    // an ellipse over Outline Frame (wider than high)
+    {
+        auto *frame = mutableLayer(&model, u"Outline Frame"_s);
+        QVERIFY(frame);
+        const QSizeF size = nodeSize(fx.outline);
+        QVERIFY(size.width() != size.height());
+        PathInfo info;
+        info.type = PathInfo::Path;
+        info.rect = QRectF(QPointF(0, 0), size);
+        info.path.addEllipse(info.rect);
+        frame->setVectorMask(info);
+    }
+    // Corner Frame's box with its corners cut off straight
+    {
+        auto *frame = mutableLayer(&model, u"Corner Frame"_s);
+        QVERIFY(frame);
+        const QSizeF s = nodeSize(fx.corner);
+        const double c = figmaRadii(fx.corner).first();
+        QVERIFY(c > 0);
+        PathInfo info;
+        info.type = PathInfo::Path;
+        info.rect = QRectF(QPointF(0, 0), s);
+        info.path.moveTo(c, 0);
+        info.path.lineTo(s.width() - c, 0);
+        info.path.lineTo(s.width(), c);
+        info.path.lineTo(s.width(), s.height() - c);
+        info.path.lineTo(s.width() - c, s.height());
+        info.path.lineTo(c, s.height());
+        info.path.lineTo(0, s.height() - c);
+        info.path.lineTo(0, c);
+        info.path.closeSubpath();
+        frame->setVectorMask(info);
+    }
+
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    const int section = findSection(els, fx.section);
+    QVERIFY(section >= 0);
+    for (const auto &node : { fx.maskFrame, fx.outline, fx.corner }) {
+        const QString name = node["name"_L1].toString();
+        QVERIFY2(ex.reported.contains(name + "\tvector mask"_L1), qPrintable(ex.reported));
+        const int e = findSectionChild(els, section, node);
+        QVERIFY2(e >= 0, qPrintable(name));
+        QVERIFY2(!els[e].props.contains("clip"_L1), qPrintable(name));
+        QVERIFY2(!hasClipAncestor(els, e), qPrintable(name));
+        QVERIFY2(!els[e].raw.contains(u"border-radius"_s), qPrintable(name));
+        QVERIFY2(!els[e].raw.contains(u"border-top-left-radius"_s), qPrintable(name));
+    }
+    QVERIFY(ex.images.size() <= imagesBefore);
+    for (const QString &img : ex.images)
+        QVERIFY2(ex.imageSources.contains(img), qPrintable(img));
+}
+
+// A mask smaller than its layer (as PSD vector masks are) clips through a
+// Rectangle at the mask's rect that holds the layer's element: a rounded
+// rectangle inset into Outline Frame, and a circle over the image of Circle
+// Photo. The layer keeps its place in the document.
+void tst_PsdExporterFigmaSlint::maskClipsWrapped()
+{
+    MaskFixture fx;
+    QVERIFY(loadMaskFixture(m_masks, &fx));
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_masks, m_maskImages.path()));
+
+    using PathInfo = QPsdAbstractLayerItem::PathInfo;
+    const QSizeF outlineSize = nodeSize(fx.outline);
+    const double inset = outlineSize.height() / 8;
+    const QRectF outlineMask = QRectF(QPointF(0, 0), outlineSize).adjusted(inset, inset, -inset, -inset);
+    const double outlineRadius = fx.outline["cornerRadius"_L1].toDouble() / 2;
+    {
+        auto *frame = mutableLayer(&model, u"Outline Frame"_s);
+        QVERIFY(frame);
+        PathInfo info;
+        info.type = PathInfo::RoundedRectangle;
+        info.rect = outlineMask;
+        info.radius = outlineRadius;
+        frame->setVectorMask(info);
+    }
+    // Circle Photo: a circle of its height at its centre, as a Path
+    const QJsonObject photo = findNode(QJsonDocument::fromJson([&] {
+        QFile f(m_masks);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }()).object()["document"_L1].toObject(), u"Circle Photo"_s);
+    QVERIFY(!photo.isEmpty());
+    const QSizeF photoSize = nodeSize(photo);
+    const double d = photoSize.height();
+    const QRectF photoMask((photoSize.width() - d) / 2, 0, d, d);
+    {
+        auto *image = mutableLayer(&model, u"Circle Photo"_s);
+        QVERIFY(image);
+        QCOMPARE(image->type(), QPsdAbstractLayerItem::Image);
+        PathInfo info;
+        info.type = PathInfo::Path;
+        info.rect = photoMask;
+        info.path.addEllipse(photoMask);
+        image->setVectorMask(info);
+    }
+
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    QVERIFY2(!ex.reported.contains("vector mask"_L1), qPrintable(ex.reported));
+    const int section = findSection(els, fx.section);
+    QVERIFY(section >= 0);
+
+    // Outline Frame: the clip at the mask's place in the section, the frame
+    // inside it at its own place
+    {
+        const QTransform t = relativeTransform(fx.outline);
+        const int frame = findSectionChild(els, section, fx.outline);
+        QVERIFY(frame >= 0);
+        QVERIFY(!els[frame].props.contains("clip"_L1));
+        const int clip = els[frame].parent;
+        QVERIFY(clip >= 0 && clip != section);
+        QVERIFY(els[clip].props.contains("clip"_L1));
+        QCOMPARE(els[clip].parent, section);
+        QCOMPARE(els[clip].abs - els[section].abs, outlineMask.translated(t.dx(), t.dy()).topLeft());
+        QCOMPARE(els[clip].props.value("width"_L1), outlineMask.width());
+        QCOMPARE(els[clip].props.value("height"_L1), outlineMask.height());
+        QCOMPARE(els[clip].props.value("border-radius"_L1), outlineRadius);
+    }
+    // Circle Photo: an Image in a circular clip at the mask's place in Circle Clip
+    {
+        const int circle = findSectionChild(els, section, fx.circle);
+        QVERIFY(circle >= 0);
+        int image = -1;
+        for (int i = 0; i < els.size(); ++i) {
+            if (els[i].type == "Image"_L1 && qAbs(els[i].props.value("width"_L1) - photoSize.width()) <= 0.5)
+                image = i;
+        }
+        QVERIFY(image >= 0);
+        const int clip = els[image].parent;
+        QVERIFY(els[clip].props.contains("clip"_L1));
+        QCOMPARE(els[clip].parent, circle);
+        const QTransform t = relativeTransform(photo);
+        QCOMPARE(els[clip].abs - els[circle].abs, photoMask.translated(t.dx(), t.dy()).topLeft());
+        QCOMPARE(els[clip].props.value("width"_L1), d);
+        QCOMPARE(els[clip].props.value("height"_L1), d);
+        QCOMPARE(els[clip].props.value("border-radius"_L1), d / 2);
+        QCOMPARE(els[image].abs - els[circle].abs, QPointF(t.dx(), t.dy()));
+    }
+    for (const QString &img : ex.images)
+        QVERIFY2(ex.imageSources.contains(img), qPrintable(img));
+    QVERIFY(ex.images.size() <= countLayers(&model, QPsdAbstractLayerItem::Image));
+}
+
+// Pixel probes of the masks.json output, captured like rotationArcsPixels:
+// the parts of Photo Tag and Sticking Rect beyond the rounded corners and
+// edges of their clipping frames show the section's white, the parts inside
+// their own colour. Skipped without the capture tools.
+void tst_PsdExporterFigmaSlint::maskClipsPixels()
+{
+    const QString script = QFINDTESTDATA("../../../../scripts/slint2png.sh");
+    if (script.isEmpty())
+        QSKIP("scripts/slint2png.sh not found");
+    const QString viewer = qEnvironmentVariableIsEmpty("QTPSD_SLINT_VIEWER")
+        ? QStandardPaths::findExecutable(u"slint-viewer"_s)
+        : qEnvironmentVariable("QTPSD_SLINT_VIEWER");
+    if (viewer.isEmpty())
+        QSKIP("slint-viewer not found (set QTPSD_SLINT_VIEWER)");
+    if (qEnvironmentVariableIsEmpty("DISPLAY"))
+        QSKIP("DISPLAY is not set (run under Xvfb)");
+    if (QStandardPaths::findExecutable(u"xdotool"_s).isEmpty()
+        || QStandardPaths::findExecutable(u"import"_s).isEmpty())
+        QSKIP("xdotool or ImageMagick import not found");
+
+    MaskFixture fx;
+    QVERIFY(loadMaskFixture(m_masks, &fx));
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_masks, m_maskImages.path()));
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    QVERIFY(!els.isEmpty());
+    const QSize window(els[0].props.value("width"_L1), els[0].props.value("height"_L1));
+
+    const QString png = out.filePath("render.png");
+    QProcess p;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(u"SLINT_VIEWER_BIN"_s, viewer);
+    p.setProcessEnvironment(env);
+    p.start(script, { out.filePath("MainWindow.slint"), png });
+    if (!p.waitForFinished(120000)) {
+        p.kill();
+        p.waitForFinished();
+        QSKIP("capture timed out");
+    }
+    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
+        QSKIP(qPrintable(u"capture failed: "_s + QString::fromUtf8(p.readAllStandardError())));
+    const QImage img = QImage(png).convertToFormat(QImage::Format_RGB32);
+    if (img.size() != window)
+        QSKIP(qPrintable(u"capture is %1x%2, the window %3x%4 (screen too small?)"_s
+                             .arg(img.width()).arg(img.height()).arg(window.width()).arg(window.height())));
+
+    const int section = findSection(els, fx.section);
+    QVERIFY(section >= 0);
+    QCOMPARE(firstFillColor(fx.section), u"#ffffff"_s);
+    const auto near = [](const QColor &a, const QString &b) {
+        const QColor c(b);
+        return qAbs(a.red() - c.red()) < 24 && qAbs(a.green() - c.green()) < 24 && qAbs(a.blue() - c.blue()) < 24;
+    };
+    // The child sticking out of the frame's bottom-right corner, and where
+    // it is beyond that corner's arc, beyond the frame's right edge and well
+    // inside the frame
+    QFile jf(m_masks);
+    QVERIFY(jf.open(QIODevice::ReadOnly));
+    const auto doc = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
+    for (const auto &[frame, childName] : { std::pair { fx.card, u"Photo Tag"_s }, std::pair { fx.corner, u"Sticking Rect"_s } }) {
+        const QJsonObject child = findNode(doc, childName);
+        QVERIFY(!child.isEmpty());
+        const QString colour = firstFillColor(child);
+        const QPointF origin = els[section].abs + QPointF(relativeTransform(frame).dx(), relativeTransform(frame).dy());
+        const QSizeF s = nodeSize(frame);
+        const double r = figmaRadii(frame).at(2); // bottom-right
+        QVERIFY(r > 4);
+        const QRectF childRect = relativeTransform(child).mapRect(QRectF(QPointF(0, 0), nodeSize(child)));
+        QVERIFY(childRect.right() > s.width() && childRect.bottom() > s.height());
+        const auto pixel = [&](const QPointF &local) { return QColor(img.pixel((origin + local).toPoint())); };
+        const QPointF cornerOut(s.width() - 2, s.height() - 2); // beyond the arc
+        const QPointF edgeOut(s.width() + 8, childRect.top() + 8);
+        const QPointF inside(childRect.left() + 8, childRect.top() + 8);
+        QVERIFY2(near(pixel(cornerOut), u"#ffffff"_s), qPrintable(childName + ": corner "_L1 + pixel(cornerOut).name()));
+        QVERIFY2(near(pixel(edgeOut), u"#ffffff"_s), qPrintable(childName + ": edge "_L1 + pixel(edgeOut).name()));
+        QVERIFY2(near(pixel(inside), colour), qPrintable(childName + ": inside "_L1 + pixel(inside).name()));
+        // just inside the arc, on the diagonal, the child shows
+        const QPointF arcIn = QPointF(s.width() - r, s.height() - r) + QPointF(r, r) * (0.6 / std::sqrt(2.0));
+        QVERIFY2(near(pixel(arcIn), colour), qPrintable(childName + ": in arc "_L1 + pixel(arcIn).name()));
     }
 }
 

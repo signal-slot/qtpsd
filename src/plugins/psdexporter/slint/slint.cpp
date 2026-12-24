@@ -42,8 +42,8 @@ static QString colorToSlint(const QColor &color)
 }
 
 // What Slint draws natively: Normal blending only, no adjustment layers, no
-// clipping masks, no masks on vector elements, texts or groups (a group is
-// clipped only by a full-size (rounded) rectangular vector mask), and of the layer
+// clipping masks, no layer masks on vector elements, texts or groups, vector
+// masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
 // effects only a drop shadow on rectangles and texts and the stroke of an
 // image layer. What Slint cannot draw stays unsupported: the layer keeps its
 // native element, only the attribute is left out and reported
@@ -240,15 +240,181 @@ QString slintAdjustmentName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
-// A group's vector mask Slint draws: a full-size rectangle or rounded
-// rectangle clips the group (outputFolder)
+// A vector mask Slint clips to natively: a Rectangle with clip: true at the
+// mask's rect, with border-radius or the four border-*-radius properties.
+// rect is relative to the layer's rect().topLeft(), like the mask itself.
+struct SlintClip {
+    QRectF rect;
+    qreal radii[4] = { 0, 0, 0, 0 }; // top-left, top-right, bottom-right, bottom-left
+};
+
+// A Path mask that is an axis-aligned rectangle with circular corners of
+// (possibly different) radii: a rounded rectangle with per-corner radii (the
+// Figma importer's rectangleCornerRadii clip), a circle (a square with radius
+// half its side) or a plain rectangle. The radii are read from the end points
+// of the path segments on the bounding box edges; the path is accepted only if
+// it covers the same area as that rounded rectangle, sampled on a grid and
+// more finely in the corners. Anything else (a triangle, a chamfer, an
+// elliptical corner, a hole) is not.
+std::optional<SlintClip> slintRoundedRectFromPath(const QPainterPath &path)
+{
+    if (path.isEmpty())
+        return std::nullopt;
+    const QRectF box = path.boundingRect();
+    if (box.width() < 1 || box.height() < 1)
+        return std::nullopt;
+    constexpr qreal onEdge = 0.25;
+    QList<QPointF> ends; // end points of the segments
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const auto e = path.elementAt(i);
+        const bool curveEnd = e.type == QPainterPath::CurveToDataElement
+            && (i + 1 == path.elementCount()
+                || path.elementAt(i + 1).type != QPainterPath::CurveToDataElement);
+        if (e.isMoveTo() || e.isLineTo() || curveEnd)
+            ends.append(QPointF(e.x, e.y));
+    }
+    qreal topMin = qInf(), topMax = -qInf(), bottomMin = qInf(), bottomMax = -qInf();
+    qreal leftMin = qInf(), leftMax = -qInf(), rightMin = qInf(), rightMax = -qInf();
+    for (const QPointF &p : ends) {
+        if (qAbs(p.y() - box.top()) <= onEdge) {
+            topMin = qMin(topMin, p.x());
+            topMax = qMax(topMax, p.x());
+        }
+        if (qAbs(p.y() - box.bottom()) <= onEdge) {
+            bottomMin = qMin(bottomMin, p.x());
+            bottomMax = qMax(bottomMax, p.x());
+        }
+        if (qAbs(p.x() - box.left()) <= onEdge) {
+            leftMin = qMin(leftMin, p.y());
+            leftMax = qMax(leftMax, p.y());
+        }
+        if (qAbs(p.x() - box.right()) <= onEdge) {
+            rightMin = qMin(rightMin, p.y());
+            rightMax = qMax(rightMax, p.y());
+        }
+    }
+    if (!qIsFinite(topMin) || !qIsFinite(bottomMin) || !qIsFinite(leftMin) || !qIsFinite(rightMin))
+        return std::nullopt;
+    // Each corner's radius along its horizontal and its vertical edge
+    const qreal along[4][2] = {
+        { topMin - box.left(), leftMin - box.top() },
+        { box.right() - topMax, rightMin - box.top() },
+        { box.right() - bottomMax, box.bottom() - rightMax },
+        { bottomMin - box.left(), box.bottom() - leftMax },
+    };
+    SlintClip clip;
+    clip.rect = box;
+    for (int c = 0; c < 4; ++c) {
+        const qreal h = along[c][0];
+        const qreal v = along[c][1];
+        if (h < -onEdge || v < -onEdge || qAbs(h - v) > qMax<qreal>(0.5, 0.02 * qMax(h, v)))
+            return std::nullopt; // not a circular corner
+        clip.radii[c] = (h + v) / 2 < 0.5 ? 0 : (h + v) / 2;
+    }
+    const qreal *r = clip.radii;
+    if (r[0] + r[1] > box.width() + 1 || r[3] + r[2] > box.width() + 1
+        || r[0] + r[3] > box.height() + 1 || r[1] + r[2] > box.height() + 1)
+        return std::nullopt;
+
+    // The rounded rectangle these radii describe
+    QPainterPath shape;
+    const qreal x0 = box.left(), y0 = box.top(), x1 = box.right(), y1 = box.bottom();
+    shape.moveTo(x0 + r[0], y0);
+    shape.lineTo(x1 - r[1], y0);
+    if (r[1] > 0)
+        shape.arcTo(x1 - 2 * r[1], y0, 2 * r[1], 2 * r[1], 90, -90);
+    shape.lineTo(x1, y1 - r[2]);
+    if (r[2] > 0)
+        shape.arcTo(x1 - 2 * r[2], y1 - 2 * r[2], 2 * r[2], 2 * r[2], 0, -90);
+    shape.lineTo(x0 + r[3], y1);
+    if (r[3] > 0)
+        shape.arcTo(x0, y1 - 2 * r[3], 2 * r[3], 2 * r[3], 270, -90);
+    shape.lineTo(x0, y0 + r[0]);
+    if (r[0] > 0)
+        shape.arcTo(x0, y0, 2 * r[0], 2 * r[0], 180, -90);
+    shape.closeSubpath();
+
+    // Points where the two disagree must lie on the outline (within tolerance)
+    constexpr qreal tolerance = 1.0;
+    const auto agrees = [&](const QPointF &p) {
+        const bool in = shape.contains(p);
+        if (path.contains(p) == in)
+            return true;
+        for (const QPointF d : { QPointF(tolerance, 0), QPointF(-tolerance, 0),
+                                 QPointF(0, tolerance), QPointF(0, -tolerance) }) {
+            if (shape.contains(p + d) != in)
+                return true;
+        }
+        return false;
+    };
+    constexpr int steps = 48;
+    for (int i = 0; i <= steps; ++i) {
+        for (int j = 0; j <= steps; ++j) {
+            if (!agrees(QPointF(x0 + box.width() * i / steps, y0 + box.height() * j / steps)))
+                return std::nullopt;
+        }
+    }
+    // The corner squares, where a chamfer or an elliptical corner differs
+    const QPointF cornerOrigin[4] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+    const QPointF inward[4] = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } };
+    constexpr int cornerSteps = 16;
+    for (int c = 0; c < 4; ++c) {
+        if (r[c] <= 0)
+            continue;
+        for (int i = 0; i <= cornerSteps; ++i) {
+            for (int j = 0; j <= cornerSteps; ++j) {
+                const QPointF p = cornerOrigin[c]
+                    + QPointF(inward[c].x() * r[c] * i / cornerSteps, inward[c].y() * r[c] * j / cornerSteps);
+                if (!agrees(p))
+                    return std::nullopt;
+            }
+        }
+    }
+    return clip;
+}
+
+// The vector mask of a layer as a native Slint clip, if Slint can express it:
+// a Rectangle, a RoundedRectangle (a circle is one with radius half its side)
+// or a Path that is a rounded rectangle with per-corner radii
+// (slintRoundedRectFromPath). Shape layers are not clipped: their vector mask
+// is their geometry.
+std::optional<SlintClip> slintMaskClip(const QPsdAbstractLayerItem *item)
+{
+    if (item->type() == QPsdAbstractLayerItem::Shape)
+        return std::nullopt;
+    const auto mask = item->vectorMask();
+    switch (mask.type) {
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        if (mask.radius <= 0 && !mask.rect.isEmpty()) {
+            SlintClip clip;
+            clip.rect = mask.rect;
+            return clip;
+        }
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        if (mask.radius > 0 && !mask.rect.isEmpty()) {
+            SlintClip clip;
+            clip.rect = mask.rect;
+            for (qreal &radius : clip.radii)
+                radius = mask.radius;
+            return clip;
+        }
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Path:
+        return slintRoundedRectFromPath(mask.path);
+    default:
+        break;
+    }
+    return std::nullopt;
+}
+
+// A vector mask that clips the whole group: the group's own element gets
+// clip: true and the radii (outputFolder)
 bool slintFolderClips(const QPsdAbstractLayerItem *item)
 {
-    const auto mask = item->vectorMask();
-    return ((mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle && mask.radius <= 0)
-            || (mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && mask.radius > 0))
-        && mask.rect.topLeft() == QPointF(0, 0)
-        && mask.rect.size() == item->rect().size();
+    const auto clip = slintMaskClip(item);
+    return clip && clip->rect.topLeft() == QPointF(0, 0)
+        && clip->rect.size() == QSizeF(item->rect().size());
 }
 
 // A pen Slint can draw: a plain colour (no gradient, no texture)
@@ -340,12 +506,14 @@ private:
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    void outputClip(const SlintClip &clip, Element *element) const;
+    void wrapInClip(const QModelIndex &index, const SlintClip &clip, Element *element) const;
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
-        bool groupClip = false;  // a group clipped by its vector mask
+        bool groupClip = false;  // the vector mask drawn as a native clip
     };
     mutable Drawn drawn;
     void reportOmissions(const QModelIndex &index) const;
@@ -415,6 +583,49 @@ bool QPsdExporterSlintPlugin::outputRect(const QRectF &rect, Element *element, b
     return true;
 }
 
+// clip: true and the clip's corner radii on a Rectangle: border-radius when
+// all four are the same, the border-*-radius properties otherwise
+void QPsdExporterSlintPlugin::outputClip(const SlintClip &clip, Element *element) const
+{
+    const qreal *r = clip.radii;
+    if (r[0] == r[1] && r[1] == r[2] && r[2] == r[3]) {
+        if (r[0] > 0)
+            element->properties.insert("border-radius", u"%1px"_s.ARGF(r[0] * horizontalScale));
+    } else {
+        element->properties.insert("border-top-left-radius", u"%1px"_s.ARGF(r[0] * horizontalScale));
+        element->properties.insert("border-top-right-radius", u"%1px"_s.ARGF(r[1] * horizontalScale));
+        element->properties.insert("border-bottom-right-radius", u"%1px"_s.ARGF(r[2] * horizontalScale));
+        element->properties.insert("border-bottom-left-radius", u"%1px"_s.ARGF(r[3] * horizontalScale));
+    }
+    element->properties.insert("clip", true);
+}
+
+// Puts the layer's element into a clipping Rectangle at the mask's rect: the
+// wrapper sits where the mask is in the parent element, the element keeps its
+// place relative to the layer origin inside it.
+void QPsdExporterSlintPlugin::wrapInClip(const QModelIndex &index, const SlintClip &clip, Element *element) const
+{
+    // The layer origin (rect().topLeft(), which the mask is relative to) in
+    // the parent element
+    const QPointF origin = computeBaseRect(index).topLeft();
+    const QRectF rect = clip.rect.translated(origin);
+    const auto coordinate = [element](const char *name) {
+        QString value = element->properties.value(QLatin1String(name)).toString();
+        value.chop(2); // px
+        return value.toDouble();
+    };
+    const qreal x = coordinate("x");
+    const qreal y = coordinate("y");
+    Element wrapper;
+    wrapper.type = "Rectangle"_L1;
+    outputRect(rect, &wrapper);
+    outputClip(clip, &wrapper);
+    element->properties.insert("x", u"%1px"_s.ARGF(x - qRound(rect.x() * horizontalScale)));
+    element->properties.insert("y", u"%1px"_s.ARGF(y - qRound(rect.y() * verticalScale)));
+    wrapper.children.append(*element);
+    *element = wrapper;
+}
+
 bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const
 {
     const auto *folder = dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(folderIndex));
@@ -424,17 +635,11 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
         return false;
 
     const auto *folderItem = model()->layerItem(folderIndex);
-    const auto mask = folderItem->vectorMask();
-    if (mask.type != QPsdAbstractLayerItem::PathInfo::None) {
-        const bool filled = (mask.rect.topLeft() == QPointF(0, 0) && mask.rect.size() == folderItem->rect().size());
-        if (filled && mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle && mask.radius <= 0) {
-            element->properties.insert("clip", true);
-        } else if (filled && mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && mask.radius > 0) {
-            // Slint clips a Rectangle to its own border-radius natively
-            element->properties.insert("border-radius", u"%1px"_s.ARGF(mask.radius * horizontalScale));
-            element->properties.insert("clip", true);
-        }
-    }
+    // A mask covering the whole group clips the group's own element; Slint
+    // clips a Rectangle to its own border radii natively. A smaller mask is
+    // a wrapping element (wrapInClip, traverseTree).
+    if (slintFolderClips(folderItem))
+        outputClip(*slintMaskClip(folderItem), element);
 
     if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent) {
         Element artboard;
@@ -475,22 +680,21 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         outputBase(index, &element, imports);
         bool generated = false;
         drawn = {};
+        // A vector mask Slint expresses: the group's own element clips
+        // (outputFolder) when the mask covers the whole group, otherwise the
+        // layer's element is wrapped in a clipping Rectangle (wrapInClip)
+        const auto maskClip = slintMaskClip(item);
+        const bool wrapClip = maskClip && !(item->type() == QPsdAbstractLayerItem::Folder && slintFolderClips(item));
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             // Reported before the children, which reset drawn
-            drawn.groupClip = slintFolderClips(item);
+            drawn.groupClip = maskClip.has_value();
             reportOmissions(index);
             if (!id.isEmpty()) {
                 generated = outputFolder(index, &element, imports, exports);
             } else {
-                // Check if this folder needs clipping — if so, create a wrapper Rectangle
-                const auto mask = item->vectorMask();
-                const bool needsClip = ((mask.type == QPsdAbstractLayerItem::PathInfo::Rectangle
-                                         && mask.radius <= 0)
-                                        || (mask.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
-                                            && mask.radius > 0))
-                    && mask.rect.topLeft() == QPointF(0, 0)
-                    && mask.rect.size() == item->rect().size();
+                // A clipped folder keeps its element: flattening would drop the clip
+                const bool needsClip = maskClip.has_value();
                 if (needsClip) {
                     generated = outputFolder(index, &element, imports, exports);
                 } else {
@@ -542,8 +746,10 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             return true;
         }
         // What Slint cannot draw of the layer is left out and reported
-        if (item->type() != QPsdAbstractLayerItem::Folder)
+        if (item->type() != QPsdAbstractLayerItem::Folder) {
+            drawn.groupClip = maskClip.has_value();
             reportOmissions(index);
+        }
         if (!generated)
             return false;
 
@@ -556,6 +762,8 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                 return true;
             element.type = "Rectangle";
         }
+        if (wrapClip)
+            wrapInClip(index, *maskClip, &element);
 
         if (!hint.visible || !item->isVisible())
             element.properties.insert("visible", "false");
@@ -566,7 +774,11 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                 if (!hint.visible || !item->isVisible())
                     touchArea.properties.insert("visible", "false");
                 element.id = QString();
-                if (item->type() == QPsdAbstractLayerItem::Folder) {
+                if (wrapClip) {
+                    // The clipping wrapper keeps the mask's offset in the
+                    // TouchArea, which sits at the layer origin
+                    outputRect(QRectF(maskClip->rect.topLeft(), QSizeF()), &element, true);
+                } else if (item->type() == QPsdAbstractLayerItem::Folder) {
                     element.properties.remove("x");
                     element.properties.remove("y");
                 } else {
@@ -1445,11 +1657,19 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
     // elements, texts and groups have none
     if (!item->layerMask().isNull() && type != QPsdAbstractLayerItem::Image)
         reportUnsupported(item, u"layer mask"_s);
-    // A shape's vector mask is its geometry (reportShapeOmissions); a group
-    // is clipped by a full-size rectangle only
-    if (type != QPsdAbstractLayerItem::Shape && !drawn.groupClip
+    // A shape's vector mask is its geometry (reportShapeOmissions); other
+    // layers are clipped by (rounded) rectangular masks only (slintMaskClip),
+    // with a hard edge at full density
+    if (type != QPsdAbstractLayerItem::Shape
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
-        reportUnsupported(item, u"vector mask"_s);
+        if (!drawn.groupClip) {
+            reportUnsupported(item, u"vector mask"_s);
+        } else {
+            if (item->vectorMaskDensity() < 255)
+                reportUnsupported(item, u"vector mask density"_s);
+            if (item->vectorMaskFeather() > 0)
+                reportUnsupported(item, u"vector mask feather"_s);
+        }
     }
 
     const auto effects = slintLayerEffects(item);
