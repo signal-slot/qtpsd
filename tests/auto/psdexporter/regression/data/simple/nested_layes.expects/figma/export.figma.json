@@ -19,7 +19,7 @@
                                     "x": 0,
                                     "y": 0
                                 },
-                                "blendMode": "NORMAL",
+                                "blendMode": "PASS_THROUGH",
                                 "children": [
                                     {
                                         "absoluteBoundingBox": {
@@ -61,7 +61,7 @@
                                             "x": 0,
                                             "y": 0
                                         },
-                                        "blendMode": "NORMAL",
+                                        "blendMode": "PASS_THROUGH",
                                         "children": [
                                             {
                                                 "absoluteBoundingBox": {
@@ -192,7 +192,7 @@
                                     "x": 0,
                                     "y": 0
                                 },
-                                "blendMode": "NORMAL",
+                                "blendMode": "PASS_THROUGH",
                                 "children": [
                                     {
                                         "absoluteBoundingBox": {
@@ -234,7 +234,7 @@
                                             "x": 0,
                                             "y": 0
                                         },
-                                        "blendMode": "NORMAL",
+                                        "blendMode": "PASS_THROUGH",
                                         "children": [
                                             {
                                                 "absoluteBoundingBox": {
