@@ -732,6 +732,53 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
         if (!outputBase(index, &element, imports))
             return false;
 
+        if (element.type == "Button"_L1) {
+            // The layers named by textSource/imageSource are the button's
+            // label. They are laid out relative to the button's own frame.
+            const QRect buttonRect = item->rect();
+            element.modifiers.prepend(u".position(x: %1, y: %2)"_s
+                .arg((buttonRect.x() + buttonRect.width() / 2.0) * horizontalScale, 0, 'f', 1)
+                .arg((buttonRect.y() + buttonRect.height() / 2.0) * verticalScale, 0, 'f', 1));
+            element.modifiers.prepend(u".frame(width: %1, height: %2)"_s
+                .arg(buttonRect.width() * horizontalScale, 0, 'f', 1)
+                .arg(buttonRect.height() * verticalScale, 0, 'f', 1));
+            Element label;
+            label.type = "ZStack";
+            const auto mergedLayers = indexMergeMap.values(index);
+            for (const auto &mergedIndex : mergedLayers) {
+                const auto *source = model()->layerItem(mergedIndex);
+                Element child;
+                switch (source->type()) {
+                case QPsdAbstractLayerItem::Text:
+                    outputText(mergedIndex, &child, imports);
+                    break;
+                case QPsdAbstractLayerItem::Image:
+                    outputImage(mergedIndex, &child, imports);
+                    break;
+                case QPsdAbstractLayerItem::Shape:
+                    outputShape(mergedIndex, &child, imports);
+                    break;
+                default:
+                    continue;
+                }
+                if (child.type.isEmpty())
+                    continue;
+                // outputX positions in canvas coordinates; make it relative to the button
+                static const QRegularExpression positionRe(uR"(^\.position\(x: (-?[0-9.]+), y: (-?[0-9.]+)\)$)"_s);
+                for (auto &modifier : child.modifiers) {
+                    const auto m = positionRe.match(modifier);
+                    if (m.hasMatch()) {
+                        modifier = u".position(x: %1, y: %2)"_s
+                            .arg(m.captured(1).toDouble() - buttonRect.x() * horizontalScale, 0, 'f', 1)
+                            .arg(m.captured(2).toDouble() - buttonRect.y() * verticalScale, 0, 'f', 1);
+                    }
+                }
+                label.children.append(child);
+            }
+            if (!label.children.isEmpty())
+                element.children.append(label);
+        }
+
         if (!hint.visible) {
             element.modifiers.append(".hidden()");
         }
@@ -814,6 +861,17 @@ bool QPsdExporterSwiftUIPlugin::traverseElement(QTextStream &out, const Element 
             out << indentString(level) << cmd << "\n";
         }
         level--;
+        out << indentString(level) << "}";
+    } else if (element->type == "Button") {
+        out << "Button(action: {}) {\n";
+        if (element->children.isEmpty()) {
+            out << indentString(level + 1) << "EmptyView()\n";
+        } else {
+            for (const auto &child : element->children) {
+                traverseElement(out, &child, level + 1);
+                out << "\n";
+            }
+        }
         out << indentString(level) << "}";
     } else if (element->type == "ZStack" || element->type == "VStack" || element->type == "HStack" || element->type == "Group") {
         QString alignment = element->properties.value("alignment").toString();
