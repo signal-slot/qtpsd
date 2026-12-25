@@ -1,31 +1,67 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 ]]; then
+# Renders Flutter exports of QtPsd to PNG with `flutter test`.
+#
+#   flutter2png.sh <input_main_window.dart> <output.png>
+#   flutter2png.sh --batch <jobs.tsv>
+#
+# In batch mode every line of jobs.tsv is "<input.dart><TAB><output.png>";
+# all exports are compiled into one capture project and rendered by a single
+# `flutter test` run, one test per export, so the Flutter tool start-up, the
+# kernel compile and the asset bundling are paid once instead of per export.
+# Each export is rendered in a fresh widget tree exactly as in single mode.
+# The exit status is 0 only when every export was captured; callers check
+# which output files exist and capture the missing ones on their own.
+
+usage() {
   echo "Usage: $0 <input_main_window.dart> <output.png>" >&2
+  echo "       $0 --batch <jobs.tsv>" >&2
   exit 2
+}
+
+inputs=()
+outputs=()
+if [[ "${1:-}" == "--batch" ]]; then
+  [[ $# -eq 2 ]] || usage
+  [[ -f "$2" ]] || { echo "Batch job list is missing: $2" >&2; exit 1; }
+  while IFS=$'\t' read -r job_in job_out || [[ -n "${job_in}" ]]; do
+    [[ -z "${job_in}" ]] && continue
+    if [[ -z "${job_out:-}" ]]; then
+      echo "Batch job line has no output path: ${job_in}" >&2
+      exit 1
+    fi
+    inputs+=("$(realpath -m "${job_in}")")
+    outputs+=("$(realpath -m "${job_out}")")
+  done <"$2"
+  if [[ ${#inputs[@]} -eq 0 ]]; then
+    echo "Batch job list is empty: $2" >&2
+    exit 1
+  fi
+else
+  [[ $# -ge 2 ]] || usage
+  inputs+=("$(realpath -m "$1")")
+  outputs+=("$(realpath -m "$2")")
 fi
 
-input_dart="$(realpath -m "$1")"
-output_png="$(realpath -m "$2")"
-
-if [[ ! -f "${input_dart}" ]]; then
-  echo "Flutter entry file is missing: ${input_dart}" >&2
-  exit 1
-fi
+for input_dart in "${inputs[@]}"; do
+  if [[ ! -f "${input_dart}" ]]; then
+    echo "Flutter entry file is missing: ${input_dart}" >&2
+    exit 1
+  fi
+done
 
 if ! command -v flutter >/dev/null 2>&1; then
   echo "flutter command is not found" >&2
   exit 1
 fi
 
-export_dir="$(dirname "${input_dart}")"
-entry_file="$(basename "${input_dart}")"
-
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/qtpsd-flutter-XXXXXX")"
 log_file="${work_dir}/flutter.log"
 pub_timeout_seconds="${QTPSD_FLUTTER_PUB_TIMEOUT:-180}"
 test_timeout_seconds="${QTPSD_FLUTTER_TEST_TIMEOUT:-240}"
+# A batch run gets the single-capture budget plus a share per extra export
+batch_timeout_seconds=$(( test_timeout_seconds + (${#inputs[@]} - 1) * ${QTPSD_FLUTTER_TEST_TIMEOUT_PER_CAPTURE:-5} ))
 keep_work_dir=0
 
 cleanup() {
@@ -127,37 +163,56 @@ DART
 } 9>"${template_root}/${flutter_version}.lock"
 
 cp -a "${template_dir}/." "${work_dir}/"
-mkdir -p "${work_dir}/lib/export/assets/images"
-cp -a "${export_dir}/." "${work_dir}/lib/export/"
 rm -rf "${work_dir}/assets"
-mkdir -p "${work_dir}/assets"
-ln -s "${work_dir}/lib/export/assets/images" "${work_dir}/assets/images"
-mkdir -p "$(dirname "${output_png}")"
-
-# Generated Flutter exports can contain empty placeholder nodes:
-#   (
-#   ),
-# Remove them before compiling the temporary capture project.
-while IFS= read -r dart_file; do
-  perl -0pi -e 's/^\h*\(\h*\n\h*\),\h*\n//mg' "${dart_file}"
-  # Some exports emit a named-record literal where Flutter expects Decoration.
-  perl -0pi -e 's/(\b(?:decoration|foregroundDecoration):\s*)\(/\1BoxDecoration(/g' "${dart_file}"
-done < <(find "${work_dir}/lib/export" -type f -name '*.dart' | sort)
-
-# Exports with adjustment layers or non-native blend modes ship fragment
-# shaders that must be declared in the pubspec so impellerc compiles them
-# into the bundle
+mkdir -p "${work_dir}/assets/images"
 shader_files=()
-for shader in psd_adjustment.frag psd_blend.frag; do
-  if [[ -f "${work_dir}/lib/export/shaders/${shader}" ]]; then
-    shader_files+=("${shader}")
-  fi
+: >"${work_dir}/outputs.txt"
+imports=""
+captures=""
+for i in "${!inputs[@]}"; do
+  input_dart="${inputs[$i]}"
+  output_png="${outputs[$i]}"
+  export_dir="$(dirname "${input_dart}")"
+  entry_file="$(basename "${input_dart}")"
+  # Every export lives in its own library directory and asset directory, so
+  # files and images of different exports cannot collide.
+  lib_dir="${work_dir}/lib/e${i}"
+  mkdir -p "${lib_dir}/assets/images"
+  cp -a "${export_dir}/." "${lib_dir}/"
+  ln -s "${lib_dir}/assets/images" "${work_dir}/assets/images/e${i}"
+  echo "    - assets/images/e${i}/" >>"${work_dir}/pubspec.yaml"
+  mkdir -p "$(dirname "${output_png}")"
+  printf '%s\n' "${output_png}" >>"${work_dir}/outputs.txt"
+
+  while IFS= read -r dart_file; do
+    # Generated Flutter exports can contain empty placeholder nodes:
+    #   (
+    #   ),
+    # Remove them before compiling the temporary capture project.
+    perl -0pi -e 's/^\h*\(\h*\n\h*\),\h*\n//mg' "${dart_file}"
+    # Some exports emit a named-record literal where Flutter expects Decoration.
+    perl -0pi -e 's/(\b(?:decoration|foregroundDecoration):\s*)\(/\1BoxDecoration(/g' "${dart_file}"
+    # Point the export's asset keys at its own asset directory
+    E="e${i}" perl -0pi -e 's{(["\x27])assets/images/}{$1assets/images/$ENV{E}/}g' "${dart_file}"
+  done < <(find "${lib_dir}" -type f -name '*.dart' | sort)
+
+  # Exports with adjustment layers or non-native blend modes ship fragment
+  # shaders that must be declared in the pubspec so impellerc compiles them
+  # into the bundle. Every export ships the same shader sources.
+  for shader in psd_adjustment.frag psd_blend.frag; do
+    if [[ -f "${lib_dir}/shaders/${shader}" && ! -f "${work_dir}/shaders/${shader}" ]]; then
+      mkdir -p "${work_dir}/shaders"
+      cp "${lib_dir}/shaders/${shader}" "${work_dir}/shaders/"
+      shader_files+=("${shader}")
+    fi
+  done
+
+  imports+="import 'package:qtpsd_capture/e${i}/${entry_file}' as e${i};"$'\n'
+  captures+="  test('capture export ${i}', () => _capture(${i}, () => e${i}.MainWindow()));"$'\n'
 done
 if [[ ${#shader_files[@]} -gt 0 ]]; then
-  mkdir -p "${work_dir}/shaders"
   echo "  shaders:" >>"${work_dir}/pubspec.yaml"
   for shader in "${shader_files[@]}"; do
-    cp "${work_dir}/lib/export/shaders/${shader}" "${work_dir}/shaders/"
     echo "    - shaders/${shader}" >>"${work_dir}/pubspec.yaml"
   done
 fi
@@ -169,8 +224,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:qtpsd_capture/export/${entry_file}' as exported;
-
+${imports}
 Future<void> _loadFonts() async {
   final fontFiles = [
     '/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Regular.ttf',
@@ -207,74 +261,81 @@ Future<void> _flushFrames() async {
   }
 }
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
+Future<void> _capture(int index, Widget Function() build) async {
+  final boundaryKey = GlobalKey();
 
-  test('capture exported MainWindow', () async {
-    await _loadFonts();
-
-    final boundaryKey = GlobalKey();
-
-    runApp(
-      MaterialApp(
-        debugShowCheckedModeBanner: false,
-        home: Material(
-          child: Center(
-            // UnconstrainedBox lets the exported widget lay out at its
-            // natural size even when it exceeds the 800x600 test viewport,
-            // so large canvases are captured at full resolution.
-            child: UnconstrainedBox(
-              child: RepaintBoundary(
-                key: boundaryKey,
-                child: exported.MainWindow(),
-              ),
+  runApp(
+    MaterialApp(
+      // A new key per export gives every capture a fresh widget tree
+      key: ValueKey<int>(index),
+      debugShowCheckedModeBanner: false,
+      home: Material(
+        child: Center(
+          // UnconstrainedBox lets the exported widget lay out at its
+          // natural size even when it exceeds the 800x600 test viewport,
+          // so large canvases are captured at full resolution.
+          child: UnconstrainedBox(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: build(),
             ),
           ),
         ),
       ),
-    );
+    ),
+  );
 
-    await _flushFrames();
+  await _flushFrames();
 
-    final context = boundaryKey.currentContext;
-    if (context == null) {
-      fail('Failed to find capture boundary context');
-    }
+  final context = boundaryKey.currentContext;
+  if (context == null) {
+    fail('Failed to find capture boundary context');
+  }
 
-    final boundary = context!.findRenderObject() as RenderRepaintBoundary;
-    if (boundary.size.isEmpty) {
-      fail('Rendered Flutter widget has empty size');
-    }
+  final boundary = context!.findRenderObject() as RenderRepaintBoundary;
+  if (boundary.size.isEmpty) {
+    fail('Rendered Flutter widget has empty size');
+  }
 
-    final image = await boundary.toImage(pixelRatio: 1.0);
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    image.dispose();
-    if (bytes == null) {
-      fail('Failed to encode Flutter screenshot as PNG');
-    }
+  final image = await boundary.toImage(pixelRatio: 1.0);
+  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  if (bytes == null) {
+    fail('Failed to encode Flutter screenshot as PNG');
+  }
 
-    final outPath = const String.fromEnvironment('QTPSD_OUT_PNG');
-    if (outPath.isEmpty) {
-      fail('QTPSD_OUT_PNG is not set');
-    }
+  final outList = const String.fromEnvironment('QTPSD_OUT_LIST');
+  if (outList.isEmpty) {
+    fail('QTPSD_OUT_LIST is not set');
+  }
 
-    final outFile = File(outPath);
-    outFile.parent.createSync(recursive: true);
-    outFile.writeAsBytesSync(bytes!.buffer.asUint8List(), flush: true);
-    expect(bytes.lengthInBytes, greaterThan(0));
-  });
+  final outFile = File(File(outList).readAsLinesSync()[index]);
+  outFile.parent.createSync(recursive: true);
+  outFile.writeAsBytesSync(bytes!.buffer.asUint8List(), flush: true);
+  expect(bytes.lengthInBytes, greaterThan(0));
 }
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(_loadFonts);
+
+${captures}}
 DART
 
 if ! (
   cd "${work_dir}"
   export FLUTTER_SUPPRESS_ANALYTICS=true
   export PUB_ENVIRONMENT=bot.cli
-  timeout "${test_timeout_seconds}" flutter test --no-pub test_capture.dart \
-    --dart-define=QTPSD_OUT_PNG="${output_png}" \
+  timeout "${batch_timeout_seconds}" flutter test --no-pub test_capture.dart \
+    --dart-define=QTPSD_OUT_LIST="${work_dir}/outputs.txt" \
     >"${log_file}" 2>&1
 ); then
-  echo "Flutter capture failed: ${input_dart}" >&2
+  if [[ ${#inputs[@]} -eq 1 ]]; then
+    echo "Flutter capture failed: ${inputs[0]}" >&2
+  else
+    echo "Flutter capture failed for at least one of ${#inputs[@]} exports" >&2
+  fi
   keep_work_dir=1
   echo "Temporary capture project is kept at: ${work_dir}" >&2
   tail -n 200 "${log_file}" >&2 || true

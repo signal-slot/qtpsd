@@ -14,6 +14,8 @@
 #include <QtGui/QImage>
 #include <QtTest/QtTest>
 
+#include "fluttercapture.h"
+
 using namespace Qt::StringLiterals;
 
 // Score floors for the Flutter export of every psd-zoo/color_mode/*.psd.
@@ -36,11 +38,13 @@ private slots:
     void capture();
 
 private:
+    QString exportRow(const QString &file);
     static QImage decodeImageData(const QString &psd);
     static double compareImages(const QImage &img1, const QImage &img2);
 
     QString m_zoo;
     QTemporaryDir m_out;
+    FlutterCapture::Batch m_batch;
     bool m_report = false;
 };
 
@@ -135,17 +139,9 @@ void tst_FlutterGuardColorMode::capture()
     QFETCH(QString, file);
     QFETCH(double, floor);
 
-    // Flutter: FLUTTER, $CONNECTED_DEPS_DIR/flutter, or PATH
-    const QString deps = qEnvironmentVariable("CONNECTED_DEPS_DIR");
-    QString flutter = qEnvironmentVariable("FLUTTER");
-    if (flutter.isEmpty() && !deps.isEmpty() && QFileInfo::exists(deps + "/flutter/bin/flutter"))
-        flutter = deps + "/flutter/bin/flutter";
-    if (flutter.isEmpty())
-        flutter = QStandardPaths::findExecutable("flutter");
-    if (flutter.isEmpty())
+    if (FlutterCapture::flutterExecutable().isEmpty())
         QSKIP("Flutter SDK is not available (set FLUTTER, CONNECTED_DEPS_DIR or put flutter on PATH)");
-    const QString script = QStringLiteral(PROJECT_ROOT) + "/scripts/flutter2png.sh";
-    QVERIFY(QFileInfo::exists(script));
+    QVERIFY(QFileInfo::exists(QStringLiteral(PROJECT_ROOT) + "/scripts/flutter2png.sh"));
 
     const QString psd = m_zoo + "/" + file;
     if (!QFileInfo::exists(psd))
@@ -156,36 +152,23 @@ void tst_FlutterGuardColorMode::capture()
     if (contentPixels(truth) == 0)
         QSKIP("the Photoshop composite is blank");
 
-    QPsdGuiLayerTreeItemModel guiModel;
-    QPsdExporterTreeItemModel model;
-    model.setSourceModel(&guiModel);
-    model.load(psd);
-    QPsdExporterPlugin::ExportConfig config;
-    config.targetSize = model.size();
-    const QString dir = m_out.filePath("capture_" + QString(file).replace(u'/', u'_'));
-    QDir().mkpath(dir);
-    QVERIFY(QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, dir, config));
-
-    const QString png = dir + "/capture.png";
-    QProcess proc;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const QString flutterBin = QFileInfo(flutter).absolutePath();
-    QString path = flutterBin + ":" + env.value("PATH");
-    if (!deps.isEmpty() && QFileInfo::exists(deps + "/shim"))
-        path = deps + "/shim:" + path;
-    env.insert("PATH", path);
-    if (!env.contains("FLUTTER_ROOT"))
-        env.insert("FLUTTER_ROOT", QFileInfo(flutterBin).absolutePath());
-    if (!env.contains("PUB_CACHE") && !deps.isEmpty() && QFileInfo::exists(deps + "/pub-cache"))
-        env.insert("PUB_CACHE", deps + "/pub-cache");
-    proc.setProcessEnvironment(env);
-    proc.setProcessChannelMode(QProcess::MergedChannels);
-    proc.start("bash", { script, dir + "/main_window.dart", png });
-    QVERIFY(proc.waitForFinished(600000));
-    const QString log = QString::fromUtf8(proc.readAll());
-    if (proc.exitCode() != 0)
+    // Every row is exported on the first row and all of them are captured
+    // by one `flutter test` run (see shared/fluttercapture.h)
+    if (!m_batch.isPrepared()) {
+        for (const Row &r : rows) {
+            const QString f = QString::fromLatin1(r.file);
+            m_batch.add(f, [this, f] { return exportRow(f); });
+        }
+        m_batch.prepare(QStringLiteral(PROJECT_ROOT));
+    }
+    const FlutterCapture::Result c = m_batch.result(file);
+    QVERIFY(c.exported);
+    const QString log = c.log;
+    if (c.timedOut)
+        QFAIL(qPrintable(log));
+    if (!c.ok)
         QSKIP(qPrintable("Flutter capture failed: " + log.right(2000)));
-    const QImage captured(png);
+    const QImage captured(c.png);
     QVERIFY2(!captured.isNull(), qPrintable(log.right(2000)));
 
     const double score = compareImages(truth, captured);
@@ -197,6 +180,29 @@ void tst_FlutterGuardColorMode::capture()
     if (floor <= 0)
         return; // smoke only: must export and render without crashing
     QVERIFY2(score >= floor, qPrintable(u"%1: %2 < %3"_s.arg(file).arg(score).arg(floor)));
+}
+
+// Exports one row for the batch capture; the exported Dart file or empty
+QString tst_FlutterGuardColorMode::exportRow(const QString &file)
+{
+    const QString psd = m_zoo + "/" + file;
+    if (!QFileInfo::exists(psd))
+        return {};
+    // Rows that capture() skips before the export are not exported
+    const QImage truth = decodeImageData(psd);
+    if (truth.isNull() || contentPixels(truth) == 0)
+        return {};
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    const QString dir = m_out.filePath("capture_" + QString(file).replace(u'/', u'_'));
+    QDir().mkpath(dir);
+    if (!QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, dir, config))
+        return {};
+    return dir + "/main_window.dart";
 }
 
 // Same metric as tst_PsdExporterSimilarity::compareImages.
