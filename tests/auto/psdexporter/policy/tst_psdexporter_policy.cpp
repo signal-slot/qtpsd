@@ -98,7 +98,10 @@ QString shapePattern(Family f, const QRect &r)
         return u"Positioned\\(\\s*height: "_s + h + u",\\s*left: "_s + x + u",\\s*top: "_s + y
                 + u",\\s*width: "_s + w + u",\\s*child: Container\\("_s;
     case Family::ReactNative:
-        return u"left: "_s + x + u",\\s*top: "_s + y + u",\\s*width: "_s + w + u",\\s*height: "_s + h + u","_s;
+        // a View of the rectangle, or (a shape with a native stroke) its
+        // outline as a react-native-svg Path
+        return u"(?:left: "_s + x + u",\\s*top: "_s + y + u",\\s*width: "_s + w + u",\\s*height: "_s + h
+                + u",|d=\"M 0 0 L "_s + w + u" 0 L "_s + w + u' ' + h + u" L 0 "_s + h + u" L 0 0 Z\")"_s;
     }
     return {};
 }
@@ -113,7 +116,7 @@ QString colorPattern(Family f, const QColor &c)
     case Family::Lvgl: return u"lv_color_hex\\(0x"_s + hex + u"\\)"_s;
     case Family::Flutter:
         return u"Color\\.fromARGB\\(255, %1, %2, %3\\)"_s.arg(c.red()).arg(c.green()).arg(c.blue());
-    case Family::ReactNative: return u"'#"_s + hex.toUpper() + u'\'';
+    case Family::ReactNative: return u"['\"]#"_s + hex.toUpper() + u"['\"]"_s; // style value or SVG attribute
     }
     return {};
 }
@@ -261,10 +264,13 @@ void tst_PsdExporterPolicy::unsupportedRows()
         add(e, PF::GradientDiamondId, u"diamond gradient fill"_s);
 
         // Flutter draws the outer glow, the stroke effect and Dissolve
-        // natively and reports none of them: no row.
+        // natively and reports none of them: no row. React Native draws the
+        // stroke effect natively (react-native-svg), which leaves the outer
+        // glow of that shape without a native construct.
         if (e != PA::Flutter) {
             add(e, PF::EffectsShapeId, u"outer glow effect"_s);
-            add(e, PF::EffectsShapeId, u"stroke effect"_s);
+            if (e != PA::ReactNative)
+                add(e, PF::EffectsShapeId, u"stroke effect"_s);
             add(e, PF::DissolveId, u"blend mode Dissolve"_s);
         }
         // Multiply: QtQuick (EffectMaker) blends natively, LVGL, Flutter and
