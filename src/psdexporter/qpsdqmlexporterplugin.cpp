@@ -4868,7 +4868,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             && (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea);
         if (isClipped) {
             const QString baseId = m_clipBaseIds.value(QPersistentModelIndex(clipBaseSourceIndex));
-            if (effectMode() == NoGPU || baseId.isEmpty()) {
+            // An element without a type of its own (nothing drawn, or
+            // children emitted into the parent) carries no layer effect
+            if (effectMode() == NoGPU || baseId.isEmpty() || element.type.trimmed().isEmpty()) {
                 reportUnsupported(item, u"clipping mask"_s);
             } else {
                 const QString clipId = u"_clip_%1"_s.arg(m_maskCounter++);
