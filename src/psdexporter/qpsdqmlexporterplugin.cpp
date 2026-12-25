@@ -4590,7 +4590,26 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
     if (!outputBase(imageIndex, element, imports))
         return false;
     element->properties.insert("source", u"\"images/%1\""_s.arg(name));
-    element->properties.insert("fillMode", "Image.PreserveAspectFit");
+    // The scale mode of a Figma image fill (Unspecified for a PSD-made
+    // layer, which keeps PreserveAspectFit): FILL covers the box and is
+    // clipped to it, FIT contains, STRETCH is the Image default, TILE
+    // repeats the picture at its own size.
+    switch (image->imageFit()) {
+    case QPsdImageLayerItem::Fill:
+        element->properties.insert("fillMode", "Image.PreserveAspectCrop");
+        element->properties.insert("clip", true);
+        break;
+    case QPsdImageLayerItem::Stretch:
+        element->properties.insert("fillMode", "Image.Stretch");
+        break;
+    case QPsdImageLayerItem::Tile:
+        element->properties.insert("fillMode", "Image.Tile");
+        break;
+    case QPsdImageLayerItem::Fit:
+    case QPsdImageLayerItem::Unspecified:
+        element->properties.insert("fillMode", "Image.PreserveAspectFit");
+        break;
+    }
 
     // A solid stroke is a native Rectangle border
     const auto *border = image->border();
