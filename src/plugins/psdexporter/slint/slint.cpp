@@ -1634,7 +1634,29 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
     if (!outputBase(imageIndex, element, imports))
         return false;
     element->properties.insert("source", u"@image-url(\"images/%1\")"_s.arg(name));
-    element->properties.insert("image-fit", "contain");
+    // The scale mode only exists on Figma-made items; PSD-made ones keep contain
+    switch (image->imageFit()) {
+    case QPsdImageLayerItem::Fill:
+        element->properties.insert("image-fit", "cover");
+        break;
+    case QPsdImageLayerItem::Tile:
+        // Native tiling; Slint draws the tiles at the image's own size
+        element->properties.insert("horizontal-tiling", "repeat");
+        element->properties.insert("vertical-tiling", "repeat");
+        if (image->tileScale() > 0 && !qFuzzyCompare(image->tileScale(), 1.0))
+            reportUnsupported(image, u"image fill tile scale"_s);
+        break;
+    case QPsdImageLayerItem::Stretch:
+        element->properties.insert("image-fit", "fill");
+        if (image->hasImageTransform() && !image->imageTransform().isIdentity())
+            reportUnsupported(image, u"image fill transform"_s);
+        break;
+    case QPsdImageLayerItem::Fit:
+    case QPsdImageLayerItem::Unspecified:
+    default:
+        element->properties.insert("image-fit", "contain");
+        break;
+    }
 
     const auto *border = image->border();
     if (border && border->isEnable()) {
