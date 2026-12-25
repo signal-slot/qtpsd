@@ -63,6 +63,23 @@ order, without duplicates.
    layer's own pixels and reports satin, inner glow and gradient overlay;
    `BakeEffects` is only for an image a person asked for by export hint.
 
+5. Build the attribute string with `QPsdUnsupportedNames`
+   (`src/psdexporter/qpsdunsupportednames.h`) instead of writing it by hand, so
+   the report reads the same across targets. It defines:
+   - `LayerEffect`: `DropShadow`, `InnerShadow`, `OuterGlow`, `InnerGlow`,
+     `BevelEmboss`, `Satin`, `ColorOverlay`, `GradientOverlay`, `PatternOverlay`,
+     `Stroke` (and `LayerEffectCount`).
+   - `LayerEffects`: the enabled effects with their instance counts and the
+     gradient overlay type.
+   - `layerEffectName(effect)`: the attribute name of an effect kind, for
+     example "drop shadow effect".
+   - `enabledLayerEffects(item)`: the layer's enabled effects.
+   - `effectiveBlendMode(item)`: the blend mode a layer composites with.
+   - `blendModeName(mode)`: "Multiply", "Overlay", ...
+   - `adjustmentKindName(key)`: the Photoshop name of an adjustment kind.
+   - `adjustmentLayerAttribute(item)`: "adjustment layer" or
+     "adjustment layer Curves".
+
 ## Report file format
 
 `unsupported_attributes.txt` is UTF-8, one entry per line:
@@ -96,32 +113,6 @@ with `unsupportedAttributeLines()` (`src/apps/psdexporter/unsupportedlines.h`).
   target and were left out (also listed in unsupported_attributes.txt)." with
   the lines as detailed text.
 - Nothing omitted: no extra text and no box.
-
-- Call `initializeExport()` (or `beginUnsupportedReport()`) at the start of
-  the export so the list and file are reset.
-- When the target cannot express an attribute, keep the element, leave out the
-  attribute and call `reportUnsupported(item, ...)`. Never drop the whole
-  layer and never write an image to imitate the look.
-- Build the attribute string with `QPsdUnsupportedNames`
-  (`src/psdexporter/qpsdunsupportednames.h`) instead of writing it by hand, so
-  the report reads the same across targets. It defines:
-  - `LayerEffect`: `DropShadow`, `InnerShadow`, `OuterGlow`, `InnerGlow`,
-    `BevelEmboss`, `Satin`, `ColorOverlay`, `GradientOverlay`, `PatternOverlay`,
-    `Stroke` (and `LayerEffectCount`).
-  - `LayerEffects`: the enabled effects with their instance counts and the
-    gradient overlay type.
-  - `layerEffectName(effect)`: the attribute name of an effect kind, for
-    example "drop shadow effect".
-  - `enabledLayerEffects(item)`: the layer's enabled effects.
-  - `effectiveBlendMode(item)`: the blend mode a layer composites with.
-  - `blendModeName(mode)`: "Multiply", "Overlay", ...
-  - `adjustmentKindName(key)`: the Photoshop name of an adjustment kind.
-  - `adjustmentLayerAttribute(item)`: "adjustment layer" or
-    "adjustment layer Curves".
-- Call `saveLayerImage()` with the default `OmitEffects` unless the layer is
-  an export-hint image.
-- Add a test that the element is kept, the attribute is reported and no
-  generated image appears.
 
 ## Tests
 
