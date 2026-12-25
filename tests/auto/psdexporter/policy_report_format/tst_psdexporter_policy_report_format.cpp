@@ -10,6 +10,7 @@
 #include "policyassert.h"
 #include "policyfixtures.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
@@ -42,6 +43,48 @@ QString writeSolidShape(const QString &dir, QString *error)
     });
     return write(dir, u"plain_solid_shape.psd"_s, { shape }, mergedImage(), error);
 }
+
+// Shape layer with a vector stroke (vstk) whose content is a diamond gradient;
+// the shape's fill is solid. The shared writers only write solid stroke content.
+QString writeDiamondGradientStroke(const QString &dir, QString *error)
+{
+    using namespace PF::detail;
+    const QPsdDescriptor d = descriptor("strokeStyle", {
+        { "strokeStyleVersion", 2 },
+        { "strokeEnabled", true },
+        { "fillEnabled", true },
+        { "strokeStyleLineWidth", unitFloat("#Pxl", 4.0) },
+        { "strokeStyleLineDashOffset", unitFloat("#Pnt", 0.0) },
+        { "strokeStyleMiterLimit", 100.0 },
+        { "strokeStyleLineCapType", enumValue("strokeStyleLineCapType", "strokeStyleButtCap") },
+        { "strokeStyleLineJoinType", enumValue("strokeStyleLineJoinType", "strokeStyleMiterJoin") },
+        { "strokeStyleLineAlignment", enumValue("strokeStyleLineAlignment", "strokeStyleAlignInside") },
+        { "strokeStyleScaleLock", false },
+        { "strokeStyleStrokeAdjust", false },
+        { "strokeStyleLineDashSet", QVariantList {} },
+        { "strokeStyleBlendMode", enumValue("BlnM", "Nrml") },
+        { "strokeStyleOpacity", unitFloat("#Prc", 100.0) },
+        { "strokeStyleContent", gradientFill(PF::GradientKind::Diamond) },
+        { "strokeStyleResolution", 72.0 },
+    });
+    QByteArray bytes = u32(16); // version
+    QBuffer out(&bytes);
+    out.open(QIODevice::Append);
+    d.write(&out);
+    out.close();
+    QBuffer in(&bytes);
+    in.open(QIODevice::ReadOnly);
+    const QVariant vstk = QVariant::fromValue(QPsdVectorStrokeData(&in, quint32(bytes.size())));
+
+    const QVariant soco = var(descriptor("null", { { "Clr ", rgb(PF::EffectsShapeFillColor) } }));
+    const Layer shape = makeLayer(PF::StrokeShapeLayerName, PF::FeatureRect, QColor(), {
+        { "lyid", layerId(PF::FeatureLayerId) },
+        { "SoCo", soco },
+        { "vmsk", rectangleVectorMask(PF::FeatureRect) },
+        { "vstk", vstk },
+    });
+    return write(dir, u"diamond_gradient_stroke.psd"_s, { shape }, mergedImage(), error);
+}
 }
 
 class tst_PsdExporterPolicyReportFormat : public QObject
@@ -52,6 +95,8 @@ private slots:
     void cleanupTestCase() { qInstallMessageHandler(g_previous); }
     void report_data();
     void report();
+    void diamondGradientStroke_data();
+    void diamondGradientStroke();
     void supportedOnly_data();
     void supportedOnly();
 
@@ -59,6 +104,7 @@ private:
     QTemporaryDir m_psdDir;
     QMap<QString, QString> m_psds;
     QString m_solid;
+    QString m_strokePsd;
 };
 
 void tst_PsdExporterPolicyReportFormat::initTestCase()
@@ -69,6 +115,9 @@ void tst_PsdExporterPolicyReportFormat::initTestCase()
     QVERIFY2(!m_psds.isEmpty(), qPrintable(error));
     m_solid = writeSolidShape(m_psdDir.path(), &error);
     QVERIFY2(!m_solid.isEmpty(), qPrintable(error));
+    m_strokePsd = writeDiamondGradientStroke(m_psdDir.path(), &error);
+    QVERIFY2(!m_strokePsd.isEmpty(), qPrintable(error));
+    m_psds.insert(u"diamond_gradient_stroke"_s, m_strokePsd);
     g_previous = qInstallMessageHandler(collectWarnings);
 }
 
@@ -92,6 +141,16 @@ void tst_PsdExporterPolicyReportFormat::report_data()
         QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
             << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
             << QStringList{ u"diamond gradient fill"_s };
+    }
+
+    // The QML exporters report a diamond gradient stroke of a shape layer
+    // (a vstk whose content is a diamond gradient).
+    for (const PA::Exporter e : PA::allExporters()) {
+        if (e != PA::QtQuick && e != PA::QtQuickNoGPU && e != PA::QtForMCU)
+            continue;
+        QTest::addRow("%s diamond gradient stroke", PA::label(e)) << int(e)
+            << u"diamond_gradient_stroke"_s << QString::fromLatin1(PF::StrokeShapeLayerName)
+            << QStringList{ u"diamond gradient stroke"_s };
     }
 }
 
@@ -148,6 +207,44 @@ void tst_PsdExporterPolicyReportFormat::report()
             found = found || (w.contains(u'\'' + e.first + u'\'') && w.contains(e.second));
         QVERIFY2(found, qPrintable(u"no warning for '"_s + e.first + u"' / "_s + e.second));
     }
+}
+
+void tst_PsdExporterPolicyReportFormat::diamondGradientStroke_data()
+{
+    QTest::addColumn<int>("exporter");
+    for (const PA::Exporter e : { PA::QtQuick, PA::QtQuickNoGPU, PA::QtForMCU })
+        QTest::newRow(PA::label(e)) << int(e);
+}
+
+// A shape whose vector stroke is a diamond gradient: the shape stays, the
+// stroke is reported by layer name and attribute, and no image is written.
+void tst_PsdExporterPolicyReportFormat::diamondGradientStroke()
+{
+    QFETCH(int, exporter);
+    const QString layer = QString::fromLatin1(PF::StrokeShapeLayerName);
+    const QString attribute = u"diamond gradient stroke"_s;
+
+    QTemporaryDir out;
+    g_warnings.clear();
+    const PA::ExportResult r = PA::exportWith(PA::Exporter(exporter), m_strokePsd, &out);
+    const QStringList warnings = g_warnings;
+    QVERIFY2(r.ok, qPrintable(r.error));
+
+    // the shape element is kept in the generated QML (a Rectangle with its
+    // solid fill); only the unsupported stroke is left out
+    QVERIFY2(r.code.contains(u"Rectangle {"_s), qPrintable(r.code));
+    QVERIFY2(r.code.contains(u"color: \"#ff2850c8\""_s), qPrintable(r.code));
+
+    // the report file and the warning name the layer and the attribute
+    const QList<PA::UnsupportedEntry> report = PA::readUnsupportedReport(r.dir);
+    QVERIFY2(PA::isReported(report, layer, attribute), "not in unsupported_attributes.txt");
+    bool warned = false;
+    for (const QString &w : warnings)
+        warned = warned || (w.contains(u'\'' + layer + u'\'') && w.contains(attribute));
+    QVERIFY2(warned, "no warning naming the layer and the attribute");
+
+    // no generated image
+    QVERIFY2(r.images.isEmpty(), qPrintable(r.images.join(u", "_s)));
 }
 
 void tst_PsdExporterPolicyReportFormat::supportedOnly_data()
