@@ -45,6 +45,7 @@ private slots:
     void styleBars();
     void styleCheckStroke();
     void fontWeights();
+    void styleImageFit();
 
 private:
     QString m_json;
@@ -1478,6 +1479,58 @@ void tst_PsdExporterFigmaSlint::fontWeights()
     QCOMPARE(weightOf(big.at(4)), u"500"_s);
     for (const auto &p : small)
         QVERIFY2(weightOf(p).isEmpty(), "400 text must not carry font-weight");
+}
+
+// "Style Image Fill/Fit/Tile/Stretch": the emitted image-fit follows the Figma
+// scale mode, the rounded frame around the FILL image is a native clip, the
+// modes Slint cannot express are reported, and no image is written besides
+// the layers' own source images
+void tst_PsdExporterFigmaSlint::styleImageFit()
+{
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_style, m_images.path()));
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    QList<int> pics;
+    for (int i = 0; i < els.size(); ++i)
+        if (els[i].type == "Image"_L1 && els[i].props.value("width"_L1) == 200
+            && els[i].props.value("height"_L1) == 150)
+            pics.append(i);
+    std::sort(pics.begin(), pics.end(), [&](int a, int b) { return els[a].abs.x() < els[b].abs.x(); });
+    QCOMPARE(pics.size(), 4); // Fill, Fit, Tile, Stretch from left to right
+    const auto &fill = els[pics[0]];
+    const auto &fit = els[pics[1]];
+    const auto &tile = els[pics[2]];
+    const auto &stretch = els[pics[3]];
+    QCOMPARE(fill.raw.value(u"image-fit"_s), u"cover"_s);
+    QCOMPARE(fit.raw.value(u"image-fit"_s), u"contain"_s);
+    QCOMPARE(tile.raw.value(u"horizontal-tiling"_s), u"repeat"_s);
+    QCOMPARE(tile.raw.value(u"vertical-tiling"_s), u"repeat"_s);
+    QVERIFY(!tile.raw.contains(u"image-fit"_s));
+    QCOMPARE(stretch.raw.value(u"image-fit"_s), u"fill"_s);
+
+    // The FILL image sits in a native rounded clip: border-radius + clip
+    QVERIFY(fill.parent >= 0);
+    bool clipped = false;
+    for (int p = fill.parent; p >= 0 && !clipped; p = els[p].parent)
+        clipped = els[p].raw.value(u"clip"_s) == u"true"_s
+            && els[p].props.value("border-radius"_L1) == 24;
+    QVERIFY2(clipped, "the FILL image has no ancestor with border-radius: 24px and clip: true");
+
+    // What Slint cannot express stays reported, with the layer name
+    QVERIFY2(ex.reported.contains(u"Style Image Tile image\timage fill tile scale"_s), qPrintable(ex.reported));
+    QVERIFY2(ex.reported.contains(u"Style Image Stretch image\timage fill transform"_s), qPrintable(ex.reported));
+    QVERIFY2(!ex.reported.contains(u"Style Image Fill image\timage fill"_s), qPrintable(ex.reported));
+    QVERIFY2(!ex.reported.contains(u"Style Image Fit image\timage fill"_s), qPrintable(ex.reported));
+
+    // Nothing baked or resampled: every written image is a source image
+    QCOMPARE(ex.images.size(), QSet<QString>(ex.imageSources.cbegin(), ex.imageSources.cend()).size());
+    for (const QString &img : ex.images) {
+        // saveLayerImage names a file after its image layer ("<frame> image")
+        QVERIFY2(img.startsWith(u"style_image_"_s) && img.contains(u"_image"_s), qPrintable(img));
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)
