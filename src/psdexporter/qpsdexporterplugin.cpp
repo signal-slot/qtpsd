@@ -446,6 +446,10 @@ bool QPsdExporterPlugin::isMergedSourceLayer(const QPsdAbstractLayerItem *item) 
     return false;
 }
 
+// BakeEffects is hint-only: it is taken here only when a caller asks for it
+// (none in src/ does; only tests) or when isMergedSourceLayer() says an
+// export hint (Native Button textSource/imageSource) names the layer. Any
+// other layer gets OmitEffects and each omitted effect is reported.
 void QPsdExporterPlugin::finishLayerImage(QImage &image, const QPsdAbstractLayerItem *item,
                                           LayerImageEffects effects) const
 {
