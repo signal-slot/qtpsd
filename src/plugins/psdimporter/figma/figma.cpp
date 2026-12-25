@@ -723,6 +723,33 @@ static QPainterPath parseSvgPath(const QString &pathData)
 
 // ─── FigmaLayerTreeItemModel ──────────────────────────────────────────────
 
+// Carries a Figma IMAGE fill's scaleMode (and TILE scalingFactor / STRETCH
+// imageTransform) into the image layer item.
+static void applyImageFillScale(QPsdImageLayerItem *item, const QJsonObject &fill)
+{
+    const QString mode = fill["scaleMode"_L1].toString();
+    if (mode == "FILL"_L1) {
+        item->setImageFit(QPsdImageLayerItem::Fill);
+    } else if (mode == "FIT"_L1) {
+        item->setImageFit(QPsdImageLayerItem::Fit);
+    } else if (mode == "TILE"_L1) {
+        item->setImageFit(QPsdImageLayerItem::Tile);
+        item->setTileScale(fill["scalingFactor"_L1].toDouble());
+    } else if (mode == "STRETCH"_L1) {
+        item->setImageFit(QPsdImageLayerItem::Stretch);
+        const auto m = fill["imageTransform"_L1].toArray();
+        if (m.size() == 2) {
+            const auto r0 = m.at(0).toArray();
+            const auto r1 = m.at(1).toArray();
+            if (r0.size() == 3 && r1.size() == 3)
+                item->setImageTransform(QTransform(
+                    r0.at(0).toDouble(), r1.at(0).toDouble(),
+                    r0.at(1).toDouble(), r1.at(1).toDouble(),
+                    r0.at(2).toDouble(), r1.at(2).toDouble()));
+        }
+    }
+}
+
 class FigmaLayerTreeItemModel : public QAbstractItemModel
 {
     Q_OBJECT
@@ -1466,6 +1493,14 @@ private:
                 }
             }
             imageItem->setOpacity(effOpacity);
+            for (const auto &fill : fills) {
+                const auto fo = fill.toObject();
+                if (fo["type"_L1].toString() == "IMAGE"_L1
+                    && fo.value("visible"_L1).toBool(true)) {
+                    applyImageFillScale(imageItem, fo);
+                    break;
+                }
+            }
             imageItem->setRect(rect);
             node.layerItem = imageItem;
             node.folderType = FolderType::NotFolder;
@@ -1766,11 +1801,13 @@ private:
             if (hasImageFill) {
                 // Extract imageRef from the first visible IMAGE fill
                 QString imgRef;
+                QJsonObject imgFill;
                 for (const auto &fill : fills) {
                     const auto obj = fill.toObject();
                     if (obj["type"_L1].toString() == "IMAGE"_L1
                         && obj.value("visible"_L1).toBool(true)) {
                         imgRef = obj["imageRef"_L1].toString();
+                        imgFill = obj;
                         if (!imgRef.isEmpty())
                             break;
                     }
@@ -1794,6 +1831,7 @@ private:
                 imgItem->setVisible(true);
                 imgItem->setOpacity(1.0);
                 imgItem->setRect(imgBgRect);
+                applyImageFillScale(imgItem, imgFill);
 
                 imgBgNode.layerItem = imgItem;
                 imgBgNode.folderType = FolderType::NotFolder;
@@ -2521,6 +2559,10 @@ static QPsdAbstractLayerItem *cloneLayerItem(const QPsdAbstractLayerItem *src, c
         auto *s = static_cast<const QPsdImageLayerItem *>(src);
         auto *d = new QPsdImageLayerItem(record);
         d->setImage(s->image());
+        d->setImageFit(s->imageFit());
+        d->setTileScale(s->tileScale());
+        if (s->hasImageTransform())
+            d->setImageTransform(s->imageTransform());
         d->setDropShadow(s->dropShadow());
         d->setInnerShadow(s->innerShadow());
         d->setLayerBlur(s->layerBlur());

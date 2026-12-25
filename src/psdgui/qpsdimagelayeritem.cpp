@@ -11,6 +11,10 @@ QT_BEGIN_NAMESPACE
 class QPsdImageLayerItem::Private
 {
 public:
+    ImageFit fit = Unspecified;
+    qreal tileScale = 0;
+    QTransform transform;
+    bool hasTransform = false;
 };
 
 QPsdImageLayerItem::QPsdImageLayerItem(const QPsdLayerRecord &record)
@@ -24,6 +28,18 @@ QPsdImageLayerItem::QPsdImageLayerItem()
 {}
 
 QPsdImageLayerItem::~QPsdImageLayerItem() = default;
+
+QPsdImageLayerItem::ImageFit QPsdImageLayerItem::imageFit() const { return d->fit; }
+void QPsdImageLayerItem::setImageFit(ImageFit fit) { d->fit = fit; }
+qreal QPsdImageLayerItem::tileScale() const { return d->tileScale; }
+void QPsdImageLayerItem::setTileScale(qreal scale) { d->tileScale = scale; }
+QTransform QPsdImageLayerItem::imageTransform() const { return d->transform; }
+bool QPsdImageLayerItem::hasImageTransform() const { return d->hasTransform; }
+void QPsdImageLayerItem::setImageTransform(const QTransform &transform)
+{
+    d->transform = transform;
+    d->hasTransform = true;
+}
 
 QImage QPsdImageLayerItem::linkedImage() const
 {

@@ -3,6 +3,7 @@
 
 #include "figmasynthetic.h"
 
+#include <QtPsdGui/QPsdImageLayerItem>
 #include <QtPsdGui/QPsdShapeLayerItem>
 #include <QtPsdGui/QPsdTextLayerItem>
 #include <QtCore/QJsonArray>
@@ -147,7 +148,42 @@ void tst_PsdImporterFigmaStyle::fontWeights()
 
 void tst_PsdImporterFigmaStyle::imageFillScaleMode()
 {
-    QSKIP("scaleMode not imported yet; figma-scalemode");
+    struct Case { const char *frame; QPsdImageLayerItem::ImageFit fit; };
+    const Case cases[] = {
+        {"Style Image Fill", QPsdImageLayerItem::Fill},
+        {"Style Image Fit", QPsdImageLayerItem::Fit},
+        {"Style Image Tile", QPsdImageLayerItem::Tile},
+        {"Style Image Stretch", QPsdImageLayerItem::Stretch},
+    };
+    for (const auto &c : cases) {
+        const QString frame = QString::fromLatin1(c.frame);
+        const auto *img = dynamic_cast<const QPsdImageLayerItem *>(item(frame + u" image"_s));
+        QVERIFY2(img, c.frame);
+        QCOMPARE(img->imageFit(), c.fit);
+        const auto fill = json(frame)["fills"_L1].toArray().first().toObject();
+        if (c.fit == QPsdImageLayerItem::Tile)
+            QCOMPARE(img->tileScale(), fill["scalingFactor"_L1].toDouble());
+        else
+            QCOMPARE(img->tileScale(), 0.0);
+        QCOMPARE(img->hasImageTransform(), c.fit == QPsdImageLayerItem::Stretch);
+        if (c.fit == QPsdImageLayerItem::Stretch) {
+            const auto m = fill["imageTransform"_L1].toArray();
+            const auto r0 = m.at(0).toArray();
+            const auto r1 = m.at(1).toArray();
+            const QTransform t = img->imageTransform();
+            QCOMPARE(t.m11(), r0.at(0).toDouble());
+            QCOMPARE(t.m21(), r0.at(1).toDouble());
+            QCOMPARE(t.dx(), r0.at(2).toDouble());
+            QCOMPARE(t.m12(), r1.at(0).toDouble());
+            QCOMPARE(t.m22(), r1.at(1).toDouble());
+            QCOMPARE(t.dy(), r1.at(2).toDouble());
+        }
+    }
+    // A PSD-made (default constructed) image item keeps the default.
+    QPsdImageLayerItem plain;
+    QCOMPARE(plain.imageFit(), QPsdImageLayerItem::Unspecified);
+    QCOMPARE(plain.tileScale(), 0.0);
+    QVERIFY(!plain.hasImageTransform());
 }
 
 QTEST_MAIN(tst_PsdImporterFigmaStyle)
