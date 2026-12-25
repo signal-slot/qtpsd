@@ -62,7 +62,6 @@ order, without duplicates.
    `LayerImageEffects` argument: with the default `OmitEffects` it saves the
    layer's own pixels and reports satin, inner glow and gradient overlay;
    `BakeEffects` is only for an image a person asked for by export hint.
-
 5. Build the attribute string with `QPsdUnsupportedNames`
    (`src/psdexporter/qpsdunsupportednames.h`) instead of writing it by hand, so
    the report reads the same across targets. It defines:
