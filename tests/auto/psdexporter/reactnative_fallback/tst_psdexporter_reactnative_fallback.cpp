@@ -84,9 +84,7 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         {});
     row("group/passthrough.psd", 49.0,  // 51.00
         {});
-    row("mask/clipping_chain.psd", 35.0,  // 37.21
-        { u"layer 'Clipped 1': clipping mask"_s,
-          u"layer 'Clipped 2': clipping mask"_s });
+    // (mask/clipping_chain.psd is clipped natively now: reactnative_masks)
     // A Normal colour overlay at full opacity is native (reactnative_effects)
     row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
         { u"layer 'ColorOverlayBlend': color overlay effect"_s });

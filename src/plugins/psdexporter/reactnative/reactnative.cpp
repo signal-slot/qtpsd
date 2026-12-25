@@ -98,6 +98,13 @@ private:
     bool outputRect(const QRectF &rect, Element *element, bool skipEmpty = false) const;
     bool outputBase(const QModelIndex &index, Element *element, QRect rectBounds = {}) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    // The layers of a group or of the document, bottom to top, with the
+    // clipping groups among them (a base and the layers clipped to it)
+    bool outputChildren(const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    // The raster layer mask of a layer drawn as an Svg: a react-native-svg Mask
+    bool outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg) const;
+    // The layers drawn inside the clip of their base (outputChildren())
+    mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
@@ -341,12 +348,7 @@ bool QPsdExporterReactNativePlugin::outputFolder(const QModelIndex &folderIndex,
     if (blend != QPsdBlend::PassThrough && hasBlendedDescendant(model(), folderIndex))
         element->styles.append({"isolation"_L1, "'isolate'"_L1});
 
-    for (int i = model()->rowCount(folderIndex) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model()->index(i, 0, folderIndex);
-        if (!traverseTree(childIndex, element, imports, exports, std::nullopt))
-            return false;
-    }
-    return true;
+    return outputChildren(folderIndex, element, imports, exports);
 }
 
 namespace {
@@ -1785,7 +1787,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         && !hasCircularCorners(path)) {
         path.type = QPsdAbstractLayerItem::PathInfo::Path;
     }
-    if ((svgPaint || maskedFill) && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
+    // A raster layer mask is an SVG mask of the whole shape (outputLayerMask())
+    const bool layerMasked = !shape->layerMask().isNull();
+    if ((svgPaint || maskedFill || layerMasked) && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
         const QRectF r = path.type == QPsdAbstractLayerItem::PathInfo::None || path.rect.isEmpty()
             ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
         QPainterPath p;
@@ -2208,6 +2212,230 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         outputShadows(shape, ShadowTarget::None, element);
     }
 
+    if (layerMasked)
+        outputLayerMask(shape, element);
+
+    return true;
+}
+
+namespace {
+
+// Is every pixel of the image opaque (a layer that covers its whole rect)
+bool coversItsRect(const QImage &image)
+{
+    if (image.isNull())
+        return false;
+    if (!image.hasAlphaChannel())
+        return true;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            if (qAlpha(line[x]) != 255)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool hasStyle(const QPsdExporterReactNativePlugin::Element &element, QLatin1StringView name)
+{
+    return std::any_of(element.styles.cbegin(), element.styles.cend(), [&](const auto &style) {
+        return style.name == name;
+    });
+}
+
+} // namespace
+
+// Clipping groups. Photoshop draws the layers clipped to a base only where
+// the base has pixels, and gives the whole group the base's opacity and blend
+// mode. React Native clips to a box only (overflow: 'hidden', rounded by
+// borderRadius), so a base whose coverage is its box is native: a rectangle
+// or rounded rectangle shape drawn as a filled View without a stroke, or an
+// image layer whose pixels are all opaque. The base and its clipped layers
+// then sit in one View at the base's box that clips and carries the base's
+// opacity, visibility and blend mode. Any other base (a path, pixels with
+// transparency, text, a group, a base with a mask, a stroke or effects) has no
+// native clip: its clipped layers are drawn unclipped and "clipping mask" is
+// reported for each (reportUnsupported()).
+bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const
+{
+    const auto *gui = model()->guiLayerTreeItemModel();
+    for (int i = model()->rowCount(parentIndex) - 1; i >= 0; i--) {
+        const QModelIndex childIndex = model()->index(i, 0, parentIndex);
+
+        // The layers clipped to this one: the rows right above it
+        QList<QModelIndex> clipped;
+        for (int j = i - 1; gui && j >= 0; --j) {
+            const QModelIndex c = model()->index(j, 0, parentIndex);
+            const auto *item = model()->layerItem(c);
+            if (!item || item->record().clipping() != QPsdLayerRecord::NonBase
+                || model()->mapFromSource(gui->clippingMaskIndex(model()->mapToSource(c))) != childIndex)
+                break;
+            clipped.append(c);
+        }
+        // A clipped adjustment layer has no element (reportUnsupported())
+        if (std::all_of(clipped.cbegin(), clipped.cend(), [&](const QModelIndex &c) {
+                return model()->layerItem(c)->type() == QPsdAbstractLayerItem::Adjustment;
+            }))
+            clipped.clear();
+        if (clipped.isEmpty()) {
+            if (!traverseTree(childIndex, element, imports, exports, std::nullopt))
+                return false;
+            continue;
+        }
+
+        Element holder;
+        if (!traverseTree(childIndex, &holder, imports, exports, std::nullopt))
+            return false;
+        const auto *base = model()->layerItem(childIndex);
+        bool native = base && holder.children.size() == 1 && !enabledLayerEffects(base)
+            && !hasStyle(holder.children.first(), "borderWidth"_L1);
+        if (native) {
+            const Element &e = holder.children.first();
+            if (base->type() == QPsdAbstractLayerItem::Shape)
+                native = e.type == "View"_L1 && hasStyle(e, "backgroundColor"_L1);
+            else if (base->type() == QPsdAbstractLayerItem::Image)
+                native = e.type == "Image"_L1 && base->layerMask().isNull() && coversItsRect(base->image());
+            else
+                native = false;
+        }
+        if (!native) {
+            // The clipped layers follow as ordinary layers, reported
+            element->children.append(holder.children);
+            continue;
+        }
+
+        Element clip;
+        clip.type = "View"_L1;
+        Element baseElement = holder.children.first();
+        double left = 0;
+        double top = 0;
+        QList<StyleProperty> baseStyles;
+        for (const auto &style : std::as_const(baseElement.styles)) {
+            if (style.name == "left"_L1 || style.name == "top"_L1) {
+                (style.name == "left"_L1 ? left : top) = style.value.toDouble();
+                clip.styles.append(style);
+                baseStyles.append({style.name, 0});
+            } else if (style.name == "opacity"_L1 || style.name == "display"_L1 || style.name == "mixBlendMode"_L1) {
+                clip.styles.append(style);
+            } else {
+                if (style.name == "position"_L1 || style.name == "width"_L1 || style.name == "height"_L1
+                    || style.name == "borderRadius"_L1)
+                    clip.styles.append(style);
+                baseStyles.append(style);
+            }
+        }
+        baseElement.styles = baseStyles;
+        clip.styles.append({"overflow"_L1, "'hidden'"_L1});
+        clip.children.append(baseElement);
+
+        // The clipped layers blend with the base alone
+        bool blended = false;
+        for (const QModelIndex &c : std::as_const(clipped)) {
+            const auto *item = model()->layerItem(c);
+            blended = blended || !isPlainBlendMode(effectiveBlendMode(item));
+            clippedNatively.insert(item);
+            Element inside;
+            if (!traverseTree(c, &inside, imports, exports, std::nullopt))
+                return false;
+            // relative to the clip View
+            for (Element &e : inside.children) {
+                for (auto &style : e.styles) {
+                    if (style.name != "left"_L1 && style.name != "top"_L1)
+                        continue;
+                    const double v = style.value.toDouble() - (style.name == "left"_L1 ? left : top);
+                    if (qFuzzyCompare(v + 1, std::round(v) + 1))
+                        style.value = int(std::round(v));
+                    else
+                        style.value = v;
+                }
+                clip.children.append(e);
+            }
+        }
+        if (blended)
+            clip.styles.append({"isolation"_L1, "'isolate'"_L1});
+        element->children.append(clip);
+        i -= clipped.size();
+    }
+    return true;
+}
+
+// The raster layer mask of a layer drawn as an Svg (a shape layer): a
+// react-native-svg Mask (svgId(item, "layerMask")) around everything the Svg
+// draws. Its content is the mask's own pixels, written as a grey PNG of the
+// mask rect (layer data, as the pixels of an image layer are; nothing is
+// rendered into it), over white where the mask's default colour shows the
+// layer outside that rect, and below white at (255 - density) / 255 for a
+// mask density under 100 %: a luminance mask of 1 - density * (1 - mask), as
+// Photoshop applies it. The coordinates are the Svg's: layer pixels from the
+// layer rect, scaled by the export scale.
+bool QPsdExporterReactNativePlugin::outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg) const
+{
+    const QImage maskImage = item->layerMask();
+    if (maskImage.isNull() || svg->type != "Svg"_L1)
+        return false;
+    const QString name = imageStore.save(imageFileName(item->name() + u"_mask"_s, "PNG"_L1),
+                                         maskImage.convertToFormat(QImage::Format_Grayscale8), "PNG");
+    if (name.isEmpty()) {
+        reportOmitted(item, u"layer mask"_s);
+        return false;
+    }
+
+    // The area of the Svg (it starts at its viewBox origin)
+    QRectF area(0, 0, svg->props.value("width"_L1).toDouble(), svg->props.value("height"_L1).toDouble());
+    const QStringList viewBox = svg->props.value("viewBox"_L1).toString().split(u' ', Qt::SkipEmptyParts);
+    if (viewBox.size() == 4)
+        area.moveTopLeft(QPointF(viewBox.at(0).toDouble(), viewBox.at(1).toDouble()));
+    const auto place = [](Element *e, const QRectF &r) {
+        if (!qFuzzyIsNull(r.x()))
+            e->props.insert("x"_L1, svgNumber(r.x()));
+        if (!qFuzzyIsNull(r.y()))
+            e->props.insert("y"_L1, svgNumber(r.y()));
+        e->props.insert("width"_L1, svgNumber(r.width()));
+        e->props.insert("height"_L1, svgNumber(r.height()));
+    };
+    const auto white = [&](qreal opacity) {
+        Element rect;
+        rect.type = "Rect"_L1;
+        place(&rect, area);
+        rect.props.insert("fill"_L1, "white"_L1);
+        if (opacity < 1.0)
+            rect.props.insert("fillOpacity"_L1, svgNumber(opacity));
+        return rect;
+    };
+
+    const QString id = svgId(item, "layerMask"_L1);
+    Element mask;
+    mask.type = "Mask"_L1;
+    mask.props.insert("id"_L1, id);
+    mask.props.insert("maskUnits"_L1, "userSpaceOnUse"_L1);
+    place(&mask, area);
+    // a Mask without x and y starts at -10 % of the Svg
+    mask.props.insert("x"_L1, svgNumber(area.x()));
+    mask.props.insert("y"_L1, svgNumber(area.y()));
+    if (const quint8 outside = item->layerMaskDefaultColor(); outside > 0)
+        mask.children.append(white(outside / 255.0));
+    Element pixels;
+    pixels.type = "SvgImage"_L1;
+    const QRectF maskRect = QRectF(item->layerMaskRect()).translated(-QPointF(item->rect().topLeft()));
+    place(&pixels, QRectF(maskRect.x() * horizontalScale, maskRect.y() * verticalScale,
+                          maskRect.width() * horizontalScale, maskRect.height() * verticalScale));
+    pixels.props.insert("preserveAspectRatio"_L1, u"none"_s);
+    pixels.props.insert("href"_L1, imagePath(name));
+    mask.children.append(pixels);
+    if (const quint8 density = item->layerMaskDensity(); density < 255)
+        mask.children.append(white((255 - density) / 255.0));
+
+    Element group;
+    group.type = "G"_L1;
+    group.props.insert("mask"_L1, svgUrl(id));
+    for (qsizetype i = svg->children.size() - 1; i >= 0; --i) {
+        if (svg->children.at(i).type != "Defs"_L1)
+            group.children.prepend(svg->children.takeAt(i));
+    }
+    svg->children.append(group);
+    svgDefs(svg).children.append(mask);
     return true;
 }
 
@@ -2350,12 +2578,14 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         // Only a layer that has a base to clip to is drawn clipped
         if (const auto *gui = model()->guiLayerTreeItemModel()) {
             const QModelIndex base = model()->mapFromSource(gui->clippingMaskIndex(model()->mapToSource(index)));
-            if (base.isValid() && base != index)
+            if (base.isValid() && base != index && !clippedNatively.contains(item))
                 reportOmitted(item, u"clipping mask"_s);
         }
     }
-    // saveLayerImage() applies the layer mask of an image layer
-    if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Image)
+    // saveLayerImage() applies the layer mask of an image layer; a shape
+    // layer's is a react-native-svg Mask (outputLayerMask())
+    if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Image
+        && item->type() != QPsdAbstractLayerItem::Shape)
         reportOmitted(item, u"layer mask"_s);
     // The vector mask of a shape layer is its shape
     if (item->type() != QPsdAbstractLayerItem::Shape && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
@@ -2933,6 +3163,7 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
         return false;
     }
     needsSvg = false;
+    clippedNatively.clear();
 
     // Create directories
     QDir().mkpath(dir.absoluteFilePath("assets/images"_L1));
@@ -2952,11 +3183,8 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
     root.styles.append({"overflow"_L1, "'hidden'"_L1});
     root.styles.append({"isolation"_L1, "'isolate'"_L1});
 
-    for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model->index(i, 0, QModelIndex {});
-        if (!traverseTree(childIndex, &root, &imports, &exports, std::nullopt))
-            return false;
-    }
+    if (!outputChildren(QModelIndex {}, &root, &imports, &exports))
+        return false;
 
     // A document without layers is its merged image (the only raster of the
     // composite this exporter writes)
