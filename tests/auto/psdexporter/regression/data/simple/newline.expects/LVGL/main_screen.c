@@ -44,15 +44,45 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_label_set_text(obj_2, "文字列中に\n改行");
     }
     {
-        lv_obj_t * obj_3 = lv_label_create(root);
+        lv_obj_t * obj_3 = lv_spangroup_create(root);
         lv_obj_set_pos(obj_3, 97, 9);
-        lv_obj_set_size(obj_3, 288, 66);
-        lv_label_set_long_mode(obj_3, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_size(obj_3, 288, 86);
         lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_3, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_3, &lv_font_montserrat_30, 0);
-        lv_obj_set_style_text_letter_space(obj_3, 3, 0);
-        lv_label_set_text(obj_3, "文字列中に\n別フォント");
+        lv_obj_set_style_text_line_space(obj_3, 20, 0);
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_3);
+            lv_span_set_text(span, "文字列");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0xeac3c3));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_30);
+            lv_style_set_text_letter_space(span_style, 3);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_3);
+            lv_span_set_text(span, "中");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0xeac3c3));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_16);
+            lv_style_set_text_letter_space(span_style, 2);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_3);
+            lv_span_set_text(span, "に\n別");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0xeac3c3));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_30);
+            lv_style_set_text_letter_space(span_style, 3);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_3);
+            lv_span_set_text(span, "フォント");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0xeac3c3));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_18);
+            lv_style_set_text_letter_space(span_style, 2);
+        }
+        lv_spangroup_refresh(obj_3);
     }
     {
         lv_obj_t * obj_4 = lv_label_create(root);

@@ -21,15 +21,15 @@ using namespace Qt::StringLiterals;
 // psd-zoo/text/.
 //
 // Per row: the export succeeds; every text layer of the PSD is drawn as an
-// lv_label in main_screen.c (never an image); images/ holds no more files than
-// the PSD has image layers; with the lvgl_capture harness (see
+// lv_label or lv_spangroup in main_screen.c (never an image); images/ holds no
+// more files than the PSD has image layers; with the lvgl_capture harness (see
 // shared/lvglcapture.h) the render, made by scripts/lvgl2png.sh, scores at or
 // above the floor against the Photoshop-merged Image Data. Without the harness
 // the score part is skipped. QTPSD_LVGL_REPORT=1 prints every score, the image
 // count and the reported text attributes.
 //
-// LVGL draws with the Montserrat fonts built into the harness
-// (tools/lvgl_capture/lv_conf.h).
+// LVGL draws with the Montserrat fonts built into the harness, and spans need
+// LV_USE_SPAN (tools/lvgl_capture/lv_conf.h).
 class tst_LvglGuardText : public QObject
 {
     Q_OBJECT
@@ -81,7 +81,7 @@ static const Row rows[] = {
     {"text/list_bullet.psd", 88.0}, // 89.54
     {"text/list_bullet_bold_font.psd", 78.2}, // 79.75
     {"text/list_bullet_centered.psd", 87.6}, // 89.10
-    {"text/list_bullet_colored.psd", 89.7}, // 91.21
+    {"text/list_bullet_colored.psd", 90.0}, // 91.54 (lv_spangroup; 91.21 as one lv_label)
     {"text/list_bullet_paragraph_box.psd", 93.9}, // 95.43
     {"text/list_bullet_three_tiers.psd", 92.3}, // 93.83
     {"text/list_bullet_with_effect.psd", 73.4}, // 74.92
@@ -151,8 +151,8 @@ void tst_LvglGuardText::text_data()
         QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor;
 }
 
-// Counts the text layers that have runs (the exporter makes a label for each,
-// hidden ones included, marked hidden) and the image layers
+// Counts the text layers that have runs (the exporter makes a label or span
+// group for each, hidden ones included, marked hidden) and the image layers
 void tst_LvglGuardText::collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
                                 int *textLayers, int *imageLayers)
 {
@@ -208,13 +208,14 @@ void tst_LvglGuardText::text()
         QVERIFY2(e.ok, qPrintable(e.error));
     }
 
-    // Every text layer is a native label, not an image
+    // Every text layer is a native label or, for runs of mixed styles, a
+    // span group, not an image
     QFile c(outDir + u"/main_screen.c"_s);
     QVERIFY(c.open(QIODevice::ReadOnly));
     const QString code = QString::fromUtf8(c.readAll());
-    const qsizetype labels = code.count(u"lv_label_create("_s);
+    const qsizetype labels = code.count(u"lv_label_create("_s) + code.count(u"lv_spangroup_create("_s);
     QVERIFY2(labels >= textLayers,
-             qPrintable(u"%1: %2 text layers, %3 lv_label"_s.arg(file).arg(textLayers).arg(labels)));
+             qPrintable(u"%1: %2 text layers, %3 lv_label or lv_spangroup"_s.arg(file).arg(textLayers).arg(labels)));
     // images/ holds only image layers (no baked text)
     QVERIFY2(e.images.size() <= imageLayers,
              qPrintable(u"%1: %2 image layers, images/ holds %3"_s.arg(file).arg(imageLayers)
