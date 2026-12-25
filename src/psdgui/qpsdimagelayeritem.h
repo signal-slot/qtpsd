@@ -5,6 +5,7 @@
 #define QPSDIMAGELAYERITEM_H
 
 #include <QtPsdGui/qpsdabstractlayeritem.h>
+#include <QtGui/QTransform>
 
 QT_BEGIN_NAMESPACE
 
@@ -15,6 +16,22 @@ public:
     QPsdImageLayerItem();
     ~QPsdImageLayerItem() override;
     Type type() const override { return Image; }
+
+    // How the image fills its rect. Only set by importers that know it (Figma
+    // IMAGE fill scaleMode); PSD-made items keep Unspecified.
+    enum ImageFit { Unspecified, Fill, Fit, Tile, Stretch };
+    ImageFit imageFit() const;
+    void setImageFit(ImageFit fit);
+
+    // TILE: Figma scalingFactor (image scale per tile); 0 when not given.
+    qreal tileScale() const;
+    void setTileScale(qreal scale);
+
+    // STRETCH: Figma imageTransform (2x3, x' = a*x + b*y + tx) as a QTransform
+    // in normalized image/rect space. Null when not given.
+    QTransform imageTransform() const;
+    bool hasImageTransform() const;
+    void setImageTransform(const QTransform &transform);
 
     QImage linkedImage() const;
 
