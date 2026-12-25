@@ -165,3 +165,60 @@ Smallest loss. Beyond the gradient/pattern/stroke items above only `shape/no_fil
   makes 44 files render (they then need the raster fallback to score).
 - Capture is deterministic; the harness needed no change.
 - Use a fresh `--out`: `--filter` on an existing `--out` lists files never measured as FAIL.
+
+## Final re-measurement (rn-final)
+
+Measured on `main` with every React Native fix item merged (rn-fallback, rn-unbake,
+rn-groups, rn-opacity, rn-fills, rn-shapes, rn-masks, rn-blend, rn-effects, rn-effects2,
+rn-text). Command: `scripts/measure_exporter_similarity.sh --exporters reactnative`
+over all 445 psd-zoo files (fresh `--out`); scores in `final_psd-zoo.tsv`; ground truth is
+only the psd-zoo Image Data. Compare with
+`scripts/measure_exporter_similarity.sh --compare tools/reactnative_capture/baseline_psd-zoo.tsv tools/reactnative_capture/final_psd-zoo.tsv`.
+
+| | files | FAIL | average (FAIL = 0) |
+|---|---|---|---|
+| baseline (`baseline_psd-zoo.tsv`) | 445 | 55 | 69.30 |
+| final (`final_psd-zoo.tsv`) | 445 | 0 | 90.18 |
+
+71 files remain under 90. 15 files are the merged image of a PSD without layers
+(the one kept raster case); no layer is baked any more.
+
+### Per-file drops larger than 0.05 (38 files)
+
+The omitted attribute is the one the exporter reports as
+`layer '<name>': <attribute> is not supported and was omitted` (checked in the run logs).
+Many of these drops come from the shared `saveLayerImage` no longer baking effects (see
+below) under the owner's no-baking rule; the baseline predates rn-fallback (no composite
+bake existed then), so none of these scores came from the composite fallback.
+
+| file | baseline -> final | reason |
+|---|---|---|
+| effect/gradient_overlay | 100.00 -> 0.00 | layer 'Gradient Overlay Target': gradient overlay effect omitted (no native overlay; the baseline layer image had it painted in by `saveLayerImage`, removed by 23e7f995) |
+| effect/gradient_overlay2 | 100.00 -> 0.00 | layer 'GradOverlay': gradient overlay effect omitted |
+| effect/gradient_overlay_classic, _linear, _perceptual, _smooth, _stripes | 35.76 -> 33.91 (-1.85) | layer 'Rectangle 1': gradient overlay effect omitted |
+| effect/gradient_overlay_perceptual_radial | 27.53 -> 25.80 | layer 'Ellipse 1': gradient overlay effect omitted |
+| effect/inner_glow | 100.00 -> 93.40 | layer 'Inner Glow Layer': inner glow effect omitted |
+| effect/inner_glow_center | 100.00 -> 15.30 | layer 'Inner Glow Center': inner glow effect omitted |
+| effect/satin | 99.95 -> 12.86 | layer 'Satin': satin effect omitted |
+| effect/pattern_overlay_angle | 2.80 -> 1.36 | layer 'Rectangle 1': pattern overlay effect omitted |
+| fill/gradient_angle | 40.68 -> 0.00 | layer 'Angle Gradient': angle gradient fill omitted |
+| fill/gradient_interp_perceptual_angle | 33.67 -> 2.03 | layer 'Gradient Fill 1': angle gradient fill omitted |
+| text/emoji | 49.37 -> 36.18 | layer '😀🚀❤': colour emoji glyphs omitted (text kept, glyphs not drawn) |
+| text/vertical | 91.97 -> 91.52 | layer 'Vertical': vertical text omitted (drawn horizontally) |
+| psb/text_list, text/list_numbered, list_alpha_upper, list_bullet, list_mixed_with_plain, list_numbered_long, list_numbered_nested_alpha | -0.09 .. -0.81 | list marker omitted (text kept, markers not drawn) |
+| text/align_justify, align_left, hyphenation, indent_lr, justify_all, long_content, paragraph_box, paragraph_indent, paragraph_spacing, single_text_layer, small_font | -0.16 .. -2.55 | no omission is reported. Text is native in both runs; the baseline predates rn-text, and the later native baseline/line-height model (rn-text) shifts lines of multi-line paragraph text a little. Not investigated further per line. |
+| text_warp/arc, arcupper, hdistort, vdistort | -0.58 .. -2.68 | warped text drawn as plain native text (warp not expressible); same small placement shifts as above. Other text_warp files gained. |
+
+Each effect/fill drop of more than 80 points is a file whose only visible content was the
+omitted attribute. For gradient_overlay, gradient_overlay2, inner_glow, inner_glow_center
+and satin (and the small gradient_overlay_* drops) the baseline value came from the shared
+`saveLayerImage` painting satin, inner glow and the gradient overlay into the layer image;
+commit 23e7f995 stopped that under the no-baking rule, so the effect is now omitted and
+reported. The angle-gradient fill rows came from the old single-colour approximation in
+`effectiveGradient` of the baseline exporter.
+
+### Notes for the planner
+
+- Biggest remaining gaps are exactly the omitted attributes above: gradient overlay
+  effects, inner glow and satin, angle gradient fills, pattern overlay.
+- `group/passthrough.psd` and others were not re-investigated here (rn-blend's note).
