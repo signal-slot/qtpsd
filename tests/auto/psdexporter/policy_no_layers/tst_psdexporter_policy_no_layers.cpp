@@ -99,7 +99,7 @@ void tst_PsdExporterPolicyNoLayers::noMergedImageWithLayers()
     // Targets without a native Multiply blend report it; QtQuick (EffectMaker),
     // LVGL and Flutter express it natively and report nothing.
     const bool cannotExpress = which == PA::QtQuickNoGPU || which == PA::QtForMCU
-        || which == PA::Slint || which == PA::ReactNative;
+        || which == PA::Slint;
     if (cannotExpress) {
         QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::MultiplyLayerName),
                                 u"blend mode Multiply"_s),

@@ -59,8 +59,8 @@ void tst_PsdExporterPolicyReactNative::unsupportedAttribute_data()
         << u"outer glow effect"_s << 2 << false;
     QTest::newRow("stroke effect") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
         << u"stroke effect"_s << 2 << false;
-    QTest::newRow("multiply blend") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
-        << u"blend mode Multiply"_s << 2 << true;
+    // Multiply is native (mixBlendMode); see reactnative_blend. Dissolve has
+    // no React Native equivalent and is the omission row.
     QTest::newRow("dissolve blend") << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
         << u"blend mode Dissolve"_s << 2 << true;
     QTest::newRow("text stroke") << QString::fromLatin1(PF::TextStrokeId) << QString::fromLatin1(PF::TextLayerName)

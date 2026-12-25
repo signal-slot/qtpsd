@@ -71,15 +71,19 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     // omitted Invert leaves it uninverted, Photoshop's composite is inverted
     row("psb/gradient_and_adjustment.psb", 0.0,  // 0.01
         { u"layer 'Invert 1': adjustment layer Invert"_s });
-    row("blend_mode/screen.psd", 0.0,  // 0.00
-        { u"layer 'Screen Layer': blend mode Screen"_s });
-    row("blend_mode/color.psd", 0.0,  // 0.00
-        { u"layer 'Color Layer': blend mode Color"_s });
+    // Screen and Color are native mixBlendMode (reactnative_blend); Linear
+    // Burn has none and is reported
+    row("blend_mode/screen.psd", 98.0,  // 100.00
+        {});
+    row("blend_mode/color.psd", 98.0,  // 100.00
+        {});
+    row("blend_mode/linearburn.psd", 98.0,  // 100.00
+        { u"layer 'Linear Burn Layer': blend mode LinearBurn"_s });
     // A group's Multiply is a native mixBlendMode (reactnative_groups)
     row("group/blend_multiply.psd", 98.0,  // 100.00
         {});
     row("group/passthrough.psd", 49.0,  // 51.00
-        { u"layer 'Content': blend mode Multiply"_s });
+        {});
     row("mask/clipping_chain.psd", 35.0,  // 37.21
         { u"layer 'Clipped 1': clipping mask"_s,
           u"layer 'Clipped 2': clipping mask"_s });
