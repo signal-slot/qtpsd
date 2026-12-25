@@ -29,6 +29,24 @@ QT_BEGIN_NAMESPACE
 
 #define ARGF(x) arg(qRound(x))
 
+// A path coordinate (MoveTo, LineTo, CubicTo) as written: up to 3 decimals,
+// trailing zeros trimmed, C locale. Rounding to whole pixels (ARGF) made
+// detailed paths coarse and stair-stepped; 3 decimals also turn float noise
+// such as 120.999992 back into 121.
+static QString slintPathNumber(qreal v)
+{
+    QString s = QString::number(v, 'f', 3);
+    if (s.contains(u'.')) {
+        while (s.endsWith(u'0'))
+            s.chop(1);
+        if (s.endsWith(u'.'))
+            s.chop(1);
+    }
+    if (s == QLatin1String("-0"))
+        s = QStringLiteral("0");
+    return s;
+}
+
 // Slint uses CSS-style #rrggbbaa (alpha at end), not Qt's #aarrggbb
 static QString colorToSlint(const QColor &color)
 {
@@ -1452,18 +1470,19 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             const int w = qRound(base.width() * horizontalScale);
             const int h = qRound(base.height() * verticalScale);
             if (w > 0 && h > 0) {
-                QPainterPath emitted; // the commands as written (whole numbers)
+                QPainterPath emitted; // the commands as written (slintPathNumber)
+                const auto w3 = [](qreal v) { return slintPathNumber(v).toDouble(); };
                 for (const auto &cmd : pathToCommands(path.path, horizontalScale, verticalScale)) {
                     switch (cmd.type) {
                     case PathCommand::MoveTo:
-                        emitted.moveTo(qRound(cmd.x), qRound(cmd.y));
+                        emitted.moveTo(w3(cmd.x), w3(cmd.y));
                         break;
                     case PathCommand::LineTo:
-                        emitted.lineTo(qRound(cmd.x), qRound(cmd.y));
+                        emitted.lineTo(w3(cmd.x), w3(cmd.y));
                         break;
                     case PathCommand::CubicTo:
-                        emitted.cubicTo(qRound(cmd.c1x), qRound(cmd.c1y), qRound(cmd.c2x),
-                                        qRound(cmd.c2y), qRound(cmd.x), qRound(cmd.y));
+                        emitted.cubicTo(w3(cmd.c1x), w3(cmd.c1y), w3(cmd.c2x),
+                                        w3(cmd.c2y), w3(cmd.x), w3(cmd.y));
                         break;
                     case PathCommand::Close:
                         break;
@@ -1910,26 +1929,26 @@ bool QPsdExporterSlintPlugin::outputPath(const QPainterPath &path, Element *elem
         case PathCommand::MoveTo: {
             Element moveTo;
             moveTo.type = "MoveTo";
-            moveTo.properties.insert("x", u"%1"_s.ARGF(cmd.x));
-            moveTo.properties.insert("y", u"%1"_s.ARGF(cmd.y));
+            moveTo.properties.insert("x", slintPathNumber(cmd.x));
+            moveTo.properties.insert("y", slintPathNumber(cmd.y));
             element->children.append(moveTo);
             break; }
         case PathCommand::LineTo: {
             Element lineTo;
             lineTo.type = "LineTo";
-            lineTo.properties.insert("x", u"%1"_s.ARGF(cmd.x));
-            lineTo.properties.insert("y", u"%1"_s.ARGF(cmd.y));
+            lineTo.properties.insert("x", slintPathNumber(cmd.x));
+            lineTo.properties.insert("y", slintPathNumber(cmd.y));
             element->children.append(lineTo);
             break; }
         case PathCommand::CubicTo: {
             Element cubicTo;
             cubicTo.type = "CubicTo";
-            cubicTo.properties.insert("control-1-x", u"%1"_s.ARGF(cmd.c1x));
-            cubicTo.properties.insert("control-1-y", u"%1"_s.ARGF(cmd.c1y));
-            cubicTo.properties.insert("control-2-x", u"%1"_s.ARGF(cmd.c2x));
-            cubicTo.properties.insert("control-2-y", u"%1"_s.ARGF(cmd.c2y));
-            cubicTo.properties.insert("x", u"%1"_s.ARGF(cmd.x));
-            cubicTo.properties.insert("y", u"%1"_s.ARGF(cmd.y));
+            cubicTo.properties.insert("control-1-x", slintPathNumber(cmd.c1x));
+            cubicTo.properties.insert("control-1-y", slintPathNumber(cmd.c1y));
+            cubicTo.properties.insert("control-2-x", slintPathNumber(cmd.c2x));
+            cubicTo.properties.insert("control-2-y", slintPathNumber(cmd.c2y));
+            cubicTo.properties.insert("x", slintPathNumber(cmd.x));
+            cubicTo.properties.insert("y", slintPathNumber(cmd.y));
             element->children.append(cubicTo);
             break; }
         case PathCommand::Close:

@@ -13,6 +13,7 @@
 #include <QtCore/QtMath>
 #include <QtGui/QPainterPath>
 #include <QtGui/QTransform>
+#include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <cmath>
 
@@ -38,10 +39,13 @@ private slots:
     void maskClipsInexpressible();
     void maskClipsWrapped();
     void maskClipsPixels();
+    void vectorPrecision_data();
+    void vectorPrecision();
 
 private:
     QString m_json;
     QString m_masks;
+    QString m_vector;
     QTemporaryDir m_maskImages; // img1.png and the node images of masks.json
     QTemporaryDir m_images;
 };
@@ -52,6 +56,8 @@ void tst_PsdExporterFigmaSlint::initTestCase()
     QVERIFY2(!m_json.isEmpty(), "document.json not found");
     m_masks = QFINDTESTDATA("../../shared/figma_synthetic/masks.json");
     QVERIFY2(!m_masks.isEmpty(), "masks.json not found");
+    m_vector = QFINDTESTDATA("../../shared/figma_synthetic/vector.json");
+    QVERIFY2(!m_vector.isEmpty(), "vector.json not found");
     // The offline importer reads an IMAGE fill of a FRAME or INSTANCE from
     // <imageRef>.png and the picture of an image node (a RECTANGLE with an
     // IMAGE fill) from <node id>.png: write the synthetic picture under both
@@ -1173,6 +1179,101 @@ void tst_PsdExporterFigmaSlint::maskClipsPixels()
         // just inside the arc, on the diagonal, the child shows
         const QPointF arcIn = QPointF(s.width() - r, s.height() - r) + QPointF(r, r) * (0.6 / std::sqrt(2.0));
         QVERIFY2(near(pixel(arcIn), colour), qPrintable(childName + ": in arc "_L1 + pixel(arcIn).name()));
+    }
+}
+
+void tst_PsdExporterFigmaSlint::vectorPrecision_data()
+{
+    QTest::addColumn<QString>("layerName");
+    QTest::newRow("waveform") << u"Waveform"_s;
+    QTest::newRow("outline strokes") << u"Outline strokes"_s;
+}
+
+// A detailed VECTOR keeps every point and curve of the imported path in the
+// Slint Path, to 0.01 px (path coordinates used to be rounded to whole
+// pixels), and is never written as an image
+void tst_PsdExporterFigmaSlint::vectorPrecision()
+{
+    QFETCH(QString, layerName);
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_vector, m_images.path()));
+    const auto index = FigmaSynthetic::findLayer(&model, layerName);
+    QVERIFY(index.isValid());
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index));
+    QVERIFY(shape);
+    QCOMPARE(shape->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Path);
+
+    // The imported path as commands: a MoveTo / LineTo element is one
+    // command, a CurveTo element and its two data elements one CubicTo
+    struct Cmd { QString type; QList<QPointF> points; };
+    QList<Cmd> expected;
+    const QPainterPath &path = shape->pathInfo().path;
+    int curves = 0;
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const auto e = path.elementAt(i);
+        switch (e.type) {
+        case QPainterPath::MoveToElement:
+            expected.append({ u"MoveTo"_s, { QPointF(e.x, e.y) } });
+            break;
+        case QPainterPath::LineToElement:
+            expected.append({ u"LineTo"_s, { QPointF(e.x, e.y) } });
+            break;
+        case QPainterPath::CurveToElement:
+            QVERIFY(i + 2 < path.elementCount());
+            expected.append({ u"CubicTo"_s, { QPointF(e.x, e.y),
+                                              QPointF(path.elementAt(i + 1).x, path.elementAt(i + 1).y),
+                                              QPointF(path.elementAt(i + 2).x, path.elementAt(i + 2).y) } });
+            ++curves;
+            i += 2;
+            break;
+        case QPainterPath::CurveToDataElement:
+            QFAIL("unexpected curve data element");
+        }
+    }
+    QVERIFY(expected.size() > 1);
+    if (layerName == "Waveform"_L1)
+        QVERIFY(curves > 0);
+
+    QTemporaryDir out;
+    MaskExport result;
+    QVERIFY(exportMasks(&model, &out, &result));
+    QVERIFY2(result.images.isEmpty(), qPrintable(result.images.join(u", "_s)));
+    QVERIFY2(result.imageSources.isEmpty(), qPrintable(result.imageSources.join(u", "_s)));
+
+    // The Path element of the layer: the one with as many commands
+    const auto &els = result.els;
+    const auto commandsOf = [&](int p) {
+        QList<int> cmds;
+        for (int c : els[p].children)
+            if (els[c].type == "MoveTo"_L1 || els[c].type == "LineTo"_L1 || els[c].type == "CubicTo"_L1)
+                cmds.append(c);
+        return cmds;
+    };
+    QList<int> candidates;
+    for (int i = 0; i < els.size(); ++i)
+        if (els[i].type == "Path"_L1 && commandsOf(i).size() == expected.size())
+            candidates.append(i);
+    QCOMPARE(candidates.size(), 1);
+    const QList<int> cmds = commandsOf(candidates.first());
+
+    const auto near = [](double a, double b) { return qAbs(a - b) <= 0.01; };
+    for (qsizetype k = 0; k < expected.size(); ++k) {
+        const auto &cmd = els[cmds.at(k)];
+        const auto &want = expected.at(k);
+        QVERIFY2(cmd.type == want.type, qPrintable(u"command %1: %2, expected %3"_s
+                                                       .arg(k).arg(cmd.type, want.type)));
+        QList<QPointF> got;
+        if (cmd.type == "CubicTo"_L1)
+            got = { { rawNumber(cmd, u"control-1-x"_s), rawNumber(cmd, u"control-1-y"_s) },
+                    { rawNumber(cmd, u"control-2-x"_s), rawNumber(cmd, u"control-2-y"_s) },
+                    { rawNumber(cmd, u"x"_s), rawNumber(cmd, u"y"_s) } };
+        else
+            got = { { rawNumber(cmd, u"x"_s), rawNumber(cmd, u"y"_s) } };
+        for (qsizetype j = 0; j < want.points.size(); ++j)
+            QVERIFY2(near(got.at(j).x(), want.points.at(j).x()) && near(got.at(j).y(), want.points.at(j).y()),
+                     qPrintable(u"command %1 (%2) point %3: (%4, %5), expected (%6, %7)"_s
+                                    .arg(k).arg(cmd.type).arg(j).arg(got.at(j).x()).arg(got.at(j).y())
+                                    .arg(want.points.at(j).x()).arg(want.points.at(j).y())));
     }
 }
 
