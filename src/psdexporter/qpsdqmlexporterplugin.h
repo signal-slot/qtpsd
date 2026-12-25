@@ -10,6 +10,8 @@
 #include <QtPsdCore/qpsdblend.h>
 #include <QtPsdGui/qpsdabstractlayeritem.h>
 
+#include <QtCore/QAbstractItemModel>
+#include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QSet>
 #include <QtCore/QString>
@@ -166,6 +168,9 @@ protected:
     mutable int m_blendCounter = 0;
     mutable int m_maskCounter = 0;
     mutable int m_adjustmentCounter = 0;
+    // Clipping base layer (source model index) -> id of its element, for
+    // the masks of the layers clipped to it
+    mutable QHash<QPersistentModelIndex, QString> m_clipBaseIds;
     mutable bool m_needsBlendShader = false;
     mutable bool m_needsAdjustmentShader = false;
     // True once any saved QML file imports QtQuick.Controls. Lets the Qt for

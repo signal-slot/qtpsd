@@ -169,6 +169,7 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_blendCounter = 0;
     m_maskCounter = 0;
     m_adjustmentCounter = 0;
+    m_clipBaseIds.clear();
     m_needsBlendShader = false;
     m_needsAdjustmentShader = false;
     m_usedControls = false;
@@ -4711,47 +4712,21 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             break;
         }
 
-        if (clipBaseSourceIndex.isValid()) {
-            const auto *baseItem = guiModel->layerItem(clipBaseSourceIndex);
-            if (baseItem && item) {
-                QImage clippedImg = item->image();
-                QImage baseAlpha = baseItem->image();
-                if (!clippedImg.isNull() && !baseAlpha.isNull()) {
-                    // Composite: show clipped layer only where base layer has content
-                    const QRect baseRect = baseItem->rect();
-                    const QRect clippedRect = item->rect();
-
-                    // Draw clipped layer, then mask with base alpha
-                    QImage result(clippedRect.size(), QImage::Format_ARGB32);
-                    result.fill(Qt::transparent);
-                    QPainter painter(&result);
-                    painter.drawImage(0, 0, clippedImg);
-                    // DestinationIn: keep destination pixels only where source has alpha
-                    painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-                    QImage baseMask(clippedRect.size(), QImage::Format_ARGB32);
-                    baseMask.fill(Qt::transparent);
-                    QPainter maskPainter(&baseMask);
-                    maskPainter.drawImage(baseRect.topLeft() - clippedRect.topLeft(), baseAlpha);
-                    maskPainter.end();
-                    painter.drawImage(0, 0, baseMask);
-                    painter.end();
-
-                    const QString name = imageStore.save(imageFileName(item->name(), "PNG"_L1), result, "PNG");
-                    if (!name.isEmpty()) {
-                        element.type = "Image";
-                        if (!outputBase(index, &element, imports))
-                            return false;
-                        element.properties.insert("source", u"\"images/%1\""_s.arg(name));
-                        element.properties.insert("fillMode", "Image.PreserveAspectFit");
-                        parent->children.append(element);
-                    }
-                } else {
-                    // A clipped layer without pixels of its own (a group)
-                    // or over a base without pixels is not drawn here
-                    reportUnsupported(item, u"clipping mask"_s);
-                }
+        // Clipping group: a clipped layer is exported as it would be without
+        // the clip and masked natively by its base layer's alpha below (Qt
+        // Quick); where the target has no mask (NoGPU, Qt for MCUs) or the
+        // base produced no element, the clip is left out and reported. A
+        // base layer gets an id so its clipped layers can refer to it.
+        const bool isClipped = clipBaseSourceIndex.isValid();
+        bool isClipBase = false;
+        if (effectMode() != NoGPU && item && item->type() != QPsdAbstractLayerItem::Adjustment) {
+            const QModelIndex sourceParent = sourceIndex.parent();
+            for (int row = sourceIndex.row() - 1; row >= 0 && !isClipBase; --row) {
+                const QModelIndex sibling = guiModel->index(row, 0, sourceParent);
+                const auto *siblingItem = guiModel->layerItem(sibling);
+                isClipBase = siblingItem && siblingItem->type() != QPsdAbstractLayerItem::Adjustment
+                    && guiModel->clippingMaskIndex(sibling) == sourceIndex;
             }
-            break;
         }
 
         bool generated = false;
@@ -4761,7 +4736,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             // A pass-through group whose Item adds nothing: its layers go to
             // the parent, which blends them against the real background.
             // The same condition made outputFolder() leave them unblended.
-            if (generated && effectMode() != NoGPU
+            // (a clipping base or a clipped group keeps its own Item)
+            if (generated && effectMode() != NoGPU && !isClipBase && !isClipped
                 && model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Embed
                 && inlinesIntoParent(item, element)) {
                 parent->children.append(element.children);
@@ -4884,6 +4860,44 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             }
         }
 
+        // Clipping mask: the base layer's element, read through a
+        // ShaderEffectSource over this element's area, is the mask of the
+        // layer. Both elements are children of the same item, so the area
+        // is this element's offset from the base.
+        const bool touchWrapped = !id.isEmpty()
+            && (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea);
+        if (isClipped) {
+            const QString baseId = m_clipBaseIds.value(QPersistentModelIndex(clipBaseSourceIndex));
+            if (effectMode() == NoGPU || baseId.isEmpty()) {
+                reportUnsupported(item, u"clipping mask"_s);
+            } else {
+                const QString clipId = u"_clip_%1"_s.arg(m_maskCounter++);
+                // A touch area takes the layer's position; the element sits at its origin
+                const QString self = touchWrapped ? u"parent.parent"_s : u"parent"_s;
+                Element source;
+                source.type = "ShaderEffectSource";
+                source.id = clipId;
+                source.properties.insert("visible", false);
+                source.properties.insert("anchors.fill", "parent");
+                source.properties.insert("sourceItem", baseId);
+                source.properties.insert("sourceRect",
+                    u"Qt.rect(%1.x - %2.x, %1.y - %2.y, width, height)"_s.arg(self, baseId));
+                element.children.prepend(source);
+
+                Element effect;
+                if (effectMode() == Qt5Effects) {
+                    imports->insert("Qt5Compat.GraphicalEffects as GE");
+                    effect.type = "GE.OpacityMask";
+                } else {
+                    imports->insert("QtQuick.Effects");
+                    effect.type = "MultiEffect";
+                    effect.properties.insert("maskEnabled", true);
+                }
+                effect.properties.insert("maskSource", clipId);
+                element.layers.append(effect);
+            }
+        }
+
         // Determine effective blend mode for leaf items
         if (item->type() != QPsdAbstractLayerItem::Folder) {
             QPsdBlend::Mode effectiveMode = QPsdBlend::Invalid;
@@ -4918,6 +4932,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                                           || !element.layers.isEmpty();
         if (!hasRenderableContent)
             return true;
+
+        // Record the id the clipped layers above refer to
+        if (isClipBase) {
+            if (!touchWrapped && element.id.isEmpty())
+                element.id = id.isEmpty() ? u"_clipbase_%1"_s.arg(m_clipBaseIds.size()) : id;
+            m_clipBaseIds.insert(QPersistentModelIndex(sourceIndex), touchWrapped ? id : element.id);
+        }
 
         if (!id.isEmpty()) {
             if (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea) {
