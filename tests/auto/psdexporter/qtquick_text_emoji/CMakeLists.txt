@@ -10,6 +10,8 @@ endif()
 qt_internal_add_test(tst_psdexporter_qtquick_text_emoji
     SOURCES
         tst_psdexporter_qtquick_text_emoji.cpp
+    INCLUDE_DIRECTORIES
+        ../shared
     LIBRARIES
         Qt::Gui
         Qt::Quick

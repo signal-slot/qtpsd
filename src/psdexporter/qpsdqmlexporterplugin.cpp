@@ -2028,8 +2028,7 @@ qreal runLeading(const QPsdTextLayerItem::Run &run)
 }
 
 // True when a run draws emoji: Photoshop draws them from a color emoji font
-// (e.g. NotoColorEmoji-SVG), which does not resolve to an emoji family here,
-// and a Text would draw monochrome or missing glyphs
+// (e.g. NotoColorEmoji-SVG)
 bool hasEmoji(const QPsdTextLayerItem *text)
 {
     const auto isEmoji = [](char32_t c) {
@@ -2149,20 +2148,16 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     // Effects of the text that a Text item does not draw (stroke, glows,
     // satin, bevel, gradient overlay, ...) are left out and reported
     reportUnsupportedEffects(textLayer);
-    // Warped text and emoji: the layer raster contains Photoshop's warped
-    // or color emoji rendering, which run-based Text elements cannot
-    // reproduce
-    if (text->isWarped() || hasEmoji(text)) {
-        const QString name = saveLayerImage(textLayer);
-        if (!name.isEmpty()) {
-            element->type = "Image";
-            if (!outputBase(textIndex, element, imports))
-                return false;
-            element->properties.insert("source", u"\"images/%1\""_s.arg(name));
-            element->properties.insert("fillMode", "Image.PreserveAspectFit");
-            return true;
-        }
-    }
+    // Warped text stays a Text: a Text item cannot bend its glyphs along
+    // Photoshop's warp, so the warp is left out and reported
+    if (text->isWarped())
+        reportUnsupported(textLayer, u"text warp"_s);
+    // Emoji stay characters of the Text. Qt Quick draws them through its
+    // font fallback (a color emoji font of the target). The fonts of Qt for
+    // MCUs (no font.family, no fallback to a color emoji font) cannot draw
+    // them, so the glyphs are reported there.
+    if (!supportsFontFamily() && hasEmoji(text))
+        reportUnsupported(textLayer, u"emoji glyphs"_s);
 
     const bool translatable = model()->layerHint(textIndex).properties.contains("translatable"_L1);
     auto formatText = [translatable](const QString &literal) {

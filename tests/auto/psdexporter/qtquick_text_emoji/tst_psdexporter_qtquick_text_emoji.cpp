@@ -24,6 +24,7 @@
 #include <functional>
 
 #include "../../shared/textface.h"
+#include "policyassert.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -31,6 +32,11 @@ using namespace Qt::Literals::StringLiterals;
 // values are facts decoded by qtpsd from the Photoshop-authored psd-zoo file
 // (the runs and their font) and Photoshop's merged composite (Image Data)
 // stored in the same files.
+//
+// No-rasterization policy (owner, 2026-12-23): warped and emoji text stay
+// Text elements in QtQuick, QtQuick NoGPU and Qt for MCUs; no image is
+// written for them. The warp is reported as "text warp"; emoji glyphs are
+// reported only by Qt for MCUs, whose fonts cannot draw them.
 class tst_QtQuickTextEmoji : public QObject
 {
     Q_OBJECT
@@ -38,6 +44,10 @@ private slots:
     void initTestCase();
     void emojiQml();
     void emojiRender();
+    void warpedTextStaysText_data();
+    void warpedTextStaysText();
+    void emojiTextStaysText_data();
+    void emojiTextStaysText();
 
 private:
     QString exportPsd(const QString &name, QTemporaryDir &out) const;
@@ -199,19 +209,17 @@ void tst_QtQuickTextEmoji::emojiQml()
     QVERIFY(!dir.isEmpty());
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
-    // The exporter draws emoji from Photoshop's own raster of the layer: a
-    // Text with the colour emoji family scores about 66 against the merged
-    // composite, the raster about 98. Either form must carry the emoji.
-    const bool asText = qml.contains(u"font.family: \"%1\""_s.arg(emojiFamily));
-    const bool asImage = qml.contains("Image {"_L1);
-    QVERIFY2(asText || asImage, "emoji exported neither as a Text in the emoji family nor as an Image");
-    if (asText) {
-        for (const QString &t : std::as_const(emojiTexts))
-            QVERIFY2(qml.contains(qmlText(t)), qPrintable(t));
-    }
+    // The emoji stay characters of a Text in the emoji family; no image
+    // of Photoshop's raster stands in for them (the one Image is the
+    // background layer)
+    QVERIFY2(qml.count("Image {"_L1) == 1, "emoji text exported as an Image");
+    QVERIFY2(qml.contains(u"font.family: \"%1\""_s.arg(emojiFamily)),
+             "emoji not exported in the emoji family");
+    for (const QString &t : std::as_const(emojiTexts))
+        QVERIFY2(qml.contains(qmlText(t)), qPrintable(t));
 }
 
-// The render is close to Photoshop's merged composite
+// The render against Photoshop's merged composite
 void tst_QtQuickTextEmoji::emojiRender()
 {
     QTemporaryDir out;
@@ -229,7 +237,103 @@ void tst_QtQuickTextEmoji::emojiRender()
         QSKIP(qPrintable(skipReason));
     const double score = compareImages(truth, rendered);
     qInfo() << "emoji similarity" << score;
-    QVERIFY2(score >= 95.0, qPrintable(QString::number(score)));
+    // The emoji are drawn by the font fallback, not from Photoshop's raster
+    // (no-rasterization policy, owner 2026-12-23): about 66
+    QVERIFY2(score >= 64.0, qPrintable(QString::number(score)));
+}
+
+namespace PA = PolicyAssert;
+
+static void addQmlTargets()
+{
+    QTest::addColumn<int>("exporter");
+    for (PA::Exporter e : { PA::QtQuick, PA::QtQuickNoGPU, PA::QtForMCU })
+        QTest::newRow(PA::label(e)) << int(e);
+}
+
+static QString textLayerName(const QString &psd)
+{
+    QPsdGuiLayerTreeItemModel model;
+    model.load(psd);
+    const QPsdTextLayerItem *text = firstText(model);
+    return text ? text->name() : QString();
+}
+
+static int countImageLayers(const QPsdGuiLayerTreeItemModel &model, const QModelIndex &parent = {})
+{
+    int count = 0;
+    for (int row = 0; row < model.rowCount(parent); ++row) {
+        const QModelIndex index = model.index(row, 0, parent);
+        if (const auto *item = model.layerItem(index); item && item->type() == QPsdAbstractLayerItem::Image)
+            ++count;
+        count += countImageLayers(model, index);
+    }
+    return count;
+}
+
+// The image files and Image elements of the export are those of the image
+// layers (e.g. a background) only: none is written for the text layer
+static void verifyNoTextImage(const PolicyAssert::ExportResult &r, const QString &psd)
+{
+    QPsdGuiLayerTreeItemModel model;
+    model.load(psd);
+    const int imageLayers = countImageLayers(model);
+    QVERIFY2(r.images.size() <= imageLayers, qPrintable(r.images.join(u',')));
+    QVERIFY2(r.code.count("Image {"_L1) <= imageLayers, qPrintable(r.code));
+}
+
+void tst_QtQuickTextEmoji::warpedTextStaysText_data()
+{
+    addQmlTargets();
+}
+
+// text_warp/arc.psd: the warped text stays a Text, the warp is reported and
+// no image is written
+void tst_QtQuickTextEmoji::warpedTextStaysText()
+{
+    QFETCH(int, exporter);
+    const QString psd = QStringLiteral(PSD_ZOO_DIR "/text_warp/arc.psd");
+    if (!QFileInfo::exists(psd))
+        QSKIP("psd-zoo submodule is not checked out");
+    const QString name = textLayerName(psd);
+    QVERIFY(!name.isEmpty());
+
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::Exporter(exporter), psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY2(r.code.contains("Text {"_L1), qPrintable(r.code));
+    verifyNoTextImage(r, psd);
+    if (QTest::currentTestFailed())
+        return;
+    QVERIFY2(PA::isReported(r.unsupported, name, u"text warp"_s), qPrintable(name));
+}
+
+void tst_QtQuickTextEmoji::emojiTextStaysText_data()
+{
+    addQmlTargets();
+}
+
+// text/emoji.psd: the emoji text stays a Text with its characters and no
+// image is written. Only Qt for MCUs reports the emoji glyphs.
+void tst_QtQuickTextEmoji::emojiTextStaysText()
+{
+    QFETCH(int, exporter);
+    const QString psd = m_zoo + "/emoji.psd"_L1;
+    const QString name = textLayerName(psd);
+    QVERIFY(!name.isEmpty());
+
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::Exporter(exporter), psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY2(r.code.contains("Text {"_L1), qPrintable(r.code));
+    verifyNoTextImage(r, psd);
+    if (QTest::currentTestFailed())
+        return;
+    // Some emoji character of the PSD is in the code
+    static const QRegularExpression emoji(u"[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}]"_s);
+    QVERIFY2(r.code.contains(emoji), qPrintable(r.code));
+    QCOMPARE(PA::isReported(r.unsupported, name, u"emoji glyphs"_s), exporter == PA::QtForMCU);
+    QVERIFY(!PA::isReported(r.unsupported, name, u"text warp"_s));
 }
 
 // Same metric as tst_PsdExporterSimilarity::compareImages.
