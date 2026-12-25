@@ -27,6 +27,8 @@
 
 QT_BEGIN_NAMESPACE
 
+// Whole pixels; left for text metrics (font-size, letter-spacing) and
+// shadow offsets and blur. Geometry and stroke lengths use slintLength().
 #define ARGF(x) arg(qRound(x))
 
 // A path coordinate (MoveTo, LineTo, CubicTo) as written: up to 3 decimals,
@@ -45,6 +47,25 @@ static QString slintPathNumber(qreal v)
     if (s == QLatin1String("-0"))
         s = QStringLiteral("0");
     return s;
+}
+
+// A length in px as written: slintPathNumber() with the unit. A whole value
+// stays an integer as before ARGF was replaced ("10px"); a fractional one
+// (a Figma bar at x 20.75, a 1.5px stroke, half of a centred stroke) keeps
+// up to 3 decimals instead of being rounded to a whole pixel.
+static QString slintLength(qreal v)
+{
+    return slintPathNumber(v) + "px"_L1;
+}
+
+// A stroke width from the pen's real width (QPen::width() is an int, so a
+// 1.5px stroke became 2px). minimumOne keeps the 1px floor that the
+// Rectangle border and the elliptic Path had through computeStrokeWidth();
+// the shared helper is left alone because LVGL uses it too.
+static qreal slintStrokeWidth(const QPen &pen, qreal unitScale, bool minimumOne)
+{
+    const qreal w = pen.widthF() * unitScale;
+    return minimumOne ? qMax<qreal>(1.0, w) : w;
 }
 
 // Slint uses CSS-style #rrggbbaa (alpha at end), not Qt's #aarrggbb
@@ -592,12 +613,12 @@ bool QPsdExporterSlintPlugin::outputBase(const QModelIndex &index, Element *elem
 
 bool QPsdExporterSlintPlugin::outputRect(const QRectF &rect, Element *element, bool skipEmpty) const
 {
-    element->properties.insert("x", u"%1px"_s.ARGF(rect.x() * horizontalScale));
-    element->properties.insert("y", u"%1px"_s.ARGF(rect.y() * verticalScale));
+    element->properties.insert("x", slintLength(rect.x() * horizontalScale));
+    element->properties.insert("y", slintLength(rect.y() * verticalScale));
     if (rect.isEmpty() && skipEmpty)
         return true;
-    element->properties.insert("width", u"%1px"_s.ARGF(rect.width() * horizontalScale));
-    element->properties.insert("height", u"%1px"_s.ARGF(rect.height() * verticalScale));
+    element->properties.insert("width", slintLength(rect.width() * horizontalScale));
+    element->properties.insert("height", slintLength(rect.height() * verticalScale));
     return true;
 }
 
@@ -608,12 +629,12 @@ void QPsdExporterSlintPlugin::outputClip(const SlintClip &clip, Element *element
     const qreal *r = clip.radii;
     if (r[0] == r[1] && r[1] == r[2] && r[2] == r[3]) {
         if (r[0] > 0)
-            element->properties.insert("border-radius", u"%1px"_s.ARGF(r[0] * horizontalScale));
+            element->properties.insert("border-radius", slintLength(r[0] * horizontalScale));
     } else {
-        element->properties.insert("border-top-left-radius", u"%1px"_s.ARGF(r[0] * horizontalScale));
-        element->properties.insert("border-top-right-radius", u"%1px"_s.ARGF(r[1] * horizontalScale));
-        element->properties.insert("border-bottom-right-radius", u"%1px"_s.ARGF(r[2] * horizontalScale));
-        element->properties.insert("border-bottom-left-radius", u"%1px"_s.ARGF(r[3] * horizontalScale));
+        element->properties.insert("border-top-left-radius", slintLength(r[0] * horizontalScale));
+        element->properties.insert("border-top-right-radius", slintLength(r[1] * horizontalScale));
+        element->properties.insert("border-bottom-right-radius", slintLength(r[2] * horizontalScale));
+        element->properties.insert("border-bottom-left-radius", slintLength(r[3] * horizontalScale));
     }
     element->properties.insert("clip", true);
 }
@@ -638,8 +659,9 @@ void QPsdExporterSlintPlugin::wrapInClip(const QModelIndex &index, const SlintCl
     wrapper.type = "Rectangle"_L1;
     outputRect(rect, &wrapper);
     outputClip(clip, &wrapper);
-    element->properties.insert("x", u"%1px"_s.ARGF(x - qRound(rect.x() * horizontalScale)));
-    element->properties.insert("y", u"%1px"_s.ARGF(y - qRound(rect.y() * verticalScale)));
+    // Relative to the wrapper as written (outputRect: up to 3 decimals)
+    element->properties.insert("x", slintLength(x - slintPathNumber(rect.x() * horizontalScale).toDouble()));
+    element->properties.insert("y", slintLength(y - slintPathNumber(rect.y() * verticalScale).toDouble()));
     wrapper.children.append(*element);
     *element = wrapper;
 }
@@ -1219,7 +1241,7 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
                 }
                 if (shadow) {
                     // slint doesn't support dropshadow for text
-                    textElement.properties.insert("stroke-width", u"%1px"_s.ARGF(2 * unitScale));
+                    textElement.properties.insert("stroke-width", slintLength(2 * unitScale));
                     textElement.properties.insert("stroke", shadow->color.name(QColor::HexArgb));
                 }
                 horizontalLayout.children.append(textElement);
@@ -1266,7 +1288,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 } else {
                     element->properties.insert("stroke", colorToSlint(shape->pen().color()));
                     element->properties.insert("stroke-width",
-                        u"%1px"_s.ARGF(computeStrokeWidth(shape->pen(), unitScale)));
+                        slintLength(slintStrokeWidth(shape->pen(), unitScale, true)));
                 }
                 // Approximate ellipse with 4 cubic bezier curves
                 constexpr qreal k = 0.5522847498;
@@ -1324,9 +1346,9 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
 
         if (!shape->gradient()) {
             if (slintPlainPen(shape->pen())) {
-                qreal dw = computeStrokeWidth(shape->pen(), unitScale);
+                const qreal dw = slintStrokeWidth(shape->pen(), unitScale, true);
                 outputRect(adjustRectForStroke(path.rect, shape->strokeAlignment(), dw), &element2);
-                element2.properties.insert("border-width", u"%1px"_s.ARGF(dw));
+                element2.properties.insert("border-width", slintLength(dw));
                 element2.properties.insert("border-color", shape->pen().color().name());
             }
         }
@@ -1382,7 +1404,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 element2.properties.insert("background", shape->brush().color().name());
         }
         if (path.radius > 0)
-            element2.properties.insert("border-radius", u"%1px"_s.ARGF(path.radius * horizontalScale));
+            element2.properties.insert("border-radius", slintLength(path.radius * horizontalScale));
         if (!filled || base != "Rectangle") {
             element->children.append(element2);
         } else {
@@ -1440,11 +1462,23 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 break;
             }
         } else {
-            element->properties.insert("stroke-width", u"%1px"_s.ARGF(shape->pen().width() * unitScale));
-            if (!slintPlainPen(shape->pen()))
+            const QPen pen = shape->pen();
+            element->properties.insert("stroke-width", slintLength(slintStrokeWidth(pen, unitScale, false)));
+            if (!slintPlainPen(pen)) {
                 element->properties.insert("stroke", "transparent");
-            else
-                element->properties.insert("stroke", shape->pen().color().name());
+            } else {
+                element->properties.insert("stroke", pen.color().name());
+                // Path caps and joins are native; Slint's defaults (butt,
+                // miter) are left implicit so that such output is unchanged
+                if (pen.capStyle() == Qt::RoundCap)
+                    element->properties.insert("stroke-line-cap", "round");
+                else if (pen.capStyle() == Qt::SquareCap)
+                    element->properties.insert("stroke-line-cap", "square");
+                if (pen.joinStyle() == Qt::RoundJoin)
+                    element->properties.insert("stroke-line-join", "round");
+                else if (pen.joinStyle() == Qt::BevelJoin)
+                    element->properties.insert("stroke-line-join", "bevel");
+            }
             // A texture brush (diamond gradient) or a pattern fill is left out
             if (shape->brush().style() == Qt::SolidPattern)
                 element->properties.insert("fill", shape->brush().color().name());
@@ -1610,31 +1644,31 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
         switch (border->position()) {
         case QPsdBorder::Outer:
             // Expand wrapper outward; image stays at border offset inside
-            wrapper.properties.insert("x", u"%1px"_s.ARGF((baseRect.x() - border->size()) * horizontalScale));
-            wrapper.properties.insert("y", u"%1px"_s.ARGF((baseRect.y() - border->size()) * verticalScale));
-            wrapper.properties.insert("width", u"%1px"_s.ARGF((baseRect.width() + 2 * border->size()) * horizontalScale));
-            wrapper.properties.insert("height", u"%1px"_s.ARGF((baseRect.height() + 2 * border->size()) * verticalScale));
-            element->properties.insert("x", u"%1px"_s.ARGF(bw));
-            element->properties.insert("y", u"%1px"_s.ARGF(bw));
+            wrapper.properties.insert("x", slintLength((baseRect.x() - border->size()) * horizontalScale));
+            wrapper.properties.insert("y", slintLength((baseRect.y() - border->size()) * verticalScale));
+            wrapper.properties.insert("width", slintLength((baseRect.width() + 2 * border->size()) * horizontalScale));
+            wrapper.properties.insert("height", slintLength((baseRect.height() + 2 * border->size()) * verticalScale));
+            element->properties.insert("x", slintLength(bw));
+            element->properties.insert("y", slintLength(bw));
             break;
         case QPsdBorder::Inner:
             // Keep wrapper at original size; image shrinks inside the border
-            element->properties.insert("x", u"%1px"_s.ARGF(bw));
-            element->properties.insert("y", u"%1px"_s.ARGF(bw));
-            element->properties.insert("width", u"%1px"_s.ARGF((baseRect.width() - 2 * border->size()) * horizontalScale));
-            element->properties.insert("height", u"%1px"_s.ARGF((baseRect.height() - 2 * border->size()) * verticalScale));
+            element->properties.insert("x", slintLength(bw));
+            element->properties.insert("y", slintLength(bw));
+            element->properties.insert("width", slintLength((baseRect.width() - 2 * border->size()) * horizontalScale));
+            element->properties.insert("height", slintLength((baseRect.height() - 2 * border->size()) * verticalScale));
             break;
         case QPsdBorder::Center:
             // Expand wrapper by half stroke; image offset by half stroke
-            wrapper.properties.insert("x", u"%1px"_s.ARGF((baseRect.x() - border->size() / 2.0) * horizontalScale));
-            wrapper.properties.insert("y", u"%1px"_s.ARGF((baseRect.y() - border->size() / 2.0) * verticalScale));
-            wrapper.properties.insert("width", u"%1px"_s.ARGF((baseRect.width() + border->size()) * horizontalScale));
-            wrapper.properties.insert("height", u"%1px"_s.ARGF((baseRect.height() + border->size()) * verticalScale));
-            element->properties.insert("x", u"%1px"_s.ARGF(bw / 2.0));
-            element->properties.insert("y", u"%1px"_s.ARGF(bw / 2.0));
+            wrapper.properties.insert("x", slintLength((baseRect.x() - border->size() / 2.0) * horizontalScale));
+            wrapper.properties.insert("y", slintLength((baseRect.y() - border->size() / 2.0) * verticalScale));
+            wrapper.properties.insert("width", slintLength((baseRect.width() + border->size()) * horizontalScale));
+            wrapper.properties.insert("height", slintLength((baseRect.height() + border->size()) * verticalScale));
+            element->properties.insert("x", slintLength(bw / 2.0));
+            element->properties.insert("y", slintLength(bw / 2.0));
             break;
         }
-        wrapper.properties.insert("border-width", u"%1px"_s.ARGF(bw));
+        wrapper.properties.insert("border-width", slintLength(bw));
         wrapper.properties.insert("border-color", border->color().name());
         wrapper.properties.insert("background", "transparent");
         wrapper.children.append(*element);
@@ -1856,20 +1890,17 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
             if (omitted) {
                 reportUnsupported(shape, u"stroke"_s);
             } else {
-                // The stroke is drawn as a solid line with Slint's default
-                // caps and joins; a Path, and the elliptic Path, centre it
-                // on the outline; a Rectangle's border and a Path's stroke
-                // take the colour without its alpha
+                // The stroke is drawn as a solid line. A Path writes its caps
+                // and joins (stroke-line-cap, stroke-line-join); the elliptic
+                // Path is one smooth closed curve, where neither shows; a
+                // Rectangle's border has mitred corners only. A Path, and the
+                // elliptic Path, centre the stroke on the outline; a
+                // Rectangle's border and a Path's stroke take the colour
+                // without its alpha
                 const bool isPath = ellipse || path.type == QPsdAbstractLayerItem::PathInfo::Path;
                 if (pen.style() != Qt::SolidLine)
                     reportUnsupported(shape, u"stroke dash"_s);
-                if (path.type == QPsdAbstractLayerItem::PathInfo::Path) {
-                    if (pen.capStyle() == Qt::RoundCap)
-                        reportUnsupported(shape, u"stroke cap Round"_s);
-                    else if (pen.capStyle() == Qt::SquareCap)
-                        reportUnsupported(shape, u"stroke cap Square"_s);
-                }
-                if (path.type != QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
+                if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle) {
                     if (pen.joinStyle() == Qt::RoundJoin)
                         reportUnsupported(shape, u"stroke join Round"_s);
                     else if (pen.joinStyle() == Qt::BevelJoin)

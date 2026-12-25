@@ -41,11 +41,15 @@ private slots:
     void maskClipsPixels();
     void vectorPrecision_data();
     void vectorPrecision();
+    void styleBars_data();
+    void styleBars();
+    void styleCheckStroke();
 
 private:
     QString m_json;
     QString m_masks;
     QString m_vector;
+    QString m_style;
     QTemporaryDir m_maskImages; // img1.png and the node images of masks.json
     QTemporaryDir m_images;
 };
@@ -81,6 +85,12 @@ void tst_PsdExporterFigmaSlint::initTestCase()
     }
     QVERIFY(m_images.isValid());
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
+    m_style = QFINDTESTDATA("../../shared/figma_synthetic/style.json");
+    QVERIFY2(!m_style.isEmpty(), "style.json not found");
+    // The image fills of style.json name the picture `stylechecker`
+    const QString checker = QFINDTESTDATA("../../shared/figma_synthetic/style_checker.png");
+    QVERIFY2(!checker.isEmpty(), "style_checker.png not found");
+    QVERIFY(QFile::copy(checker, QDir(m_images.path()).filePath(u"stylechecker.png"_s)));
     QVERIFY(QPsdExporterPlugin::keys().contains("Slint"));
 }
 
@@ -542,8 +552,8 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
         const auto &e = els[stroke];
         QCOMPARE(e.props.value("border-radius"_L1), radius);
         QCOMPARE(e.raw.value(u"border-color"_s), firstFillColor(fx.card, "strokes"));
-        // The exporter writes whole pixels (1.5 -> 2)
-        QVERIFY2(qAbs(rawNumber(e, u"border-width"_s) - weight) <= 0.5, qPrintable(e.raw.value(u"border-width"_s)));
+        // The real stroke weight (it was rounded to whole pixels, 1.5 -> 2)
+        QCOMPARE(rawNumber(e, u"border-width"_s), weight);
         QVERIFY(!e.raw.contains(u"background"_s));
     }
 
@@ -1275,6 +1285,148 @@ void tst_PsdExporterFigmaSlint::vectorPrecision()
                                     .arg(k).arg(cmd.type).arg(j).arg(got.at(j).x()).arg(got.at(j).y())
                                     .arg(want.points.at(j).x()).arg(want.points.at(j).y())));
     }
+}
+
+void tst_PsdExporterFigmaSlint::styleBars_data()
+{
+    QTest::addColumn<bool>("fractional");
+    // The importer rounds a node's box to whole pixels (QPsdAbstractLayerItem
+    // keeps a QRect), so the bars come in at whole pixels
+    QTest::newRow("as imported") << false;
+    // A model that keeps the fraction: each bar's pixel bounds are whole
+    // pixels and its rectangle sits at the fraction inside them, as a PSD
+    // shape's vector rect inside its layer rect
+    QTest::newRow("fractional geometry") << true;
+}
+
+// 20 bars of 2 x 40 at x = 0.75 + 3.5 * i in "Style Bars": each bar stays a
+// 2px Rectangle at its own place (the x and width the model holds, to 3
+// decimals); neighbours do not overlap, so the rows do not merge into a band
+void tst_PsdExporterFigmaSlint::styleBars()
+{
+    QFETCH(bool, fractional);
+    QFile jf(m_style);
+    QVERIFY(jf.open(QIODevice::ReadOnly));
+    const QJsonObject document = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
+    QMap<QString, QJsonObject> nodes;
+    std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &n) {
+        nodes.insert(n["name"_L1].toString(), n);
+        for (const auto &c : n["children"_L1].toArray())
+            walk(c.toObject());
+    };
+    walk(document);
+    const auto box = [&](const QString &name) {
+        const auto b = nodes.value(name)["absoluteBoundingBox"_L1].toObject();
+        return QRectF(b["x"_L1].toDouble(), b["y"_L1].toDouble(), b["width"_L1].toDouble(), b["height"_L1].toDouble());
+    };
+    const QRectF frameBox = box(u"Style Bars"_s);
+
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_style, m_images.path()));
+    QList<double> expectedX; // relative to the frame
+    for (int i = 0; i < 20; ++i) {
+        const QString name = u"Style Bar %1"_s.arg(i, 2, 10, QLatin1Char('0'));
+        const QRectF b = box(name);
+        QVERIFY2(!qFuzzyIsNull(b.x() - std::floor(b.x())), qPrintable(name));
+        const auto index = FigmaSynthetic::findLayer(&model, name);
+        QVERIFY2(index.isValid(), qPrintable(name));
+        auto *bar = const_cast<QPsdShapeLayerItem *>(dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index)));
+        QVERIFY2(bar, qPrintable(name));
+        QCOMPARE(bar->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Rectangle);
+        if (!fractional) {
+            expectedX.append(qRound(b.x()) - qRound(frameBox.x()));
+            continue;
+        }
+        // The fraction the importer rounded away, put back into the model
+        const QRect r = bar->rect();
+        const double x = r.x() + (b.x() - qRound(b.x()));
+        const int left = int(std::floor(x));
+        bar->setRect(QRect(left, r.y(), int(std::ceil(x + b.width())) - left, r.height()));
+        auto info = bar->pathInfo();
+        info.rect = QRectF(x - left, 0, b.width(), b.height());
+        bar->setPathInfo(info);
+        expectedX.append(b.x() - frameBox.x());
+    }
+
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    // The frame: the element of its size whose descendants hold the bars
+    QList<int> bars;
+    for (int i = 0; i < els.size(); ++i)
+        if (els[i].type == "Rectangle"_L1 && els[i].children.isEmpty()
+            && els[i].props.value("width"_L1) == 2 && els[i].props.value("height"_L1) == 40)
+            bars.append(i);
+    QCOMPARE(bars.size(), 20);
+    QCOMPARE(els[bars.first()].raw.value(u"background"_s), u"#000000"_s);
+    const auto frames = findBySize(els, frameBox.width(), frameBox.height());
+    QVERIFY(!frames.isEmpty());
+    const QPointF frame = els[frames.first()].abs;
+    QList<double> xs;
+    for (int i : bars) {
+        QCOMPARE(els[i].raw.value(u"width"_s), u"2px"_s);
+        xs.append(els[i].abs.x() - frame.x());
+    }
+    std::sort(xs.begin(), xs.end());
+    for (int i = 0; i < 20; ++i) {
+        QVERIFY2(qAbs(xs.at(i) - expectedX.at(i)) < 1e-6,
+                 qPrintable(u"bar %1 at %2, expected %3"_s.arg(i).arg(xs.at(i)).arg(expectedX.at(i))));
+        if (i > 0)
+            QVERIFY2(xs.at(i - 1) + 2 < xs.at(i), qPrintable(u"bars %1 and %2 overlap"_s.arg(i - 1).arg(i)));
+    }
+    if (fractional) {
+        // Written with their fraction, e.g. `x: 0.75px;`, not as whole pixels
+        int fractionalX = 0;
+        for (int i : bars)
+            if (els[i].raw.value(u"x"_s).contains(u'.'))
+                ++fractionalX;
+        QCOMPARE(fractionalX, 20);
+    }
+    // A native Rectangle each, no image
+    QVERIFY2(ex.images.filter(u"bar"_s, Qt::CaseInsensitive).isEmpty(), qPrintable(ex.images.join(u", "_s)));
+}
+
+// "Style Check": a 1.5px ring (ELLIPSE) and a 1.5px check mark (VECTOR) with
+// round caps and joins. The stroke width is the real one (QPen::width() made
+// it 2px) and the mark's caps and joins are Path properties, so they are
+// not reported
+void tst_PsdExporterFigmaSlint::styleCheckStroke()
+{
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_style, m_images.path()));
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    const auto pathOfSize = [&](double w, double h) {
+        int found = -1;
+        for (int i = 0; i < els.size(); ++i) {
+            if (els[i].type == "Path"_L1 && els[i].props.value("width"_L1) == w
+                && els[i].props.value("height"_L1) == h) {
+                if (found >= 0)
+                    return -2;
+                found = i;
+            }
+        }
+        return found;
+    };
+    const int ring = pathOfSize(60, 60);
+    const int mark = pathOfSize(30, 20);
+    QVERIFY2(ring >= 0, "the ring is not one Path of 60x60");
+    QVERIFY2(mark >= 0, "the check mark is not one Path of 30x20");
+    for (int i : { ring, mark }) {
+        QCOMPARE(els[i].raw.value(u"stroke-width"_s), u"1.5px"_s);
+        QCOMPARE(els[i].raw.value(u"stroke"_s), u"#1a9933"_s);
+    }
+    QCOMPARE(els[mark].raw.value(u"stroke-line-cap"_s), u"round"_s);
+    QCOMPARE(els[mark].raw.value(u"stroke-line-join"_s), u"round"_s);
+    // The ring has Figma's default caps and joins: Slint's defaults, unwritten
+    QVERIFY(!els[ring].raw.contains(u"stroke-line-cap"_s));
+    QVERIFY(!els[ring].raw.contains(u"stroke-line-join"_s));
+    QVERIFY2(!ex.reported.contains(u"Style Check Mark\tstroke cap"_s), qPrintable(ex.reported));
+    QVERIFY2(!ex.reported.contains(u"Style Check Mark\tstroke join"_s), qPrintable(ex.reported));
+    QVERIFY2(ex.images.filter(u"check"_s, Qt::CaseInsensitive).isEmpty(), qPrintable(ex.images.join(u", "_s)));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)
