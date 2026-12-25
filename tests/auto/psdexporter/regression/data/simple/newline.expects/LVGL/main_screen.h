@@ -4,6 +4,12 @@
 
 #include "lvgl.h"
 
+/* Needs LV_USE_SPAN 1 in lv_conf.h: text with mixed run styles is an
+ * lv_spangroup. */
+#if !LV_USE_SPAN
+#error "main_screen needs LV_USE_SPAN 1 in lv_conf.h (lv_spangroup)"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

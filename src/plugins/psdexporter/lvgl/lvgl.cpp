@@ -473,6 +473,10 @@ private:
     void outputGroup(const QModelIndex &folderIndex, const QPsdExporterTreeItemModel::ExportHint &hint,
                      Element *element, ExportData *exports, QRect *groupRect = nullptr) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
+    // Text whose runs differ in size, color, letter space or decoration:
+    // an lv_spangroup with one span (child "lv_span") per run
+    void outputTextSpans(const QPsdTextLayerItem *text, const QRect &rect, Element *element) const;
+    mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
@@ -543,6 +547,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     exportedGradients.clear();
     gradientCounter = 0;
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
+    usesSpans = false;
 
     ExportData exports;
 
@@ -1026,10 +1031,43 @@ bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Elem
     return true;
 }
 
+// Photoshop's tracking of a run as LVGL letter space, in px
+static qreal lvglLetterSpace(const QFont &f)
+{
+    if (f.letterSpacingType() == QFont::AbsoluteSpacing)
+        return f.letterSpacing();
+    if (f.letterSpacing() > 0.01)
+        return (f.letterSpacing() - 100.0) / 100.0 * f.pointSizeF();
+    return 0;
+}
+
+// Runs that differ in size, color, letter space or decoration need an
+// lv_spangroup (LV_USE_SPAN) with one styled span per run; runs of one style
+// are one lv_label. Runs of white space alone (paragraph ends) do not count.
+static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs)
+{
+    const QPsdTextLayerItem::Run *first = nullptr;
+    for (const auto &run : runs) {
+        if (run.text.trimmed().isEmpty())
+            continue;
+        if (!first) {
+            first = &run;
+            continue;
+        }
+        if (run.font.pointSizeF() != first->font.pointSizeF() || run.color != first->color
+            || qRound(lvglLetterSpace(run.font)) != qRound(lvglLetterSpace(first->font))
+            || run.underline != first->underline || run.strikethrough != first->strikethrough) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // lv_label draws one font, one color, one letter space and one text
 // decoration with a built-in Montserrat (even sizes 8..48 px) and LVGL's
-// 4 bpp anti-aliasing. Every other text attribute is left out of the label
-// and reported; the text itself is never drawn as an image.
+// 4 bpp anti-aliasing; an lv_spangroup draws those per run. Every other text
+// attribute is left out and reported; the text itself is never drawn as an
+// image.
 void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) const
 {
     const auto isEmoji = [](char32_t c) {
@@ -1102,26 +1140,22 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
                 break;
             }
         }
-        // One label: the first run's size, color, letter space and decoration
-        if (run.font.pointSizeF() != first.font.pointSizeF() || run.color != first.color
-            || run.font.letterSpacing() != first.font.letterSpacing()
-            || run.font.letterSpacingType() != first.font.letterSpacingType()
-            || run.underline != first.underline || run.strikethrough != first.strikethrough
-            || run.alignment != first.alignment || run.lineHeight != first.lineHeight) {
+        // A span group (lvglRunsNeedSpans) draws each run's size, color,
+        // letter space and decoration; alignment and line space are one per
+        // text
+        if (run.alignment != first.alignment || run.lineHeight != first.lineHeight)
             omit(u"mixed run styles"_s);
+        // Tracking below half a pixel does not reach the label or span
+        {
+            const qreal ls = lvglLetterSpace(run.font);
+            if (qAbs(ls) > 0.01 && qRound(ls) == 0)
+                omit(u"tracking"_s);
         }
     }
     {
-        // Tracking below half a pixel and the leading of wrapped paragraph
-        // text (no line break to space) do not reach the label (see outputText)
+        // The leading of wrapped paragraph text (no line break to space)
+        // does not reach the label (see outputText)
         const QFont &f = first.font;
-        qreal ls = 0;
-        if (f.letterSpacingType() == QFont::AbsoluteSpacing)
-            ls = f.letterSpacing();
-        else if (f.letterSpacing() > 0.01)
-            ls = (f.letterSpacing() - 100.0) / 100.0 * f.pointSizeF();
-        if (qAbs(ls) > 0.01 && qRound(ls) == 0)
-            omit(u"tracking"_s);
         if (first.lineHeight > 0 && text->textType() == QPsdTextLayerItem::TextType::ParagraphText
             && !first.text.trimmed().contains(u'\n')
             && qRound(first.lineHeight) != montserratMetrics(montserratSize(qRound(f.pointSizeF()))).lineHeight)
@@ -1140,6 +1174,15 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
 
     if (runs.isEmpty())
         return true;
+
+    if (lvglRunsNeedSpans(runs)) {
+        element->type = "lv_spangroup";
+        const QRect rect = computeTextBounds(text);
+        if (!outputBase(textIndex, element, rect))
+            return false;
+        outputTextSpans(text, rect, element);
+        return true;
+    }
 
     element->type = "lv_label";
     QRect rect = computeTextBounds(text);
@@ -1239,6 +1282,160 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     }
 
     return true;
+}
+
+// The group carries what is one per text (alignment, line space, opacity,
+// position and wrapping as outputText does for a label); every span carries
+// its run's color, Montserrat size, letter space and decoration. A span
+// keeps the line breaks of its run: the group does not break between spans.
+void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, const QRect &rect, Element *element) const
+{
+    usesSpans = true;
+    const auto runs = text->runs();
+
+    // The runs' text, without the white space before the first glyph and
+    // after the last one (as the label trims it)
+    QStringList pieces;
+    for (const auto &run : runs)
+        pieces.append(run.fontCaps == 2 ? run.text.toUpper() : run.text);
+    for (qsizetype i = 0; i < pieces.size(); ++i) {
+        QString &p = pieces[i];
+        qsizetype n = 0;
+        while (n < p.size() && p.at(n).isSpace())
+            ++n;
+        p.remove(0, n);
+        if (!p.isEmpty())
+            break;
+    }
+    for (qsizetype i = pieces.size() - 1; i >= 0; --i) {
+        QString &p = pieces[i];
+        qsizetype n = p.size();
+        while (n > 0 && p.at(n - 1).isSpace())
+            --n;
+        p.truncate(n);
+        if (!p.isEmpty())
+            break;
+    }
+
+    qsizetype firstIndex = 0;
+    while (firstIndex < pieces.size() - 1 && pieces.at(firstIndex).isEmpty())
+        ++firstIndex;
+    const auto &firstRun = runs.at(firstIndex);
+    const int fontSize = qRound(firstRun.font.pointSizeF());
+
+    // With effects, the fill opacity applies to the glyphs only; a Normal
+    // color overlay paints every glyph with its color over them (see
+    // outputText)
+    const qreal fill = computeEffectiveOpacity(text).hasEffects ? qBound(0.0, text->fillOpacity(), 1.0) : 1.0;
+    qreal textAlpha = fill;
+    const auto overlay = lvglNormalColorOverlay(text);
+    qreal o = 0;
+    QColor overlayColor;
+    if (overlay) {
+        overlayColor = QColor(overlay->nativeColor());
+        o = qBound(0.0, overlay->opacity(), 1.0);
+        textAlpha = o + fill * (1.0 - o);
+        drawn.colorOverlay = true;
+    }
+    const auto glyphColor = [&](QColor color) {
+        if (overlay && textAlpha > 0) {
+            const auto mix = [&](int t, int v) {
+                return qBound(0, qRound((v * o + t * fill * (1.0 - o)) / textAlpha), 255);
+            };
+            color = QColor(mix(color.red(), overlayColor.red()), mix(color.green(), overlayColor.green()),
+                           mix(color.blue(), overlayColor.blue()));
+        }
+        return u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+    };
+
+    element->attributes.insert("style_text_font", u"montserrat %1"_s.arg(fontSize));
+    if (textAlpha < 1.0)
+        element->attributes.insert("style_text_opa", QString::number(qRound(textAlpha * 255)));
+
+    // Lines as LVGL lays them out: each line is as high as the tallest font
+    // of the spans on it, and its baseline is that font's
+    struct Line { int lineHeight = 0; int baselineFromTop = 0; };
+    QList<Line> lines(1);
+    for (qsizetype i = 0; i < runs.size(); ++i) {
+        const QString &piece = pieces.at(i);
+        if (piece.isEmpty())
+            continue;
+        const auto &run = runs.at(i);
+        const auto metrics = montserratMetrics(montserratSize(qRound(run.font.pointSizeF())));
+        const QStringList segments = piece.split(u'\n');
+        for (qsizetype s = 0; s < segments.size(); ++s) {
+            if (s > 0)
+                lines.append(Line {});
+            // A line break counts for its line, as LVGL measures it with
+            // the text before it
+            if (segments.at(s).isEmpty() && s == segments.size() - 1)
+                continue;
+            Line &line = lines.last();
+            if (metrics.lineHeight > line.lineHeight)
+                line = { metrics.lineHeight, metrics.lineHeight - metrics.baseLine };
+        }
+
+        Element span;
+        span.type = "lv_span";
+        span.attributes.insert("text", piece);
+        span.attributes.insert("style_text_color", glyphColor(run.color));
+        // A translucent run color: the span's own text opacity replaces
+        // the group's
+        if (run.color.alpha() < 255)
+            span.attributes.insert("style_text_opa", QString::number(qRound(textAlpha * run.color.alpha())));
+        span.attributes.insert("style_text_font", u"montserrat %1"_s.arg(qRound(run.font.pointSizeF())));
+        const qreal ls = lvglLetterSpace(run.font);
+        if (qRound(ls) != 0)
+            span.attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
+        if (run.underline || run.strikethrough) {
+            QStringList decor;
+            if (run.underline)
+                decor << u"LV_TEXT_DECOR_UNDERLINE"_s;
+            if (run.strikethrough)
+                decor << u"LV_TEXT_DECOR_STRIKETHROUGH"_s;
+            span.attributes.insert("style_text_decor", decor.join(" | "_L1));
+        }
+        element->children.append(span);
+    }
+    const auto groupMetrics = montserratMetrics(montserratSize(fontSize));
+    for (Line &line : lines) {
+        if (line.lineHeight == 0)
+            line = { groupMetrics.lineHeight, groupMetrics.lineHeight - groupMetrics.baseLine };
+    }
+
+    // Explicit leading, or Photoshop's auto leading (autoLeading × size),
+    // maps to the space added to Montserrat's line height
+    int lineSpace = 0;
+    const qreal leading = firstRun.lineHeight > 0 ? firstRun.lineHeight
+                          : firstRun.autoLeading * firstRun.font.pointSizeF();
+    if (leading > 0 && lines.size() > 1) {
+        lineSpace = qRound(leading) - groupMetrics.lineHeight;
+        if (lineSpace != 0)
+            element->attributes.insert("style_text_line_space", QString::number(lineSpace));
+    }
+
+    const QString align = horizontalAlignmentString(firstRun.alignment, {"left"_L1, "right"_L1, "center"_L1, {}});
+    element->attributes.insert("style_text_align", align);
+
+    // Paragraph text wraps in its box (fixed size: the group breaks lines at
+    // the width and clips). Point text keeps its lines, positioned as a
+    // label's (see outputText): the first baseline on the text origin.
+    if (text->textType() != QPsdTextLayerItem::TextType::ParagraphText) {
+        if (align == "center"_L1) {
+            element->attributes.insert("x", QString::number(rect.x() - rect.width() / 2));
+            element->attributes.insert("width", QString::number(rect.width() * 2));
+        } else if (align == "right"_L1) {
+            element->attributes.insert("x", QString::number(rect.x() - rect.width()));
+            element->attributes.insert("width", QString::number(rect.width() * 2));
+        } else {
+            element->attributes.insert("width", "LV_SIZE_CONTENT"_L1);
+        }
+        int height = 0;
+        for (const Line &line : std::as_const(lines))
+            height += line.lineHeight + lineSpace;
+        element->attributes.insert("y", QString::number(qRound(text->textOrigin().y()) - lines.first().baselineFromTop));
+        element->attributes.insert("height", QString::number(height - lineSpace));
+    }
 }
 
 // A shape layer is always a native lv_obj: a rectangle, a rounded rectangle
@@ -1756,6 +1953,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         createFunc = "lv_image_create"_L1;
     else if (element.type == "lv_button"_L1)
         createFunc = "lv_button_create"_L1;
+    else if (element.type == "lv_spangroup"_L1)
+        createFunc = "lv_spangroup_create"_L1;
 
     out << pad << "{\n";
     const QString ipad = pad + "    "_L1;
@@ -1852,8 +2051,34 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         }
     }
 
-    for (const Element &child : element.children)
+    bool hasSpans = false;
+    for (const Element &child : element.children) {
+        if (child.type == "lv_span"_L1) {
+            // One styled span of an lv_spangroup (outputTextSpans)
+            hasSpans = true;
+            const auto &sa = child.attributes;
+            const QString spad = ipad + "    "_L1;
+            out << ipad << "{\n";
+            out << spad << "lv_span_t * span = lv_spangroup_add_span(" << var << ");\n";
+            out << spad << "lv_span_set_text(span, \"" << escapeCString(sa.value("text"_L1)) << "\");\n";
+            out << spad << "lv_style_t * span_style = lv_span_get_style(span);\n";
+            if (sa.contains("style_text_color"_L1))
+                out << spad << "lv_style_set_text_color(span_style, lv_color_hex(" << sa.value("style_text_color"_L1) << "));\n";
+            if (sa.contains("style_text_font"_L1))
+                out << spad << "lv_style_set_text_font(span_style, " << fontExpression(sa.value("style_text_font"_L1)) << ");\n";
+            if (sa.contains("style_text_letter_space"_L1))
+                out << spad << "lv_style_set_text_letter_space(span_style, " << sa.value("style_text_letter_space"_L1) << ");\n";
+            if (sa.contains("style_text_decor"_L1))
+                out << spad << "lv_style_set_text_decor(span_style, " << sa.value("style_text_decor"_L1) << ");\n";
+            if (sa.contains("style_text_opa"_L1))
+                out << spad << "lv_style_set_text_opa(span_style, " << sa.value("style_text_opa"_L1) << ");\n";
+            out << ipad << "}\n";
+            continue;
+        }
         emitElement(out, child, var, indent + 1, counter, exportIds);
+    }
+    if (hasSpans)
+        out << ipad << "lv_spangroup_refresh(" << var << ");\n";
 
     out << pad << "}\n";
 }
@@ -1870,6 +2095,14 @@ bool QPsdExporterLvglPlugin::saveHeader(const QString &baseName, const ExportDat
     out << "#ifndef " << guard << "\n";
     out << "#define " << guard << "\n\n";
     out << "#include \"lvgl.h\"\n\n";
+    if (usesSpans) {
+        // LVGL options beyond the default lv_conf.h that the output needs
+        out << "/* Needs LV_USE_SPAN 1 in lv_conf.h: text with mixed run styles is an\n";
+        out << " * lv_spangroup. */\n";
+        out << "#if !LV_USE_SPAN\n";
+        out << "#error \"" << baseName << " needs LV_USE_SPAN 1 in lv_conf.h (lv_spangroup)\"\n";
+        out << "#endif\n\n";
+    }
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";
     out << "#endif\n\n";
