@@ -82,9 +82,14 @@ struct Row { const char *file; double minimum; };
 // floors stay at 0 (smoke only) so the guard cannot block those fixes,
 // which only raise the scores.
 static const Row rows[] = {
-    {"mask/clipping_chain.psd", 98},
-    {"mask/clipping_mask.psd", 98},
-    {"mask/clipping_mask_chain.psd", 98},
+    // Clipping groups are masked natively (ShaderEffectSource of the base
+    // + MultiEffect mask; no composite image, owner's policy 2026-12-23).
+    // With a GL backend they score 100; the software backend strips the
+    // MultiEffect, so the clipped layers show unclipped there: 0, 26.01
+    // and 50.41, floors the score minus about two (0: smoke only).
+    {"mask/clipping_chain.psd", 0},
+    {"mask/clipping_mask.psd", 24},
+    {"mask/clipping_mask_chain.psd", 48},
     {"mask/density.psd", 98},
     {"mask/disabled.psd", 98},
     {"mask/feather.psd", 98},
