@@ -427,9 +427,10 @@ layer), or **question** (the code cannot settle it; none so far).
 | `tmpl/tmpl.cpp` :34 | T1 | kept | Template, not built |
 | `qpsdexporterplugin.cpp` :461-534 (`saveLayerImage`, :487, :505, :534) | B1-B4 | kept | Saves the layer's own pixels; satin, inner glow and gradient overlay are no longer painted (B1/B2 removed); callers are listed per exporter |
 | `qpsdimagestore.cpp` :117 | B6 | kept | Only encodes images other code hands it |
-| `reactnative.cpp` :1121 (`pattern_<id>.png`) | X4 | kept | Pattern fill image: the pattern tile only, drawn inside the native SVG path as a `<Pattern>` (D-2). When there is no tile, `pattern fill` is reported |
-| `reactnative.cpp` :1624 (`saveLayerImage(image)`) | R3, R4 | kept | Image layer, and since hint-reactnative also the image or shape layer a person marked as a Native Button's `imageSource` |
-| `reactnative.cpp` :2302 (`merged.png`) | R5 | kept | Merged image of a PSD with no layers (`rowCount() == 0`) |
+| `reactnative.cpp` :1406 (`pattern_<id>.png`) | X4 | kept | Pattern fill image: the pattern tile only, drawn inside the native SVG path as a `<Pattern>` (D-2). When there is no tile, `pattern fill` is reported |
+| `reactnative.cpp` :1696 (`pattern_<id>.png`, stroke paint) | X4 | kept | Pattern stroke image (added by main a6eb3eb6): the pattern tile only, scaled, rotated and shifted, used as the `<Pattern>` paint of the native SVG stroke; nothing else is drawn into it |
+| `reactnative.cpp` :2221 (`saveLayerImage(image)`) | R3, R4 | kept | Image layer, and since hint-reactnative also the image or shape layer a person marked as a Native Button's `imageSource` |
+| `reactnative.cpp` :2966 (`merged.png`) | R5 | kept | Merged image of a PSD with no layers (`rowCount() == 0`) |
 | `flutter.cpp` :1978 (`saveLayerImage(image)`) | F9 | kept | Image layer |
 | `flutter.cpp` :2073 (`<name>_pattern.png`) | F6 | kept | Pattern overlay's pattern tile, blended at run time |
 | `flutter.cpp` :2701, :2708 (`_lut`, `_weight`) | F7 | kept | LUT and weight images for the run-time adjustment shader |
