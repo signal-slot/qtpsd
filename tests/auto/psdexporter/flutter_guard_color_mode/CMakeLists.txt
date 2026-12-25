@@ -4,6 +4,8 @@
 qt_internal_add_test(tst_psdexporter_flutter_guard_color_mode
     SOURCES
         tst_psdexporter_flutter_guard_color_mode.cpp
+    INCLUDE_DIRECTORIES
+        ../shared
     LIBRARIES
         Qt::Gui
         Qt::PsdCore

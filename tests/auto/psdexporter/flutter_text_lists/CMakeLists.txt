@@ -4,14 +4,17 @@
 qt_internal_add_test(tst_psdexporter_flutter_text_lists
     SOURCES
         tst_psdexporter_flutter_text_lists.cpp
+    INCLUDE_DIRECTORIES
+        ../shared
     LIBRARIES
         Qt::Gui
         Qt::PsdCore
         Qt::PsdGui
         Qt::PsdExporter
         Qt::Test
-    # The optional Flutter capture renders the list files one by one
-    TIMEOUT 3600
+    # The Flutter capture renders all files in one batched `flutter test` run
+    # (shared/fluttercapture.h); it stays within the 900 s gate timeout
+    TIMEOUT 900
 )
 
 # The PSDs are read from the psd-zoo submodule; the optional capture uses
