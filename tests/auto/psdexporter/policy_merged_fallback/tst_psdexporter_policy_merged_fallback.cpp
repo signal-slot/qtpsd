@@ -113,11 +113,14 @@ void tst_PsdExporterPolicyMergedFallback::blendAndAdjustment()
     QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::MultiplyLayerName), u"blend mode Multiply"_s),
              qPrintable(r.code));
     QVERIFY(PA::isReported(r.unsupported, QString::fromLatin1(GroupName), u"group blend mode Multiply"_s));
-    // Left out: the "adjustment layer" report line. In NoGPU and Qt for MCUs
-    // the Levels layer is neither applied nor reported today (Qt for MCUs'
-    // applyAdjustmentLayer() is an empty override, NoGPU takes the shader
-    // path); that is the job of qml-silent-reports. Enable once it lands:
-    // QVERIFY(PA::isReported(r.unsupported, QString::fromLatin1(PF::LevelsLayerName), u"adjustment layer"_s));
+    // Qt for MCUs does not apply the Levels layer and reports it. NoGPU still
+    // emits the adjustment ShaderEffect (it is applied, not reported), so the
+    // line is checked for Qt for MCUs only.
+    if (exporter == PA::QtForMCU) {
+        QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::LevelsLayerName),
+                                u"adjustment layer Levels"_s),
+                 qPrintable(r.code));
+    }
 
     // Only the image layers' own files: at most one per pixel layer
     QVERIFY2(r.images.size() <= 3, qPrintable(r.images.join(u',')));

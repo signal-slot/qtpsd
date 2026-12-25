@@ -397,7 +397,7 @@ void tst_QtQuickTextTransform::letterSpacingOnlyFromTracking()
         QVERIFY2(spacings.isEmpty(), qPrintable(QString::number(spacings.value(0))));
         return;
     }
-    // Texts drawn from the layer raster (warped text, emoji) have no Text
+    // Only the Text elements carry the tracking
     if (qml.contains("Text {"_L1)) {
         for (double tracking : std::as_const(trackings)) {
             QVERIFY2(std::any_of(spacings.cbegin(), spacings.cend(), [tracking](double s) {
