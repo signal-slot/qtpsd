@@ -44,6 +44,7 @@ private slots:
     void styleBars_data();
     void styleBars();
     void styleCheckStroke();
+    void fontWeights();
 
 private:
     QString m_json;
@@ -62,6 +63,8 @@ void tst_PsdExporterFigmaSlint::initTestCase()
     QVERIFY2(!m_masks.isEmpty(), "masks.json not found");
     m_vector = QFINDTESTDATA("../../shared/figma_synthetic/vector.json");
     QVERIFY2(!m_vector.isEmpty(), "vector.json not found");
+    m_style = QFINDTESTDATA("../../shared/figma_synthetic/style.json");
+    QVERIFY2(!m_style.isEmpty(), "style.json not found");
     // The offline importer reads an IMAGE fill of a FRAME or INSTANCE from
     // <imageRef>.png and the picture of an image node (a RECTANGLE with an
     // IMAGE fill) from <node id>.png: write the synthetic picture under both
@@ -1427,6 +1430,54 @@ void tst_PsdExporterFigmaSlint::styleCheckStroke()
     QVERIFY2(!ex.reported.contains(u"Style Check Mark\tstroke cap"_s), qPrintable(ex.reported));
     QVERIFY2(!ex.reported.contains(u"Style Check Mark\tstroke join"_s), qPrintable(ex.reported));
     QVERIFY2(ex.images.filter(u"check"_s, Qt::CaseInsensitive).isEmpty(), qPrintable(ex.images.join(u", "_s)));
+}
+
+// The numeric weight of a Figma text reaches Slint: 500 and 600 as such,
+// 700 for the bold one, nothing for Regular (400)
+void tst_PsdExporterFigmaSlint::fontWeights()
+{
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_style, m_images.path()));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QStringList lines = QString::fromUtf8(f.readAll()).split(u'\n');
+
+    // The properties of the Text element whose text is "42" or ".5", in the
+    // order of the document: 500, 600, 400, 700 (and 500 with letter spacing)
+    // for "42"; .5 is 400 each time
+    QList<QStringList> big, small;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString t = lines.at(i).trimmed();
+        if (t != u"text: \"42\";"_s && t != u"text: \".5\";"_s)
+            continue;
+        QStringList props;
+        int a = i, b = i;
+        while (a > 0 && !lines.at(a - 1).contains(u"Text {"_s))
+            --a;
+        while (b + 1 < lines.size() && lines.at(b + 1).trimmed() != u"}"_s)
+            ++b;
+        for (int k = a; k <= b; ++k)
+            props.append(lines.at(k).trimmed());
+        (t.contains(u"42"_s) ? big : small).append(props);
+    }
+    auto weightOf = [](const QStringList &props) {
+        for (const auto &p : props)
+            if (p.startsWith(u"font-weight:"_s))
+                return p.mid(12).chopped(1).trimmed();
+        return QString();
+    };
+    QCOMPARE(big.size(), 5);
+    QCOMPARE(small.size(), 2);
+    QCOMPARE(weightOf(big.at(0)), u"500"_s);
+    QCOMPARE(weightOf(big.at(1)), u"600"_s);
+    QVERIFY2(weightOf(big.at(2)).isEmpty(), "400 text must not carry font-weight");
+    QCOMPARE(weightOf(big.at(3)), u"700"_s);
+    QCOMPARE(weightOf(big.at(4)), u"500"_s);
+    for (const auto &p : small)
+        QVERIFY2(weightOf(p).isEmpty(), "400 text must not carry font-weight");
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)

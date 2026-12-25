@@ -69,6 +69,19 @@ static qreal slintStrokeWidth(const QPen &pen, qreal unitScale, bool minimumOne)
 }
 
 // Slint uses CSS-style #rrggbbaa (alpha at end), not Qt's #aarrggbb
+// Numeric font-weight for a text run: 700 for faux bold, otherwise the font's
+// own weight unless it is 400 (Regular) or unset (0).
+// Returns 0 when no font-weight should be written.
+static int slintFontWeight(const QPsdTextLayerItem::Run &run)
+{
+    if (run.fauxBold)
+        return 700;
+    const int w = run.font.weight();
+    if (w <= 0)
+        return run.font.bold() ? 700 : 0;
+    return w != 400 ? w : 0;
+}
+
 static QString colorToSlint(const QColor &color)
 {
     if (color.alpha() == 255)
@@ -1129,8 +1142,8 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
             e->properties.insert("text", formatText(displayText));
             e->properties.insert("font-family", u"\"%1\""_s.arg(run.font.family()));
             e->properties.insert("font-size", u"%1px"_s.ARGF(run.font.pointSizeF() * fontScaleFactor));
-            if (run.font.bold() || run.fauxBold)
-                e->properties.insert("font-weight", 700);
+            if (const int w = slintFontWeight(run); w > 0)
+                e->properties.insert("font-weight", w);
             if (run.font.italic() || run.fauxItalic)
                 e->properties.insert("font-italic", true);
             if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
@@ -1218,8 +1231,8 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
                 textElement.properties.insert("text", formatText(displayText));
                 textElement.properties.insert("font-family", u"\"%1\""_s.arg(run.font.family()));
                 textElement.properties.insert("font-size", u"%1px"_s.ARGF(run.font.pointSizeF() * fontScaleFactor));
-                if (run.font.bold() || run.fauxBold)
-                    textElement.properties.insert("font-weight", 700);
+                if (const int w = slintFontWeight(run); w > 0)
+                    textElement.properties.insert("font-weight", w);
                 if (run.font.italic() || run.fauxItalic)
                     textElement.properties.insert("font-italic", true);
                 if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
