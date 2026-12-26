@@ -132,6 +132,39 @@ private:
     ShapeFill shapeFill(const QPsdShapeLayerItem *shape) const;
     QString outputSvgFill(const QPsdShapeLayerItem *shape, ShapeFill kind, Element *svg,
                           const std::function<QColor(const QColor &)> &color, bool *opaque) const;
+public:
+    // A colour, gradient or pattern overlay effect (layerOverlays())
+    struct Overlay {
+        int effect = 0;         // LayerEffect
+        QPsdBlend::Mode blendMode = QPsdBlend::Normal;
+        qreal opacity = 1;
+        QColor color;
+        QtPsdGui::GradientSpec spec;
+        QByteArray gradientType = "Lnr ";
+        qreal angle = 90;
+        qreal scale = 1;
+        QPointF offset;         // fraction of the reference box
+        bool aligned = true;    // "Align with Layer" / "Link with Layer"
+        QString patternId;
+        QPointF patternPhase;
+    };
+private:
+    // The overlays of item React Native draws (overlay effects), bottom to top
+    // (handled: the LayerEffect bits that need no report, drawnOverlays())
+    QList<Overlay> drawnOverlays(const QPsdAbstractLayerItem *item, int *handled = nullptr) const;
+    int overlaysDrawnBits(const QPsdAbstractLayerItem *item) const
+    {
+        int handled = 0;
+        drawnOverlays(item, &handled);
+        return handled;
+    }
+    // The fill of an overlay: a colour, or the url() of a paint added to the Defs of svg
+    QString outputOverlayPaint(const QPsdAbstractLayerItem *item, const Overlay &overlay, Element *svg) const;
+    // The overlays of a shape drawn as an Svg path (outputShape())
+    void outputShapeOverlays(const QPsdShapeLayerItem *shape, const Element &pathElement, Element *svg,
+                             QList<Element> *inside, QList<Element> *blended) const;
+    // The overlays of an image layer: Svgs drawn right above the Image
+    void outputImageOverlays(const QModelIndex &imageIndex, const QString &imageName, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     // Where the drop shadows, inner shadows and outer glows of a layer can
     // be drawn natively (layerShadowStyles())
@@ -1776,7 +1809,7 @@ QPsdExporterReactNativePlugin::ShapeFill QPsdExporterReactNativePlugin::shapeFil
 {
     // A gradient overlay effect replaces the fill (effectiveGradient()); it
     // is drawn in one colour and reported by outputShape()
-    if (shape->gradient() || !shapeFillEnabled(shape))
+    if ((shape->gradient() && !LayerEffects(QFlag(overlaysDrawnBits(shape))).testFlag(LayerEffect::GradientOverlay)) || !shapeFillEnabled(shape))
         return ShapeFill::Plain;
 
     const auto gdfl = gradientFillDescriptor(shape);
@@ -1903,6 +1936,370 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
 
     svgDefs(svg).children.append(paint);
     return svgUrl(id);
+}
+
+// ---- Overlay effects (colour, gradient, pattern) ------------------------------
+// Photoshop paints the overlays over the layer's content, limited to its
+// pixels, bottom to top: pattern, gradient, colour. React Native draws them
+// natively with react-native-svg: on a shape layer as paths of the shape over
+// its fill (outputShapeOverlays()), on an image layer as a rect masked by the
+// alpha of the layer's own image (outputImageOverlays()). A blend mode React
+// Native has is the mixBlendMode of an Svg of its own right above the layer.
+// The Normal colour overlays the fill colours and tintColor already carry
+// stay with withColorOverlay() and imageTintColor().
+
+namespace {
+
+// The overlays of the layer as lmfx (else lfx2) stores them, bottom to top;
+// the kinds with more than one enabled instance go to *several instead
+QList<QPsdExporterReactNativePlugin::Overlay> layerOverlays(const QPsdAbstractLayerItem *item, LayerEffects *several)
+{
+    using Overlay = QPsdExporterReactNativePlugin::Overlay;
+    QList<Overlay> ret;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    for (const char *candidate : { "lmfx", "lfx2" }) {
+        if (info.contains(candidate) && info.value(candidate).canConvert<QPsdDescriptor>()) {
+            key = candidate;
+            break;
+        }
+    }
+    if (key.isEmpty())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    if (key == "lmfx" && info.contains("lfx2") && info.value("lfx2").canConvert<QPsdDescriptor>()
+        && !info.value("lfx2").value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+        return ret;
+
+    static const struct {
+        LayerEffect effect;
+        const char *single;
+        const char *multi;
+    } kinds[] = {
+        { LayerEffect::PatternOverlay, "patternFill", nullptr },
+        { LayerEffect::GradientOverlay, "GrFl", "gradientFillMulti" },
+        { LayerEffect::ColorOverlay, "SoFi", "solidFillMulti" },
+    };
+    for (const auto &kind : kinds) {
+        QList<QPsdDescriptor> descriptors;
+        if (kind.multi && fx.contains(kind.multi)) {
+            for (const auto &d : fx.value(kind.multi).toList()) {
+                if (d.canConvert<QPsdDescriptor>())
+                    descriptors.append(d.value<QPsdDescriptor>());
+            }
+        }
+        if (descriptors.isEmpty() && fx.contains(kind.single) && fx.value(kind.single).canConvert<QPsdDescriptor>())
+            descriptors.append(fx.value(kind.single).value<QPsdDescriptor>());
+        descriptors.removeIf([](const QPsdDescriptor &d) { return !d.data().value("enab", false).toBool(); });
+        if (descriptors.size() > 1)
+            *several |= kind.effect;
+        if (descriptors.size() != 1)
+            continue;
+        const QPsdDescriptor &descriptor = descriptors.first();
+        const auto data = descriptor.data();
+        Overlay o;
+        o.effect = int(kind.effect);
+        const QPsdBlend::Mode mode = QPsdBlend::from(data.value("Md  ").value<QPsdEnum>().value());
+        o.blendMode = mode == QPsdBlend::Invalid || mode == QPsdBlend::PassThrough ? QPsdBlend::Normal : mode;
+        o.opacity = std::clamp(descriptorNumber(data, "Opct", 100) / 100, 0.0, 1.0);
+        switch (kind.effect) {
+        case LayerEffect::ColorOverlay:
+            o.color = effectColor(data, Qt::black);
+            // the colour through the document profile (a CMYK colour)
+            if (const auto sofi = singleColorOverlay(item); sofi && QColor(sofi->nativeColor()).isValid())
+                o.color = QColor(sofi->nativeColor());
+            break;
+        case LayerEffect::GradientOverlay: {
+            // As QPsdAbstractLayerItem reads it for gradientOverlayImage()
+            o.spec = QtPsdGui::gradientSpecFromDescriptor(data.value("Grad"),
+                                                          QString::fromLatin1(data.value("gs99").value<QPsdEnum>().value()),
+                                                          data.value("Rvrs").toBool());
+            const auto grad = data.value("Grad").value<QPsdDescriptor>().data();
+            o.spec.easeWeight = QtPsdGui::gradientEaseWeight(o.spec.method, grad.contains("Intr") ? grad.value("Intr").toDouble() : 4096.0);
+            const QByteArray type = data.value("Type").value<QPsdEnum>().value();
+            if (!type.isEmpty())
+                o.gradientType = type;
+            o.angle = descriptorNumber(data, "Angl", 90);
+            const qreal scale = descriptorNumber(data, "Scl ", 100);
+            o.scale = scale > 0 ? scale / 100 : 1;
+            const auto ofst = data.value("Ofst").value<QPsdDescriptor>().data();
+            o.offset = QPointF(descriptorNumber(ofst, "Hrzn") / 100, descriptorNumber(ofst, "Vrtc") / 100);
+            o.aligned = data.value("Algn", true).toBool();
+            break;
+        }
+        case LayerEffect::PatternOverlay: {
+            const QPsdPatternFill fill(descriptor);
+            o.patternId = fill.patternID();
+            o.angle = fill.angle();
+            o.scale = fill.scale() > 0 ? fill.scale() / 100 : 1;
+            o.patternPhase = fill.phase();
+            o.aligned = fill.aligned();
+            break;
+        }
+        default:
+            break;
+        }
+        ret.append(o);
+    }
+    return ret;
+}
+
+// "gradient overlay effect", ...
+QString overlayEffectName(int effect)
+{
+    for (const auto &[e, name] : layerEffectNames) {
+        if (int(e) == effect)
+            return QString::fromLatin1(name);
+    }
+    return {};
+}
+
+} // namespace
+
+// The overlays React Native draws on a shape layer drawn as an Svg path or on
+// an image layer, bottom to top. *handled gets the kinds that need no report:
+// the drawn ones and those a native opaque Normal colour overlay covers.
+// Several overlays of one kind, angle and diamond gradients, a pattern
+// without its image, a shape whose fill is off (its pixels are the stroke
+// alone) and a blended image layer keep their overlays reported.
+QList<QPsdExporterReactNativePlugin::Overlay> QPsdExporterReactNativePlugin::drawnOverlays(const QPsdAbstractLayerItem *item,
+                                                                                           int *handled) const
+{
+    QList<Overlay> ret;
+    if (!item)
+        return ret;
+    const bool shape = item->type() == QPsdAbstractLayerItem::Shape;
+    const bool image = item->type() == QPsdAbstractLayerItem::Image;
+    if ((!shape && !image) || (shape && !shapeFillEnabled(item))
+        || (image && !isPlainBlendMode(item->record().blendMode())))
+        return ret;
+    LayerEffects several;
+    const QList<Overlay> overlays = layerOverlays(item, &several);
+    // The single Normal colour overlay the content's colours carry
+    const bool colorNative = shape ? nativeColorOverlay(item) : imageTintColor(item).isValid();
+    if (colorNative) {
+        // what lies below it shows only through its transparency, which
+        // would put it over the gradient and the pattern: those stay reported
+        const auto sofi = singleColorOverlay(item);
+        if (sofi && sofi->opacity() >= 0.999 && handled) {
+            for (const Overlay &o : overlays)
+                *handled |= o.effect;
+        }
+        return ret;
+    }
+    const auto *gui = model()->guiLayerTreeItemModel();
+    for (const Overlay &o : overlays) {
+        switch (LayerEffect(o.effect)) {
+        case LayerEffect::GradientOverlay:
+            if ((o.gradientType != "Lnr " && o.gradientType != "Rdl " && o.gradientType != "Rflc")
+                || o.spec.colorStops.isEmpty())
+                continue;
+            break;
+        case LayerEffect::PatternOverlay:
+            if (o.patternId.isEmpty() || !gui || gui->patternImage(o.patternId).isNull())
+                continue;
+            break;
+        case LayerEffect::ColorOverlay:
+            if (!o.color.isValid())
+                continue;
+            break;
+        default:
+            continue;
+        }
+        if (handled)
+            *handled |= o.effect;
+        ret.append(o);
+    }
+    return ret;
+}
+
+QString QPsdExporterReactNativePlugin::outputOverlayPaint(const QPsdAbstractLayerItem *item, const Overlay &overlay, Element *svg) const
+{
+    const QTransform exportScale = QTransform::fromScale(horizontalScale, verticalScale);
+    Element paint;
+    if (LayerEffect(overlay.effect) == LayerEffect::ColorOverlay)
+        return overlay.color.name(QColor::HexRgb).toUpper();
+
+    if (LayerEffect(overlay.effect) == LayerEffect::GradientOverlay) {
+        // The geometry of QPsdAbstractLayerItem::gradientOverlayImage(): the
+        // layer rect (or the canvas when not aligned with the layer), moved by
+        // the offset; the angle, scale and reverse are in the stops and ends
+        QRectF box(QPointF(), QSizeF(item->rect().size()));
+        if (!overlay.aligned)
+            box = QRectF(-QPointF(item->rect().topLeft()), QSizeF(canvasSize()));
+        const QPointF center = box.center() + QPointF(overlay.offset.x() * box.width(), overlay.offset.y() * box.height());
+        const qreal a = qDegreesToRadians(overlay.angle);
+        const QPointF dir(std::cos(a), -std::sin(a));
+        const qreal length = qMax<qreal>(1e-6, (qAbs(box.width() * dir.x()) + qAbs(box.height() * dir.y())) * overlay.scale);
+        QGradientStops stops = QtPsdGui::gradientStops(overlay.spec);
+        std::optional<QLinearGradient> linear;
+        std::optional<QRadialGradient> radial;
+        const QGradient *g = nullptr;
+        if (overlay.gradientType == "Rdl ") {
+            radial.emplace(center, length / 2, center);
+            radial->setStops(stops);
+            g = &*radial;
+        } else {
+            if (overlay.gradientType == "Rflc") {
+                // The stops from the centre out, mirrored on both sides
+                QGradientStops mirrored;
+                for (auto it = stops.crbegin(); it != stops.crend(); ++it)
+                    mirrored.append({ (1 - it->first) / 2, it->second });
+                for (const auto &stop : std::as_const(stops))
+                    mirrored.append({ 0.5 + stop.first / 2, stop.second });
+                stops = mirrored;
+            }
+            linear.emplace(center - dir * length / 2, center + dir * length / 2);
+            linear->setStops(stops);
+            g = &*linear;
+        }
+        paint.props.insert("id"_L1, svgId(item, "gradientOverlay"_L1));
+        if (!svgGradientPaint(g, exportScale, [](const QColor &c) { return c; }, &paint))
+            return u"none"_s;
+    } else {
+        // A tile of the pattern image anchored on the document origin,
+        // scaled, turned by the angle and shifted by the phase
+        const QImage tile = model()->guiLayerTreeItemModel()->patternImage(overlay.patternId);
+        const QString name = tile.isNull() ? QString()
+            : imageStore.save(imageFileName(u"pattern_%1"_s.arg(overlay.patternId), "PNG"_L1), tile, "PNG");
+        if (name.isEmpty())
+            return u"none"_s;
+        const int width = qMax(1, qRound(tile.width() * overlay.scale));
+        const int height = qMax(1, qRound(tile.height() * overlay.scale));
+        paint.type = "Pattern"_L1;
+        paint.props.insert("id"_L1, svgId(item, "patternOverlay"_L1));
+        paint.props.insert("patternUnits"_L1, u"userSpaceOnUse"_s);
+        paint.props.insert("width"_L1, width);
+        paint.props.insert("height"_L1, height);
+        const QTransform t = QPsdPatternFill::brushTransform(overlay.angle, overlay.patternPhase,
+                                                             -QPointF(item->rect().topLeft()));
+        const QString transform = svgTransform(t * exportScale);
+        if (!transform.isEmpty())
+            paint.props.insert("patternTransform"_L1, transform);
+        Element image;
+        image.type = "SvgImage"_L1;
+        image.props.insert("width"_L1, width);
+        image.props.insert("height"_L1, height);
+        image.props.insert("preserveAspectRatio"_L1, u"none"_s);
+        image.props.insert("href"_L1, imagePath(name));
+        paint.children.append(image);
+    }
+    const QString id = paint.props.value("id"_L1).toString();
+    svgDefs(svg).children.append(paint);
+    return svgUrl(id);
+}
+
+void QPsdExporterReactNativePlugin::outputShapeOverlays(const QPsdShapeLayerItem *shape, const Element &pathElement, Element *svg,
+                                                        QList<Element> *inside, QList<Element> *blended) const
+{
+    // An Svg of its own above the layer blends with what lies below it: the
+    // shape's own pixels where the overlay is, as long as the layer
+    // composites Normal and has no raster mask the Svg would lack
+    const bool ownSvg = shape->layerMask().isNull() && isPlainBlendMode(shape->record().blendMode());
+    for (const Overlay &overlay : drawnOverlays(shape)) {
+        const QString name = overlayEffectName(overlay.effect);
+        Element path;
+        path.type = "Path"_L1;
+        path.props.insert("d"_L1, pathElement.props.value("d"_L1));
+        if (pathElement.props.contains("fillRule"_L1))
+            path.props.insert("fillRule"_L1, pathElement.props.value("fillRule"_L1));
+        if (overlay.opacity < 1)
+            path.props.insert("fillOpacity"_L1, QString::number(qRound(overlay.opacity * 1000) / 1000.0));
+        QString mix;
+        if (overlay.blendMode != QPsdBlend::Normal) {
+            mix = mixBlendModeValue(overlay.blendMode);
+            if (mix.isEmpty() || !ownSvg) {
+                reportOmitted(shape, u"%1 blend mode %2"_s.arg(name, blendModeName(overlay.blendMode)));
+                mix.clear();
+            }
+        }
+        if (mix.isEmpty()) {
+            path.props.insert("fill"_L1, outputOverlayPaint(shape, overlay, svg));
+            inside->append(path);
+        } else {
+            Element own;
+            own.type = "Svg"_L1;
+            own.props.insert("pointerEvents"_L1, u"none"_s);
+            path.props.insert("fill"_L1, outputOverlayPaint(shape, overlay, &own));
+            own.children.append(path);
+            own.styles.append({"mixBlendMode"_L1, mix});
+            blended->append(own);
+        }
+        // The overlay covers the fill; a vector stroke's pixels outside the
+        // path keep their own colour
+        if (shape->pen().style() != Qt::NoPen)
+            reportOmitted(shape, u"%1 on the stroke"_s.arg(name));
+    }
+}
+
+void QPsdExporterReactNativePlugin::outputImageOverlays(const QModelIndex &imageIndex, const QString &imageName, Element *element,
+                                                        ImportData *imports) const
+{
+    const auto *item = model()->layerItem(imageIndex);
+    const QList<Overlay> overlays = drawnOverlays(item);
+    if (overlays.isEmpty())
+        return;
+    // The layer rect (not a box grown by a border), its visibility and opacity
+    Element base;
+    outputBase(imageIndex, &base);
+    base.styles.removeIf([](const StyleProperty &style) { return style.name == "mixBlendMode"_L1; });
+    const int width = qMax(1, qRound(item->rect().width() * horizontalScale));
+    const int height = qMax(1, qRound(item->rect().height() * verticalScale));
+    // Pixels that do not cover the rect limit the overlay by their alpha: a
+    // mask of the layer's own image (the file the Image shows)
+    const bool covers = opaqueRect(item->image()) && item->layerMask().isNull();
+    needsSvg = true;
+    imports->insert("react-native-svg"_L1);
+    for (const Overlay &overlay : overlays) {
+        const QString name = overlayEffectName(overlay.effect);
+        Element svg;
+        svg.type = "Svg"_L1;
+        svg.styles = base.styles;
+        svg.props.insert("width"_L1, width);
+        svg.props.insert("height"_L1, height);
+        svg.props.insert("pointerEvents"_L1, u"none"_s);
+        if (overlay.blendMode != QPsdBlend::Normal) {
+            if (const QString mix = mixBlendModeValue(overlay.blendMode); !mix.isEmpty())
+                svg.styles.append({"mixBlendMode"_L1, mix});
+            else
+                reportOmitted(item, u"%1 blend mode %2"_s.arg(name, blendModeName(overlay.blendMode)));
+        }
+        Element rect;
+        rect.type = "Rect"_L1;
+        rect.props.insert("width"_L1, width);
+        rect.props.insert("height"_L1, height);
+        rect.props.insert("fill"_L1, outputOverlayPaint(item, overlay, &svg));
+        if (overlay.opacity < 1)
+            rect.props.insert("fillOpacity"_L1, QString::number(qRound(overlay.opacity * 1000) / 1000.0));
+        if (!covers) {
+            const QString maskId = u"%1Mask%2"_s.arg(LayerEffect(overlay.effect) == LayerEffect::ColorOverlay ? "colorOverlay"_L1
+                                                     : LayerEffect(overlay.effect) == LayerEffect::GradientOverlay ? "gradientOverlay"_L1
+                                                                                                                   : "patternOverlay"_L1)
+                                       .arg(item->id());
+            Element mask;
+            mask.type = "Mask"_L1;
+            mask.props.insert("id"_L1, maskId);
+            mask.props.insert("maskUnits"_L1, u"userSpaceOnUse"_s);
+            mask.props.insert("maskType"_L1, u"alpha"_s);
+            mask.props.insert("x"_L1, 0);
+            mask.props.insert("y"_L1, 0);
+            mask.props.insert("width"_L1, width);
+            mask.props.insert("height"_L1, height);
+            Element pixels;
+            pixels.type = "SvgImage"_L1;
+            pixels.props.insert("width"_L1, width);
+            pixels.props.insert("height"_L1, height);
+            pixels.props.insert("preserveAspectRatio"_L1, u"none"_s);
+            pixels.props.insert("href"_L1, imagePath(imageName));
+            mask.children.append(pixels);
+            svgDefs(&svg).children.append(mask);
+            rect.props.insert("mask"_L1, svgUrl(maskId));
+        }
+        svg.children.append(rect);
+        element->above.append(svg);
+    }
 }
 
 namespace {
@@ -2412,7 +2809,11 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     // the whole layer) is then drawn as an Svg path as well
     const ShapeFill fill = shapeFill(shape);
     const bool svgFill = fill == ShapeFill::Gradient || fill == ShapeFill::Pattern;
-    const bool svgPaint = svgFill || svgStroke || strokeEffect;
+    // An overlay effect is a path of the shape over the fill (outputShapeOverlays())
+    const bool svgPaint = svgFill || svgStroke || strokeEffect || !drawnOverlays(shape).isEmpty();
+    QList<Element> overlaysInside;
+    QList<Element> overlaysBlended;
+    QPoint overlaysGrow;
     // A vector mask below full density or feathered is an SVG mask of the
     // fill (vectorMaskFill()): the shape is then an Svg path as well
     const bool maskedFill = shape->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
@@ -2439,7 +2840,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     QColor strokeColor = pen.color();
     // The gradient overlay that replaces the fill
     // (QPsdAbstractLayerItem::gradient()) is drawn in one colour of it
-    if (shape->gradient())
+    if (shape->gradient() && !LayerEffects(QFlag(overlaysDrawnBits(shape))).testFlag(LayerEffect::GradientOverlay))
         reportOmitted(shape, u"gradient overlay effect"_s);
     if (!strokeEffect)
         strokeColor = withColorOverlay(shape, strokeColor);
@@ -2652,9 +3053,11 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             }
         }
 
+        outputShapeOverlays(shape, pathElement, element, &overlaysInside, &overlaysBlended);
         if (!hasStroke) {
             if (!maskedFill)
                 element->children.append(pathElement);
+            element->children.append(overlaysInside);
             break;
         }
 
@@ -2812,12 +3215,20 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         if (strokeBelowFill) {
             element->children.append(strokeElement);
             element->children.append(pathElement);
+            element->children.append(overlaysInside);
         } else {
             // An aligned stroke over the fill drawn by its own element
             if (aligned && pathElement.props.value("fill"_L1).toString() != "none"_L1)
                 element->children.append(pathElement);
+            // The overlays lie below a stroke effect and over a vector
+            // stroke (the layer's content)
+            if (strokeEffect)
+                element->children.append(overlaysInside);
             element->children.append(strokeElement);
+            if (!strokeEffect)
+                element->children.append(overlaysInside);
         }
+        overlaysGrow = grow;
         if (!grow.isNull()) {
             Element group;
             group.type = "G"_L1;
@@ -2849,6 +3260,28 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
 
     if (layerMasked)
         outputLayerMask(shape, element);
+
+    // Blended overlays: Svgs of the same place right above the shape
+    for (Element &own : overlaysBlended) {
+        for (const auto &style : std::as_const(element->styles)) {
+            if (style.name == "position"_L1 || style.name == "left"_L1 || style.name == "top"_L1
+                || style.name == "width"_L1 || style.name == "height"_L1
+                || style.name == "display"_L1 || style.name == "opacity"_L1)
+                own.styles.insert(own.styles.size() - 1, style);
+        }
+        for (const auto prop : { "width"_L1, "height"_L1, "viewBox"_L1 }) {
+            if (element->props.contains(prop))
+                own.props.insert(prop, element->props.value(prop));
+        }
+        if (!overlaysGrow.isNull()) {
+            Element group;
+            group.type = "G"_L1;
+            group.props.insert("transform"_L1, u"translate(%1 %2)"_s.arg(overlaysGrow.x()).arg(overlaysGrow.y()));
+            group.children.append(own.children.takeLast());
+            own.children.append(group);
+        }
+        element->above.append(own);
+    }
 
     return true;
 }
@@ -3529,6 +3962,9 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     if (tint.isValid())
         element->styles.append({"tintColor"_L1, colorValue(tint)});
 
+    // The other overlays: Svgs right above the Image
+    outputImageOverlays(imageIndex, name, element, imports);
+
     if (border) {
         QColor color = border->color();
         color.setAlphaF(color.alphaF() * std::clamp(border->opacity(), 0.0, 1.0));
@@ -3625,6 +4061,8 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         reportOmitted(item, u"vector mask"_s);
 
     const LayerEffects effects = enabledLayerEffects(item);
+    // Overlays drawn by outputShapeOverlays() and outputImageOverlays()
+    const LayerEffects overlays = LayerEffects(QFlag(overlaysDrawnBits(item)));
     // (a group has no outputShadows(): its shadows are reported here)
     bool shadowsHandled = false;
     layerShadows(item, 0, &shadowsHandled);
@@ -3632,6 +4070,8 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     const bool innerEffectsDrawn = drawsInnerEffects(item);
     for (const auto &[effect, name] : layerEffectNames) {
         if (!effects.testFlag(effect))
+            continue;
+        if (overlays.testFlag(effect))
             continue;
         // Normal colour overlays are native on shape layers (the solid fill
         // and stroke colours, withColorOverlay()) and, at full opacity, on
@@ -4063,6 +4503,9 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             }
             if (elem->props.contains("viewBox"_L1))
                 result += u" viewBox=\"%1\""_s.arg(elem->props.value("viewBox"_L1).toString());
+            // (an overlay Svg above its layer leaves the touches to the layer)
+            if (elem->props.contains("pointerEvents"_L1))
+                result += u" pointerEvents=\"%1\""_s.arg(elem->props.value("pointerEvents"_L1).toString());
             if (!elem->styles.isEmpty()) {
                 result += u" style={styles.%1}"_s.arg(styleName);
             }
@@ -4121,6 +4564,10 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                 else
                     result += u" %1={%2}"_s.arg(name, value.toString());
             }
+            // A Mask's maskType as a style: react-native-svg reads it there
+            // natively, and on the web it is the CSS mask-type
+            if (elem->props.contains("maskType"_L1))
+                result += u" style={{ maskType: '%1' }}"_s.arg(elem->props.value("maskType"_L1).toString());
             if (elem->children.isEmpty()) {
                 result += " />\n";
             } else {

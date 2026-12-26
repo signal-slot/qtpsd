@@ -32,11 +32,12 @@ using namespace Qt::StringLiterals;
 // box of a filled shape View or of an opaque pixel layer (Views next to the
 // Image, which draws no boxShadow), and textShadow* for one shadow of a
 // text layer. Inner glows and satins of pixel layers are react-native-svg
-// filters (guarded by tst_psdexporter_reactnative_glow). Every other layer
-// effect (other blend modes, bevel, gradient/pattern overlays, other
-// strokes) is left out and
-// reported, never rasterized from the composite (the owner's rule of
-// 2026-12-23). Those files score lower than Photoshop, which is expected.
+// filters (guarded by tst_psdexporter_reactnative_glow). Colour, gradient and
+// pattern overlays are react-native-svg paints over the layer's content
+// (guarded by reactnative_overlays). Every other layer effect (other blend
+// modes, bevel, other strokes) is left out and reported, never rasterized from
+// the composite (the owner's rule of 2026-12-23). Those files score lower than
+// Photoshop, which is expected.
 //
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
 // against the file's Photoshop Image Data (the only ground truth) with the
@@ -121,11 +122,9 @@ void tst_ReactNativeEffects::addRows()
     row("effect/outer_glow.psd", "effect", 98.0, "layer 'Outer Glow Layer': outer glow effect"); // 100.00
     row("effect/outer_glow_spread.psd", "effect", 98.0, "layer 'GlowSpread': outer glow effect"); // 100.00
 
-    row("effect/color_overlay_blendmode.psd", "effect", 53.5, "layer 'ColorOverlayBlend': color overlay effect"); // 55.44
-    row("effect/multiple_effects.psd", "boxshadow", 26.0, "layer 'MultiEffect': color overlay effect"); // 27.91 (21.62)
+    // (color_overlay_blendmode, multiple_effects, gradient_overlay_linear and
+    // pattern_overlay_angle: drawn natively, in reactnative_overlays)
     row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect"); // 100.00
-    row("effect/gradient_overlay_linear.psd", "effect", 32.0, "layer 'Rectangle 1': gradient overlay effect"); // 33.91
-    row("effect/pattern_overlay_angle.psd", "effect", 0.0, "layer 'Rectangle 1': pattern overlay effect"); // 1.36
     row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect"); // 95.93
     row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': bevel and emboss effect"); // 100.00
     // Disabled effects are not drawn, so nothing is reported
