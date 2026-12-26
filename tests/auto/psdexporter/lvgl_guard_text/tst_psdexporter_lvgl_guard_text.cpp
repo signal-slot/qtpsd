@@ -51,10 +51,13 @@ struct Row { const char *file; double floor; };
 
 // Every text/*.psd of psd-zoo. floor = the score measured against the
 // Photoshop Image Data (Linux offscreen, LVGL v9.4.0 lvgl_capture harness)
-// minus 1.5, truncated to 0.1; the measured value is in the comment.
+// minus 1.5, truncated to 0.1; the measured value is in the comment. Rows
+// whose score fell when Photoshop's leading became the line space (the line
+// pitch matches the composite; the wider Montserrat wraps differently) keep
+// their earlier floor; both values are in the comment.
 static const Row rows[] = {
     {"text/align_center.psd", 89.2}, // 90.73
-    {"text/align_justify.psd", 96.5}, // 98.03
+    {"text/align_justify.psd", 96.5}, // 97.46 (Photoshop leading as line space; 98.03 with Montserrat's own line height)
     {"text/align_left.psd", 87.3}, // 88.82
     {"text/align_right.psd", 89.0}, // 90.58
     {"text/all_caps.psd", 82.2}, // 83.77
@@ -70,10 +73,10 @@ static const Row rows[] = {
     {"text/faux_bold.psd", 76.8}, // 78.34
     {"text/faux_italic.psd", 85.4}, // 86.90
     {"text/horizontal_scale.psd", 73.6}, // 75.11 (label transform scale; 74.24 unscaled)
-    {"text/hyphenation.psd", 96.3}, // 97.84
-    {"text/indent_lr.psd", 96.7}, // 98.28
+    {"text/hyphenation.psd", 96.3}, // 97.51 (Photoshop leading as line space; 97.84 with Montserrat's own line height)
+    {"text/indent_lr.psd", 96.7}, // 98.09 (Photoshop leading as line space; 98.28 with Montserrat's own line height)
     {"text/italic.psd", 79.8}, // 81.31
-    {"text/justify_all.psd", 96.6}, // 98.13
+    {"text/justify_all.psd", 96.6}, // 97.64 (Photoshop leading as line space; 98.13 with Montserrat's own line height)
     {"text/large_font.psd", 55.1}, // 56.64
     {"text/leading.psd", 90.9}, // 92.45
     {"text/list_alpha_lower.psd", 88.1}, // 89.64
@@ -82,7 +85,7 @@ static const Row rows[] = {
     {"text/list_bullet_bold_font.psd", 78.2}, // 79.75
     {"text/list_bullet_centered.psd", 87.6}, // 89.10
     {"text/list_bullet_colored.psd", 90.0}, // 91.54 (lv_spangroup; 91.21 as one lv_label)
-    {"text/list_bullet_paragraph_box.psd", 93.9}, // 95.43
+    {"text/list_bullet_paragraph_box.psd", 94.2}, // 95.72 (auto leading as line space; 95.43 without)
     {"text/list_bullet_three_tiers.psd", 92.3}, // 93.83
     {"text/list_bullet_with_effect.psd", 73.4}, // 74.92
     {"text/list_mixed_with_plain.psd", 93.4}, // 94.90
@@ -91,21 +94,21 @@ static const Row rows[] = {
     {"text/list_numbered_long.psd", 90.9}, // 92.42
     {"text/list_numbered_mixed_fonts.psd", 83.5}, // 85.01
     {"text/list_numbered_nested_alpha.psd", 92.9}, // 94.42
-    {"text/list_numbered_paragraph_box.psd", 93.3}, // 94.81
+    {"text/list_numbered_paragraph_box.psd", 93.3}, // 94.88 (auto leading as line space; 94.81 without)
     {"text/list_numbered_zero_prefix.psd", 89.4}, // 90.93
     {"text/list_roman_lower.psd", 88.3}, // 89.88
     {"text/list_roman_upper.psd", 87.3}, // 88.87
     {"text/list_two_layers.psd", 89.6}, // 91.18
-    {"text/long_content.psd", 97.6}, // 99.14
+    {"text/long_content.psd", 97.6}, // 98.68 (Photoshop leading as line space; 99.14 with Montserrat's own line height)
     {"text/mixed_fonts.psd", 88.1}, // 89.69
     {"text/mixed_styles.psd", 90.5}, // 92.02
-    {"text/multiline.psd", 88.5}, // 90.01
+    {"text/multiline.psd", 90.8}, // 92.32 (auto leading as line space; 90.01 without)
     {"text/multiple_text_layers.psd", 90.9}, // 92.49
     {"text/nobreak.psd", 98.5}, // 100.00
     {"text/on_shape.psd", 98.1}, // 99.61
-    {"text/paragraph_box.psd", 96.6}, // 98.10
-    {"text/paragraph_indent.psd", 96.9}, // 98.48
-    {"text/paragraph_spacing.psd", 97.5}, // 99.09
+    {"text/paragraph_box.psd", 96.6}, // 97.81 (Photoshop leading as line space; 98.10 with Montserrat's own line height)
+    {"text/paragraph_indent.psd", 96.9}, // 98.09 (Photoshop leading as line space; 98.48 with Montserrat's own line height)
+    {"text/paragraph_spacing.psd", 97.5}, // 98.13 (Photoshop leading as line space; 99.09 with Montserrat's own line height)
     {"text/positioned.psd", 90.7}, // 92.29
     {"text/rasterized.psd", 98.5}, // 100.00
     {"text/rotated.psd", 84.3}, // 85.84 (label transform rotation; 71.69 unrotated)

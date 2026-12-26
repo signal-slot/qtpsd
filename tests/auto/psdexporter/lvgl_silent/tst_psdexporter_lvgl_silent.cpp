@@ -268,8 +268,11 @@ void tst_PsdExporterLvglSilent::textLeading()
     QTemporaryDir dir;
     const QString psd = writeText(dir.path(), 0.0, 60.0, true);
     QVERIFY(!psd.isEmpty());
-    const auto r = exportAndCheck(psd, u"leading"_s);
+    // The leading of wrapped paragraph text is the label's line space now
+    // (60 px - Montserrat 24's 27 px line height), so it is not reported
+    const auto r = exportAndCheck(psd, u"leading"_s, false);
     QVERIFY(r.code.contains(u"lv_label_create"_s));
+    QVERIFY(r.code.contains(u"lv_obj_set_style_text_line_space(obj_1, 33, 0)"_s));
 }
 
 void tst_PsdExporterLvglSilent::keptLayersReportNothing()

@@ -35,12 +35,13 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_2 = lv_label_create(root);
         lv_obj_set_pos(obj_2, -78, 9);
-        lv_obj_set_size(obj_2, 320, 66);
+        lv_obj_set_size(obj_2, 320, 86);
         lv_label_set_long_mode(obj_2, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_2, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_2, &lv_font_montserrat_30, 0);
         lv_obj_set_style_text_letter_space(obj_2, 3, 0);
+        lv_obj_set_style_text_line_space(obj_2, 20, 0);
         lv_label_set_text(obj_2, "文字列中に\n改行");
     }
     {
@@ -87,12 +88,13 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_4 = lv_label_create(root);
         lv_obj_set_pos(obj_4, -18, 109);
-        lv_obj_set_size(obj_4, 172, 66);
+        lv_obj_set_size(obj_4, 172, 86);
         lv_label_set_long_mode(obj_4, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(obj_4, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_30, 0);
         lv_obj_set_style_text_letter_space(obj_4, 3, 0);
+        lv_obj_set_style_text_line_space(obj_4, 20, 0);
         lv_label_set_text(obj_4, "Shift\n+改行");
     }
     {
@@ -103,6 +105,7 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_text_color(obj_5, lv_color_hex(0xeac3c3), 0);
         lv_obj_set_style_text_font(obj_5, &lv_font_montserrat_24, 0);
         lv_obj_set_style_text_letter_space(obj_5, 2, 0);
+        lv_obj_set_style_text_line_space(obj_5, 15, 0);
         lv_label_set_text(obj_5, "段落テキストは折り返される");
     }
     return root;
