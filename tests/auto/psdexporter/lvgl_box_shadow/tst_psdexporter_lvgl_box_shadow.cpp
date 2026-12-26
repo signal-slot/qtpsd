@@ -131,9 +131,9 @@ void tst_PsdExporterLvglBoxShadow::boxShadow_data()
     QTest::newRow("normal red") << u"shape/rect_small.psd"_s
                                 << QVariantMap { { u"mode"_s, u"Nrml"_s }, { u"color"_s, u"#ff0000"_s } } << true
                                 << QStringList();
-    // A wide ellipse is drawn as a stadium: its shadow stays reported
+    // A wide ellipse is a vector-drawn path, not a box: its shadow stays reported
     QTest::newRow("wide ellipse") << u"shape/ellipse_wide.psd"_s << QVariantMap() << false
-                                  << QStringList { u"ellipse geometry"_s, u"drop shadow effect"_s };
+                                  << QStringList { u"drop shadow effect"_s };
     // A shape without fill: the box is not the shape's alpha
     QTest::newRow("no fill") << u"shape/no_fill.psd"_s << QVariantMap() << false
                              << QStringList { u"drop shadow effect"_s };

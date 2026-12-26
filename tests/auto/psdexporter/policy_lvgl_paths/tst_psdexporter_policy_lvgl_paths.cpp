@@ -3,9 +3,13 @@
 
 // No-rasterization policy (owner, 2026-12-23) for the LVGL exporter's complex
 // paths, gradient strokes, layer masks and soft (feathered) vector masks.
-// LVGL draws none of them, so the layer keeps its lv_obj / lv_image at its
-// place, the attribute is reported (layer name + attribute) and nothing is
-// drawn into an image to imitate it.
+// LVGL draws no gradient stroke, layer mask or soft vector mask, so the layer
+// keeps its lv_obj / lv_image at its place, the attribute is reported (layer
+// name + attribute) and nothing is drawn into an image to imitate it.
+// A complex path is drawn natively at run time: the generated C draws it
+// with lv_draw_vector on an lv_canvas (LV_USE_VECTOR_GRAPHIC). That is draw
+// commands, not an image: no image file is written for it either, and its
+// geometry is no longer reported.
 //
 // Inputs: the shape rows read psd-zoo PSDs (as the other LVGL tests do); they
 // are only used to see what the exporter keeps, reports and writes, never as
@@ -21,9 +25,11 @@
 #include <QtPsdCore/QPsdLayerMaskAdjustmentLayerData>
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 
 #include <QtCore/QBuffer>
+#include <QtCore/QDirIterator>
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QImage>
 #include <QtTest/QtTest>
@@ -108,7 +114,7 @@ QString writeFeatheredImage(const QString &dir, QString *error)
 }
 
 // Shape layer with a curved path of two subpaths (a four-knot blob with
-// Bezier handles and a small triangle), solid fill: LVGL draws no custom path
+// Bezier handles and a small triangle), solid fill
 QString writeCurvedShape(const QString &dir, QString *error)
 {
     using namespace PF::detail;
@@ -176,7 +182,9 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement_data()
     QTest::addColumn<QString>("file");
     QTest::addColumn<QString>("attribute");
 
-    // Complex paths: two subpaths on one layer, and a curved (bezier) path
+    // Complex paths: two subpaths on one layer, and a curved (bezier) path.
+    // They are vector-drawn by the generated code: "path geometry" must not
+    // be reported, and no image may be written
     QTest::newRow("multi-subpath path") << u"shape/multiple_on_layer.psd"_s << u"path geometry"_s;
     // (psd-zoo shape/path_bezier.psd holds only a saved path, no shape layer)
     QTest::newRow("curved path") << u"local:curved"_s << u"path geometry"_s;
@@ -208,11 +216,47 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement()
     const QRegularExpression at(u"lv_obj_set_pos\\(\\w+, %1, %2\\);"_s
                                     .arg(layer.rect.x()).arg(layer.rect.y()));
     QVERIFY2(at.match(r.code).hasMatch(), qPrintable(r.code));
-    // 2. the omission is reported with layer name and attribute
-    QVERIFY2(PA::isReported(r.unsupported, layer.name, attribute),
-             qPrintable(layer.name + u": "_s + attribute));
-    // 3. no image stands in for the shape: only the image layers have one
+    if (attribute == "path geometry"_L1) {
+        // 2. the path is drawn by the generated code (one canvas, one
+        // lv_draw_vector), so its geometry is not reported
+        QVERIFY2(!PA::isReported(r.unsupported, layer.name, attribute),
+                 qPrintable(layer.name + u": "_s + attribute));
+        QCOMPARE(r.code.count(u"lv_canvas_create("_s), 1);
+        QCOMPARE(r.code.count(u"lv_draw_vector(dsc);"_s), 1);
+        QVERIFY2(r.code.contains(u"lv_vector_path_move_to(path, "_s), qPrintable(r.code));
+        // ... and the canvas shows no image file
+        QCOMPARE(r.code.count(u"lv_image_set_src("_s), layer.imageLayers);
+        QVERIFY2(!r.code.contains(u"lv_canvas_set_buffer("_s), qPrintable(r.code));
+        if (file == "local:curved"_L1) {
+            // Both subpaths, closed. The curves keep their shape: as cubic
+            // segments, or as the many short lines QPainterPath makes of
+            // them when it combines the subpaths of a layer
+            QCOMPARE(r.code.count(u"lv_vector_path_move_to(path, "_s), 2);
+            QCOMPARE(r.code.count(u"lv_vector_path_close(path);"_s), 2);
+            const qsizetype cubics = r.code.count(u"lv_vector_path_cubic_to(path, "_s);
+            const qsizetype lines = r.code.count(u"lv_vector_path_line_to(path, "_s);
+            QVERIFY2(cubics == 4 || lines > 32, qPrintable(r.code));
+        }
+    } else {
+        // 2. the omission is reported with layer name and attribute
+        QVERIFY2(PA::isReported(r.unsupported, layer.name, attribute),
+                 qPrintable(layer.name + u": "_s + attribute));
+        QCOMPARE(r.code.count(u"lv_canvas_create("_s), 0);
+    }
+    // 3. no image stands in for the shape: only the image layers have one,
+    // and the export writes nothing but the C sources and those images
     QVERIFY2(r.images.size() <= layer.imageLayers, qPrintable(r.images.join(u", "_s)));
+    {
+        QStringList files;
+        QDirIterator it(r.dir, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString rel = QDir(r.dir).relativeFilePath(it.next());
+            if (rel != "main_screen.c"_L1 && rel != "main_screen.h"_L1 && !r.images.contains(rel)
+                && rel != QPsdExporterPlugin::unsupportedReportFileName())
+                files.append(rel);
+        }
+        QVERIFY2(files.isEmpty(), qPrintable(files.join(u", "_s)));
+    }
     for (const QString &image : r.images)
         QVERIFY2(!PA::codeMentionsLayer(QFileInfo(image).fileName(), layer.name), qPrintable(image));
     QCOMPARE(r.code.count(u"lv_image_create("_s), layer.imageLayers);
