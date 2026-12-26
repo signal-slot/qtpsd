@@ -111,7 +111,7 @@ private:
     // How the fill of a shape layer is drawn (shapeFill())
     enum class ShapeFill {
         Plain,      // a colour (backgroundColor, an SVG fill colour) or none
-        Gradient,   // an SVG LinearGradient or RadialGradient
+        Gradient,   // an SVG LinearGradient or RadialGradient (diamond, angle: a Pattern of shapes)
         Pattern,    // an SVG Pattern of the pattern image
         Omitted,    // left out (reported)
     };
@@ -1029,6 +1029,203 @@ bool svgGradientPaint(const QGradient *g, const QTransform &exportScale, const s
     return true;
 }
 
+// ---- Diamond and angle gradients as vector geometry ---------------------------
+// react-native-svg has no diamond and no conic gradient. Both are drawn as
+// native SVG shapes with native paints, inside a Pattern paint server that
+// covers the area the fill can reach (so that the fill keeps working as the
+// fill attribute of the shape's path, masks and strokes included):
+// - a diamond is four quadrants around the centre; in each the gradient
+//   position (|rx| + |ry|) / extent is linear, so each quadrant is a
+//   LinearGradient perpendicular to its diamond edge (exact);
+// - an angle gradient is a fan of wedges around the centre, each a solid
+//   colour of the gradient at its middle angle (at most 1 degree wide, so
+//   that the colour error is a fraction of one step of the gradient).
+// Opaque pieces overlap their neighbour slightly so that the antialiased
+// edges between them do not let the background through.
+
+// The gradient stops of a sampled fill gradient (as stopsFromSampled() in
+// QPsdShapeLayerItem makes them for the linear gradients): 64 evenly spaced
+// stops, or hard steps between the breaks for stripes
+QGradientStops sampledFillStops(const QPsdShapeLayerItem::FillGradient &fill)
+{
+    const auto at = [&](qreal t) {
+        const int n = int(fill.lut.size());
+        return QColor::fromRgba(fill.lut.at(qBound(0, qRound(qBound(0.0, t, 1.0) * (n - 1)), n - 1)));
+    };
+    QGradientStops stops;
+    if (!fill.stripes) {
+        constexpr int StopCount = 64;
+        for (int i = 0; i < StopCount; ++i) {
+            const qreal t = i / qreal(StopCount - 1);
+            stops.append({t, at(t)});
+        }
+        return stops;
+    }
+    constexpr qreal Epsilon = 1e-5;
+    QList<qreal> bounds = fill.breaks;
+    bounds.prepend(0.0);
+    bounds.append(1.0);
+    std::sort(bounds.begin(), bounds.end());
+    stops.append({0.0, at(0.0)});
+    for (int i = 0; i < bounds.size() - 1; ++i) {
+        const qreal t0 = qMax(bounds.at(i), Epsilon);
+        const qreal t1 = qMin(bounds.at(i + 1), 1.0 - Epsilon);
+        if (t1 - t0 <= 2 * Epsilon)
+            continue;
+        const QColor c = at((t0 + t1) / 2);
+        stops.append({t0 + Epsilon, c});
+        stops.append({t1 - Epsilon, c});
+    }
+    stops.append({1.0, at(1.0)});
+    return stops;
+}
+
+// SVG path data of a closed polygon
+QString svgPolygonData(const QList<QPointF> &points)
+{
+    QString d;
+    for (qsizetype i = 0; i < points.size(); ++i) {
+        d += (i == 0 ? u"M"_s : u" L"_s)
+            + QString::number(svgNumber(points.at(i).x()), 'g', 12) + u' '
+            + QString::number(svgNumber(points.at(i).y()), 'g', 12);
+    }
+    return d + u" Z"_s;
+}
+
+// Make paint a Pattern of the diamond ("Dmnd") or angle ("Angl") gradient
+// fill as vector geometry covering tile (layer pixels; the export scale in
+// patternTransform, colours mapped by color). The LinearGradients of a
+// diamond are added to defs with ids "<id of paint>q0".."q3". false for the
+// other types; opaque tells whether every pixel is opaque.
+bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, const QRectF &tile,
+                               const QTransform &exportScale, const std::function<QColor(const QColor &)> &color,
+                               QPsdExporterReactNativePlugin::Element *paint,
+                               QList<QPsdExporterReactNativePlugin::Element> *defs, bool *opaque)
+{
+    using Element = QPsdExporterReactNativePlugin::Element;
+    *opaque = false;
+    if ((fill.type != "Dmnd" && fill.type != "Angl") || fill.lut.isEmpty() || !(fill.extent > 0) || tile.isEmpty())
+        return false;
+    const QString id = paint->props.value("id"_L1).toString();
+    *opaque = std::all_of(fill.lut.cbegin(), fill.lut.cend(), [&](QRgb c) {
+        return color(QColor::fromRgba(c)).alpha() == 255;
+    });
+    // Photoshop samples these gradients at the integer pixel coordinates,
+    // SVG at the pixel centres (see brushFromSampledGradient())
+    const QPointF center = fill.center + QPointF(0.5, 0.5);
+    // A radius that reaches every corner of the tile from the centre
+    qreal reach = 1;
+    for (const QPointF &corner : { tile.topLeft(), tile.topRight(), tile.bottomLeft(), tile.bottomRight() })
+        reach = qMax(reach, QLineF(center, corner).length());
+    reach += 2;
+    const qreal angle = qDegreesToRadians(fill.angle);
+    const qreal cosA = std::cos(angle);
+    const qreal sinA = std::sin(angle);
+
+    paint->type = "Pattern"_L1;
+    paint->props.insert("patternUnits"_L1, u"userSpaceOnUse"_s);
+    paint->props.insert("x"_L1, svgNumber(tile.x()));
+    paint->props.insert("y"_L1, svgNumber(tile.y()));
+    paint->props.insert("width"_L1, svgNumber(tile.width()));
+    paint->props.insert("height"_L1, svgNumber(tile.height()));
+    const QString transform = svgTransform(exportScale);
+    if (!transform.isEmpty())
+        paint->props.insert("patternTransform"_L1, transform);
+
+    if (fill.type == "Dmnd") {
+        // Rotated coordinates as QPsdShapeLayerItem renders the diamond:
+        // rx = dx cos - dy sin, ry = dx sin + dy cos; back to the layer:
+        // dx = rx cos + ry sin, dy = -rx sin + ry cos
+        const auto toLayer = [&](qreal rx, qreal ry) {
+            return center + QPointF(rx * cosA + ry * sinA, -rx * sinA + ry * cosA);
+        };
+        const QGradientStops stops = sampledFillStops(fill);
+        const qreal overlap = *opaque ? 0.5 : 0;
+        const int signs[4][2] = { { 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 } };
+        for (int q = 0; q < 4; ++q) {
+            const qreal sx = signs[q][0];
+            const qreal sy = signs[q][1];
+            Element gradient;
+            gradient.type = "LinearGradient"_L1;
+            gradient.props.insert("id"_L1, u"%1q%2"_s.arg(id).arg(q));
+            gradient.props.insert("gradientUnits"_L1, u"userSpaceOnUse"_s);
+            // Position 0 at the centre, 1 on the diamond edge (rx + ry = extent)
+            const QPointF end = toLayer(sx * fill.extent / 2, sy * fill.extent / 2);
+            gradient.props.insert("x1"_L1, svgNumber(center.x()));
+            gradient.props.insert("y1"_L1, svgNumber(center.y()));
+            gradient.props.insert("x2"_L1, svgNumber(end.x()));
+            gradient.props.insert("y2"_L1, svgNumber(end.y()));
+            gradient.children = svgStops(stops, color);
+            defs->append(gradient);
+
+            Element quadrant;
+            quadrant.type = "Path"_L1;
+            quadrant.props.insert("d"_L1, svgPolygonData({
+                toLayer(-sx * overlap, -sy * overlap), toLayer(sx * reach, -sy * overlap),
+                toLayer(sx * reach, sy * reach), toLayer(-sx * overlap, sy * reach) }));
+            quadrant.props.insert("fill"_L1, svgUrl(u"%1q%2"_s.arg(id).arg(q)));
+            paint->children.append(quadrant);
+        }
+        return true;
+    }
+
+    // Angle: position t at the angle swept clockwise (on screen) from the
+    // gradient angle, which is counter-clockwise from +x with y up
+    QList<qreal> bounds;
+    constexpr int Steps = 360;
+    for (int i = 0; i <= Steps; ++i)
+        bounds.append(i / qreal(Steps));
+    if (fill.stripes)
+        bounds.append(fill.breaks);
+    std::sort(bounds.begin(), bounds.end());
+    bounds.erase(std::unique(bounds.begin(), bounds.end(), [](qreal a, qreal b) { return b - a < 1e-6; }), bounds.end());
+    const int n = int(fill.lut.size());
+    const auto colorAt = [&](qreal t) {
+        return color(QColor::fromRgba(fill.lut.at(qBound(0, qRound(qBound(0.0, t, 1.0) * (n - 1)), n - 1))));
+    };
+    // Wedges of one colour, consecutive equal colours merged
+    struct Wedge { qreal t0; qreal t1; QColor color; };
+    QList<Wedge> wedges;
+    for (qsizetype i = 0; i + 1 < bounds.size(); ++i) {
+        const qreal t0 = bounds.at(i);
+        const qreal t1 = bounds.at(i + 1);
+        if (t1 <= t0 || t0 >= 1)
+            continue;
+        const QColor c = colorAt((t0 + t1) / 2);
+        if (!wedges.isEmpty() && wedges.last().color == c)
+            wedges.last().t1 = qMin(t1, 1.0);
+        else
+            wedges.append({ t0, qMin(t1, 1.0), c });
+    }
+    // The point at sweep t; the arc between two points is replaced by its
+    // chords at most 10 degrees apart, outside the reach
+    constexpr qreal MaxChord = 10.0 / 360;
+    const qreal outer = reach / std::cos(qDegreesToRadians(5.0));
+    const auto at = [&](qreal t) {
+        const qreal a = angle - t * 2 * M_PI;
+        return center + QPointF(std::cos(a), -std::sin(a)) * outer;
+    };
+    const qreal overlap = *opaque ? 0.5 / 360 : 0;
+    for (qsizetype i = 0; i < wedges.size(); ++i) {
+        const auto &w = wedges.at(i);
+        // Each wedge reaches back over the end of the previous one (drawn
+        // before it); the first one starts at the gradient's own seam
+        const qreal t0 = i == 0 ? w.t0 : w.t0 - overlap;
+        QList<QPointF> points = { center };
+        const int chords = qMax(1, qCeil((w.t1 - t0) / MaxChord - 1e-9));
+        for (int k = 0; k <= chords; ++k)
+            points.append(at(t0 + (w.t1 - t0) * k / chords));
+        Element wedge;
+        wedge.type = "Path"_L1;
+        wedge.props.insert("d"_L1, svgPolygonData(points));
+        wedge.props.insert("fill"_L1, w.color.name(QColor::HexRgb).toUpper());
+        if (w.color.alpha() != 255)
+            wedge.props.insert("fillOpacity"_L1, QString::number(svgNumber(w.color.alphaF())));
+        paint->children.append(wedge);
+    }
+    return true;
+}
+
 // The GdFl descriptor of a gradient fill layer (empty without one)
 QHash<QByteArray, QVariant> gradientFillDescriptor(const QPsdAbstractLayerItem *item)
 {
@@ -1329,7 +1526,8 @@ QString blendModeName(QPsdBlend::Mode mode)
 // stops of QPsdShapeLayerItem::brush() already carry Photoshop's
 // interpolation, midpoints, opacity stops, reverse and reflection, and its
 // geometry the angle, scale and offset. React Native has no conic and no
-// diamond gradient, so those fills are left out; dither is ignored.
+// diamond gradient: those fills are SVG shapes with native paints
+// (svgGeometricGradientPaint()); dither is ignored.
 QPsdExporterReactNativePlugin::ShapeFill QPsdExporterReactNativePlugin::shapeFill(const QPsdShapeLayerItem *shape) const
 {
     // A gradient overlay effect replaces the fill (effectiveGradient()); it
@@ -1346,6 +1544,12 @@ QPsdExporterReactNativePlugin::ShapeFill QPsdExporterReactNativePlugin::shapeFil
                 reportOmitted(shape, u"gradient dither"_s);
             return ShapeFill::Gradient;
         }
+        // The angle gradient as a fan of wedges (svgGeometricGradientPaint())
+        if (g->type() == QGradient::ConicalGradient && shape->fillGradient().type == "Angl") {
+            if (gdfl.value("Dthr").toBool())
+                reportOmitted(shape, u"gradient dither"_s);
+            return ShapeFill::Gradient;
+        }
         if (g->type() == QGradient::ConicalGradient)
             reportOmitted(shape, u"angle gradient fill"_s);
         else
@@ -1354,6 +1558,12 @@ QPsdExporterReactNativePlugin::ShapeFill QPsdExporterReactNativePlugin::shapeFil
     }
     if (brush.style() == Qt::TexturePattern) {
         // The diamond gradient (QPsdShapeLayerItem renders it as an image)
+        // as four quadrants (svgGeometricGradientPaint())
+        if (shape->fillGradient().type == "Dmnd") {
+            if (gdfl.value("Dthr").toBool())
+                reportOmitted(shape, u"gradient dither"_s);
+            return ShapeFill::Gradient;
+        }
         if (type == "Dmnd")
             reportOmitted(shape, u"diamond gradient fill"_s);
         else
@@ -1392,7 +1602,18 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
     Element paint;
     paint.props.insert("id"_L1, id);
 
-    if (kind == ShapeFill::Gradient) {
+    if (kind == ShapeFill::Gradient && (shape->fillGradient().type == "Dmnd" || shape->fillGradient().type == "Angl")) {
+        // Vector geometry in a Pattern covering the layer rect and the
+        // canvas (a vector mask below full density shows the fill there)
+        QRectF tile = QRectF(QPointF(), QSizeF(shape->rect().size()))
+            | QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvasSize()));
+        tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
+                      QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
+        QList<Element> gradients;
+        if (!svgGeometricGradientPaint(shape->fillGradient(), tile, exportScale, color, &paint, &gradients, opaque))
+            return u"none"_s;
+        svgDefs(svg).children.append(gradients);
+    } else if (kind == ShapeFill::Gradient) {
         const QGradient *g = shape->brush().gradient();
         if (!g || !svgGradientPaint(g, exportScale, color, &paint))
             return u"none"_s;

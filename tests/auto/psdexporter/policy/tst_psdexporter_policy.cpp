@@ -262,8 +262,9 @@ void tst_PsdExporterPolicy::unsupportedRows()
     for (const PA::Exporter e : PA::allExporters()) {
         // No exporter draws a diamond gradient natively (inventory: fills),
         // except LVGL for right angles (the fixture's 90 degrees): four
-        // quadrant lv_obj with linear gradients, nothing to report
-        if (e != PA::LVGL)
+        // quadrant lv_obj with linear gradients, nothing to report; React
+        // Native draws it as SVG quadrants with LinearGradients
+        if (e != PA::LVGL && e != PA::ReactNative)
             add(e, PF::GradientDiamondId, u"diamond gradient fill"_s);
 
         // Flutter draws the outer glow, the stroke effect and Dissolve
@@ -283,9 +284,8 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // Stroke effect on text: the QML targets and Flutter draw an outline
         if (e == PA::Slint || e == PA::LVGL || e == PA::ReactNative)
             add(e, PF::TextStrokeId, u"stroke effect"_s);
-        // Angle gradient: only React Native has no conic gradient
-        if (e == PA::ReactNative)
-            add(e, PF::GradientAngleId, u"angle gradient fill"_s);
+        // Angle gradient: React Native draws it as SVG wedges, the others
+        // have a conic gradient
     }
 }
 

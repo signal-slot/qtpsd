@@ -22,8 +22,8 @@ using namespace Qt::StringLiterals;
 //  - pattern fills are an SVG Pattern of the pattern image (allowed raster);
 //  - what React Native cannot draw keeps the shape and leaves the attribute
 //    out, reported as "layer '<name>': <attribute>" (unsupportedAttributes()):
-//    Angle and Diamond gradients (no native construct: the fill is omitted,
-//    so those rows score near 0, which is correct) and dither (ignored).
+//    dither (ignored). Angle and Diamond gradients are SVG shapes with
+//    native paints in a Pattern (reactnative_gradients).
 // Nothing is rasterized from the composite. Each file is exported, rendered
 // with scripts/reactnative2png.sh and scored against the file's Photoshop
 // Image Data (the only ground truth) with the metric of
@@ -109,16 +109,12 @@ void tst_ReactNativeFills::addRows()
     row("psb/pattern_fill.psb", 99.5, { pattern });                                         // 99.97
     row("shape/pattern_fill_angle.psd", 99.5, { pattern });                                 // 99.97
 
-    // No native construct: the fill is left out (0.00, 2.03, 0.00 and 0.28
-    // measured; the floor only guards the export and the capture)
-    row("fill/gradient_angle.psd", 0.0, {},
-        { u"layer 'Angle Gradient': angle gradient fill"_s });
-    row("fill/gradient_interp_perceptual_angle.psd", 0.0, {},
-        { u"layer 'Gradient Fill 1': angle gradient fill"_s });
-    row("fill/gradient_diamond.psd", 0.0, {},
-        { u"layer 'Diamond Gradient': diamond gradient fill"_s });
-    row("fill/gradient_interp_perceptual_diamond.psd", 0.0, {},
-        { u"layer 'Gradient Fill 1': diamond gradient fill"_s });
+    // Diamond and angle gradients are native vector geometry in an SVG
+    // Pattern (scored in reactnative_gradients)
+    row("fill/gradient_angle.psd", 96.8, { pattern });
+    row("fill/gradient_interp_perceptual_angle.psd", 97.2, { pattern });
+    row("fill/gradient_diamond.psd", 93.2, { pattern });
+    row("fill/gradient_interp_perceptual_diamond.psd", 95.7, { pattern });
 }
 
 static QString readComponents(const QString &exportDir)
