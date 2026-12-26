@@ -87,12 +87,13 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     row("group/passthrough.psd", 49.0,  // 51.00
         {});
     // (mask/clipping_chain.psd is clipped natively now: reactnative_masks)
-    // A Normal colour overlay at full opacity is native (reactnative_effects)
-    row("effect/color_overlay_blendmode.psd", 53.0,  // 55.44
-        { u"layer 'ColorOverlayBlend': color overlay effect"_s });
+    // Colour overlays are native: tintColor at Normal and full opacity
+    // (reactnative_effects), else an Svg above the image (reactnative_overlays)
+    row("effect/color_overlay_blendmode.psd", 98.0,  // 100.00
+        {});
     // Drop shadows are native boxShadow / textShadow (reactnative_effects)
-    row("effect/multiple_effects.psd", 26.0,  // 27.91
-        { u"layer 'MultiEffect': color overlay effect"_s });
+    row("effect/multiple_effects.psd", 97.5,  // 99.30
+        {});
     row("text/with_effect.psd", 97.5, {});    // 99.99
     // A document without layers: the whole merged.png. Not rendered here,
     // ReactNativeCapture::exportAndCapture() refuses models without rows
@@ -226,6 +227,10 @@ void tst_ReactNativeFallback::structure()
             if (shadowStyles.contains(m.next().captured(1)))
                 --elements;
         }
+        // nor the overlay effect Svgs right above a layer (pointerEvents none)
+        static const QRegularExpression overlaySvgRe(u"<Svg [^>]*pointerEvents=\"none\""_s);
+        for (auto m = overlaySvgRe.globalMatch(tsx); m.hasNext(); m.next())
+            --elements;
         // The plain pass-through group of group/passthrough.psd, which holds a
         // multiply layer, has no element: its child goes to the parent so it
         // blends with what lies below the group (reactnative_blend)
