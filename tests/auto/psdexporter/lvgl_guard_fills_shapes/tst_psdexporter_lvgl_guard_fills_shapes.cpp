@@ -83,12 +83,12 @@ static const Row rows[] = {
     {"fill/vs_opacity.psd", 98.5}, // measured 100.00
     {"shape/circle.psd", 98.5}, // measured 100.00
     {"shape/ellipse.psd", 98.5}, // measured 100.00
-    {"shape/ellipse_tall.psd", 86.5}, // measured 88.00; reported omission: Tall Ellipse: ellipse geometry
-    {"shape/ellipse_wide.psd", 87.39}, // measured 88.89; reported omission: Wide Ellipse: ellipse geometry
+    {"shape/ellipse_tall.psd", 98.07}, // measured 99.57; vector-drawn ellipse (was 88.00 as a stadium)
+    {"shape/ellipse_wide.psd", 98.17}, // measured 99.67; vector-drawn ellipse (was 88.89 as a stadium)
     {"shape/gradient_fill.psd", 98.5}, // measured 100.00
     {"shape/gradient_fill_perceptual.psd", 98.5}, // measured 100.00
     {"shape/gradient_fill_stripes.psd", 98.5}, // measured 100.00
-    {"shape/multiple_on_layer.psd", 0}, // measured 3.31, smoke only; reported omission: Two Rects: path geometry
+    {"shape/multiple_on_layer.psd", 98.5}, // measured 100.00; vector-drawn path (was 3.31 as an empty object)
     {"shape/multiple_paths.psd", 98.5}, // measured 100.00
     {"shape/no_fill.psd", 98.5}, // measured 100.00
     {"shape/path_bezier.psd", 98.5}, // measured 100.00

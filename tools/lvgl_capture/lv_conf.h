@@ -41,6 +41,13 @@
 
 #define LV_GRADIENT_MAX_STOPS 8
 
+/* Vector drawing (lv_draw_vector on a canvas layer, rendered by the bundled
+ * ThorVG): shape layers with a custom path or an ellipse */
+#define LV_USE_FLOAT 1
+#define LV_USE_MATRIX 1
+#define LV_USE_VECTOR_GRAPHIC 1
+#define LV_USE_THORVG_INTERNAL 1
+
 /*====================
    LOGGING
  *====================*/
@@ -100,6 +107,7 @@
 #define LV_USE_LABEL 1
 #define LV_USE_SPAN 1    /* lv_spangroup: text with mixed run styles */
 #define LV_USE_IMAGE 1
+#define LV_USE_CANVAS 1  /* vector-drawn shape paths */
 #define LV_USE_BUTTON 1
 #define LV_USE_SLIDER 1
 

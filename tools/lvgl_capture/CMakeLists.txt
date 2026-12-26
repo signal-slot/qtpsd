@@ -27,5 +27,12 @@ add_library(capture_harness STATIC main.c)
 target_link_libraries(capture_harness PRIVATE lvgl)
 target_include_directories(capture_harness PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# ThorVG (LV_USE_THORVG_INTERNAL in lv_conf.h, for vector drawing) is C++:
+# the generated C is then linked with the C++ runtime as well
+set(LVGL_EXTRA_LIBS "")
+if(TARGET lvgl_thorvg)
+    set(LVGL_EXTRA_LIBS "${CMAKE_CURRENT_BINARY_DIR}/_deps/lvgl-build/lib/liblvgl_thorvg.a -lstdc++")
+endif()
+
 # Build metadata consumed by scripts/lvgl2png.sh
 configure_file(capture_env.sh.in capture_env.sh @ONLY)
