@@ -73,6 +73,10 @@ void tst_ReactNativeBlend::addRows()
     row("blend_mode/saturation.psd", "saturation", "", 98.0); // 100.00
     row("blend_mode/screen.psd", "screen", "", 98.0); // 100.00
     row("blend_mode/softlight.psd", "soft-light", "", 98.0); // 100.00
+    // A pass-through group does not isolate: its blended child is emitted next
+    // to the group's siblings, so it blends with what lies below the group
+    // (51.00 before)
+    row("group/passthrough.psd", "multiply", "", 98.5); // 100.00
     // Modes React Native lacks: the layer is kept drawn Normal and reported
     row("blend_mode/darkercolor.psd", "", "blend mode DarkerColor", 98.0); // 100.00
     row("blend_mode/dissolve.psd", "", "blend mode Dissolve", 67.0); // 68.86

@@ -215,7 +215,11 @@ void tst_ReactNativeFallback::structure()
             if (shadowStyles.contains(m.next().captured(1)))
                 --elements;
         }
-        QCOMPARE(elements, keptLayers(model));
+        // The plain pass-through group of group/passthrough.psd, which holds a
+        // multiply layer, has no element: its child goes to the parent so it
+        // blends with what lies below the group (reactnative_blend)
+        const int flattenedGroups = file == u"group/passthrough.psd"_s ? 1 : 0;
+        QCOMPARE(elements, keptLayers(model) - flattenedGroups);
     }
 
     for (const QString &omission : omissions) {
