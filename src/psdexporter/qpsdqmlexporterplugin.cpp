@@ -1354,6 +1354,13 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
     if (!adj || parent->children.isEmpty())
         return;
 
+    // Qt Quick's software renderer does not run ShaderEffect: NoGPU leaves the
+    // layers below unadjusted and reports the adjustment layer.
+    if (effectMode() == NoGPU) {
+        reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(adj->adjustmentKey())));
+        return;
+    }
+
     const QByteArray key = adj->adjustmentKey();
     const auto ali = item->record().additionalLayerInformation();
     // ALI data may be a QVariantMap (custom plugins) or QPsdDescriptor (v16descriptor plugin)

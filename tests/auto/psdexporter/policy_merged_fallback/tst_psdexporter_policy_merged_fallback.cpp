@@ -113,14 +113,11 @@ void tst_PsdExporterPolicyMergedFallback::blendAndAdjustment()
     QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::MultiplyLayerName), u"blend mode Multiply"_s),
              qPrintable(r.code));
     QVERIFY(PA::isReported(r.unsupported, QString::fromLatin1(GroupName), u"group blend mode Multiply"_s));
-    // Qt for MCUs does not apply the Levels layer and reports it. NoGPU still
-    // emits the adjustment ShaderEffect (it is applied, not reported), so the
-    // line is checked for Qt for MCUs only.
-    if (exporter == PA::QtForMCU) {
-        QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::LevelsLayerName),
-                                u"adjustment layer Levels"_s),
-                 qPrintable(r.code));
-    }
+    // Neither target runs the adjustment: it is reported, not emitted
+    QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::LevelsLayerName),
+                            u"adjustment layer Levels"_s),
+             qPrintable(r.code));
+    QVERIFY2(!r.code.contains(u"ShaderEffect"_s), qPrintable(r.code));
 
     // Only the image layers' own files: at most one per pixel layer
     QVERIFY2(r.images.size() <= 3, qPrintable(r.images.join(u',')));
