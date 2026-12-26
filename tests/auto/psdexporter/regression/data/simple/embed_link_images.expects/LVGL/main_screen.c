@@ -29,8 +29,11 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_2 = lv_image_create(root);
-        lv_obj_set_pos(obj_2, 58, 16);
-        lv_obj_set_size(obj_2, 36, 48);
+        lv_obj_set_pos(obj_2, 12, -24);
+        lv_obj_set_size(obj_2, 128, 128);
+        lv_image_set_pivot(obj_2, 64, 64);
+        lv_image_set_scale_x(obj_2, 128);
+        lv_image_set_scale_y(obj_2, 128);
         lv_image_set_src(obj_2, "A:images/qtquick_1.png");
     }
     {
@@ -41,8 +44,11 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_4 = lv_image_create(root);
-        lv_obj_set_pos(obj_4, 150, 79);
-        lv_obj_set_size(obj_4, 36, 48);
+        lv_obj_set_pos(obj_4, 104, 39);
+        lv_obj_set_size(obj_4, 128, 128);
+        lv_image_set_pivot(obj_4, 64, 64);
+        lv_image_set_scale_x(obj_4, 128);
+        lv_image_set_scale_y(obj_4, 128);
         lv_image_set_src(obj_4, "A:images/slint.png");
     }
     {
@@ -53,8 +59,11 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_6 = lv_image_create(root);
-        lv_obj_set_pos(obj_6, 240, 82);
-        lv_obj_set_size(obj_6, 32, 40);
+        lv_obj_set_pos(obj_6, 197, 38);
+        lv_obj_set_size(obj_6, 128, 128);
+        lv_image_set_pivot(obj_6, 64, 64);
+        lv_image_set_scale_x(obj_6, 100);
+        lv_image_set_scale_y(obj_6, 100);
         lv_image_set_src(obj_6, "A:images/flutter.png");
     }
     {
