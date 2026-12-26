@@ -3,6 +3,7 @@
 
 #include <QtTest/QtTest>
 #include "policyfixtures.h"
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -206,7 +207,7 @@ void tst_PsdExporterLvglBake::exportBaked_data()
         QTest::newRow(qPrintable(file)) << file << u"blend mode "_s;
     }
     const char *adjustments[] = {
-        "black_white", "brightness", "brightness_legacy", "exposure", "invert", "threshold",
+        "black_white", "brightness", "brightness_legacy", "exposure", "threshold",
         "posterize", "levels_perchannel", "gradient_map_custom", "with_mask", "clipped",
         "gradient_map",
     };
@@ -227,6 +228,8 @@ void tst_PsdExporterLvglBake::exportBaked_data()
     QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << QString();
     // A Multiply group: a native LVGL blend mode on the group container
     QTest::newRow("group/blend_mode") << u"group/blend_mode.psd"_s << QString();
+    // Invert: drawn exactly as a DIFFERENCE overlay (outputAdjustment)
+    QTest::newRow("adjustment/invert") << u"adjustment/invert.psd"_s << QString();
     // Clipped to opaque rectangular image layers: clipped natively (clipRectBase)
     QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << QString();
     QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << QString();
@@ -259,10 +262,11 @@ void tst_PsdExporterLvglBake::exportBaked()
             ++nativeObjects;
     }
 
-    // Every visible layer keeps a native object; adjustment layers emit
-    // nothing and are reported
+    // Every visible layer keeps a native object; adjustment layers are
+    // reported, unless drawn exactly as blend-mode overlays (Invert, ...)
     QStringList layerNames;
     QStringList adjustments;
+    QStringList exactKinds; // per-channel kinds outputAdjustment may draw exactly
     int nativeLeaves = 0;
     std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
         for (int r = 0; r < model.rowCount(parent); ++r) {
@@ -270,8 +274,12 @@ void tst_PsdExporterLvglBake::exportBaked()
             const auto *item = model.layerItem(index);
             QVERIFY(item);
             layerNames << item->name();
-            if (item->type() == QPsdAbstractLayerItem::Adjustment)
+            if (item->type() == QPsdAbstractLayerItem::Adjustment) {
+                const QByteArray key = static_cast<const QPsdAdjustmentLayerItem *>(item)->adjustmentKey();
+                if (QList<QByteArray> { "brit", "levl", "curv", "expA", "nvrt" }.contains(key))
+                    exactKinds << item->name();
                 adjustments << item->name();
+            }
             else if (visibleInModel(model, index) && item->type() != QPsdAbstractLayerItem::Folder
                      && !item->rect().isEmpty())
                 ++nativeLeaves;
@@ -287,6 +295,8 @@ void tst_PsdExporterLvglBake::exportBaked()
         bool found = false;
         for (const auto &u : omitted)
             found |= u.layerName == name && u.attribute.startsWith("adjustment layer "_L1);
+        if (!found && exactKinds.contains(name) && source.code.contains("LV_BLEND_MODE_"_L1))
+            continue;
         QVERIFY2(found, qPrintable(u"adjustment layer '%1' is not reported"_s.arg(name)));
     }
     for (const auto &u : omitted)
@@ -356,13 +366,14 @@ void tst_PsdExporterLvglBake::policyFixtures_data()
     QTest::addColumn<QString>("layer");
     // Expected report for the layer, in order
     QTest::addColumn<QStringList>("attributes");
-    // Objects the layer is exported as (0: none, an adjustment layer)
+    // Objects the layer is exported as (an adjustment layer: its blend-mode
+    // overlays, none when it has no native form)
     QTest::addColumn<int>("objects");
     namespace PF = PolicyFixtures;
     QTest::newRow("dissolve") << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
                               << QStringList { u"blend mode Dissolve"_s } << 1;
     QTest::newRow("levels") << QString::fromLatin1(PF::LevelsId) << QString::fromLatin1(PF::LevelsLayerName)
-                            << QStringList { u"adjustment layer Levels"_s } << 0;
+                            << QStringList { u"adjustment layer Levels"_s } << 2;
     QTest::newRow("multiply") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
                               << QStringList() << 1;
     QTest::newRow("effects_shape") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
