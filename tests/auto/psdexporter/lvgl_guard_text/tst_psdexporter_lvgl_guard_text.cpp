@@ -69,7 +69,7 @@ static const Row rows[] = {
     {"text/emoji.psd", 38.9}, // 40.44
     {"text/faux_bold.psd", 76.8}, // 78.34
     {"text/faux_italic.psd", 85.4}, // 86.90
-    {"text/horizontal_scale.psd", 72.7}, // 74.24
+    {"text/horizontal_scale.psd", 73.6}, // 75.11 (label transform scale; 74.24 unscaled)
     {"text/hyphenation.psd", 96.3}, // 97.84
     {"text/indent_lr.psd", 96.7}, // 98.28
     {"text/italic.psd", 79.8}, // 81.31
@@ -108,7 +108,7 @@ static const Row rows[] = {
     {"text/paragraph_spacing.psd", 97.5}, // 99.09
     {"text/positioned.psd", 90.7}, // 92.29
     {"text/rasterized.psd", 98.5}, // 100.00
-    {"text/rotated.psd", 70.1}, // 71.69
+    {"text/rotated.psd", 84.3}, // 85.84 (label transform rotation; 71.69 unrotated)
     {"text/single_text_layer.psd", 91.9}, // 93.47
     {"text/small_caps.psd", 78.9}, // 80.42
     {"text/small_font.psd", 96.9}, // 98.41
@@ -116,7 +116,7 @@ static const Row rows[] = {
     {"text/tracking.psd", 75.3}, // 76.81
     {"text/underline.psd", 77.2}, // 78.75
     {"text/vertical.psd", 87.5}, // 89.02
-    {"text/vertical_scale.psd", 66.6}, // 68.18
+    {"text/vertical_scale.psd", 76.5}, // 78.08 (label transform scale; 68.18 unscaled)
     {"text/white_on_black.psd", 97.1}, // 98.68
     {"text/with_color.psd", 97.9}, // 99.42
     {"text/with_effect.psd", 67.2}, // 68.70
