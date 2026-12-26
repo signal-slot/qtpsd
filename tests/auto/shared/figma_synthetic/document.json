@@ -537,6 +537,76 @@
                     "styleOverrideTable": {}
                   },
                   {
+                    "id": "1:21",
+                    "name": "Tilt Point",
+                    "type": "TEXT",
+                    "visible": true,
+                    "absoluteBoundingBox": {
+                      "x": 235.2232,
+                      "y": 480,
+                      "width": 51.0248,
+                      "height": 47.2342
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 235.2232,
+                      "y": 480,
+                      "width": 51.0248,
+                      "height": 47.2342
+                    },
+                    "size": {
+                      "x": 46,
+                      "y": 24
+                    },
+                    "relativeTransform": [
+                      [
+                        0.788,
+                        -0.6157,
+                        70
+                      ],
+                      [
+                        0.6157,
+                        0.788,
+                        240
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 1,
+                          "g": 1,
+                          "b": 1,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "NORMAL",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "characters": "Turn",
+                    "style": {
+                      "fontFamily": "Inter",
+                      "fontPostScriptName": "Inter-Regular",
+                      "fontWeight": 400,
+                      "fontSize": 20,
+                      "textAlignHorizontal": "LEFT",
+                      "textAlignVertical": "TOP",
+                      "letterSpacing": 0,
+                      "lineHeightPx": 24,
+                      "lineHeightUnit": "INTRINSIC_%",
+                      "textAutoResize": "WIDTH_AND_HEIGHT"
+                    },
+                    "characterStyleOverrides": [],
+                    "styleOverrideTable": {}
+                  },
+                  {
                     "id": "1:17",
                     "name": "Overflow",
                     "type": "RECTANGLE",

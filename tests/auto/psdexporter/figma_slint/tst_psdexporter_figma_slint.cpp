@@ -580,7 +580,7 @@ int findChildElement(const QList<SlintElement> &els, int parent, const QString &
 }
 
 struct Fixture {
-    QJsonObject frame, bar, arc, sector, up, down, card;
+    QJsonObject frame, bar, arc, sector, up, down, point, card;
 };
 
 bool loadFixture(const QString &json, Fixture *f)
@@ -597,9 +597,10 @@ bool loadFixture(const QString &json, Fixture *f)
     f->sector = findNode(doc, u"Sector"_s);
     f->up = findNode(doc, u"Tilt Up"_s);
     f->down = findNode(doc, u"Tilt Down"_s);
+    f->point = findNode(doc, u"Tilt Point"_s);
     f->card = findNode(doc, u"Card"_s);
     return !f->frame.isEmpty() && !f->bar.isEmpty() && !f->arc.isEmpty() && !f->sector.isEmpty()
-        && !f->up.isEmpty() && !f->down.isEmpty() && !f->card.isEmpty();
+        && !f->up.isEmpty() && !f->down.isEmpty() && !f->point.isEmpty() && !f->card.isEmpty();
 }
 } // namespace
 
@@ -666,10 +667,36 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
     QVERIFY(label >= 0);
     QVERIFY(!els[label].raw.contains(u"transform-rotation"_s));
 
+    // Tilt Point, a rotated point text (textAutoResize WIDTH_AND_HEIGHT): the
+    // same native rotation. Its box is the node's own size at the node's
+    // origin (relativeTransform), turned by the node's angle about that
+    // corner, and it neither wraps nor clips like a paragraph box.
+    {
+        QCOMPARE(fx.point["style"_L1]["textAutoResize"_L1].toString(), u"WIDTH_AND_HEIGHT"_s);
+        const int point = findText(els, fx.point["characters"_L1].toString());
+        QVERIFY(point >= 0);
+        QCOMPARE(els[point].parent, frame);
+        const auto &e = els[point];
+        const QTransform t = relativeTransform(fx.point);
+        const double angle = qRadiansToDegrees(std::atan2(t.m12(), t.m11()));
+        QVERIFY(qAbs(angle) > 1);
+        QVERIFY2(qAbs(rawNumber(e, u"transform-rotation"_s) - angle) < 0.05,
+                 qPrintable(u"Tilt Point: %1 != %2"_s.arg(e.raw.value(u"transform-rotation"_s)).arg(angle)));
+        QCOMPARE(e.raw.value(u"transform-origin"_s), u"{ x: 0px, y: 0px }"_s);
+        QVERIFY2(qAbs(e.props.value("x"_L1) - t.dx()) <= 1,
+                 qPrintable(u"Tilt Point x %1, expected %2"_s.arg(e.props.value("x"_L1)).arg(t.dx())));
+        QVERIFY2(qAbs(e.props.value("y"_L1) - t.dy()) <= 1,
+                 qPrintable(u"Tilt Point y %1, expected %2"_s.arg(e.props.value("y"_L1)).arg(t.dy())));
+        QVERIFY(qAbs(e.props.value("width"_L1) - nodeSize(fx.point).width()) <= 1);
+        QVERIFY(qAbs(e.props.value("height"_L1) - nodeSize(fx.point).height()) <= 1);
+        QVERIFY(!e.raw.contains(u"wrap"_s));
+        QCOMPARE(e.raw.value(u"horizontal-alignment"_s), u"left"_s);
+    }
+
     // The rotation is drawn, so it is not reported as omitted
     QFile report(out.filePath("unsupported_attributes.txt"));
     const QString reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()) : QString();
-    for (const auto &node : { fx.up, fx.down })
+    for (const auto &node : { fx.up, fx.down, fx.point })
         QVERIFY2(!reported.contains(node["name"_L1].toString() + "\ttext transform"_L1), qPrintable(reported));
 
     // Bar: a Path over the rotated bounding box whose outline encloses the
@@ -873,7 +900,7 @@ void tst_PsdExporterFigmaSlint::rotationArcsPixels()
     }
 
     // Rotated texts: light ink inside each turned box
-    for (const auto &node : { fx.up, fx.down }) {
+    for (const auto &node : { fx.up, fx.down, fx.point }) {
         const QTransform t = relativeTransform(node);
         const QSizeF s = nodeSize(node);
         int ink = 0;
@@ -881,6 +908,34 @@ void tst_PsdExporterFigmaSlint::rotationArcsPixels()
             for (double v = 0.1; v <= 0.9; v += 0.05)
                 ink += light(pixel(t.map(QPointF(u * s.width(), v * s.height()))));
         QVERIFY2(ink >= 10, qPrintable(u"%1: %2 ink samples"_s.arg(node["name"_L1].toString()).arg(ink)));
+    }
+
+    // Tilt Point (rotated point text): its ink lies in its turned box. Count
+    // the light pixels of its bounding box inside the turned box and those
+    // more than 4px away from it; a wrong angle or origin moves the ink out.
+    {
+        const QTransform t = relativeTransform(fx.point);
+        const QRectF local(QPointF(0, 0), nodeSize(fx.point));
+        const QRectF grown = local.adjusted(-4, -4, 4, 4);
+        const QTransform toLocal = t.inverted();
+        const QRect area = t.mapRect(local).toAlignedRect();
+        int inside = 0;
+        int outside = 0;
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            for (int x = area.left(); x <= area.right(); ++x) {
+                if (!light(pixel(QPointF(x, y))))
+                    continue;
+                const QPointF l = toLocal.map(QPointF(x + 0.5, y + 0.5));
+                if (local.contains(l))
+                    ++inside;
+                else if (!grown.contains(l))
+                    ++outside;
+            }
+        }
+        QVERIFY2(inside >= 20, qPrintable(u"Tilt Point: %1 ink pixels in its turned box"_s.arg(inside)));
+        QVERIFY2(outside * 5 <= inside,
+                 qPrintable(u"Tilt Point: %1 ink pixels outside its turned box, %2 inside"_s.arg(outside).arg(inside)));
+        qInfo("Tilt Point: %d ink pixels inside its turned box, %d outside", inside, outside);
     }
 }
 

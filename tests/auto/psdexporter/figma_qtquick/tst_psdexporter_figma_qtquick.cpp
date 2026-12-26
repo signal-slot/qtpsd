@@ -274,7 +274,7 @@ void tst_PsdExporterFigmaQtQuick::selectSize(int size)
         for (const auto &name : { u"Section 1"_s, u"Frame A"_s, u"Frame B"_s, u"Card"_s, u"Badge"_s,
                                   u"Overflow"_s, u"Inner"_s, u"Dot"_s, u"Hidden"_s, u"Arc"_s, u"Row"_s,
                                   u"Cell 1"_s, u"Cell 2"_s, u"Cell 3"_s, u"Bar"_s, u"Tilt Up"_s,
-                                  u"Tilt Down"_s })
+                                  u"Tilt Down"_s, u"Tilt Point"_s })
             QVERIFY2(m_nodes.contains(name), qPrintable(name));
     }
     m_size = size;
@@ -776,7 +776,7 @@ void tst_PsdExporterFigmaQtQuick::rotatedTexts()
     for (auto it = rotationLine.globalMatch(qml); it.hasNext();)
         rotations.append(it.next().captured(1).toDouble());
 
-    for (const auto &name : { u"Tilt Up"_s, u"Tilt Down"_s }) {
+    for (const auto &name : { u"Tilt Up"_s, u"Tilt Down"_s, u"Tilt Point"_s }) {
         const Node text = m_nodes.value(name);
         QCOMPARE(text.type, u"TEXT"_s);
         const Node parent = m_nodes.value(text.parent);
@@ -818,6 +818,87 @@ void tst_PsdExporterFigmaQtQuick::rotatedTexts()
         QVERIFY2(outside * 5 <= inside,
                  qPrintable(u"%1: %2 ink pixels outside its rotated box, %3 inside"_s
                                 .arg(name).arg(outside).arg(inside)));
+    }
+
+    // 'Tilt Point', a rotated point text (textAutoResize WIDTH_AND_HEIGHT):
+    // its own Text element carries the node's angle, turns about its top left
+    // corner, and that corner (position in Frame A plus the Translate of the
+    // rounded-off fraction) lies on the node's rotated left edge: 0 along the
+    // node's x axis from the node's origin. Along the node's y axis the box
+    // top is the first baseline minus the font's ascent in whole pixels
+    // (computeTextBounds), so it may sit up to 2px off the Figma box top.
+    {
+        QFile file(m_json);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject node = FigmaSynthetic::findNode(
+            QJsonDocument::fromJson(file.readAll()).object().value("document"_L1).toObject(), u"Tilt Point"_s);
+        QCOMPARE(node.value("style"_L1).toObject().value("textAutoResize"_L1).toString(), u"WIDTH_AND_HEIGHT"_s);
+        const QString characters = node.value("characters"_L1).toString();
+        const auto rt = node.value("relativeTransform"_L1).toArray();
+        const auto r0 = rt.at(0).toArray();
+        const auto r1 = rt.at(1).toArray();
+        const QTransform t(r0.at(0).toDouble(), r1.at(0).toDouble(), r0.at(1).toDouble(),
+                           r1.at(1).toDouble(), r0.at(2).toDouble(), r1.at(2).toDouble());
+        const qreal angle = qRadiansToDegrees(std::atan2(t.m12(), t.m11()));
+
+        // The Text block: from its 'Text {' line to the closing brace at the
+        // same indentation
+        const QStringList lines = qml.split(u'\n');
+        const QString textLine = u"text: \"%1\""_s.arg(characters);
+        qsizetype at = -1;
+        for (qsizetype i = 0; i < lines.size(); ++i) {
+            if (lines.at(i).trimmed() == textLine) {
+                at = i;
+                break;
+            }
+        }
+        QVERIFY2(at >= 0, qPrintable(u"no Text shows %1"_s.arg(characters)));
+        qsizetype begin = at;
+        while (begin >= 0 && lines.at(begin).trimmed() != "Text {"_L1)
+            --begin;
+        QVERIFY(begin >= 0);
+        const QString indent = lines.at(begin).left(lines.at(begin).indexOf(u'T'));
+        QHash<QString, qreal> props;
+        QPointF translate;
+        bool inTranslate = false;
+        for (qsizetype i = begin + 1; i < lines.size() && lines.at(i) != indent + u'}'; ++i) {
+            const QString l = lines.at(i).trimmed();
+            if (l.startsWith("transform: Translate"_L1)) {
+                inTranslate = true;
+                continue;
+            }
+            if (inTranslate && l == "}"_L1) {
+                inTranslate = false;
+                continue;
+            }
+            const qsizetype colon = l.indexOf(u':');
+            if (colon < 0)
+                continue;
+            const QString key = l.left(colon);
+            const QString value = l.mid(colon + 1).trimmed();
+            if (inTranslate)
+                (key == "x"_L1 ? translate.rx() : translate.ry()) = value.toDouble();
+            else if (key == "transformOrigin"_L1)
+                QCOMPARE(value, u"Item.TopLeft"_s);
+            else if (key != "text"_L1)
+                props.insert(key, value.toDouble());
+        }
+        QVERIFY2(props.contains(u"rotation"_s), "Tilt Point has no rotation");
+        QVERIFY2(qAbs(props.value(u"rotation"_s) - angle) < 0.05,
+                 qPrintable(u"Tilt Point rotation %1, expected %2"_s.arg(props.value(u"rotation"_s)).arg(angle)));
+        const qreal x = props.contains(u"x"_s) ? props.value(u"x"_s) : props.value(u"anchors.leftMargin"_s);
+        const qreal y = props.contains(u"y"_s) ? props.value(u"y"_s) : props.value(u"anchors.topMargin"_s);
+        QVERIFY(props.contains(u"x"_s) || props.contains(u"anchors.leftMargin"_s));
+        QVERIFY(props.contains(u"y"_s) || props.contains(u"anchors.topMargin"_s));
+        const QPointF d = QPointF(x, y) + translate - QPointF(t.dx(), t.dy());
+        const qreal scale = std::hypot(t.m11(), t.m12());
+        const qreal along = (d.x() * t.m11() + d.y() * t.m12()) / scale;
+        const qreal across = (d.x() * t.m21() + d.y() * t.m22()) / scale;
+        qInfo("Tilt Point: rotation %g, corner %g,%g (node origin %g,%g): %g along, %g across",
+              props.value(u"rotation"_s), x + translate.x(), y + translate.y(), t.dx(), t.dy(), along, across);
+        QVERIFY2(qAbs(along) <= 0.5, qPrintable(u"Tilt Point corner %1px along the node's x axis"_s.arg(along)));
+        QVERIFY2(qAbs(across) <= 2, qPrintable(u"Tilt Point corner %1px along the node's y axis"_s.arg(across)));
+        QVERIFY2(!props.contains(u"wrapMode"_s), "a point text does not wrap");
     }
 }
 
