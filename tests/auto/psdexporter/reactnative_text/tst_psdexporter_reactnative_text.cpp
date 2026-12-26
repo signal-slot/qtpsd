@@ -20,7 +20,7 @@ using namespace Qt::StringLiterals;
 //    from the tracking, numeric font weights, one textDecorationLine, all /
 //    small caps, newlines as a JS string, style runs as nested <Text> spans;
 //  - text React Native cannot draw like Photoshop (warped, vertical,
-//    rotated, faux bold/italic, scaled glyphs, list markers, emoji) keeps
+//    rotated, faux bold/italic, scaled glyphs) keeps
 //    its native <Text>; the attribute it leaves out is reported through
 //    QPsdExporterPlugin::reportUnsupported() (unsupported_attributes.txt,
 //    read as "layer '<name>': <attribute>") and nothing is
@@ -85,6 +85,11 @@ void tst_ReactNativeText::addRows()
     native("with_color", 98.0);              // 100.00
     native("long_content", 94.0);            // 96.30
     native("multiple_text_layers", 94.0);    // 96.18
+    // List markers and colour emoji are drawn natively (scored in
+    // reactnative_text_style)
+    native("emoji", 96.0);                   // 97.99
+    native("list_bullet", 93.5);             // 95.45
+    native("list_numbered_mixed_fonts", 93.5);  // 95.69
 
     // Native <Text> with the attribute React Native cannot draw left out and
     // reported. These were the composite raster fallback (100.00 each)
@@ -97,12 +102,8 @@ void tst_ReactNativeText::addRows()
     omitted("text/italic.psd", "layer 'Italic': faux italic", 76.5);                       // 78.54
     omitted("text/rotated.psd", "layer 'Rotated': text transform", 61.5);                  // 63.50
     omitted("text/vertical.psd", "layer 'Vertical': vertical text", 89.5);                 // 91.52
-    // The layer name is the three emoji U+1F600 U+1F680 U+2764 (UTF-8)
-    omitted("text/emoji.psd", "layer '\xF0\x9F\x98\x80\xF0\x9F\x9A\x80\xE2\x9D\xA4': color emoji glyphs", 34.0);                                        // 36.18
     omitted("text/horizontal_scale.psd", "layer 'HScale': glyph scale", 73.0);             // 75.02
     omitted("text/vertical_scale.psd", "layer 'VScale': glyph scale", 75.0);               // 76.92
-    omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list marker", 91.0);     // 93.07
-    omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list marker", 84.0); // 86.03
     omitted("text_warp/arc.psd", "layer 'WarpArc': text warp", 65.0);                      // 66.98
     omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp", 47.0);                // 48.99
     omitted("text_warp/twist.psd", "layer 'TWIST': text warp", 72.5);                      // 74.81

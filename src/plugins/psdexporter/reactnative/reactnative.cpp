@@ -7,6 +7,7 @@
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
 #include <QtCore/QQueue>
+#include <QtCore/QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,7 @@
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
+#include <QtGui/QTextLayout>
 
 #include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
@@ -36,6 +38,7 @@
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdgradientsampler.h>
+#include <QtPsdGui/qpsdlistmarker.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -107,6 +110,9 @@ private:
     mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
+    // A text layer with list items as a column of paragraphs, each list item
+    // a row of its marker and its text (outputText())
+    void outputListItems(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs, Element *element) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     // How the fill of a shape layer is drawn (shapeFill())
     enum class ShapeFill {
@@ -353,19 +359,16 @@ bool QPsdExporterReactNativePlugin::outputFolder(const QModelIndex &folderIndex,
 
 namespace {
 
-bool isEmojiCodePoint(char32_t c)
-{
-    return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
-}
-
 // The attributes of a text layer a React Native <Text> leaves out or cannot
 // draw like Photoshop, one entry each (empty when it draws them all). The
 // text keeps its native <Text>; these are only reported. React Native has no
-// warp, no vertical writing mode, no transform of the text, no glyph scaling,
-// no faux bold, no list markers and no colour emoji font in a style; faux
-// italic is drawn with the family's italic face, whose glyphs differ from
-// Photoshop's slanted regular face, and only the first run's baseline shift
-// is applied.
+// warp, no vertical writing mode, no transform of the text, no glyph scaling
+// and no outline emboldening or slanting: faux bold and faux italic are drawn
+// with the family's bold and italic faces, whose glyphs differ from
+// Photoshop's emboldened and slanted face, and only the first run's baseline
+// shift is applied. List markers are drawn natively (outputListItems()), and
+// colour emoji by the run's emoji font (the family Photoshop names, e.g.
+// Noto Color Emoji) like any other glyphs.
 QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
 {
     QStringList ret;
@@ -381,21 +384,12 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
     if (runs.isEmpty())
         return ret;
     const qreal shift = runs.first().baselineShift;
-    bool fauxBold = false, fauxItalic = false, scaled = false, mixedShift = false, list = false, emoji = false;
+    bool fauxBold = false, fauxItalic = false, scaled = false, mixedShift = false;
     for (const auto &run : runs) {
         fauxBold = fauxBold || run.fauxBold;
         fauxItalic = fauxItalic || run.fauxItalic;
         scaled = scaled || qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001;
         mixedShift = mixedShift || qAbs(run.baselineShift - shift) > 0.001;
-        list = list || run.listLevel >= 0;
-        if (!emoji) {
-            for (const char32_t c : run.text.toUcs4()) {
-                if (isEmojiCodePoint(c)) {
-                    emoji = true;
-                    break;
-                }
-            }
-        }
     }
     if (fauxBold)
         ret << u"faux bold"_s;
@@ -405,10 +399,6 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
         ret << u"glyph scale"_s;
     if (mixedShift)
         ret << u"baseline shift"_s;
-    if (list)
-        ret << u"list marker"_s;
-    if (emoji)
-        ret << u"color emoji glyphs"_s;
 
     // What the <Text> style has no property for, or takes once for the whole
     // text: ligature flags, paragraph indents and spacing, the last line of
@@ -448,12 +438,22 @@ std::pair<qreal, qreal> lineAscentDescent(const QFont &font, qreal pixelSize)
     QRawFont raw = QRawFont::fromFont(font);
     if (raw.isValid() && raw.unitsPerEm() > 0) {
         const QByteArray hhea = raw.fontTable("hhea");
+        // The em of the hhea values is the head table's unitsPerEm; QRawFont
+        // reports a bitmap strike's ppem instead for a colour bitmap font
+        // (Noto Color Emoji: 109, not 2048)
+        qreal unitsPerEm = raw.unitsPerEm();
+        const QByteArray head = raw.fontTable("head");
+        if (head.size() >= 20) {
+            const auto *h = reinterpret_cast<const uchar *>(head.constData());
+            if (const int upem = (h[18] << 8) | h[19]; upem > 0)
+                unitsPerEm = upem;
+        }
         if (hhea.size() >= 8) {
             const auto *d = reinterpret_cast<const uchar *>(hhea.constData());
             const qint16 asc = qint16((d[4] << 8) | d[5]);
             const qint16 desc = qint16((d[6] << 8) | d[7]);
             if (asc > 0) {
-                const qreal scale = pixelSize / raw.unitsPerEm();
+                const qreal scale = pixelSize / unitsPerEm;
                 return { std::round(asc * scale), std::round(qAbs(desc) * scale) };
             }
         }
@@ -518,6 +518,61 @@ QString jsxText(const QString &text)
     return ret;
 }
 
+// Photoshop's faux bold widens every advance by this fraction of the font
+// size (FauxBoldAdvanceFactor in src/psdwidget/qpsdtextitem.cpp, measured
+// from the Photoshop pixels of psd-zoo text/bold and text/faux_bold)
+constexpr qreal fauxBoldAdvanceRatio = 0.0267;
+// Faux bold of a face lighter than this is drawn with this weight: the 1/36
+// em Photoshop's faux bold adds to the stems is about what Roboto Bold adds
+// to Regular (psd-zoo text/faux_bold scores 99.3 with Bold, 98.1 without),
+// while Black is much heavier than a faux bold Bold (text/bold scores 98.6
+// with Black, 99.1 with Bold)
+constexpr int fauxBoldWeight = 700;
+
+// Extra space per character, in document pixels, that Photoshop puts after
+// the glyphs of a run besides its tracking: faux bold's wider advances, and
+// for All Caps the font's capital spacing ("cpsp", which Photoshop applies
+// to All Caps text like QPsdTextItem does; React Native has no OpenType
+// feature setting, so its average over the run's characters is spaced in)
+qreal textRunExtraSpacing(const QPsdTextLayerItem::Run &run)
+{
+    const qreal size = run.font.pointSizeF();
+    if (size <= 0)
+        return 0;
+    qreal extra = 0;
+    if (run.fauxBold)
+        extra += fauxBoldAdvanceRatio * size;
+    if (run.fontCaps == 2) {
+        QString text = run.text.toUpper();
+        text.remove(u'\n');
+        text.remove(u'\r');
+        if (!text.isEmpty()) {
+            // Measured at a large size for precision, scaled to the run's
+            constexpr int measureSize = 1000;
+            QFont font = run.font;
+            font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+            font.setPixelSize(measureSize);
+            const auto width = [&text](const QFont &f) {
+                QTextLayout layout(text, f);
+                layout.beginLayout();
+                QTextLine line = layout.createLine();
+                layout.endLayout();
+                return line.isValid() ? line.naturalTextWidth() : 0.0;
+            };
+            QFont capitalSpacing = font;
+            capitalSpacing.setFeature(QFont::Tag("cpsp"), 1);
+            extra += (width(capitalSpacing) - width(font)) / text.size() * size / measureSize;
+        }
+    }
+    return extra;
+}
+
+// A letterSpacing value with extra spacing in it, to two decimals
+qreal roundedSpacing(qreal v)
+{
+    return std::round(v * 100.0) / 100.0;
+}
+
 } // namespace
 
 QList<QPsdExporterReactNativePlugin::StyleProperty> QPsdExporterReactNativePlugin::textRunStyles(const QPsdTextLayerItem::Run &run) const
@@ -532,11 +587,19 @@ QList<QPsdExporterReactNativePlugin::StyleProperty> QPsdExporterReactNativePlugi
     if (weight <= 0)
         weight = QFont::Normal;
     weight = std::clamp((weight + 50) / 100 * 100, 100, 900);
+    // Faux bold: a heavier face (React Native has no outline emboldening;
+    // the attribute stays reported, see reactNativeTextOmissions)
+    if (run.fauxBold)
+        weight = std::max(weight, fauxBoldWeight);
     if (weight != QFont::Normal)
         styles.append({"fontWeight"_L1, u"'%1'"_s.arg(weight)});
     if (run.font.italic() || run.fauxItalic)
         styles.append({"fontStyle"_L1, "'italic'"_L1});
+    // Spacing Photoshop adds to every advance besides the tracking: faux
+    // bold's wider advances, All Caps' capital spacing
+    const qreal extraSpacing = textRunExtraSpacing(run) * fontScaleFactor;
     // Same reading of the font's letter spacing as the Flutter exporter
+    qreal spacing = 0;
     if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
         qreal ls = run.font.letterSpacing();
         // Photoshop's tracking is a whole number of 1/1000 em; QFont keeps
@@ -544,12 +607,16 @@ QList<QPsdExporterReactNativePlugin::StyleProperty> QPsdExporterReactNativePlugi
         if (fontSize > 0)
             ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
         if (qAbs(ls) > 0.01)
-            styles.append({"letterSpacing"_L1, ls * fontScaleFactor});
+            spacing = ls * fontScaleFactor;
     } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
         const qreal ls = run.font.letterSpacing();
         if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
-            styles.append({"letterSpacing"_L1, (ls - 100.0) / 100.0 * fontSize * fontScaleFactor});
+            spacing = (ls - 100.0) / 100.0 * fontSize * fontScaleFactor;
     }
+    if (qAbs(extraSpacing) > 0.01)
+        styles.append({"letterSpacing"_L1, roundedSpacing(spacing + extraSpacing)});
+    else if (spacing != 0)
+        styles.append({"letterSpacing"_L1, spacing});
     if (run.underline && run.strikethrough)
         styles.append({"textDecorationLine"_L1, "'underline line-through'"_L1});
     else if (run.underline)
@@ -712,7 +779,287 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     element->styles.append({"includeFontPadding"_L1, "false"_L1});
     // A drop shadow (or outer glow) of the glyphs; nested spans inherit it
     outputShadows(text, ShadowTarget::Text, element);
+    // List items: their markers and indents
+    if (std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listLevel >= 0; }))
+        outputListItems(text, runs, element);
     return true;
+}
+
+namespace {
+// The marker font of a list item run, at the whole pixel size the marker is
+// drawn at (as the Flutter exporter)
+QFont listMarkerPixelFont(const QPsdTextLayerItem::Run &run)
+{
+    QFont font = run.listMarkerFont;
+    font.setPixelSize(std::max(1, qRound(run.listMarkerFont.pointSizeF())));
+    return font;
+}
+
+// Width of the marker of a list item run. Photoshop draws bullets about as
+// wide as "\u2022" whatever the glyph (QPsdTextLayerItem::Run::listBullet).
+qreal listMarkerAdvance(const QPsdTextLayerItem::Run &run)
+{
+    const QFontMetricsF fm(listMarkerPixelFont(run));
+    const qreal advance = fm.horizontalAdvance(run.listMarker);
+    if (run.listBullet) {
+        const qreal bullet = fm.horizontalAdvance(QChar(0x2022));
+        if (advance > bullet && bullet > 0)
+            return bullet;
+    }
+    return advance;
+}
+
+// Where the marker and the text of the items of each list of a text layer
+// start, as offsets from the paragraph start, in Photoshop's way (the same
+// model as the Flutter exporter's): the item text starts at the widest
+// marker of the list plus the list gap; the marker of a top-level list sits
+// at the paragraph start. A nested list's marker sits where the enclosing
+// list's text starts for bullets, one gap further than the enclosing marker
+// for numbered lists. Keyed by listId.
+struct ListGeometry
+{
+    qreal widest = 0;
+    qreal markerX = 0;
+    qreal textX = 0;
+    bool bullet = false;
+    bool placed = false;
+};
+
+QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &runs)
+{
+    QHash<int, ListGeometry> geometries;
+    for (const auto &run : runs) {
+        if (run.listId < 0)
+            continue;
+        auto &g = geometries[run.listId];
+        g.bullet = run.listBullet;
+        if (!run.listMarker.isEmpty())
+            g.widest = std::max(g.widest, listMarkerAdvance(run));
+    }
+    for (const auto &run : runs) {
+        if (run.listId < 0 || geometries[run.listId].placed)
+            continue;
+        auto &g = geometries[run.listId];
+        const auto parent = geometries.constFind(run.listParentId);
+        if (parent != geometries.constEnd() && parent->placed)
+            g.markerX = parent->markerX + run.listGap + (parent->bullet ? parent->widest : 0);
+        g.textX = g.markerX + g.widest + run.listGap;
+        g.placed = true;
+    }
+    return geometries;
+}
+} // namespace
+
+void QPsdExporterReactNativePlugin::outputListItems(const QPsdTextLayerItem *text,
+                                                    const QList<QPsdTextLayerItem::Run> &runs,
+                                                    Element *element) const
+{
+    // React Native has no paragraph indent or marker inside one <Text>: the
+    // layer becomes a View holding a column of paragraphs, each a <Text> of
+    // its own with the layer's line height (so the lines advance as in the
+    // single <Text>); a list item is a row of its marker and its text,
+    // indented as Photoshop indents them. Everything but the glyph styles
+    // (position, size, opacity, blend, transform) stays on the View.
+    static const QSet<QString> textOnly = {
+        u"fontFamily"_s, u"fontSize"_s, u"color"_s, u"fontWeight"_s, u"fontStyle"_s,
+        u"letterSpacing"_s, u"textDecorationLine"_s, u"textTransform"_s, u"fontVariant"_s,
+        u"lineHeight"_s, u"textAlign"_s, u"includeFontPadding"_s,
+        u"textShadowColor"_s, u"textShadowOffset"_s, u"textShadowRadius"_s,
+    };
+    QList<StyleProperty> viewStyles;
+    // What every paragraph and marker <Text> takes over from the layer
+    QList<StyleProperty> common;
+    qreal lineHeight = 0;
+    QString shadowColor, shadowOffset;
+    qreal shadowRadius = 0;
+    for (const auto &style : std::as_const(element->styles)) {
+        if (!textOnly.contains(style.name)) {
+            viewStyles.append(style);
+            continue;
+        }
+        if (style.name == "lineHeight"_L1 || style.name == "includeFontPadding"_L1
+            || style.name.startsWith("textShadow"_L1)) {
+            common.append(style);
+        }
+        if (style.name == "lineHeight"_L1)
+            lineHeight = style.value.toDouble();
+        else if (style.name == "textShadowColor"_L1)
+            shadowColor = style.value.toString();
+        else if (style.name == "textShadowOffset"_L1)
+            shadowOffset = style.value.toString();
+        else if (style.name == "textShadowRadius"_L1)
+            shadowRadius = style.value.toDouble();
+    }
+    element->type = "View"_L1;
+    element->styles = viewStyles;
+    element->children.clear();
+    element->textContent.clear();
+
+    // The paragraphs, each the pieces of the runs between two line breaks
+    QList<QList<QPsdTextLayerItem::Run>> paragraphs(1);
+    for (const auto &run : runs) {
+        QString rest = run.text;
+        rest.replace("\r\n"_L1, "\n"_L1);
+        rest.replace(u'\r', u'\n');
+        while (true) {
+            const qsizetype nl = rest.indexOf(u'\n');
+            QPsdTextLayerItem::Run piece = run;
+            piece.text = nl < 0 ? rest : rest.left(nl);
+            if (nl < 0) {
+                if (!piece.text.isEmpty())
+                    paragraphs.last().append(piece);
+                break;
+            }
+            // An empty paragraph keeps its line
+            if (!piece.text.isEmpty() || paragraphs.last().isEmpty())
+                paragraphs.last().append(piece);
+            rest = rest.mid(nl + 1);
+            paragraphs.append(QList<QPsdTextLayerItem::Run>());
+        }
+    }
+    if (paragraphs.last().isEmpty())
+        paragraphs.removeLast();
+
+    const auto geometries = listGeometries(runs);
+    const auto num = [](qreal v) { return qRound(v * 100) / 100.0; };
+    for (const auto &paragraph : std::as_const(paragraphs)) {
+        const auto &first = paragraph.first();
+        Element item;
+        item.type = "Text"_L1;
+        if (paragraph.size() == 1) {
+            item.styles = textRunStyles(first);
+            item.textContent = jsxText(first.text.isEmpty() ? u" "_s : first.text);
+        } else {
+            auto largest = std::max_element(paragraph.cbegin(), paragraph.cend(), [](const auto &a, const auto &b) {
+                return a.font.pointSizeF() < b.font.pointSizeF();
+            });
+            item.styles.append({"fontFamily"_L1, u"'%1'"_s.arg(largest->font.family())});
+            item.styles.append({"fontSize"_L1, largest->font.pointSizeF() * fontScaleFactor});
+            for (const auto &piece : paragraph) {
+                if (piece.text.isEmpty())
+                    continue;
+                Element span;
+                span.type = "Text"_L1;
+                span.styles = textRunStyles(piece);
+                span.textContent = jsxText(piece.text);
+                item.children.append(span);
+            }
+        }
+        item.styles.append(common);
+        item.styles.append({"textAlign"_L1,
+            horizontalAlignmentString(first.alignment, {"'left'"_L1, "'right'"_L1, "'center'"_L1, "'justify'"_L1})});
+        if (first.listLevel < 0 || first.listId < 0) {
+            element->children.append(item);
+            continue;
+        }
+
+        const ListGeometry g = geometries.value(first.listId);
+        Element row;
+        row.type = "View"_L1;
+        row.styles.append({"flexDirection"_L1, "'row'"_L1});
+        const Qt::Alignment hAlign = first.alignment & Qt::AlignHorizontal_Mask;
+        const bool centered = hAlign & Qt::AlignHCenter;
+        const bool right = !centered && (hAlign & (Qt::AlignRight | Qt::AlignTrailing));
+        // A centred or right-aligned item moves with its marker. Photoshop
+        // centres the text of a point text item on the text origin moved
+        // right by the item's indent (psd-zoo text/list_bullet_centered:
+        // the text centres lie 25 px right of the origin for a 26.4 px
+        // indent), the marker before it
+        if (centered)
+            row.styles.append({"justifyContent"_L1, "'center'"_L1});
+        if (centered && text->textType() == QPsdTextLayerItem::TextType::PointText)
+            row.styles.append({"paddingLeft"_L1, num(g.textX * horizontalScale)});
+        else if (right)
+            row.styles.append({"justifyContent"_L1, "'flex-end'"_L1});
+
+        QtPsdGui::BulletShape shape;
+        if (first.listBullet && !first.listMarker.isEmpty()) {
+            const bool bold = first.fauxBold || first.font.bold()
+                || first.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
+            shape = QtPsdGui::bulletShape(first.listMarker.at(0), first.listMarkerFont.pointSizeF(), bold);
+        }
+        if (first.listMarker.isEmpty()) {
+            // A later paragraph of a list item: indented, no marker
+            Element indent;
+            indent.type = "View"_L1;
+            indent.styles.append({"width"_L1, num(g.textX * horizontalScale)});
+            row.children.append(indent);
+        } else if (shape.kind != QtPsdGui::BulletShapeKind::None) {
+            // Photoshop's bullet shapes (as QPsdTextItem and the Flutter
+            // exporter draw them), centred in the marker column at a fixed
+            // height over the first baseline of the item: a View of the
+            // column's width holding the dot, ring or square
+            const qreal px = first.font.pointSizeF() * fontScaleFactor;
+            const auto [a, d] = lineAscentDescent(first.font, px);
+            const qreal half = lineHeight > 0 ? (lineHeight - a - d) / 2.0 : 0;
+            const qreal baselineY = half + a;
+            const qreal bulletAdvance = QFontMetricsF(listMarkerPixelFont(first)).horizontalAdvance(QChar(0x2022));
+            const qreal size = shape.size * fontScaleFactor;
+            Element dot;
+            dot.type = "View"_L1;
+            dot.styles.append({"position"_L1, "'absolute'"_L1});
+            dot.styles.append({"left"_L1, num((g.markerX + bulletAdvance / 2 + shape.dx) * horizontalScale - size / 2)});
+            dot.styles.append({"top"_L1, num(baselineY + shape.dy * verticalScale - size / 2)});
+            dot.styles.append({"width"_L1, num(size)});
+            dot.styles.append({"height"_L1, num(size)});
+            if (shape.kind != QtPsdGui::BulletShapeKind::Square)
+                dot.styles.append({"borderRadius"_L1, num(size / 2)});
+            if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
+                dot.styles.append({"borderWidth"_L1, num(shape.stroke * fontScaleFactor)});
+                dot.styles.append({"borderColor"_L1, colorValue(first.color)});
+            } else {
+                dot.styles.append({"backgroundColor"_L1, colorValue(first.color)});
+            }
+            // The glyphs' shadow, cast by the shape as well
+            static const QRegularExpression offsetRe(u"width: ([-0-9.e]+), height: ([-0-9.e]+)"_s);
+            if (const auto m = offsetRe.match(shadowOffset); !shadowColor.isEmpty() && m.hasMatch()) {
+                dot.styles.append({"boxShadow"_L1, u"[{ offsetX: %1, offsetY: %2, blurRadius: %3, color: %4 }]"_s
+                                                       .arg(m.captured(1), m.captured(2)).arg(shadowRadius).arg(shadowColor)});
+            }
+            Element column;
+            column.type = "View"_L1;
+            column.styles.append({"width"_L1, num(g.textX * horizontalScale)});
+            column.children.append(dot);
+            row.children.append(column);
+        } else {
+            // A number, a letter or a bullet glyph without a shape: a <Text>
+            // in the marker's font, on the item's first baseline
+            QPsdTextLayerItem::Run markerRun = first;
+            markerRun.font = listMarkerPixelFont(first);
+            markerRun.font.setPointSizeF(markerRun.font.pixelSize());
+            markerRun.fontCaps = 0;
+            markerRun.underline = false;
+            markerRun.strikethrough = false;
+            markerRun.baselineShift = 0;
+            if (first.listBullet) {
+                // A bullet glyph wider than the bullet is drawn smaller
+                const QFontMetricsF mfm(markerRun.font);
+                const qreal advance = mfm.horizontalAdvance(first.listMarker);
+                const qreal bullet = mfm.horizontalAdvance(QChar(0x2022));
+                if (advance > bullet && bullet > 0)
+                    markerRun.font.setPointSizeF(markerRun.font.pixelSize() * bullet / advance);
+            }
+            markerRun.text = first.listMarker;
+            Element marker;
+            marker.type = "Text"_L1;
+            marker.styles.append({"width"_L1, num(g.textX * horizontalScale)});
+            if (g.markerX > 0)
+                marker.styles.append({"paddingLeft"_L1, num(g.markerX * horizontalScale)});
+            marker.styles.append(textRunStyles(markerRun));
+            marker.styles.append(common);
+            marker.textContent = jsxText(first.listMarker);
+            row.styles.append({"alignItems"_L1, "'baseline'"_L1});
+            row.children.append(marker);
+        }
+        // The item text takes the rest of the row (and wraps in it); a
+        // centred or right-aligned one only its own width
+        if (centered || right)
+            item.styles.append({"flexShrink"_L1, 1});
+        else
+            item.styles.append({"flex"_L1, 1});
+        row.children.append(item);
+        element->children.append(row);
+    }
 }
 
 QString QPsdExporterReactNativePlugin::outputPathData(const QPainterPath &path) const
