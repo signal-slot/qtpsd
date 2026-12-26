@@ -421,6 +421,34 @@ static QPsdAbstractLayerItem::PathInfo pathInfoFromCornerRadii(
     return pi;
 }
 
+// True when every subpath of path is closed (ends where it starts). Figma's
+// strokeGeometry is the outline of the stroke (its width, caps, joins and
+// dashes included), which is made of closed subpaths only; an open subpath
+// cannot be such an outline but only a centre line.
+static bool figmaAllSubpathsClosed(const QPainterPath &path)
+{
+    if (path.isEmpty())
+        return false;
+    QPointF start;
+    QPointF last;
+    bool open = false;
+    const auto closes = [&]() {
+        return qAbs(last.x() - start.x()) < 1e-3 && qAbs(last.y() - start.y()) < 1e-3;
+    };
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const auto e = path.elementAt(i);
+        if (e.isMoveTo()) {
+            if (open && !closes())
+                return false;
+            start = last = e;
+            open = true;
+        } else {
+            last = e;
+        }
+    }
+    return !open || closes();
+}
+
 // The rotation/scale of a node: true when relativeTransform has a
 // non-identity linear part and the node has its own (unrotated) `size`.
 // *linear receives that linear part without the translation.
@@ -2027,6 +2055,7 @@ private:
             QSizeF shapeSize;
             const bool shapeRotated = figmaNodeLinearTransform(nodeJson, &shapeLinear, &shapeSize);
             bool rotationApplied = false;
+            bool strokeOutline = false; // the path is the filled outline of the stroke
             auto isPlainEllipse = [&]() {
                 if (!nodeJson.contains("arcData"_L1))
                     return true;
@@ -2110,8 +2139,30 @@ private:
             } else {
                 // STAR, POLYGON, REGULAR_POLYGON, VECTOR, BOOLEAN_OPERATION
                 QPainterPath pp = parseGeometry("fillGeometry"_L1);
-                if (pp.isEmpty())
+                if (pp.isEmpty()) {
                     pp = parseGeometry("strokeGeometry"_L1);
+                    // Without a fill, strokeGeometry is the outline of the
+                    // stroke, its width, caps, joins and dashes included
+                    // (as for LINE above): fill it with the stroke paint
+                    // (colour, opacity or gradient) and clear the pen, which
+                    // would stroke the outline once more, twice as thick.
+                    // The fill rule is Figma's windingRule of the outline.
+                    // A strokeGeometry with an open subpath is a centre
+                    // line, not an outline, and keeps its pen. Mask nodes
+                    // are left as they are.
+                    if (!node.isMask && shapeItem->pen().style() != Qt::NoPen
+                        && figmaAllSubpathsClosed(pp)) {
+                        const auto strokeGeometry = nodeJson["strokeGeometry"_L1].toArray();
+                        const auto winding = strokeGeometry.first().toObject()
+                                .value("windingRule"_L1).toString();
+                        pp.setFillRule(winding == "EVENODD"_L1 ? Qt::OddEvenFill : Qt::WindingFill);
+                        shapeItem->setBrush(shapeItem->pen().brush());
+                        shapeItem->setPen(Qt::NoPen);
+                        // The outline already lies where strokeAlign put it
+                        shapeItem->setStrokeAlignment(QPsdShapeLayerItem::StrokeCenter);
+                        strokeOutline = true;
+                    }
+                }
                 if (!pp.isEmpty()) {
                     pathInfo.type = QPsdAbstractLayerItem::PathInfo::Path;
                     pathInfo.path = pp;
@@ -2126,9 +2177,37 @@ private:
                 if (!isIdentityLinear(rt)) {
                     const QTransform xform(rt.m11(), rt.m12(), rt.m21(), rt.m22(), 0, 0);
                     pathInfo.path = xform.map(pathInfo.path);
-                    const QRectF bounds = pathInfo.path.boundingRect();
+                    QRectF bounds = pathInfo.path.boundingRect();
+                    // A stroke outline reaches past the node's box by half
+                    // the stroke width: place it by the rotated box (whose
+                    // bounds are absoluteBoundingBox), not by its own bounds
+                    QTransform outlineLinear;
+                    QSizeF outlineSize;
+                    if (strokeOutline && figmaNodeLinearTransform(nodeJson, &outlineLinear, &outlineSize))
+                        bounds = outlineLinear.mapRect(QRectF(QPointF(0, 0), outlineSize));
                     if (!bounds.isNull())
                         pathInfo.path.translate(-bounds.x(), -bounds.y());
+                }
+            }
+            // The layer rect holds the whole outline (as a PSD layer rect
+            // holds its pixels): grow it by the part of the stroke outside
+            // the node's box and move the path (and a gradient) with it.
+            if (strokeOutline && pathInfo.type == QPsdAbstractLayerItem::PathInfo::Path) {
+                const QRectF bounds = pathInfo.path.boundingRect();
+                const int left = qMin(0, qFloor(bounds.left() + 1e-6));
+                const int top = qMin(0, qFloor(bounds.top() + 1e-6));
+                const int right = qMax(rect.width(), qCeil(bounds.right() - 1e-6));
+                const int bottom = qMax(rect.height(), qCeil(bounds.bottom() - 1e-6));
+                if (left < 0 || top < 0 || right > rect.width() || bottom > rect.height()) {
+                    rect = QRect(rect.x() + left, rect.y() + top, right - left, bottom - top);
+                    pathInfo.path.translate(-left, -top);
+                    QBrush brush = shapeItem->brush();
+                    if (brush.gradient()) {
+                        brush.setTransform(brush.transform() * QTransform::fromTranslate(-left, -top));
+                        shapeItem->setBrush(brush);
+                    }
+                    shapeItem->setRect(rect);
+                    node.rect = rect;
                 }
             }
 
