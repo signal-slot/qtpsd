@@ -358,13 +358,138 @@ bool isEmojiCodePoint(char32_t c)
     return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
 }
 
+// Photoshop's faux italic shears the regular glyphs by 10 degrees (measured
+// on the Photoshop-merged composites of psd-zoo text/italic and
+// text/faux_italic; see FauxItalicShear in src/psdwidget/qpsdtextitem.cpp)
+constexpr qreal reactNativeFauxItalicShear = -0.17633; // tan(10 degrees)
+
+// What of a text layer's transform, glyph scale (Photoshop's Horizontal and
+// Vertical Scale) and faux italic the <Text> draws with the `transform`
+// style about `transformOrigin` (the point of the first baseline Photoshop
+// puts on the text origin), and what stays left out.
+// QPsdTextLayerItem already sizes the font by the transform's scale across
+// the baseline, so the transform is divided by it; the glyph scale and the
+// faux italic shear act in text space before it. The linear part is drawn
+// as rotate / skewX / scaleX / scaleY (a QR decomposition, which is exact
+// for any 2D linear map). Only horizontal point text, unwarped and not on a
+// path, is transformed: a paragraph box is stored as the document bounding
+// box of its transformed frame, which has no untransformed size.
+// Nested <Text> spans take no transform, so the glyph scale must be one for
+// every run; a vertical glyph scale keeps Photoshop's line advance, which a
+// scaleY would scale, and a shear moves every line below the first one
+// sideways: both are drawn on one-line text only.
+struct ReactNativeTextTransform
+{
+    bool drawn = false;             // the <Text> gets a transform
+    qreal rotate = 0;               // degrees, clockwise on screen
+    qreal skewX = 0;                // degrees
+    qreal scaleX = 1;
+    qreal scaleY = 1;
+    bool fauxItalicDrawn = false;   // the shear replaces fontStyle 'italic'
+    bool transformOmitted = false;  // "text transform"
+    bool glyphScaleOmitted = false; // "glyph scale"
+    bool fauxItalicOmitted = false; // "faux italic"
+};
+
+ReactNativeTextTransform reactNativeTextTransform(const QPsdTextLayerItem *text)
+{
+    ReactNativeTextTransform r;
+    const QTransform t = text->transform();
+    const bool linear = qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+        || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001;
+
+    std::optional<std::pair<qreal, qreal>> glyphScale;
+    bool mixedGlyphScale = false, anyGlyphScale = false;
+    bool anyFauxItalic = false, allFauxItalic = true;
+    QString glyphs;
+    for (const auto &run : text->runs()) {
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            anyGlyphScale = true;
+        anyFauxItalic = anyFauxItalic || run.fauxItalic;
+        if (run.text.trimmed().isEmpty())
+            continue;
+        glyphs += run.text;
+        allFauxItalic = allFauxItalic && run.fauxItalic && !run.font.italic();
+        const std::pair<qreal, qreal> s { run.horizontalScale > 0 ? run.horizontalScale : 1.0,
+                                          run.verticalScale > 0 ? run.verticalScale : 1.0 };
+        if (!glyphScale)
+            glyphScale = s;
+        else if (qAbs(glyphScale->first - s.first) > 0.001 || qAbs(glyphScale->second - s.second) > 0.001)
+            mixedGlyphScale = true;
+    }
+    const QString trimmed = glyphs.trimmed();
+    const bool oneLine = !trimmed.contains(u'\n') && !trimmed.contains(u'\r') && !trimmed.contains(QChar(0x2029));
+
+    const bool transformable = text->textType() == QPsdTextLayerItem::TextType::PointText
+        && text->orientation() == Qt::Horizontal && !text->isWarped() && text->textPath().isEmpty();
+    if (!transformable) {
+        r.transformOmitted = linear;
+        r.glyphScaleOmitted = anyGlyphScale;
+        r.fauxItalicOmitted = anyFauxItalic;
+        return r;
+    }
+
+    // Text space -> document, without the scale across the baseline that
+    // the font size already has
+    QTransform m;
+    if (linear) {
+        const qreal across = std::hypot(t.m21(), t.m22());
+        if (across > 0.001)
+            m = QTransform(t.m11() / across, t.m12() / across, t.m21() / across, t.m22() / across, 0, 0);
+        else
+            r.transformOmitted = true;
+    }
+    if (anyGlyphScale) {
+        if (mixedGlyphScale || !glyphScale) {
+            r.glyphScaleOmitted = true;
+        } else {
+            qreal sy = glyphScale->second;
+            if (qAbs(sy - 1.0) > 0.001 && !oneLine) {
+                r.glyphScaleOmitted = true;
+                sy = 1.0;
+            }
+            m = QTransform::fromScale(glyphScale->first, sy) * m;
+        }
+    }
+    if (anyFauxItalic) {
+        if (allFauxItalic && oneLine) {
+            r.fauxItalicDrawn = true;
+            m = QTransform(1, 0, reactNativeFauxItalicShear, 1, 0, 0) * m;
+        } else {
+            r.fauxItalicOmitted = true;
+        }
+    }
+
+    // m = rotate(θ) · skewX(φ) · scale(sx, sy) in CSS order
+    const qreal a = m.m11(), b = m.m12(), c = m.m21(), d = m.m22();
+    const qreal sx = std::hypot(a, b);
+    const qreal det = a * d - b * c;
+    if (sx < 0.001 || qAbs(det) < 0.000001) {
+        r.transformOmitted = r.transformOmitted || linear;
+        r.glyphScaleOmitted = r.glyphScaleOmitted || anyGlyphScale;
+        if (r.fauxItalicDrawn) {
+            r.fauxItalicDrawn = false;
+            r.fauxItalicOmitted = true;
+        }
+        return r;
+    }
+    r.rotate = qRadiansToDegrees(std::atan2(b, a));
+    r.scaleX = sx;
+    r.scaleY = det / sx;
+    r.skewX = qRadiansToDegrees(std::atan((a * c + b * d) / det));
+    r.drawn = qAbs(r.rotate) > 0.01 || qAbs(r.skewX) > 0.01
+        || qAbs(r.scaleX - 1.0) > 0.0001 || qAbs(r.scaleY - 1.0) > 0.0001;
+    return r;
+}
+
 // The attributes of a text layer a React Native <Text> leaves out or cannot
 // draw like Photoshop, one entry each (empty when it draws them all). The
 // text keeps its native <Text>; these are only reported. React Native has no
-// warp, no vertical writing mode, no transform of the text, no glyph scaling,
-// no faux bold, no list markers and no colour emoji font in a style; faux
-// italic is drawn with the family's italic face, whose glyphs differ from
-// Photoshop's slanted regular face, and only the first run's baseline shift
+// warp, no vertical writing mode, no faux bold, no list markers and no
+// colour emoji font in a style; the transform, glyph scale and faux italic
+// it draws only as far as reactNativeTextTransform() says (faux italic left
+// out is drawn with the family's italic face, whose glyphs differ from
+// Photoshop's slanted regular face), and only the first run's baseline shift
 // is applied.
 QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
 {
@@ -373,9 +498,8 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
         ret << u"text warp"_s;
     if (text->orientation() == Qt::Vertical)
         ret << u"vertical text"_s;
-    const QTransform t = text->transform();
-    if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
-        || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001)
+    const ReactNativeTextTransform transform = reactNativeTextTransform(text);
+    if (transform.transformOmitted)
         ret << u"text transform"_s;
     const auto runs = text->runs();
     if (runs.isEmpty())
@@ -399,9 +523,11 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
     }
     if (fauxBold)
         ret << u"faux bold"_s;
-    if (fauxItalic)
+    // (drawn by the transform style unless reactNativeTextTransform() left
+    // them out)
+    if (fauxItalic && transform.fauxItalicOmitted)
         ret << u"faux italic"_s;
-    if (scaled)
+    if (scaled && transform.glyphScaleOmitted)
         ret << u"glyph scale"_s;
     if (mixedShift)
         ret << u"baseline shift"_s;
@@ -624,6 +750,8 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
 
     const auto &firstRun = runs.first();
     const Qt::Alignment hAlign = firstRun.alignment & Qt::AlignHorizontal_Mask;
+    // Rotation, glyph scale and faux italic drawn with the transform style
+    const ReactNativeTextTransform transform = reactNativeTextTransform(text);
 
     // Where Photoshop has the first baseline, and the box the text lays
     // out in, in document coordinates
@@ -647,6 +775,14 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         // the text origin by the alignment
         const QPointF origin = text->textOrigin();
         width = std::ceil(text->bounds().width() * 1.25 + 2 * maxSize);
+        // A transformed line is laid out untransformed: wide enough for it
+        // whatever the rotation (bounds() is the document box of the
+        // transformed text) and before its horizontal scale
+        if (transform.drawn) {
+            const QRectF b = text->bounds();
+            width = std::ceil((std::hypot(b.width(), b.height()) * 1.25 + 2 * maxSize)
+                              / qMin(1.0, qAbs(transform.scaleX)));
+        }
         if (hAlign & Qt::AlignHCenter)
             left = origin.x() - width / 2.0;
         else if (hAlign & (Qt::AlignRight | Qt::AlignTrailing))
@@ -710,6 +846,37 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         horizontalAlignmentString(firstRun.alignment, {"'left'"_L1, "'right'"_L1, "'center'"_L1, "'justify'"_L1})});
     // Android adds the font's extra top/bottom padding unless told not to
     element->styles.append({"includeFontPadding"_L1, "false"_L1});
+    if (transform.drawn) {
+        // The faux italic shear is in the transform: the regular face, not
+        // the family's italic one
+        if (transform.fauxItalicDrawn) {
+            const auto notItalic = [](const StyleProperty &s) { return s.name == "fontStyle"_L1; };
+            element->styles.removeIf(notItalic);
+            for (auto &span : element->children)
+                span.styles.removeIf(notItalic);
+        }
+        // About the text origin on the first baseline, which the transform
+        // keeps where Photoshop has it: the glyphs fan out from it as
+        // Photoshop's do (psd-zoo text/rotated, horizontal_scale,
+        // vertical_scale, faux_italic)
+        const QPointF origin = text->textOrigin() + offset;
+        const qreal pivotX = origin.x() * horizontalScale - qRound(left * horizontalScale);
+        const qreal pivotY = origin.y() * verticalScale
+            - (qRound(baseline * verticalScale) - qFloor(baselineOffset));
+        const auto num = [](qreal v) { return QString::number(qRound(v * 10000) / 10000.0); };
+        const auto deg = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
+        QStringList ops;
+        if (qAbs(transform.rotate) > 0.01)
+            ops << u"{ rotate: '%1deg' }"_s.arg(deg(transform.rotate));
+        if (qAbs(transform.skewX) > 0.01)
+            ops << u"{ skewX: '%1deg' }"_s.arg(deg(transform.skewX));
+        if (qAbs(transform.scaleX - 1.0) > 0.0001)
+            ops << u"{ scaleX: %1 }"_s.arg(num(transform.scaleX));
+        if (qAbs(transform.scaleY - 1.0) > 0.0001)
+            ops << u"{ scaleY: %1 }"_s.arg(num(transform.scaleY));
+        element->styles.append({"transform"_L1, u"[%1]"_s.arg(ops.join(", "_L1))});
+        element->styles.append({"transformOrigin"_L1, u"'%1px %2px'"_s.arg(num(pivotX), num(pivotY))});
+    }
     // A drop shadow (or outer glow) of the glyphs; nested spans inherit it
     outputShadows(text, ShadowTarget::Text, element);
     return true;

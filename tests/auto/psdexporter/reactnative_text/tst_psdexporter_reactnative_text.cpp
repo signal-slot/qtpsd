@@ -20,7 +20,7 @@ using namespace Qt::StringLiterals;
 //    from the tracking, numeric font weights, one textDecorationLine, all /
 //    small caps, newlines as a JS string, style runs as nested <Text> spans;
 //  - text React Native cannot draw like Photoshop (warped, vertical,
-//    rotated, faux bold/italic, scaled glyphs, list markers, emoji) keeps
+//    faux bold, list markers, emoji) keeps
 //    its native <Text>; the attribute it leaves out is reported through
 //    QPsdExporterPlugin::reportUnsupported() (unsupported_attributes.txt,
 //    read as "layer '<name>': <attribute>") and nothing is
@@ -94,13 +94,11 @@ void tst_ReactNativeText::addRows()
         QTest::newRow(file) << QString::fromLatin1(file) << QString::fromUtf8(omission) << QStringList() << floorScore;
     };
     omitted("text/bold.psd", "layer 'Bold': faux bold", 84.5);                            // 86.49
-    omitted("text/italic.psd", "layer 'Italic': faux italic", 76.5);                       // 78.54
-    omitted("text/rotated.psd", "layer 'Rotated': text transform", 61.5);                  // 63.50
+    // text/italic, rotated, horizontal_scale and vertical_scale are drawn
+    // with the transform style: tests/auto/psdexporter/reactnative_text_transform
     omitted("text/vertical.psd", "layer 'Vertical': vertical text", 89.5);                 // 91.52
     // The layer name is the three emoji U+1F600 U+1F680 U+2764 (UTF-8)
     omitted("text/emoji.psd", "layer '\xF0\x9F\x98\x80\xF0\x9F\x9A\x80\xE2\x9D\xA4': color emoji glyphs", 34.0);                                        // 36.18
-    omitted("text/horizontal_scale.psd", "layer 'HScale': glyph scale", 73.0);             // 75.02
-    omitted("text/vertical_scale.psd", "layer 'VScale': glyph scale", 75.0);               // 76.92
     omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list marker", 91.0);     // 93.07
     omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list marker", 84.0); // 86.03
     omitted("text_warp/arc.psd", "layer 'WarpArc': text warp", 65.0);                      // 66.98
