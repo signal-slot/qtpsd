@@ -1273,63 +1273,19 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     const auto path = shape->pathInfo();
 
     // Slint has no texture brush, no gradient beyond linear/radial/conical,
-    // no gradient on an ellipse, no gradient or pattern stroke and no mask on
-    // a vector element: the shape stays native, those attributes are left out
+    // no gradient or pattern stroke and no mask on a vector element: the shape stays native, those attributes are left out
     // and reported
     reportShapeOmissions(shape);
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
     case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: {
-        // Ellipse detection: if radius >= half the smaller dimension and non-square,
-        // Rectangle+border-radius produces a stadium shape. Use Path+CubicTo instead.
-        {
-            const qreal minDim = qMin(path.rect.width(), path.rect.height());
-            if (path.radius * 2 >= minDim && path.rect.width() != path.rect.height()
-                && path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle) {
-                element->type = "Path";
-                if (!outputBase(shapeIndex, element, imports))
-                    return false;
-                const qreal cx = path.rect.center().x() * horizontalScale;
-                const qreal cy = path.rect.center().y() * verticalScale;
-                const qreal rx = path.rect.width() * horizontalScale / 2.0;
-                const qreal ry = path.rect.height() * verticalScale / 2.0;
-                if (shape->brush().style() == Qt::SolidPattern)
-                    element->properties.insert("fill", colorToSlint(shape->brush().color()));
-                if (!slintPlainPen(shape->pen())) {
-                    element->properties.insert("stroke", "transparent");
-                } else {
-                    element->properties.insert("stroke", colorToSlint(shape->pen().color()));
-                    element->properties.insert("stroke-width",
-                        slintLength(slintStrokeWidth(shape->pen(), unitScale, true)));
-                }
-                // Approximate ellipse with 4 cubic bezier curves
-                constexpr qreal k = 0.5522847498;
-                auto fmt = [](qreal v) { return QString::number(v, 'f', 2); };
-                auto addMoveTo = [&](qreal x, qreal y) {
-                    Element cmd; cmd.type = "MoveTo";
-                    cmd.properties.insert("x", fmt(x));
-                    cmd.properties.insert("y", fmt(y));
-                    element->children.append(cmd);
-                };
-                auto addCubicTo = [&](qreal c1x, qreal c1y, qreal c2x, qreal c2y, qreal x, qreal y) {
-                    Element cmd; cmd.type = "CubicTo";
-                    cmd.properties.insert("control-1-x", fmt(c1x));
-                    cmd.properties.insert("control-1-y", fmt(c1y));
-                    cmd.properties.insert("control-2-x", fmt(c2x));
-                    cmd.properties.insert("control-2-y", fmt(c2y));
-                    cmd.properties.insert("x", fmt(x));
-                    cmd.properties.insert("y", fmt(y));
-                    element->children.append(cmd);
-                };
-                addMoveTo(cx, cy - ry);
-                addCubicTo(cx + rx * k, cy - ry, cx + rx, cy - ry * k, cx + rx, cy);
-                addCubicTo(cx + rx, cy + ry * k, cx + rx * k, cy + ry, cx, cy + ry);
-                addCubicTo(cx - rx * k, cy + ry, cx - rx, cy + ry * k, cx - rx, cy);
-                addCubicTo(cx - rx, cy - ry * k, cx - rx * k, cy - ry, cx, cy - ry);
-                return true;
-            }
-        }
+        // A RoundedRectangle is a rectangle with one circular corner radius:
+        // a pill when the radius reaches half the shorter side. It stays a
+        // Rectangle with border-radius (clamped below), which Slint draws as
+        // the same stadium. Ellipses do not arrive here: the PSD importer makes
+        // a non-square ellipse a Path (QPsdAbstractLayerItem::vectorMask) and
+        // the Figma importer makes every ELLIPSE a Path.
         bool filled = isFilledRect(path, shape);
         if (!filled || base != "Rectangle") {
             element->type = base;
@@ -1416,8 +1372,13 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             if (shape->brush().style() == Qt::SolidPattern)
                 element2.properties.insert("background", shape->brush().color().name());
         }
-        if (path.radius > 0)
-            element2.properties.insert("border-radius", slintLength(path.radius * horizontalScale));
+        if (path.radius > 0) {
+            // A radius beyond half the shorter side gives the same stadium
+            const qreal maxRadius = qMin(path.rect.width() * horizontalScale,
+                                         path.rect.height() * verticalScale) / 2.0;
+            element2.properties.insert("border-radius",
+                slintLength(qMin(path.radius * horizontalScale, maxRadius)));
+        }
         if (!filled || base != "Rectangle") {
             element->children.append(element2);
         } else {
@@ -1870,11 +1831,6 @@ void QPsdExporterSlintPlugin::reportTextOmissions(const QPsdTextLayerItem *text)
 void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *shape) const
 {
     const auto path = shape->pathInfo();
-    // outputShape() draws a non-square rounded rectangle with a full radius
-    // as an elliptic Path with a solid fill only
-    const bool ellipse = path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
-        && path.radius * 2 >= qMin(path.rect.width(), path.rect.height())
-        && path.rect.width() != path.rect.height();
     const auto gradientName = [](const QGradient *g) {
         switch (g->type()) {
         case QGradient::LinearGradient: return u"linear gradient fill"_s;
@@ -1890,7 +1846,7 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
         const bool supported = g->type() == QGradient::LinearGradient
             || g->type() == QGradient::RadialGradient
             || g->type() == QGradient::ConicalGradient;
-        if (!supported || ellipse)
+        if (!supported)
             reportUnsupported(shape, gradientName(g));
     } else if (shape->brush().style() == Qt::TexturePattern) {
         // Only the diamond gradient is sampled into a texture brush
@@ -1913,7 +1869,7 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
             switch (path.type) {
             case QPsdAbstractLayerItem::PathInfo::Rectangle:
             case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
-                omitted = !ellipse && shape->gradient();
+                omitted = shape->gradient();
                 break;
             case QPsdAbstractLayerItem::PathInfo::Path:
                 omitted = g;
@@ -1926,13 +1882,11 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                 reportUnsupported(shape, u"stroke"_s);
             } else {
                 // The stroke is drawn as a solid line. A Path writes its caps
-                // and joins (stroke-line-cap, stroke-line-join); the elliptic
-                // Path is one smooth closed curve, where neither shows; a
-                // Rectangle's border has mitred corners only. A Path, and the
-                // elliptic Path, centre the stroke on the outline; a
-                // Rectangle's border and a Path's stroke take the colour
-                // without its alpha
-                const bool isPath = ellipse || path.type == QPsdAbstractLayerItem::PathInfo::Path;
+                // and joins (stroke-line-cap, stroke-line-join); a
+                // Rectangle's border has mitred corners only. A Path centres
+                // the stroke on the outline; a Rectangle's border and a
+                // Path's stroke take the colour without its alpha
+                const bool isPath = path.type == QPsdAbstractLayerItem::PathInfo::Path;
                 if (pen.style() != Qt::SolidLine)
                     reportUnsupported(shape, u"stroke dash"_s);
                 if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle) {
@@ -1947,7 +1901,7 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                     else if (shape->strokeAlignment() == QPsdShapeLayerItem::StrokeOutside)
                         reportUnsupported(shape, u"stroke alignment Outside"_s);
                 }
-                if (!ellipse && pen.color().alpha() < 255)
+                if (pen.color().alpha() < 255)
                     reportUnsupported(shape, u"stroke opacity"_s);
             }
         }

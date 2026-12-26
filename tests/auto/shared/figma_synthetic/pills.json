@@ -1,0 +1,379 @@
+{
+  "name": "SyntheticPills",
+  "lastModified": "2026-01-01T00:00:00Z",
+  "version": "1",
+  "role": "owner",
+  "document": {
+    "id": "0:0",
+    "name": "Document",
+    "type": "DOCUMENT",
+    "children": [
+      {
+        "id": "0:1",
+        "name": "Page 1",
+        "type": "CANVAS",
+        "backgroundColor": {
+          "r": 0.96,
+          "g": 0.96,
+          "b": 0.96,
+          "a": 1
+        },
+        "children": [
+          {
+            "id": "5:0",
+            "name": "Pill Section",
+            "type": "SECTION",
+            "visible": true,
+            "absoluteBoundingBox": {
+              "x": 100,
+              "y": 100,
+              "width": 700,
+              "height": 400
+            },
+            "absoluteRenderBounds": {
+              "x": 100,
+              "y": 100,
+              "width": 700,
+              "height": 400
+            },
+            "size": {
+              "x": 700,
+              "y": 400
+            },
+            "relativeTransform": [
+              [
+                1,
+                0,
+                100
+              ],
+              [
+                0,
+                1,
+                100
+              ]
+            ],
+            "fills": [
+              {
+                "blendMode": "NORMAL",
+                "type": "SOLID",
+                "color": {
+                  "r": 0.96,
+                  "g": 0.96,
+                  "b": 0.96,
+                  "a": 1
+                }
+              }
+            ],
+            "strokes": [],
+            "strokeWeight": 1,
+            "strokeAlign": "INSIDE",
+            "blendMode": "PASS_THROUGH",
+            "constraints": {
+              "vertical": "TOP",
+              "horizontal": "LEFT"
+            },
+            "effects": [],
+            "sectionContentsHidden": false,
+            "children": [
+              {
+                "id": "5:1",
+                "name": "Pill Frame",
+                "type": "FRAME",
+                "visible": true,
+                "absoluteBoundingBox": {
+                  "x": 140,
+                  "y": 140,
+                  "width": 600,
+                  "height": 300
+                },
+                "absoluteRenderBounds": {
+                  "x": 140,
+                  "y": 140,
+                  "width": 600,
+                  "height": 300
+                },
+                "size": {
+                  "x": 600,
+                  "y": 300
+                },
+                "relativeTransform": [
+                  [
+                    1,
+                    0,
+                    40
+                  ],
+                  [
+                    0,
+                    1,
+                    40
+                  ]
+                ],
+                "fills": [
+                  {
+                    "blendMode": "NORMAL",
+                    "type": "SOLID",
+                    "color": {
+                      "r": 1,
+                      "g": 1,
+                      "b": 1,
+                      "a": 1
+                    }
+                  }
+                ],
+                "strokes": [],
+                "strokeWeight": 1,
+                "strokeAlign": "INSIDE",
+                "blendMode": "PASS_THROUGH",
+                "constraints": {
+                  "vertical": "TOP",
+                  "horizontal": "LEFT"
+                },
+                "effects": [],
+                "clipsContent": false,
+                "children": [
+                  {
+                    "id": "5:2",
+                    "name": "Pill Wide",
+                    "type": "RECTANGLE",
+                    "visible": true,
+                    "absoluteBoundingBox": {
+                      "x": 160,
+                      "y": 160,
+                      "width": 186,
+                      "height": 31
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 160,
+                      "y": 160,
+                      "width": 186,
+                      "height": 31
+                    },
+                    "size": {
+                      "x": 186,
+                      "y": 31
+                    },
+                    "relativeTransform": [
+                      [
+                        1,
+                        0,
+                        20
+                      ],
+                      [
+                        0,
+                        1,
+                        20
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 0.8,
+                          "g": 0.2,
+                          "b": 0.2,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "PASS_THROUGH",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "cornerRadius": 15.5,
+                    "cornerSmoothing": 0
+                  },
+                  {
+                    "id": "5:3",
+                    "name": "Pill Wide Over",
+                    "type": "RECTANGLE",
+                    "visible": true,
+                    "absoluteBoundingBox": {
+                      "x": 160,
+                      "y": 220,
+                      "width": 160,
+                      "height": 40
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 160,
+                      "y": 220,
+                      "width": 160,
+                      "height": 40
+                    },
+                    "size": {
+                      "x": 160,
+                      "y": 40
+                    },
+                    "relativeTransform": [
+                      [
+                        1,
+                        0,
+                        20
+                      ],
+                      [
+                        0,
+                        1,
+                        80
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 0.2,
+                          "g": 0.6,
+                          "b": 0.2,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "PASS_THROUGH",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "cornerRadius": 100,
+                    "cornerSmoothing": 0
+                  },
+                  {
+                    "id": "5:4",
+                    "name": "Pill Tall",
+                    "type": "RECTANGLE",
+                    "visible": true,
+                    "absoluteBoundingBox": {
+                      "x": 380,
+                      "y": 160,
+                      "width": 30,
+                      "height": 120
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 380,
+                      "y": 160,
+                      "width": 30,
+                      "height": 120
+                    },
+                    "size": {
+                      "x": 30,
+                      "y": 120
+                    },
+                    "relativeTransform": [
+                      [
+                        1,
+                        0,
+                        240
+                      ],
+                      [
+                        0,
+                        1,
+                        20
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 0.2,
+                          "g": 0.4,
+                          "b": 0.8,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "PASS_THROUGH",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "cornerRadius": 15,
+                    "cornerSmoothing": 0
+                  },
+                  {
+                    "id": "5:5",
+                    "name": "Ellipse Control",
+                    "type": "ELLIPSE",
+                    "visible": true,
+                    "absoluteBoundingBox": {
+                      "x": 440,
+                      "y": 160,
+                      "width": 120,
+                      "height": 50
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 440,
+                      "y": 160,
+                      "width": 120,
+                      "height": 50
+                    },
+                    "size": {
+                      "x": 120,
+                      "y": 50
+                    },
+                    "relativeTransform": [
+                      [
+                        1,
+                        0,
+                        300
+                      ],
+                      [
+                        0,
+                        1,
+                        20
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 1,
+                          "g": 0.6,
+                          "b": 0,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "PASS_THROUGH",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "fillGeometry": [
+                      {
+                        "path": "M120 25.0C120 38.8071 93.1371 50 60.0 50C26.8629 50 0 38.8071 0 25.0C0 11.1929 26.8629 0 60.0 0C93.1371 0 120 11.1929 120 25.0Z",
+                        "windingRule": "NONZERO"
+                      }
+                    ],
+                    "arcData": {
+                      "startingAngle": 0,
+                      "endingAngle": 6.283185307179586,
+                      "innerRadius": 0
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

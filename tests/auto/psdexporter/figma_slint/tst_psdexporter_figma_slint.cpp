@@ -64,6 +64,12 @@ private:
     QString m_style;
     QTemporaryDir m_maskImages; // img1.png and the node images of masks.json
     QTemporaryDir m_images;
+
+    // pills.json: pills (rounded rectangles with a full radius) and an
+    // ellipse control
+private slots:
+    void pills_data();
+    void pills();
 };
 
 void tst_PsdExporterFigmaSlint::initTestCase()
@@ -1599,6 +1605,113 @@ void tst_PsdExporterFigmaSlint::styleImageFit()
         // saveLayerImage names a file after its image layer ("<frame> image")
         QVERIFY2(img.startsWith(u"style_image_"_s) && img.contains(u"_image"_s), qPrintable(img));
     }
+}
+
+void tst_PsdExporterFigmaSlint::pills_data()
+{
+    QTest::addColumn<bool>("hinted");
+    QTest::newRow("no hints") << false;
+    QTest::newRow("folder ids") << true;
+}
+
+// pills.json: a RECTANGLE whose corner radius reaches half its shorter side is
+// a pill (a semicircle at each end, straight sides). Each stays one native
+// Rectangle of its size with border-radius half the shorter side, not an
+// elliptic Path; the non-square ELLIPSE control stays an elliptic Path. Every
+// size, radius and colour comes from the fixture; nothing is rasterized.
+void tst_PsdExporterFigmaSlint::pills()
+{
+    QFETCH(bool, hinted);
+    const QString json = QFINDTESTDATA("../../shared/figma_synthetic/pills.json");
+    QVERIFY2(!json.isEmpty(), "pills.json not found");
+    QFile jf(json);
+    QVERIFY(jf.open(QIODevice::ReadOnly));
+    QMap<QString, QJsonObject> nodes;
+    std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &n) {
+        nodes.insert(n["name"_L1].toString(), n);
+        for (const auto &c : n["children"_L1].toArray())
+            walk(c.toObject());
+    };
+    walk(QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject());
+    const auto sizeOf = [](const QJsonObject &n) {
+        const auto s = n["size"_L1].toObject();
+        return QSizeF(s["x"_L1].toDouble(), s["y"_L1].toDouble());
+    };
+    const auto colorOf = [](const QJsonObject &n) {
+        const auto c = n["fills"_L1].toArray().at(0).toObject()["color"_L1].toObject();
+        return QColor::fromRgbF(c["r"_L1].toDouble(), c["g"_L1].toDouble(), c["b"_L1].toDouble()).name();
+    };
+
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
+    if (hinted)
+        FigmaSynthetic::addFolderIds(&model);
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+
+    // The elements of a size
+    const auto ofSize = [&](const QSizeF &size, const QString &type) {
+        QList<int> found;
+        for (int i = 0; i < els.size(); ++i)
+            if (els[i].type == type && els[i].props.value("width"_L1) == size.width()
+                && els[i].props.value("height"_L1) == size.height())
+                found.append(i);
+        return found;
+    };
+
+    const QStringList pillNames = { u"Pill Wide"_s, u"Pill Wide Over"_s, u"Pill Tall"_s };
+    for (const QString &name : pillNames) {
+        QVERIFY2(nodes.contains(name), qPrintable(name));
+        const QJsonObject node = nodes.value(name);
+        const QSizeF size = sizeOf(node);
+        const double half = qMin(size.width(), size.height()) / 2;
+        // The fixture is a pill: not square, radius at least half the shorter side
+        QVERIFY2(size.width() != size.height(), qPrintable(name));
+        QVERIFY2(node["cornerRadius"_L1].toDouble() >= half, qPrintable(name));
+
+        // The model keeps it a rounded rectangle with the clamped radius
+        const auto index = FigmaSynthetic::findLayer(&model, name);
+        QVERIFY2(index.isValid(), qPrintable(name));
+        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index));
+        QVERIFY2(shape, qPrintable(name));
+        QCOMPARE(shape->pathInfo().type, QPsdAbstractLayerItem::PathInfo::RoundedRectangle);
+        QCOMPARE(shape->pathInfo().radius, half);
+
+        const auto rects = ofSize(size, u"Rectangle"_s);
+        QVERIFY2(rects.size() == 1, qPrintable(u"%1: %2 Rectangles of its size"_s.arg(name).arg(rects.size())));
+        const auto &rect = els[rects.first()];
+        QVERIFY2(rect.raw.contains(u"border-radius"_s), qPrintable(name));
+        QCOMPARE(rect.props.value("border-radius"_L1), half);
+        QCOMPARE(rect.raw.value(u"background"_s), colorOf(node));
+        QVERIFY2(ofSize(size, u"Path"_s).isEmpty(), qPrintable(name + u" is drawn as a Path"_s));
+        QVERIFY2(!ex.reported.contains(name + u'\t'), qPrintable(ex.reported));
+    }
+
+    // The control: a non-square ELLIPSE stays one elliptic Path (four CubicTo,
+    // no straight edge) with its fill
+    const QJsonObject ellipse = nodes.value(u"Ellipse Control"_s);
+    const QSizeF ellipseSize = sizeOf(ellipse);
+    QVERIFY(ellipseSize.width() != ellipseSize.height());
+    const auto paths = ofSize(ellipseSize, u"Path"_s);
+    QCOMPARE(paths.size(), 1);
+    const auto &path = els[paths.first()];
+    QCOMPARE(path.raw.value(u"fill"_s), colorOf(ellipse));
+    int cubics = 0, lines = 0;
+    for (int c : path.children) {
+        if (els[c].type == "CubicTo"_L1)
+            ++cubics;
+        else if (els[c].type == "LineTo"_L1)
+            ++lines;
+    }
+    QCOMPARE(cubics, 4);
+    QCOMPARE(lines, 0);
+    QVERIFY(ofSize(ellipseSize, u"Rectangle"_s).isEmpty());
+
+    // Nothing rasterized
+    QVERIFY2(ex.images.isEmpty(), qPrintable(ex.images.join(u", "_s)));
+    QVERIFY2(ex.imageSources.isEmpty(), qPrintable(ex.imageSources.join(u", "_s)));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)
