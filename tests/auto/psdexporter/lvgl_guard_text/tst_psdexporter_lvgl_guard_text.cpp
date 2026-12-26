@@ -28,8 +28,11 @@ using namespace Qt::StringLiterals;
 // the score part is skipped. QTPSD_LVGL_REPORT=1 prints every score, the image
 // count and the reported text attributes.
 //
-// LVGL draws with the Montserrat fonts built into the harness, and spans need
-// LV_USE_SPAN (tools/lvgl_capture/lv_conf.h).
+// LVGL draws a text with its own font file through TinyTTF when the host has
+// one (the exporter copies it to fonts/; LV_USE_TINY_TTF), else with the
+// Montserrat fonts built into the harness; spans need LV_USE_SPAN
+// (tools/lvgl_capture/lv_conf.h). A row has a floor for either case, and the
+// font files, the code and the reported 'font family' have to agree.
 class tst_LvglGuardText : public QObject
 {
     Q_OBJECT
@@ -47,82 +50,92 @@ private:
     bool m_report = false;
 };
 
-struct Row { const char *file; double floor; };
+struct Row { const char *file; double floor; double builtinFloor; };
 
-// Every text/*.psd of psd-zoo. floor = the score measured against the
-// Photoshop Image Data (Linux offscreen, LVGL v9.4.0 lvgl_capture harness)
-// minus 1.5, truncated to 0.1; the measured value is in the comment. Rows
-// whose score fell when Photoshop's leading became the line space (the line
-// pitch matches the composite; the wider Montserrat wraps differently) keep
-// their earlier floor; both values are in the comment.
+// Every text/*.psd of psd-zoo. The scores are measured against the Photoshop
+// Image Data (Linux offscreen, LVGL v9.4.0 lvgl_capture harness); a floor is
+// the score minus 1.5, truncated to 0.1.
+// - floor: the export loads the layer's own font files through TinyTTF
+//   (fonts/ is not empty; Roboto and Noto Sans on the measuring host). First
+//   value in the comment.
+// - builtinFloor: the host has no file for the font and the text is drawn
+//   with the built-in Montserrat (measured with QTPSD_LVGL_TTF_FONTS=0).
+//   Second value in the comment. These are the floors from before TinyTTF,
+//   raised where keeping the list lines apart raised the score.
+// With the font file the glyphs and their place are Photoshop's, but the
+// metric does not always reward that: where an attribute is left out and
+// reported (list marker and its indent, small caps, the wider all caps) or
+// where LVGL's whole-pixel advances wrap a paragraph elsewhere, the sharper
+// glyphs overlap the composite less than the wider, blurrier Montserrat did,
+// and floor is below builtinFloor.
 static const Row rows[] = {
-    {"text/align_center.psd", 89.2}, // 90.73
-    {"text/align_justify.psd", 96.5}, // 97.46 (Photoshop leading as line space; 98.03 with Montserrat's own line height)
-    {"text/align_left.psd", 87.3}, // 88.82
-    {"text/align_right.psd", 89.0}, // 90.58
-    {"text/all_caps.psd", 82.2}, // 83.77
-    {"text/anti_alias_crisp.psd", 77.6}, // 79.11
-    {"text/anti_alias_none.psd", 82.7}, // 84.25
-    {"text/anti_alias_sharp.psd", 78.8}, // 80.39
-    {"text/anti_alias_smooth.psd", 80.5}, // 82.03
-    {"text/anti_alias_strong.psd", 79.2}, // 80.70
-    {"text/baseline_shift.psd", 71.0}, // 72.59
-    {"text/bold.psd", 69.4}, // 70.92
-    {"text/drop_shadow.psd", 97.6}, // 99.11
-    {"text/emoji.psd", 38.9}, // 40.44
-    {"text/faux_bold.psd", 76.8}, // 78.34
-    {"text/faux_italic.psd", 85.4}, // 86.90
-    {"text/horizontal_scale.psd", 73.6}, // 75.11 (label transform scale; 74.24 unscaled)
-    {"text/hyphenation.psd", 96.3}, // 97.51 (Photoshop leading as line space; 97.84 with Montserrat's own line height)
-    {"text/indent_lr.psd", 96.7}, // 98.09 (Photoshop leading as line space; 98.28 with Montserrat's own line height)
-    {"text/italic.psd", 79.8}, // 81.31
-    {"text/justify_all.psd", 96.6}, // 97.64 (Photoshop leading as line space; 98.13 with Montserrat's own line height)
-    {"text/large_font.psd", 55.1}, // 56.64
-    {"text/leading.psd", 90.9}, // 92.45
-    {"text/list_alpha_lower.psd", 88.1}, // 89.64
-    {"text/list_alpha_upper.psd", 88.0}, // 89.50
-    {"text/list_bullet.psd", 88.0}, // 89.54
-    {"text/list_bullet_bold_font.psd", 78.2}, // 79.75
-    {"text/list_bullet_centered.psd", 87.6}, // 89.10
-    {"text/list_bullet_colored.psd", 90.0}, // 91.54 (lv_spangroup; 91.21 as one lv_label)
-    {"text/list_bullet_paragraph_box.psd", 94.2}, // 95.72 (auto leading as line space; 95.43 without)
-    {"text/list_bullet_three_tiers.psd", 92.3}, // 93.83
-    {"text/list_bullet_with_effect.psd", 73.4}, // 74.92
-    {"text/list_mixed_with_plain.psd", 93.4}, // 94.90
-    {"text/list_nested.psd", 92.0}, // 93.58
-    {"text/list_numbered.psd", 88.0}, // 89.58
-    {"text/list_numbered_long.psd", 90.9}, // 92.42
-    {"text/list_numbered_mixed_fonts.psd", 83.5}, // 85.01
-    {"text/list_numbered_nested_alpha.psd", 92.9}, // 94.42
-    {"text/list_numbered_paragraph_box.psd", 93.3}, // 94.88 (auto leading as line space; 94.81 without)
-    {"text/list_numbered_zero_prefix.psd", 89.4}, // 90.93
-    {"text/list_roman_lower.psd", 88.3}, // 89.88
-    {"text/list_roman_upper.psd", 87.3}, // 88.87
-    {"text/list_two_layers.psd", 89.6}, // 91.18
-    {"text/long_content.psd", 97.6}, // 98.68 (Photoshop leading as line space; 99.14 with Montserrat's own line height)
-    {"text/mixed_fonts.psd", 88.1}, // 89.69
-    {"text/mixed_styles.psd", 90.5}, // 92.02
-    {"text/multiline.psd", 90.8}, // 92.32 (auto leading as line space; 90.01 without)
-    {"text/multiple_text_layers.psd", 90.9}, // 92.49
-    {"text/nobreak.psd", 98.5}, // 100.00
-    {"text/on_shape.psd", 98.1}, // 99.61
-    {"text/paragraph_box.psd", 96.6}, // 97.81 (Photoshop leading as line space; 98.10 with Montserrat's own line height)
-    {"text/paragraph_indent.psd", 96.9}, // 98.09 (Photoshop leading as line space; 98.48 with Montserrat's own line height)
-    {"text/paragraph_spacing.psd", 97.5}, // 98.13 (Photoshop leading as line space; 99.09 with Montserrat's own line height)
-    {"text/positioned.psd", 90.7}, // 92.29
-    {"text/rasterized.psd", 98.5}, // 100.00
-    {"text/rotated.psd", 84.3}, // 85.84 (label transform rotation; 71.69 unrotated)
-    {"text/single_text_layer.psd", 91.9}, // 93.47
-    {"text/small_caps.psd", 78.9}, // 80.42
-    {"text/small_font.psd", 96.9}, // 98.41
-    {"text/strikethrough.psd", 84.8}, // 86.35
-    {"text/tracking.psd", 75.3}, // 76.81
-    {"text/underline.psd", 77.2}, // 78.75
-    {"text/vertical.psd", 87.5}, // 89.02
-    {"text/vertical_scale.psd", 76.5}, // 78.08 (label transform scale; 68.18 unscaled)
-    {"text/white_on_black.psd", 97.1}, // 98.68
-    {"text/with_color.psd", 97.9}, // 99.42
-    {"text/with_effect.psd", 67.2}, // 68.70
+    {"text/align_center.psd", 91.6, 89.2}, // 93.11, 90.73
+    {"text/align_justify.psd", 96.8, 96.5}, // 98.35, 97.46
+    {"text/align_left.psd", 89.7, 87.3}, // 91.22, 88.82
+    {"text/align_right.psd", 88.5, 89.0}, // 90.08, 90.58
+    {"text/all_caps.psd", 78.9, 82.2}, // 80.48, 83.77
+    {"text/anti_alias_crisp.psd", 93.7, 77.6}, // 95.21, 79.11
+    {"text/anti_alias_none.psd", 98.4, 82.7}, // 99.91, 84.25
+    {"text/anti_alias_sharp.psd", 91.5, 78.8}, // 93.06, 80.39
+    {"text/anti_alias_smooth.psd", 96.9, 80.5}, // 98.46, 82.03
+    {"text/anti_alias_strong.psd", 95.8, 79.2}, // 97.33, 80.70
+    {"text/baseline_shift.psd", 78.1, 71.0}, // 79.64, 72.59
+    {"text/bold.psd", 85.0, 69.4}, // 86.55, 70.92
+    {"text/drop_shadow.psd", 98.4, 97.6}, // 99.97, 99.11
+    {"text/emoji.psd", 38.5, 38.9}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
+    {"text/faux_bold.psd", 79.7, 76.8}, // 81.20, 78.34
+    {"text/faux_italic.psd", 87.3, 85.4}, // 88.80, 86.90
+    {"text/horizontal_scale.psd", 94.9, 73.6}, // 96.48, 75.11
+    {"text/hyphenation.psd", 96.4, 96.3}, // 97.90, 97.51
+    {"text/indent_lr.psd", 96.6, 96.7}, // 98.17, 98.09
+    {"text/italic.psd", 88.4, 79.8}, // 89.99, 81.31
+    {"text/justify_all.psd", 97.1, 96.6}, // 98.60, 97.64
+    {"text/large_font.psd", 96.7, 55.1}, // 98.24, 56.64
+    {"text/leading.psd", 93.3, 90.9}, // 94.81, 92.45
+    {"text/list_alpha_lower.psd", 89.3, 89.9}, // 90.87, 91.47 (Montserrat 89.64 before the list lines were kept apart)
+    {"text/list_alpha_upper.psd", 90.6, 90.6}, // 92.14, 92.17 (Montserrat 89.50 before the list lines were kept apart)
+    {"text/list_bullet.psd", 90.5, 90.3}, // 92.03, 91.81 (Montserrat 89.54 before the list lines were kept apart)
+    {"text/list_bullet_bold_font.psd", 77.6, 82.6}, // 79.15, 84.15 (Montserrat 79.75 before the list lines were kept apart)
+    {"text/list_bullet_centered.psd", 88.3, 88.8}, // 89.80, 90.39 (Montserrat 89.10 before the list lines were kept apart)
+    {"text/list_bullet_colored.psd", 88.3, 90.0}, // 89.89, 91.54
+    {"text/list_bullet_paragraph_box.psd", 96.2, 94.2}, // 97.73, 95.69 (Montserrat 95.72 before the list lines were kept apart)
+    {"text/list_bullet_three_tiers.psd", 89.9, 92.3}, // 91.46, 93.89 (Montserrat 93.83 before the list lines were kept apart)
+    {"text/list_bullet_with_effect.psd", 77.7, 77.5}, // 79.28, 79.02 (Montserrat 74.92 before the list lines were kept apart)
+    {"text/list_mixed_with_plain.psd", 92.0, 93.4}, // 93.53, 94.55 (Montserrat 94.90 before the list lines were kept apart)
+    {"text/list_nested.psd", 90.9, 92.9}, // 92.45, 94.40 (Montserrat 93.58 before the list lines were kept apart)
+    {"text/list_numbered.psd", 88.7, 89.3}, // 90.29, 90.83 (Montserrat 89.58 before the list lines were kept apart)
+    {"text/list_numbered_long.psd", 91.2, 90.9}, // 92.72, 92.33 (Montserrat 92.42 before the list lines were kept apart)
+    {"text/list_numbered_mixed_fonts.psd", 84.5, 86.5}, // 86.08, 88.05 (Montserrat 85.01 before the list lines were kept apart)
+    {"text/list_numbered_nested_alpha.psd", 90.2, 92.9}, // 91.76, 93.96 (Montserrat 94.42 before the list lines were kept apart)
+    {"text/list_numbered_paragraph_box.psd", 94.7, 93.6}, // 96.28, 95.10 (Montserrat 94.88 before the list lines were kept apart)
+    {"text/list_numbered_zero_prefix.psd", 90.2, 91.1}, // 91.76, 92.67 (Montserrat 90.93 before the list lines were kept apart)
+    {"text/list_roman_lower.psd", 89.6, 89.9}, // 91.12, 91.45 (Montserrat 89.88 before the list lines were kept apart)
+    {"text/list_roman_upper.psd", 88.8, 89.9}, // 90.31, 91.46 (Montserrat 88.87 before the list lines were kept apart)
+    {"text/list_two_layers.psd", 90.6, 90.7}, // 92.13, 92.20 (Montserrat 91.18 before the list lines were kept apart)
+    {"text/long_content.psd", 96.9, 97.6}, // 98.43, 98.68
+    {"text/mixed_fonts.psd", 92.3, 88.1}, // 93.83, 89.69
+    {"text/mixed_styles.psd", 92.3, 90.5}, // 93.82, 92.02
+    {"text/multiline.psd", 93.8, 90.8}, // 95.34, 92.32
+    {"text/multiple_text_layers.psd", 94.5, 90.9}, // 96.07, 92.49
+    {"text/nobreak.psd", 98.5, 98.5}, // 100.00, 100.00
+    {"text/on_shape.psd", 98.5, 98.1}, // 100.00, 99.61
+    {"text/paragraph_box.psd", 96.2, 96.6}, // 97.79, 97.81
+    {"text/paragraph_indent.psd", 95.6, 96.9}, // 97.17, 98.09
+    {"text/paragraph_spacing.psd", 95.8, 97.5}, // 97.38, 98.13
+    {"text/positioned.psd", 93.9, 90.7}, // 95.48, 92.29
+    {"text/rasterized.psd", 98.5, 98.5}, // 100.00, 100.00
+    {"text/rotated.psd", 97.0, 84.3}, // 98.59, 85.84
+    {"text/single_text_layer.psd", 95.5, 91.9}, // 97.09, 93.47
+    {"text/small_caps.psd", 77.5, 78.9}, // 79.04, 80.42
+    {"text/small_font.psd", 95.6, 96.9}, // 97.18, 98.41
+    {"text/strikethrough.psd", 96.1, 84.8}, // 97.69, 86.35
+    {"text/tracking.psd", 96.2, 75.3}, // 97.79, 76.81
+    {"text/underline.psd", 94.6, 77.2}, // 96.10, 78.75
+    {"text/vertical.psd", 88.3, 87.5}, // 89.89, 89.02
+    {"text/vertical_scale.psd", 97.4, 76.5}, // 98.93, 78.08
+    {"text/white_on_black.psd", 98.3, 97.1}, // 99.89, 98.68
+    {"text/with_color.psd", 98.5, 97.9}, // 100.00, 99.42
+    {"text/with_effect.psd", 78.0, 67.2}, // 79.52, 68.70
 };
 
 void tst_LvglGuardText::initTestCase()
@@ -150,8 +163,9 @@ void tst_LvglGuardText::text_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("floor");
+    QTest::addColumn<double>("builtinFloor");
     for (const Row &r : rows)
-        QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor;
+        QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor << r.builtinFloor;
 }
 
 // Counts the text layers that have runs (the exporter makes a label or span
@@ -179,6 +193,7 @@ void tst_LvglGuardText::text()
 {
     QFETCH(QString, file);
     QFETCH(double, floor);
+    QFETCH(double, builtinFloor);
     const QString psd = m_zoo + "/" + file;
     if (!QFileInfo::exists(psd))
         QSKIP("file is not in this psd-zoo checkout");
@@ -227,9 +242,39 @@ void tst_LvglGuardText::text()
     QStringList report;
     for (const auto &u : std::as_const(e.report))
         report.append(u.layerName + u": "_s + u.attribute);
+
+    // Font files (TinyTTF): every file the code loads is in fonts/ and the
+    // other way round, the header says what lv_conf.h needs, and a text
+    // drawn without a font file reports its font family
+    {
+        QStringList loaded;
+        static const QRegularExpression load(uR"re(MAIN_SCREEN_FONT_DIR "([^"]+)")re"_s);
+        auto it = load.globalMatch(code);
+        while (it.hasNext()) {
+            const QString name = u"fonts/"_s + it.next().captured(1);
+            if (!loaded.contains(name))
+                loaded.append(name);
+        }
+        loaded.sort();
+        QCOMPARE(loaded, e.fonts);
+        QFile h(outDir + u"/main_screen.h"_s);
+        QVERIFY(h.open(QIODevice::ReadOnly));
+        const QString header = QString::fromUtf8(h.readAll());
+        QCOMPARE(header.contains(u"LV_USE_TINY_TTF 1"_s), !e.fonts.isEmpty());
+        QCOMPARE(code.contains(u"#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT"_s), !e.fonts.isEmpty());
+        // All text of these files is in one font family per file, except
+        // the emoji runs of emoji.psd
+        const bool familyReported = report.filter(u": font family "_s).size() > 0;
+        if (textLayers > 0 && file != u"text/emoji.psd"_s)
+            QVERIFY2(familyReported == e.fonts.isEmpty(),
+                     qPrintable(u"%1: fonts %2, reported %3"_s.arg(file, e.fonts.join(u", "_s), report.join(u"; "_s))));
+        if (e.fonts.isEmpty())
+            floor = builtinFloor;
+    }
     if (m_report)
         qInfo().noquote() << "SCORE" << file << (s.rendered ? QString::number(s.score, 'f', 2) : u"-"_s)
                           << "labels" << labels << "images" << e.images.size()
+                          << "fonts" << e.fonts.join(u","_s)
                           << "omitted" << report.join(u"; "_s);
 
     if (!skip.isEmpty())

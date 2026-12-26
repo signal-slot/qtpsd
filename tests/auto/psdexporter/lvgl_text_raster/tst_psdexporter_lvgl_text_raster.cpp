@@ -107,6 +107,9 @@ private:
 
 void tst_PsdExporterLvglTextRaster::initTestCase()
 {
+    // The expectations are those of the built-in Montserrat fonts, whatever
+    // font files the host has for TinyTTF
+    qputenv("QTPSD_LVGL_TTF_FONTS", "0");
     if (zoo("canvas/portrait.psd"_L1).isEmpty())
         QSKIP("psd-zoo submodule is not available");
     QVERIFY(QPsdExporterPlugin::plugin("LVGL"));

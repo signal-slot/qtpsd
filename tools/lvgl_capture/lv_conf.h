@@ -89,6 +89,15 @@
  *====================*/
 #define LV_USE_LODEPNG 1
 
+/* TinyTTF: the generated code loads the text's own font files from the
+ * export's fonts/ directory ("A:fonts/...") at the exact pixel size */
+#define LV_USE_TINY_TTF 1
+#if LV_USE_TINY_TTF
+    #define LV_TINY_TTF_FILE_SUPPORT 1
+    #define LV_TINY_TTF_CACHE_GLYPH_CNT 256
+    #define LV_TINY_TTF_CACHE_KERNING_CNT 256
+#endif
+
 /*====================
    OTHERS
  *====================*/
