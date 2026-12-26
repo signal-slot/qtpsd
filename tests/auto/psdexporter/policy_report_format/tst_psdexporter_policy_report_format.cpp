@@ -139,7 +139,8 @@ void tst_PsdExporterPolicyReportFormat::report_data()
                 << QStringList{ u"outer glow effect"_s };
         }
         // LVGL draws the fixture's right-angle diamond natively: no row
-        if (e != PA::LVGL) {
+        // React Native draws it as SVG geometry (reactnative_gradients): no row
+        if (e != PA::LVGL && e != PA::ReactNative) {
             QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
                 << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
                 << QStringList{ u"diamond gradient fill"_s };

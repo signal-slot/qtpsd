@@ -52,10 +52,8 @@ void tst_PsdExporterPolicyReactNative::unsupportedAttribute_data()
     // not a stand-in for the unsupported attribute.
     QTest::addColumn<bool>("ownImage");
 
-    QTest::newRow("gradient diamond") << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
-        << u"diamond gradient fill"_s << 2 << false;
-    QTest::newRow("gradient angle") << QString::fromLatin1(PF::GradientAngleId) << QString::fromLatin1(PF::GradientShapeLayerName)
-        << u"angle gradient fill"_s << 2 << false;
+    // (diamond and angle gradient fills are native SVG geometry,
+    // reactnative_gradients)
     QTest::newRow("outer glow effect") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
         << u"outer glow effect"_s << 2 << false;
     // (the one-colour stroke effect of that shape is its native SVG stroke,
