@@ -72,7 +72,7 @@ const Row rows[] = {
     { "bevel/texture.psd", 96.32, true }, // measured 97.82, 2 image files, 0 omissions reported
     { "effect/color_overlay.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/color_overlay_blendmode.psd", 53.94, true }, // measured 55.44, 2 image files, 0 omissions reported
-    { "effect/combined_3.psd", 92.61, true }, // measured 94.11, 2 image files, 0 omissions reported
+    { "effect/combined_3.psd", 93.57, true }, // measured 95.07 (native inner shadow; was 94.11), 2 image files, 2 omissions reported
     { "effect/disabled.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/drop_shadow.psd", 93.26, true }, // measured 94.76, 2 image files, 0 omissions reported
     { "effect/drop_shadow_knockout.psd", 90.12, true }, // measured 91.62, 2 image files, 0 omissions reported
@@ -87,9 +87,9 @@ const Row rows[] = {
     { "effect/gradient_overlay_perceptual_radial.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
     { "effect/gradient_overlay_smooth.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
     { "effect/gradient_overlay_stripes.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/inner_glow.psd", 91.90, true }, // measured 93.40, 2 image files, 0 omissions reported
+    { "effect/inner_glow.psd", 98.50, true }, // measured 100.00 (native inner glow; was 93.40), 2 image files, 0 omissions reported
     { "effect/inner_glow_center.psd", 13.80, true }, // measured 15.30, 2 image files, 0 omissions reported
-    { "effect/inner_shadow.psd", 93.23, true }, // measured 94.73, 2 image files, 0 omissions reported
+    { "effect/inner_shadow.psd", 98.28, true }, // measured 99.78 (native inner shadow; was 94.73), 2 image files, 0 omissions reported
     { "effect/knockout_deep.psd", 98.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
     { "effect/knockout_shallow.psd", 98.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
     { "effect/multiple_effects.psd", 16.61, true }, // measured 18.11, 2 image files, 0 omissions reported

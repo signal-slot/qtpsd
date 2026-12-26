@@ -14,9 +14,10 @@ using namespace Qt::StringLiterals;
 // Layer effects in the LVGL exporter (owner, 2026-12-23: what LVGL cannot
 // express stays unsupported). LVGL draws a Normal color overlay (image
 // recolor or the label's text color) and, for now, the gradient overlay,
-// satin and inner glow the shared layer image carries. Every other effect
-// (drop and inner shadow, outer glow, bevel and emboss, pattern overlay,
-// stroke on anything but an image layer's box) is left out: the layer keeps
+// satin the shared layer image carries, and the inner shadow and inner glow
+// of a layer that is an opaque box (tst_psdexporter_lvgl_inner_effects).
+// Every other effect (drop shadow, outer glow, bevel and emboss, pattern
+// overlay, stroke on anything but an image layer's box) is left out: the layer keeps
 // its own native object, the effect is reported as "layer name + attribute",
 // and nothing is cut from the Photoshop-merged composite (no *_baked.png).
 // Every PNG the exporter writes is a real PNG file.
@@ -177,7 +178,6 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects_data()
 
     QTest::newRow("drop_shadow") << u"effect/drop_shadow.psd"_s << u"drop shadow effect"_s;
     QTest::newRow("drop_shadow_knockout") << u"effect/drop_shadow_knockout.psd"_s << u"drop shadow effect"_s;
-    QTest::newRow("inner_shadow") << u"effect/inner_shadow.psd"_s << u"inner shadow effect"_s;
     QTest::newRow("outer_glow") << u"effect/outer_glow.psd"_s << u"outer glow effect"_s;
     QTest::newRow("bevel/emboss") << u"bevel/emboss.psd"_s << u"bevel and emboss effect"_s;
     QTest::newRow("bevel/pillow") << u"bevel/pillow.psd"_s << u"bevel and emboss effect"_s;
