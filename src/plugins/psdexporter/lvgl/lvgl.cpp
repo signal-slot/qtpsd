@@ -324,6 +324,88 @@ QList<LvglShadow> lvglShadows(const QPsdAbstractLayerItem *item, bool glow, qrea
     return ret;
 }
 
+// One enabled inner shadow or inner glow of a layer, as Photoshop stores it
+struct LvglInnerEffect {
+    bool glow = false;
+    QColor color;
+    QPsdBlend::Mode blendMode = QPsdBlend::Multiply;
+    qreal opacity = 1;   // 0..1
+    qreal angle = 120;   // degrees, the global light applied (inner shadow)
+    qreal distance = 0;  // px (inner shadow)
+    qreal size = 0;      // px
+    qreal choke = 0;     // 0..1
+    qreal noise = 0;     // 0..1
+    bool linearContour = true; // a linear contour (and, for a glow, range 50%)
+    bool center = false; // inner glow source: center (SrcC) instead of edge
+    bool gradientGlow = false;
+};
+
+// The enabled inner shadows (glow false, every instance of
+// innerShadowMulti) or the inner glow (glow true) of the layer's lmfx or lfx2
+// descriptor, in Photoshop's order; none when its effects are switched off.
+// The legacy lrFX effects give none: they stay reported.
+QList<LvglInnerEffect> lvglInnerEffects(const QPsdAbstractLayerItem *item, bool glow, qreal globalAngle)
+{
+    QList<LvglInnerEffect> ret;
+    const auto info = item->record().additionalLayerInformation();
+    const QByteArray key = info.contains("lmfx") ? "lmfx"_ba : info.contains("lfx2") ? "lfx2"_ba : QByteArray();
+    if (key.isEmpty() || !info.value(key).canConvert<QPsdDescriptor>())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    if (key == "lmfx"_ba && info.value("lfx2").canConvert<QPsdDescriptor>()
+        && !info.value("lfx2").value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+        return ret;
+    QVariantList entries;
+    if (!glow && fx.contains("innerShadowMulti"))
+        entries = fx.value("innerShadowMulti").toList();
+    else if (fx.contains(glow ? "IrGl" : "IrSh"))
+        entries.append(fx.value(glow ? "IrGl" : "IrSh"));
+    for (const auto &entry : std::as_const(entries)) {
+        if (!entry.canConvert<QPsdDescriptor>())
+            continue;
+        const auto data = entry.value<QPsdDescriptor>().data();
+        if (!data.value("enab", false).toBool())
+            continue;
+        LvglInnerEffect e;
+        e.glow = glow;
+        e.color = lvglDescriptorColor(data, glow ? QColor(255, 255, 190) : QColor(Qt::black));
+        const QByteArray mode = data.value("Md  ").value<QPsdEnum>().value();
+        e.blendMode = mode.isEmpty() ? (glow ? QPsdBlend::Screen : QPsdBlend::Multiply) : QPsdBlend::from(mode);
+        e.opacity = std::clamp(lvglDescriptorNumber(data, "Opct", 100) / 100, 0.0, 1.0);
+        e.angle = data.value("uglg", false).toBool() ? globalAngle : lvglDescriptorNumber(data, "lagl", 120);
+        e.distance = glow ? 0 : std::clamp(lvglDescriptorNumber(data, "Dstn"), 0.0, 30000.0);
+        e.size = std::clamp(lvglDescriptorNumber(data, "blur"), 0.0, 250.0);
+        e.choke = std::clamp(lvglDescriptorNumber(data, "Ckmt") / 100, 0.0, 1.0);
+        e.noise = std::clamp(lvglDescriptorNumber(data, "Nose") / 100, 0.0, 1.0);
+        e.linearContour = lvglLinearContour(data)
+                          && (!glow || qAbs(lvglDescriptorNumber(data, "Inpr", 50) - 50) < 0.5);
+        e.center = glow && data.value("glwS").value<QPsdEnum>().value() == "SrcC";
+        e.gradientGlow = glow && data.contains("Grad") && !data.contains("Clr ");
+        ret.append(e);
+    }
+    return ret;
+}
+
+// Is every pixel of the layer image opaque: its alpha is then the layer box
+bool lvglOpaqueImage(const QImage &image)
+{
+    if (image.isNull())
+        return false;
+    if (!image.hasAlphaChannel())
+        return true;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            if (qAlpha(line[x]) < 255)
+                return false;
+        }
+    }
+    return true;
+}
+
 // The enabled gradient overlays (GrFl, gradientFillMulti) of the layer's
 // lmfx or lfx2 descriptor, in Photoshop's order; none when its effects are
 // switched off
@@ -616,8 +698,14 @@ private:
         bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it
         bool dropShadow = false;   // the drop shadow as the lv_obj box shadow (outputBoxShadow)
         bool outerGlow = false;    // the outer glow as the lv_obj box shadow (outputBoxShadow)
+        bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
+        bool innerGlow = false;    // the inner glow as strip or inset children (outputInnerEffects)
     };
     mutable Drawn drawn;
+    // The first enabled inner shadow and the inner glow of a layer whose
+    // alpha is its opaque, square-cornered box, as children of element that
+    // cast LVGL box shadows into it
+    void outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element) const;
     // The first enabled drop shadow, else the outer glow, of a box-shaped
     // shape layer as LVGL's box shadow (style_shadow_*)
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
@@ -1086,11 +1174,19 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
     for (const LvglEffect effect : effects) {
         bool isDrawn = false;
         switch (effect) {
+        case LvglEffect::InnerShadow:
+            // Further inner shadows are reported by outputInnerEffects
+            isDrawn = drawn.innerShadow;
+            break;
         case LvglEffect::InnerGlow:
+            // outputImage leaves the inner glow to this function
+            // (OmitEffectsCallerReportsInnerGlow)
+            isDrawn = drawn.innerGlow;
+            break;
         case LvglEffect::Satin:
             // Not baked: saveLayerImage writes the layer's pixels only and
-            // reports these effects itself through reportUnsupported, so
-            // they are not reported a second time here
+            // reports the satin itself through reportUnsupported, so it
+            // is not reported a second time here
             isDrawn = drawn.layerImage;
             break;
         case LvglEffect::GradientOverlay:
@@ -1733,6 +1829,21 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         }
         outputBoxShadow(shape, element);
     };
+    // The inner shadow and inner glow follow the shape's alpha: the box of a
+    // square-cornered shape with an opaque fill, no stroke and no mask
+    const auto innerEffects = [&] {
+        if (!shape->layerMask().isNull() || !hasFill || hasPen)
+            return;
+        if (gradient) {
+            for (const auto &stop : gradient->stops()) {
+                if (stop.second.alpha() < 255)
+                    return;
+            }
+        } else if (shape->brush().color().alpha() < 255) {
+            return;
+        }
+        outputInnerEffects(shape, element);
+    };
 
     if (path.type == QPsdAbstractLayerItem::PathInfo::None) {
         element->type = "lv_obj";
@@ -1740,6 +1851,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             return false;
         outputGradientOrSolid(element);
         boxShadow();
+        innerEffects();
     } else if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle
                || path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle || isEllipse) {
         if (isEllipse)
@@ -1764,6 +1876,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         // shadow stays reported
         if (!isEllipse || qAbs(path.rect.width() - path.rect.height()) < 0.5)
             boxShadow();
+        if (!isEllipse && qRound(radius) == 0)
+            innerEffects();
     } else {
         // LVGL draws no custom vector path: an empty object keeps the
         // layer's place, its id and its opacity
@@ -2016,12 +2130,145 @@ static LvglPlacedTransform lvglPlacedTransform(const QPsdImageLayerItem *image, 
     return r;
 }
 
+// Photoshop's inner shadow is the layer's alpha inverted, moved by the
+// offset (dx = -cos(angle) * distance, dy = sin(angle) * distance, as for the
+// drop shadow), grown by size * choke and blurred by the rest of the size,
+// inside the layer. For a layer whose alpha is its box, LVGL draws it with
+// four strip children around the moved and shrunk box: each strip has the
+// effect color as background and box shadow (style_shadow_width = 2 * blur),
+// and the layer box clips them. The edge-source inner glow is the same strips
+// without offset and a shadow spread of blur / 2; the center-source glow is
+// one child inset by the blur, its shadow spread over the blur. LVGL blends
+// them as Normal: the effect is drawn when that is Photoshop's result
+// (Normal, Multiply in black, Screen in white) and stays reported otherwise,
+// as do a gradient glow, further inner shadows and (drawn without them) noise
+// and a non-linear contour or glow range. Calibrated against the Photoshop
+// composites of psd-zoo effect/inner_shadow and effect/inner_glow.
+void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    const int w = element->attributes.value("width").toInt();
+    const int h = element->attributes.value("height").toInt();
+    if (w <= 0 || h <= 0)
+        return;
+    // Photoshop blends the layer and its inner effects together with the
+    // layer's blend mode; LVGL would blend only the layer with it
+    if (!lvglIsPlainBlend(item->record().blendMode()))
+        return;
+    const qreal globalAngle = model()->guiLayerTreeItemModel()->globalLightAngle();
+    const auto drawable = [](const LvglInnerEffect &e) {
+        if (e.gradientGlow)
+            return false;
+        const QRgb rgb = e.color.rgb() & 0xFFFFFF;
+        switch (e.blendMode) {
+        case QPsdBlend::Normal:
+        case QPsdBlend::Invalid:
+            return true;
+        case QPsdBlend::Multiply:
+            return rgb == 0;
+        case QPsdBlend::Screen:
+            return rgb == 0xFFFFFF;
+        default:
+            return false;
+        }
+    };
+    const auto hex = [](const QColor &c) {
+        return u"0x%1"_s.arg(c.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+    };
+    QList<Element> children;
+    // A child with the effect color as background and box shadow
+    const auto addChild = [&](const LvglInnerEffect &e, const QRect &r, int width, int spread) {
+        if (r.width() <= 0 || r.height() <= 0)
+            return;
+        Element child;
+        child.type = "lv_obj";
+        outputRect(r, &child);
+        const QString opa = QString::number(qRound(e.opacity * 255));
+        child.attributes.insert("style_bg_color", hex(e.color));
+        child.attributes.insert("style_bg_opa", opa);
+        child.attributes.insert("style_border_width", "0");
+        child.attributes.insert("style_radius", "0");
+        child.attributes.insert("style_pad_all", "0");
+        child.attributes.insert("style_shadow_width", QString::number(width));
+        if (spread != 0)
+            child.attributes.insert("style_shadow_spread", QString::number(spread));
+        child.attributes.insert("style_shadow_color", hex(e.color));
+        child.attributes.insert("style_shadow_opa", opa);
+        children.append(child);
+    };
+    // Four strips covering everything outside inner (element coordinates)
+    const auto addStrips = [&](const LvglInnerEffect &e, const QRect &inner, int width, int spread) {
+        const int t = width + spread + qAbs(inner.x()) + qAbs(inner.y()) + 2;
+        const int top = inner.y();
+        const int bottom = inner.y() + inner.height();
+        const int left = inner.x();
+        const int right = inner.x() + inner.width();
+        addChild(e, QRect(-t, -t, w + 2 * t, top + t), width, spread);
+        addChild(e, QRect(-t, bottom, w + 2 * t, h + t - bottom), width, spread);
+        addChild(e, QRect(-t, top, left + t, inner.height()), width, spread);
+        addChild(e, QRect(right, top, w + t - right, inner.height()), width, spread);
+    };
+    const auto reportDetails = [&](const LvglInnerEffect &e) {
+        const QString name = e.glow ? u"inner glow"_s : u"inner shadow"_s;
+        if (e.noise > 0)
+            reportUnsupported(item, u"%1 effect noise"_s.arg(name));
+        if (!e.linearContour)
+            reportUnsupported(item, u"%1 effect contour"_s.arg(name));
+    };
+
+    // The inner glow first: Photoshop draws the inner shadow above it
+    const auto glows = lvglInnerEffects(item, true, globalAngle);
+    if (!glows.isEmpty() && drawable(glows.first())) {
+        const LvglInnerEffect &e = glows.first();
+        const int choke = qRound(e.size * e.choke * unitScale);
+        const qreal blur = e.size * (1 - e.choke) * unitScale;
+        const int width = qMax(1, qRound(lvglShadowBlurScale * blur));
+        if (e.center) {
+            const int inset = qRound(blur);
+            if (w > 2 * inset && h > 2 * inset) {
+                addChild(e, QRect(inset, inset, w - 2 * inset, h - 2 * inset), width, inset);
+                drawn.innerGlow = true;
+            }
+        } else if (w > 2 * choke && h > 2 * choke) {
+            addStrips(e, QRect(choke, choke, w - 2 * choke, h - 2 * choke), width, qRound(blur / 2));
+            drawn.innerGlow = true;
+        }
+        if (drawn.innerGlow)
+            reportDetails(e);
+    }
+
+    const auto shadows = lvglInnerEffects(item, false, globalAngle);
+    if (!shadows.isEmpty() && drawable(shadows.first())) {
+        const LvglInnerEffect &e = shadows.first();
+        const qreal a = qDegreesToRadians(e.angle);
+        const int dx = qRound(-std::cos(a) * e.distance * unitScale);
+        const int dy = qRound(std::sin(a) * e.distance * unitScale);
+        const int choke = qRound(e.size * e.choke * unitScale);
+        const int width = qMax(1, qRound(lvglShadowBlurScale * e.size * (1 - e.choke) * unitScale));
+        if (w > 2 * choke && h > 2 * choke) {
+            addStrips(e, QRect(dx + choke, dy + choke, w - 2 * choke, h - 2 * choke), width, 0);
+            drawn.innerShadow = true;
+            reportDetails(e);
+            if (shadows.size() > 1)
+                reportUnsupported(item, lvglEffectName(LvglEffect::InnerShadow));
+        }
+    }
+
+    if (children.isEmpty())
+        return;
+    // The strips stand outside the box: keep it from scrolling to them
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("scrollable", "false");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->children.append(children);
+}
+
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
-    // The layer image with its layer mask, gradient and fill opacity
+    // The layer image with its layer mask, gradient and fill opacity; the
+    // inner glow is drawn or reported here (outputInnerEffects, reportOmissions)
     imageStore = QPsdImageStore(dir, "images"_L1);
-    const QString name = saveLayerImage(image);
+    const QString name = saveLayerImage(image, LayerImageEffects::OmitEffectsCallerReportsInnerGlow);
     if (name.isEmpty()) {
         // No image file: an empty pixel layer (Photoshop gives it no bounds)
         // has nothing to show. The layer still keeps an object, an empty one
@@ -2072,6 +2319,12 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
             reportUnsupported(image, u"transform"_s);
         }
     }
+
+    // The inner effects follow the layer's alpha: the image box when every
+    // pixel is opaque and no mask cuts it
+    if (image->layerMask().isNull() && image->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
+        && image->linkedFile().type.isEmpty() && lvglOpaqueImage(image->image()))
+        outputInnerEffects(image, element);
 
     drawn.stroke = image->border() && image->border()->isEnable();
     wrapBorder(image->border(), element);
@@ -2356,6 +2609,9 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         } else if (key == "scrollbar_mode"_L1) {
             if (value == "off"_L1)
                 out << ipad << "lv_obj_set_scrollbar_mode(" << var << ", LV_SCROLLBAR_MODE_OFF);\n";
+        } else if (key == "scrollable"_L1) {
+            if (value == "false"_L1)
+                out << ipad << "lv_obj_remove_flag(" << var << ", LV_OBJ_FLAG_SCROLLABLE);\n";
         } else if (key == "style_pad_all"_L1) {
             out << ipad << "lv_obj_set_style_pad_all(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_opa"_L1) {

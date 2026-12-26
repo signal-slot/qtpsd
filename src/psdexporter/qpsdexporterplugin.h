@@ -100,12 +100,16 @@ public:
     // Fill opacity (when the layer has effects) and the raster layer mask
     // only change the alpha of the layer's own pixels and are always applied.
     // BakeEffects is hint-only: no exporter in src/ passes it (every
-    // saveLayerImage() caller uses the default OmitEffects); the only other
+    // saveLayerImage() caller uses one of the Omit values); the only other
     // way to reach it is isMergedSourceLayer(), i.e. a layer a Native
     // Button's export hint names as textSource or imageSource.
+    // - OmitEffectsCallerReportsInnerGlow: as OmitEffects, but the inner
+    //   glow is left to the caller, which draws it natively or reports it
+    //   itself (the LVGL exporter on opaque box-shaped layers).
     enum class LayerImageEffects {
         OmitEffects,
         BakeEffects,
+        OmitEffectsCallerReportsInnerGlow,
     };
 
     // Report an attribute that was omitted because the target cannot
