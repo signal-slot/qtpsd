@@ -75,6 +75,7 @@ struct Export
     bool ok = false;
     QString error;
     QStringList images;                                      // files below images/, relative to outDir
+    QStringList fonts;                                       // TTF/OTF files below fonts/ (TinyTTF), relative to outDir
     QList<QPsdExporterPlugin::UnsupportedAttribute> report;  // what the exporter left out
 };
 
@@ -106,6 +107,10 @@ inline Export exportLvgl(const QString &psdPath, const QString &outDir)
     while (it.hasNext())
         r.images.append(QDir(outDir).relativeFilePath(it.next()));
     r.images.sort();
+    QDirIterator fontIt(outDir + u"/fonts"_s, QDir::Files);
+    while (fontIt.hasNext())
+        r.fonts.append(QDir(outDir).relativeFilePath(fontIt.next()));
+    r.fonts.sort();
     return r;
 }
 
@@ -116,7 +121,9 @@ struct Render
     QString log;
 };
 
-// Runs scripts/lvgl2png.sh <exportDir>/main_screen.c <png>
+// Runs scripts/lvgl2png.sh <exportDir>/main_screen.c <png>. The font files
+// TinyTTF loads are read from <exportDir>/fonts (Export::fonts), or from the
+// directory named by QTPSD_LVGL_FONT_DIR, passed on as LVGL_FONT_DIR.
 inline Render render(const QString &exportDir, const QString &png, const QString &projectRoot,
                      int timeoutMs = 180000)
 {
@@ -124,6 +131,11 @@ inline Render render(const QString &exportDir, const QString &png, const QString
     QFile::remove(png);
     auto env = QProcessEnvironment::systemEnvironment();
     env.insert(u"LVGL_CAPTURE_ENV"_s, captureEnv(projectRoot));
+    const QString fontDir = qEnvironmentVariable("QTPSD_LVGL_FONT_DIR");
+    if (!fontDir.isEmpty())
+        env.insert(u"LVGL_FONT_DIR"_s, QFileInfo(fontDir).absoluteFilePath());
+    else
+        env.remove(u"LVGL_FONT_DIR"_s);
     QProcess p;
     p.setProcessEnvironment(env);
     p.setProcessChannelMode(QProcess::MergedChannels);

@@ -101,6 +101,9 @@ private:
 
 void tst_PsdExporterLvglTextDecor::initTestCase()
 {
+    // The expectations are those of the built-in Montserrat fonts, whatever
+    // font files the host has for TinyTTF
+    qputenv("QTPSD_LVGL_TTF_FONTS", "0");
     if (zoo("text/underline.psd"_L1).isEmpty() || zoo("text/tracking.psd"_L1).isEmpty())
         QSKIP("psd-zoo submodule is not available");
     QVERIFY(QPsdExporterPlugin::plugin("LVGL"));

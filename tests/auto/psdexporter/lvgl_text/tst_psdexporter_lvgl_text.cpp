@@ -35,6 +35,9 @@ private:
 
 void tst_PsdExporterLvglText::initTestCase()
 {
+    // The expectations are those of the built-in Montserrat fonts, whatever
+    // font files the host has for TinyTTF
+    qputenv("QTPSD_LVGL_TTF_FONTS", "0");
     if (zoo("text/align_left.psd").isEmpty())
         QSKIP("psd-zoo submodule is not available");
     QVERIFY(QPsdExporterPlugin::plugin("LVGL"));

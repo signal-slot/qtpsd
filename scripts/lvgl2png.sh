@@ -39,10 +39,24 @@ source "${capture_env}"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${tmp_dir}"' EXIT
 
+# Font files (TTF/OTF, loaded by TinyTTF) are read from fonts/ of the export,
+# where the exporter copies them. LVGL_FONT_DIR names another directory that
+# holds them (MAIN_SCREEN_FONT_DIR of the generated main_screen.h).
+font_defines=()
+if [[ -n "${LVGL_FONT_DIR:-}" ]]; then
+  font_dir="$(realpath -m "${LVGL_FONT_DIR}")"
+  if [[ ! -d "${font_dir}" ]]; then
+    echo "LVGL_FONT_DIR is not a directory: ${font_dir}" >&2
+    exit 1
+  fi
+  font_defines+=("-DMAIN_SCREEN_FONT_DIR=\"A:${font_dir}/\"")
+fi
+
 cc -O1 -o "${tmp_dir}/capture" \
   -I"${LVGL_SRC_DIR}" \
   -I"${export_dir}" \
   -DLV_CONF_PATH="\"${LV_CONF}\"" \
+  "${font_defines[@]}" \
   "${input_c}" \
   -Wl,--whole-archive "${HARNESS_LIB}" -Wl,--no-whole-archive \
   "${LVGL_LIB}" \

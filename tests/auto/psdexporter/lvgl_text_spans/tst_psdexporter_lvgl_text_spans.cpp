@@ -39,6 +39,9 @@ private:
 
 void tst_LvglTextSpans::initTestCase()
 {
+    // The expectations are those of the built-in Montserrat fonts, whatever
+    // font files the host has for TinyTTF
+    qputenv("QTPSD_LVGL_TTF_FONTS", "0");
     if (!QFileInfo::exists(QStringLiteral(PSD_ZOO_DIR) + u"/text/list_bullet_colored.psd"_s))
         QSKIP("psd-zoo submodule is not checked out");
     QVERIFY(QPsdExporterPlugin::keys().contains("LVGL"));

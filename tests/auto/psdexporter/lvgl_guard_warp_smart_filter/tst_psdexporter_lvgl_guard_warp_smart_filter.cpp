@@ -87,7 +87,12 @@ QStringList zooFiles(const QString &zoo)
 
 // Measured on Linux offscreen, LVGL v9.4.0 lvgl_capture; floor = measured - 1.5
 // (0 for smoke-only rows). The measured value follows each row.
-struct Row { const char *file; double floor; };
+// ttfFloor (text_warp rows): the floor when the export loads the text's own
+// font file through TinyTTF (fonts/ is not empty; Roboto on the measuring
+// host), measured the same way. The warp stays left out and reported; the
+// unwarped glyphs are then Photoshop's own, which overlap the warped
+// composite more or less than the Montserrat ones did.
+struct Row { const char *file; double floor; double ttfFloor = -1; };
 const Row rows[] = {
     { "filter/add_noise.psd", 98.5 }, // measured 100.00
     { "filter/emboss.psd", 98.5 }, // measured 100.00
@@ -107,23 +112,23 @@ const Row rows[] = {
     { "smart/filter_stack.psd", 98.5 }, // measured 100.00
     { "smart/object_embedded.psd", 98.5 }, // measured 100.00
     { "smart/object_linked.psd", 98.5 }, // measured 100.00
-    { "text_warp/arc.psd", 64.3 }, // measured 65.87
-    { "text_warp/arclower.psd", 56.6 }, // measured 58.10
-    { "text_warp/arcupper.psd", 54.1 }, // measured 55.60
-    { "text_warp/bulge.psd", 54.3 }, // measured 55.84
-    { "text_warp/fish.psd", 65.5 }, // measured 67.09
-    { "text_warp/fisheye.psd", 67.9 }, // measured 69.45
-    { "text_warp/flag.psd", 62.8 }, // measured 64.34
-    { "text_warp/hdistort.psd", 69.4 }, // measured 70.92
-    { "text_warp/inflate.psd", 67.4 }, // measured 68.95
-    { "text_warp/negative.psd", 55.2 }, // measured 56.70
-    { "text_warp/rise.psd", 60.6 }, // measured 62.17
-    { "text_warp/shelllower.psd", 57.1 }, // measured 58.68
-    { "text_warp/shellupper.psd", 53.5 }, // measured 55.02
-    { "text_warp/squeeze.psd", 72.7 }, // measured 74.28
-    { "text_warp/twist.psd", 71.4 }, // measured 72.90
-    { "text_warp/vdistort.psd", 79.6 }, // measured 81.17
-    { "text_warp/wave.psd", 77.5 }, // measured 79.06
+    { "text_warp/arc.psd", 64.3, 64.6 }, // measured 65.87; 66.12 with the font file
+    { "text_warp/arclower.psd", 56.6, 63.2 }, // measured 58.10; 64.70 with the font file
+    { "text_warp/arcupper.psd", 54.1, 57.8 }, // measured 55.60; 59.31 with the font file
+    { "text_warp/bulge.psd", 54.3, 67.1 }, // measured 55.84; 68.62 with the font file
+    { "text_warp/fish.psd", 65.5, 81.7 }, // measured 67.09; 83.25 with the font file
+    { "text_warp/fisheye.psd", 67.9, 69.5 }, // measured 69.45; 71.01 with the font file
+    { "text_warp/flag.psd", 62.8, 75.9 }, // measured 64.34; 77.48 with the font file
+    { "text_warp/hdistort.psd", 69.4, 61.8 }, // measured 70.92; 63.39 with the font file
+    { "text_warp/inflate.psd", 67.4, 62.9 }, // measured 68.95; 64.45 with the font file
+    { "text_warp/negative.psd", 55.2, 47.4 }, // measured 56.70; 48.92 with the font file
+    { "text_warp/rise.psd", 60.6, 58.0 }, // measured 62.17; 59.57 with the font file
+    { "text_warp/shelllower.psd", 57.1, 60.2 }, // measured 58.68; 61.77 with the font file
+    { "text_warp/shellupper.psd", 53.5, 56.8 }, // measured 55.02; 58.34 with the font file
+    { "text_warp/squeeze.psd", 72.7, 69.1 }, // measured 74.28; 70.65 with the font file
+    { "text_warp/twist.psd", 71.4, 71.1 }, // measured 72.90; 72.62 with the font file
+    { "text_warp/vdistort.psd", 79.6, 66.6 }, // measured 81.17; 68.12 with the font file
+    { "text_warp/wave.psd", 77.5, 90.2 }, // measured 79.06; 91.71 with the font file
 };
 
 } // namespace
@@ -154,14 +159,16 @@ void tst_LvglGuardWarpSmartFilter::score_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("floor");
+    QTest::addColumn<double>("ttfFloor");
     for (const Row &r : rows)
-        QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor;
+        QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor << r.ttfFloor;
 }
 
 void tst_LvglGuardWarpSmartFilter::score()
 {
     QFETCH(QString, file);
     QFETCH(double, floor);
+    QFETCH(double, ttfFloor);
     const QString psd = m_zoo + u'/' + file;
 
     // Layers as Photoshop stored them
@@ -231,6 +238,8 @@ void tst_LvglGuardWarpSmartFilter::score()
     if (report)
         qInfo().noquote() << "SCORE" << file << QString::number(s.score, 'f', 2) << "images"
                           << s.imageCount << "reported" << s.report;
+    if (ttfFloor >= 0 && !s.exportInfo.fonts.isEmpty())
+        floor = ttfFloor;
     QVERIFY2(s.score >= floor, qPrintable(u"%1: %2 < floor %3"_s.arg(file).arg(s.score).arg(floor)));
 }
 

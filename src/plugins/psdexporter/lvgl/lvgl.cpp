@@ -10,7 +10,10 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QHash>
+#include <QtCore/QProcess>
 #include <QtCore/QTextStream>
+#include <QtCore/QtEndian>
 #include <QtCore/QtMath>
 
 #include <algorithm>
@@ -662,9 +665,38 @@ private:
     static int montserratSize(int pixelSize) { return qMax(8, (pixelSize + 1) / 2 * 2); }
     struct FontMetrics {
         int lineHeight; // lv_font_t::line_height
-        int baseLine;   // lv_font_t::base_line, measured from the line's bottom
+        int baseLine;   // where the glyphs stand, measured from the line's bottom (lv_font_t::base_line)
     };
     static FontMetrics montserratMetrics(int size);
+
+    // A TTF/OTF file of the host for a run's font, drawn by LVGL's TinyTTF
+    // (LV_USE_TINY_TTF) at the run's pixel size
+    struct TtfFace {
+        QString path;       // the file on the host; empty when none was found
+        QString fileName;   // its name below fonts/ of the export
+        bool weightMatches = false; // the file has the weight asked for
+        bool slantMatches = false;  // the file has the slant asked for
+        // hhea ascender, descender, lineGap and head unitsPerEm
+        int ascent = 0, descent = 0, lineGap = 0, unitsPerEm = 0;
+        bool isValid() const { return !path.isEmpty(); }
+        FontMetrics metrics(int pixelSize) const;
+    };
+    mutable QHash<QString, TtfFace> ttfFaces; // by family, weight and slant; per export
+    TtfFace ttfFace(const QFont &font) const;
+    struct ExportedFont {
+        QString variable;   // C variable of the lv_font_t pointer
+        QString fileName;   // below fonts/
+        int size = 0;       // px
+    };
+    mutable QList<ExportedFont> exportedFonts;
+    // What a run is drawn with: the style_text_font value and the metrics of
+    // that font. The run's own TTF/OTF at its exact size when the host has
+    // the file, else the nearest built-in Montserrat.
+    struct RunFont {
+        QString value;
+        FontMetrics metrics;
+    };
+    RunFont runFont(const QPsdTextLayerItem::Run &run) const;
     QString imageSourcePath(const QString &imageName) const;
     void emitGradient(QTextStream &out, const GradientDef &grad) const;
     void emitElement(QTextStream &out, const Element &element, const QString &parentVar,
@@ -679,6 +711,8 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     exportedImages.clear();
     exportedGradients.clear();
     gradientCounter = 0;
+    ttfFaces.clear();
+    exportedFonts.clear();
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
 
@@ -1241,21 +1275,26 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
     }
     const auto &first = runs.first();
     for (const auto &run : runs) {
-        // Only the built-in Montserrat fonts are bundled; any other family
-        // is drawn with Montserrat. The PSD's own font name counts too, for
-        // hosts where Montserrat is not installed.
-        if (run.font.family().compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
+        // The run's own font file is drawn by TinyTTF at its whole pixel
+        // size, with the file's weight and slant (runFont)
+        const qreal size = run.font.pointSizeF();
+        const int whole = qRound(size);
+        const TtfFace face = whole > 0 ? ttfFace(run.font) : TtfFace {};
+        // Without a file, only the built-in Montserrat fonts are there; any
+        // other family is drawn with Montserrat. The PSD's own font name
+        // counts too, for hosts where Montserrat is not installed.
+        if (!face.isValid()
+            && run.font.family().compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
             && run.originalFontName.compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
             && !run.originalFontName.startsWith("Montserrat-"_L1, Qt::CaseInsensitive)) {
             omit(u"font family %1"_s.arg(run.originalFontName.isEmpty() ? run.font.family() : run.originalFontName));
         }
-        const qreal size = run.font.pointSizeF();
-        const int whole = qRound(size);
-        if (qAbs(size - whole) > 0.001 || whole % 2 != 0 || whole < 8 || whole > maxMontserratSize)
+        if (qAbs(size - whole) > 0.001
+            || (!face.isValid() && (whole % 2 != 0 || whole < 8 || whole > maxMontserratSize)))
             omit(u"font size %1"_s.arg(size));
-        if (run.font.bold())
+        if (run.font.bold() && !(face.isValid() && face.weightMatches))
             omit(u"font weight bold"_s);
-        if (run.font.italic())
+        if (run.font.italic() && !(face.isValid() && face.slantMatches))
             omit(u"font style italic"_s);
         if (run.fauxBold)
             omit(u"faux bold"_s);
@@ -1353,7 +1392,11 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     if (runs.isEmpty())
         return true;
 
-    if (lvglRunsNeedSpans(runs)) {
+    // Runs drawn from different font files (runFont) need a span each, too
+    const bool facesDiffer = std::any_of(runs.cbegin(), runs.cend(), [&](const QPsdTextLayerItem::Run &run) {
+        return ttfFace(run.font).path != ttfFace(runs.first().font).path;
+    });
+    if (lvglRunsNeedSpans(runs) || facesDiffer) {
         element->type = "lv_spangroup";
         const QRect rect = computeTextBounds(text);
         if (!outputBase(textIndex, element, rect))
@@ -1367,10 +1410,13 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     if (!outputBase(textIndex, element, rect))
         return false;
 
+    // The runs' text with the line breaks between them (a run ends with
+    // its paragraph's), without the white space around the whole
     QString fullText;
     for (const auto &run : runs) {
-        fullText += run.fontCaps == 2 ? run.text.trimmed().toUpper() : run.text.trimmed();
+        fullText += run.fontCaps == 2 ? run.text.toUpper() : run.text;
     }
+    fullText = fullText.trimmed();
     element->attributes.insert("text", fullText);
 
     const auto &firstRun = runs.first();
@@ -1407,8 +1453,8 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
         element->attributes.insert("style_text_decor", decor.join(" | "_L1));
     }
 
-    int fontSize = qRound(firstRun.font.pointSizeF());
-    element->attributes.insert("style_text_font", u"montserrat %1"_s.arg(fontSize));
+    const RunFont labelFont = runFont(firstRun);
+    element->attributes.insert("style_text_font", labelFont.value);
 
     // Letter space in px, as Photoshop's tracking
     {
@@ -1430,7 +1476,7 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     const qreal leading = firstRun.lineHeight > 0 ? firstRun.lineHeight
                           : firstRun.autoLeading * firstRun.font.pointSizeF();
     if (leading > 0 && (fullText.contains(u'\n') || text->textType() == QPsdTextLayerItem::TextType::ParagraphText)) {
-        lineSpace = qRound(leading) - montserratMetrics(montserratSize(fontSize)).lineHeight;
+        lineSpace = qRound(leading) - labelFont.metrics.lineHeight;
         if (lineSpace != 0)
             element->attributes.insert("style_text_line_space", QString::number(lineSpace));
     }
@@ -1457,7 +1503,7 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
         // The label's top is not the PSD font's ascent: the first line's
         // baseline sits on the point text origin, as in Photoshop, using the
         // metrics of the Montserrat size actually drawn.
-        const auto metrics = montserratMetrics(montserratSize(fontSize));
+        const auto metrics = labelFont.metrics;
         const int lineCount = fullText.count(u'\n') + 1;
         const int baselineFromTop = metrics.lineHeight - metrics.baseLine;
         element->attributes.insert("y", QString::number(qRound(text->textOrigin().y()) - baselineFromTop));
@@ -1504,7 +1550,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
     while (firstIndex < pieces.size() - 1 && pieces.at(firstIndex).isEmpty())
         ++firstIndex;
     const auto &firstRun = runs.at(firstIndex);
-    const int fontSize = qRound(firstRun.font.pointSizeF());
+    const RunFont groupFont = runFont(firstRun);
 
     // With effects, the fill opacity applies to the glyphs only; a Normal
     // color overlay paints every glyph with its color over them (see
@@ -1531,7 +1577,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         return u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
     };
 
-    element->attributes.insert("style_text_font", u"montserrat %1"_s.arg(fontSize));
+    element->attributes.insert("style_text_font", groupFont.value);
     if (textAlpha < 1.0)
         element->attributes.insert("style_text_opa", QString::number(qRound(textAlpha * 255)));
 
@@ -1544,7 +1590,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         if (piece.isEmpty())
             continue;
         const auto &run = runs.at(i);
-        const auto metrics = montserratMetrics(montserratSize(qRound(run.font.pointSizeF())));
+        const RunFont spanFont = runFont(run);
+        const auto metrics = spanFont.metrics;
         const QStringList segments = piece.split(u'\n');
         for (qsizetype s = 0; s < segments.size(); ++s) {
             if (s > 0)
@@ -1566,7 +1613,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         // the group's
         if (run.color.alpha() < 255)
             span.attributes.insert("style_text_opa", QString::number(qRound(textAlpha * run.color.alpha())));
-        span.attributes.insert("style_text_font", u"montserrat %1"_s.arg(qRound(run.font.pointSizeF())));
+        span.attributes.insert("style_text_font", spanFont.value);
         const qreal ls = lvglLetterSpace(run.font);
         if (qRound(ls) != 0)
             span.attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
@@ -1580,7 +1627,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         }
         element->children.append(span);
     }
-    const auto groupMetrics = montserratMetrics(montserratSize(fontSize));
+    const auto groupMetrics = groupFont.metrics;
     for (Line &line : lines) {
         if (line.lineHeight == 0)
             line = { groupMetrics.lineHeight, groupMetrics.lineHeight - groupMetrics.baseLine };
@@ -2244,6 +2291,9 @@ QString QPsdExporterLvglPlugin::fontExpression(const QString &fontValue)
     // "montserrat <size>" → &lv_font_montserrat_<n> with n rounded to the
     // nearest size LVGL actually ships (even numbers 8..48)
     const auto parts = fontValue.split(QChar(' '));
+    // "ttf <variable>": a font loaded by TinyTTF (runFont, saveSource)
+    if (parts.size() == 2 && parts.at(0) == "ttf"_L1)
+        return parts.at(1);
     int size = 14;
     if (parts.size() == 2)
         size = parts.at(1).toInt();
@@ -2262,6 +2312,143 @@ QPsdExporterLvglPlugin::FontMetrics QPsdExporterLvglPlugin::montserratMetrics(in
     };
     const int index = (qBound(8, size, maxMontserratSize) - 8) / 2;
     return metrics[index];
+}
+
+// line_height and base_line as lv_tiny_ttf_set_size() computes them (LVGL
+// v9.4 lv_tiny_ttf.c): the em is scaled to the pixel size, in float, and the
+// results are truncated. TinyTTF gives every glyph a box one pixel higher
+// than its bitmap (box_h = y2 - y1 + 1), so LVGL draws the glyphs one pixel
+// above the font's base line: the base line the glyphs really stand on is
+// one more from the line's bottom (measured against the Photoshop composite
+// of psd-zoo text/single_text_layer, large_font and tracking).
+QPsdExporterLvglPlugin::FontMetrics QPsdExporterLvglPlugin::TtfFace::metrics(int pixelSize) const
+{
+    const float scale = static_cast<float>(pixelSize) / static_cast<float>(unitsPerEm);
+    return { static_cast<int>(scale * static_cast<float>(ascent - descent + lineGap)),
+             static_cast<int>(scale * static_cast<float>(lineGap - descent)) + 1 };
+}
+
+// The file fontconfig has for the font's family (the font database Qt
+// resolved the family with on Linux), with the nearest weight and slant.
+// Only a single-face TTF/OTF of exactly that family with glyph outlines
+// counts: TinyTTF reads the first face of a file, no variable-font instances
+// and no bitmap glyphs. Without fontconfig (fc-match) or without such a file
+// the result is invalid.
+QPsdExporterLvglPlugin::TtfFace QPsdExporterLvglPlugin::ttfFace(const QFont &font) const
+{
+    const QString family = font.family();
+    const QString key = u"%1|%2|%3"_s.arg(family).arg(font.weight()).arg(font.italic());
+    const auto cached = ttfFaces.constFind(key);
+    if (cached != ttfFaces.constEnd())
+        return *cached;
+    TtfFace &face = ttfFaces[key];
+    // QTPSD_LVGL_TTF_FONTS=0 keeps all text on the built-in Montserrat, as
+    // on a host without the fonts (for output that must not depend on them)
+    if (family.isEmpty() || qEnvironmentVariable("QTPSD_LVGL_TTF_FONTS") == "0"_L1)
+        return face;
+
+    // QFont weight (100..900) as fontconfig's (0..210)
+    const int w = font.weight();
+    const int fcWeight = w <= 100 ? 0 : w <= 200 ? 40 : w <= 300 ? 50 : w <= 400 ? 80 : w <= 500 ? 100
+                         : w <= 600 ? 180 : w <= 700 ? 200 : w <= 800 ? 205 : 210;
+    const int fcSlant = font.italic() ? 100 : 0;
+    QString escaped = family;
+    escaped.replace(u'\\', "\\\\"_L1).replace(u'-', "\\-"_L1).replace(u':', "\\:"_L1).replace(u',', "\\,"_L1);
+    QProcess fc;
+    fc.start("fc-match"_L1, { "-f"_L1, "%{file}\n%{family}\n%{weight}\n%{slant}\n%{index}\n%{variable}\n"_L1,
+                              u"%1:weight=%2:slant=%3"_s.arg(escaped).arg(fcWeight).arg(fcSlant) });
+    if (!fc.waitForFinished(5000) || fc.exitStatus() != QProcess::NormalExit || fc.exitCode() != 0)
+        return face;
+    const QStringList lines = QString::fromLocal8Bit(fc.readAllStandardOutput()).split(u'\n');
+    if (lines.size() < 6)
+        return face;
+    const QFileInfo file(lines.at(0));
+    const QString suffix = file.suffix().toLower();
+    bool sameFamily = false;
+    for (const QString &name : lines.at(1).split(u','))
+        sameFamily = sameFamily || name.trimmed().compare(family, Qt::CaseInsensitive) == 0;
+    if (!sameFamily || (suffix != "ttf"_L1 && suffix != "otf"_L1) || lines.at(4).toInt() != 0
+        || lines.at(5).trimmed() == "True"_L1 || !file.isFile())
+        return face;
+
+    // hhea and head of the file, as stb_truetype reads them
+    QFile f(file.absoluteFilePath());
+    if (!f.open(QIODevice::ReadOnly))
+        return face;
+    const QByteArray directory = f.read(12);
+    if (directory.size() < 12)
+        return face;
+    const int tables = qFromBigEndian<quint16>(directory.constData() + 4);
+    const QByteArray records = f.read(16 * tables);
+    QByteArray hhea, head;
+    QByteArrayList tags;
+    for (int i = 0; i + 1 <= records.size() / 16; ++i) {
+        const char *record = records.constData() + 16 * i;
+        const QByteArray tag(record, 4);
+        tags.append(tag);
+        if (tag != "hhea" && tag != "head")
+            continue;
+        if (!f.seek(qFromBigEndian<quint32>(record + 8)))
+            return face;
+        (tag == "hhea" ? hhea : head) = f.read(20);
+    }
+    // What stbtt_InitFont() needs: glyph outlines (TrueType or CFF), not
+    // the bitmaps of a color emoji font
+    const bool outlines = (tags.contains("glyf") && tags.contains("loca")) || tags.contains("CFF ");
+    if (!outlines || !tags.contains("cmap") || !tags.contains("hmtx") || hhea.size() < 10 || head.size() < 20)
+        return face;
+    const int unitsPerEm = qFromBigEndian<quint16>(head.constData() + 18);
+    if (unitsPerEm <= 0)
+        return face;
+    face.ascent = qFromBigEndian<qint16>(hhea.constData() + 4);
+    face.descent = qFromBigEndian<qint16>(hhea.constData() + 6);
+    face.lineGap = qFromBigEndian<qint16>(hhea.constData() + 8);
+    face.unitsPerEm = unitsPerEm;
+    face.weightMatches = qAbs(lines.at(2).toDouble() - fcWeight) < 0.5;
+    face.slantMatches = (lines.at(3).toDouble() > 0) == font.italic();
+    face.fileName = file.fileName();
+    face.path = file.absoluteFilePath();
+    return face;
+}
+
+// The font file is copied to fonts/ of the export, next to images/: the
+// generated code loads it from there ("A:fonts/", see saveHeader). A font
+// file is not an image of the text; the text stays an lv_label or
+// lv_spangroup.
+QPsdExporterLvglPlugin::RunFont QPsdExporterLvglPlugin::runFont(const QPsdTextLayerItem::Run &run) const
+{
+    const int size = qRound(run.font.pointSizeF());
+    const RunFont builtIn { u"montserrat %1"_s.arg(size), montserratMetrics(montserratSize(size)) };
+    if (size <= 0)
+        return builtIn;
+    const TtfFace face = ttfFace(run.font);
+    if (!face.isValid())
+        return builtIn;
+    for (const ExportedFont &font : std::as_const(exportedFonts)) {
+        if (font.fileName == face.fileName && font.size == size)
+            return { "ttf "_L1 + font.variable, face.metrics(size) };
+    }
+    const bool copied = std::any_of(exportedFonts.cbegin(), exportedFonts.cend(), [&](const ExportedFont &font) {
+        return font.fileName == face.fileName;
+    });
+    if (!copied) {
+        const QString target = dir.absoluteFilePath("fonts/"_L1 + face.fileName);
+        QFile::remove(target);
+        if (!dir.mkpath("fonts"_L1) || !QFile::copy(face.path, target)) {
+            qWarning() << "lvgl exporter: cannot copy" << face.path << "to" << target;
+            return builtIn;
+        }
+    }
+    // A C identifier of the file name and the size
+    QString stem;
+    for (const QChar c : QFileInfo(face.fileName).completeBaseName().toLower())
+        stem += (c.unicode() < 128 && c.isLetterOrNumber()) ? c : QChar(u'_');
+    QString variable = u"font_%1_%2"_s.arg(stem).arg(size);
+    while (std::any_of(exportedFonts.cbegin(), exportedFonts.cend(), [&](const ExportedFont &font) {
+               return font.variable == variable; }))
+        variable += u'_';
+    exportedFonts.append({ variable, face.fileName, size });
+    return { "ttf "_L1 + variable, face.metrics(size) };
 }
 
 QString QPsdExporterLvglPlugin::imageSourcePath(const QString &imageName) const
@@ -2495,6 +2682,27 @@ bool QPsdExporterLvglPlugin::saveHeader(const QString &baseName, const ExportDat
         out << "#error \"" << baseName << " needs LV_USE_SPAN 1 in lv_conf.h (lv_spangroup)\"\n";
         out << "#endif\n\n";
     }
+    if (!exportedFonts.isEmpty()) {
+        const QString macro = baseName.toUpper() + "_FONT_DIR"_L1;
+        QStringList files;
+        for (const ExportedFont &font : std::as_const(exportedFonts)) {
+            if (!files.contains(font.fileName))
+                files.append(font.fileName);
+        }
+        out << "/* Text is drawn with its own font files, loaded by LVGL's TinyTTF at the\n";
+        out << " * exact pixel size. Needs in lv_conf.h:\n";
+        out << " *   LV_USE_TINY_TTF 1\n";
+        out << " *   LV_TINY_TTF_FILE_SUPPORT 1  (with a file system driver, as for the images)\n";
+        out << " * The files are in fonts/ of this export and are read from " << macro << ":\n";
+        for (const QString &name : std::as_const(files))
+            out << " *   " << name << "\n";
+        out << " * Without TinyTTF, or when a file cannot be read, that text is drawn with the\n";
+        out << " * built-in Montserrat of the nearest size (LV_FONT_MONTSERRAT_<n>); its\n";
+        out << " * position and line pitch stay those computed for the font file. */\n";
+        out << "#ifndef " << macro << "\n";
+        out << "#define " << macro << " \"A:fonts/\"\n";
+        out << "#endif\n\n";
+    }
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";
     out << "#endif\n\n";
@@ -2533,8 +2741,33 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
     for (const QString &id : std::as_const(exportIds))
         out << "\nstatic lv_obj_t * s_" << id << ";\n";
 
+    if (!exportedFonts.isEmpty()) {
+        // The font file at the pixel size, or the built-in fallback
+        out << "\nstatic const lv_font_t * " << baseName << "_font(const char * path, int32_t size, const lv_font_t * fallback)\n";
+        out << "{\n";
+        out << "#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT\n";
+        out << "    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);\n";
+        out << "    if (font != NULL) return font;\n";
+        out << "#else\n";
+        out << "    LV_UNUSED(path);\n";
+        out << "    LV_UNUSED(size);\n";
+        out << "#endif\n";
+        out << "    return fallback;\n";
+        out << "}\n";
+    }
+
     out << "\nlv_obj_t * " << baseName << "_create(lv_obj_t * parent)\n";
     out << "{\n";
+
+    for (const ExportedFont &font : std::as_const(exportedFonts)) {
+        out << "    static const lv_font_t * " << font.variable << ";\n";
+        out << "    if (" << font.variable << " == NULL)\n";
+        out << "        " << font.variable << " = " << baseName << "_font(" << baseName.toUpper() << "_FONT_DIR \""
+            << escapeCString(font.fileName) << "\", " << font.size << ", "
+            << fontExpression(u"montserrat %1"_s.arg(font.size)) << ");\n";
+    }
+    if (!exportedFonts.isEmpty())
+        out << "\n";
 
     for (const auto &grad : std::as_const(exportedGradients))
         emitGradient(out, grad);
