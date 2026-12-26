@@ -110,4 +110,51 @@ inline QList<LvglGradientStop> lvglCapGradientStops(QList<LvglGradientStop> stop
     return stops;
 }
 
+// Stops for a sampled ramp (QPsdShapeLayerItem::FillGradient): lut holds
+// straight-alpha 0xAARRGGBB colours for positions 0..1. A smooth ramp is
+// sampled at sampleCount evenly spaced positions (lvglCapGradientStops
+// reduces them); stripes become hard steps at the breaks, each stripe the
+// colour at its middle.
+inline QList<LvglGradientStop> lvglGradientStopsFromLut(const QList<quint32> &lut, bool stripes,
+                                                        const QList<double> &breaks, int sampleCount = 64)
+{
+    QList<LvglGradientStop> stops;
+    if (lut.isEmpty())
+        return stops;
+    const auto at = [&](double t) {
+        const qsizetype i = qBound<qsizetype>(0, qRound64(qBound(0.0, t, 1.0) * (lut.size() - 1)), lut.size() - 1);
+        const quint32 c = lut.at(i);
+        return LvglGradientStop{ qRound(qBound(0.0, t, 1.0) * 255), c & 0xffffff, int(c >> 24) };
+    };
+    if (!stripes) {
+        sampleCount = std::max(sampleCount, 2);
+        for (int i = 0; i < sampleCount; ++i)
+            stops.append(at(i / double(sampleCount - 1)));
+        return stops;
+    }
+    QList<double> bounds;
+    bounds.append(0.0);
+    for (double b : breaks) {
+        if (b > 0.0 && b < 1.0)
+            bounds.append(b);
+    }
+    bounds.append(1.0);
+    std::sort(bounds.begin(), bounds.end());
+    for (qsizetype i = 0; i + 1 < bounds.size(); ++i) {
+        const double t0 = bounds.at(i);
+        const double t1 = bounds.at(i + 1);
+        if (qRound(t1 * 255) <= qRound(t0 * 255))
+            continue;
+        LvglGradientStop s0 = at((t0 + t1) / 2);
+        LvglGradientStop s1 = s0;
+        s0.offset = qRound(t0 * 255);
+        s1.offset = qRound(t1 * 255);
+        stops.append(s0);
+        stops.append(s1);
+    }
+    if (stops.isEmpty())
+        stops.append(at(0.0));
+    return stops;
+}
+
 #endif // LVGLGRADIENTSTOPS_H

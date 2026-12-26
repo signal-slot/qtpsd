@@ -583,6 +583,7 @@ private:
         // Conical: (p1x,p1y) center, p2x start angle, p2y end angle (degrees)
         int p1x = 0, p1y = 0, p2x = 0, p2y = 0;
         QList<GradientStop> stops;
+        bool reflect = false; // LV_GRAD_EXTEND_REFLECT instead of PAD
     };
     mutable QList<GradientDef> exportedGradients;
     mutable int gradientCounter = 0;
@@ -635,6 +636,34 @@ private:
 
     QString generateGradientName(const QString &layerName) const;
     GradientDef makeGradientDef(const QString &name, const QGradient *gradient) const;
+    // A reflected gradient fill as one linear gradient from the centre to
+    // one end over the half ramp, mirrored by LV_GRAD_EXTEND_REFLECT
+    GradientDef reflectedGradientDef(const QString &name, const QPsdShapeLayerItem::FillGradient &fill) const;
+    // A diamond gradient fill of a right angle as four quadrant lv_obj
+    // children of el (box: el's canvas rect, inset: its border width), each
+    // with the linear gradient of the L1 distance in its quadrant
+    void outputDiamondQuadrants(const QPsdShapeLayerItem *shape, const QPsdShapeLayerItem::FillGradient &fill,
+                                const QRect &box, int inset, Element *el) const;
+    // A linear stripes gradient fill of a right angle along el (box: its
+    // canvas rect): the runs of one colour, [from, to) along the axis
+    struct StripeRun {
+        int from;
+        int to;
+        QRgb color;
+    };
+    struct StripeRuns : QList<StripeRun> {
+        bool horizontal = true;
+    };
+    static StripeRuns stripeRuns(const QPsdShapeLayerItem *shape, const QPsdShapeLayerItem::FillGradient &fill,
+                                 const QRect &box);
+    // The runs, when more than LVGL's stops hold, as one solid lv_obj child
+    // of el per run
+    static void outputStripeBands(const StripeRuns &runs, const QRect &box, int inset, Element *el);
+    // The parent of fill children: they sit in its content area, inside its
+    // border (inset), which is drawn over them
+    static void prepareFillChildren(Element *el, int inset);
+    // One plain lv_obj fill child at q in the parent's box
+    static Element fillChild(const QRect &q, int inset);
 
     // Photoshop blend modes LVGL can express natively
     static QString lvglBlendMode(QPsdBlend::Mode mode) {
@@ -1663,8 +1692,28 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
 
     // The fill; QPsdAbstractLayerItem::gradient() is the gradient overlay
     const QGradient *gradient = shape->brush().gradient();
-    bool hasFill = gradient || shape->brush().style() == Qt::SolidPattern;
-    if (!gradient) {
+    // The sampled gradient fill: the diamond (a texture brush) and the
+    // reflected gradient are drawn from it (outputDiamondQuadrants,
+    // reflectedGradientDef)
+    const QPsdShapeLayerItem::FillGradient fill = shape->fillGradient();
+    const bool diamondFill = !gradient && shape->brush().style() == Qt::TexturePattern
+            && fill.type == "Dmnd" && fill.extent > 0 && !fill.lut.isEmpty()
+            && [&] {
+                   // The L1 distance keeps its quadrants axis-aligned only
+                   // at right angles
+                   const qreal r = std::fmod(std::abs(fill.angle), 90.0);
+                   return r < 0.01 || r > 89.99;
+               }();
+    const bool reflectedFill = gradient && gradient->type() == QGradient::LinearGradient
+            && fill.type == "Rflc" && fill.extent > 0 && !fill.lut.isEmpty();
+    const bool stripesFill = gradient && gradient->type() == QGradient::LinearGradient
+            && fill.type == "Lnr " && fill.stripes && fill.extent > 0 && !fill.lut.isEmpty()
+            && [&] {
+                   const qreal r = std::fmod(std::abs(fill.angle), 90.0);
+                   return r < 0.01 || r > 89.99;
+               }();
+    bool hasFill = gradient || diamondFill || shape->brush().style() == Qt::SolidPattern;
+    if (!gradient && !diamondFill) {
         const Qt::BrushStyle bs = shape->brush().style();
         if (bs == Qt::TexturePattern)
             reportUnsupported(shape, u"diamond gradient fill"_s);
@@ -1679,17 +1728,37 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
 
     const QGradient *overlay = gradientOverlay(shape, gradient, hasFill, hasPen);
 
-    auto outputGradientOrSolid = [&](Element *el) {
+    bool fillChildren = false; // the fill is drawn by children of the element
+    // box: el's rect on the canvas
+    auto outputGradientOrSolid = [&](Element *el, const QRect &box) {
+        // More stripes than LVGL's stops hold
+        const StripeRuns stripes = stripesFill ? stripeRuns(shape, fill, box) : StripeRuns();
+        const bool stripeBands = 2 * stripes.size() > lvglMaxGradientStops && stripes.size() <= 256;
         if (overlay) {
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
             exportedGradients.append(makeGradientDef(gradName, overlay));
             el->attributes.insert("style_bg_grad", gradName);
+        } else if (reflectedFill) {
+            el->attributes.insert("style_bg_opa", "255");
+            QString gradName = generateGradientName(shape->name());
+            exportedGradients.append(reflectedGradientDef(gradName, fill));
+            el->attributes.insert("style_bg_grad", gradName);
+        } else if (stripeBands) {
+            el->attributes.insert("style_bg_opa", "0");
+            const int inset = hasPen ? qRound(computeStrokeWidth(shape->pen(), unitScale)) : 0;
+            outputStripeBands(stripes, box, inset, el);
+            fillChildren = true;
         } else if (gradient) {
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
             exportedGradients.append(makeGradientDef(gradName, gradient));
             el->attributes.insert("style_bg_grad", gradName);
+        } else if (diamondFill) {
+            el->attributes.insert("style_bg_opa", "0");
+            const int inset = hasPen ? qRound(computeStrokeWidth(shape->pen(), unitScale)) : 0;
+            outputDiamondQuadrants(shape, fill, box, inset, el);
+            fillChildren = true;
         } else if (hasFill) {
             QColor color = shape->brush().color();
             el->attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
@@ -1731,6 +1800,11 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
                 if (stop.second.alpha() < 255)
                     return;
             }
+        } else if (diamondFill) {
+            for (QRgb c : fill.lut) {
+                if (qAlpha(c) < 255)
+                    return;
+            }
         } else if (shape->brush().color().alpha() < 255) {
             return;
         }
@@ -1741,7 +1815,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         element->type = "lv_obj";
         if (!outputBase(shapeIndex, element))
             return false;
-        outputGradientOrSolid(element);
+        outputGradientOrSolid(element, shape->rect());
         boxShadow();
     } else if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle
                || path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle || isEllipse) {
@@ -1758,11 +1832,16 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         if (!outputBase(shapeIndex, element, outer))
             return false;
 
-        outputGradientOrSolid(element);
+        outputGradientOrSolid(element, outer.isEmpty() ? shape->rect() : outer);
 
         const qreal radius = isEllipse ? qMin(path.rect.width(), path.rect.height()) / 2 : path.radius;
-        if (radius > 0)
+        if (radius > 0) {
             element->attributes.insert("style_radius", QString::number(qRound(radius)));
+            // The diamond's quadrants and the stripe bands follow the
+            // rounded corners
+            if (fillChildren)
+                element->attributes.insert("style_clip_corner", "true");
+        }
         // The stadium of a non-circular ellipse is not its shape: its
         // shadow stays reported
         if (!isEllipse || qAbs(path.rect.width() - path.rect.height()) < 0.5)
@@ -1806,6 +1885,11 @@ const QGradient *QPsdExporterLvglPlugin::gradientOverlay(const QPsdShapeLayerIte
     const bool opaqueFill = [&] {
         if (!hasFill)
             return false;
+        if (!fillGradient && shape->brush().style() == Qt::TexturePattern) {
+            // A diamond fill drawn from its sampled ramp
+            const auto lut = shape->fillGradient().lut;
+            return !lut.isEmpty() && std::all_of(lut.cbegin(), lut.cend(), [](QRgb c) { return qAlpha(c) == 255; });
+        }
         if (!fillGradient)
             return shape->brush().color().alpha() == 255;
         for (const auto &stop : fillGradient->stops()) {
@@ -2084,8 +2168,11 @@ QPsdExporterLvglPlugin::GradientDef QPsdExporterLvglPlugin::makeGradientDef(cons
         const auto *cg = static_cast<const QConicalGradient *>(gradient);
         def.p1x = qRound(cg->center().x());
         def.p1y = qRound(cg->center().y());
-        def.p2x = qRound(cg->angle());
-        def.p2y = qRound(cg->angle()) + 360;
+        // Photoshop's angle (and Qt's) is counter-clockwise on screen, LVGL
+        // measures clockwise from +x (lv_atan2 with y down): the sweep starts
+        // at 360 - angle and runs clockwise over 360 degrees
+        def.p2x = ((360 - qRound(cg->angle())) % 360 + 360) % 360;
+        def.p2y = def.p2x + 360;
         // LVGL uses clockwise like PSD, but Qt uses counter-clockwise.
         // brushFromGdFl reversed the stops for Qt — undo for LVGL.
         for (auto &stop : def.stops)
@@ -2098,6 +2185,158 @@ QPsdExporterLvglPlugin::GradientDef QPsdExporterLvglPlugin::makeGradientDef(cons
     }
 
     return def;
+}
+
+// Photoshop's reflected gradient runs from position 0 at the centre to 1 at
+// both ends of the line (QPsdShapeLayerItem::FillGradient). brush() holds it
+// as a mirrored ramp over the whole line, which leaves 4 of LVGL's 8 stops
+// per half; here the 8 stops sample the half ramp from the centre to one end
+// and LV_GRAD_EXTEND_REFLECT mirrors it (inv-gradients fix 2). Coordinates
+// are relative to the layer rect, as the QGradient's of makeGradientDef.
+QPsdExporterLvglPlugin::GradientDef QPsdExporterLvglPlugin::reflectedGradientDef(const QString &name,
+                                                                                const QPsdShapeLayerItem::FillGradient &fill) const
+{
+    GradientDef def;
+    def.name = name;
+    def.type = GradientDef::Linear;
+    def.reflect = true;
+    def.stops = lvglGradientStopsFromLut(fill.lut, fill.stripes, fill.breaks);
+    const qreal a = qDegreesToRadians(fill.angle);
+    // 0 degrees = left to right, 90 degrees = bottom to top
+    QPointF dir(std::cos(a), -std::sin(a));
+    // Either end gives the same mirror; keep the end right of (or below)
+    // the centre as the other linear gradients do
+    if (dir.x() < -1e-9 || (std::abs(dir.x()) <= 1e-9 && dir.y() < 0))
+        dir = -dir;
+    const QPointF end = fill.center + dir * fill.extent;
+    def.p1x = qRound(fill.center.x());
+    def.p1y = qRound(fill.center.y());
+    def.p2x = qRound(end.x());
+    def.p2y = qRound(end.y());
+    return def;
+}
+
+// LVGL 9.4 has no diamond gradient. Photoshop's diamond is the L1 distance
+// from the centre, t = (|dx| + |dy|) / extent, which is linear inside each
+// quadrant: four lv_obj children (no padding, border or radius; the parent
+// clips them) each draw the linear gradient from the centre along (+-1, +-1)
+// to the point where t = 1, (+-extent/2, +-extent/2). Photoshop samples at
+// integer pixel coordinates, as LVGL's gradient does. A rotation by a right
+// angle leaves the L1 distance unchanged; other angles are reported by
+// outputShape (inv-gradients fix 1, calibrated on the Photoshop composites
+// of psd-zoo fill/gradient_diamond.psd and gradient_interp_perceptual_diamond.psd).
+void QPsdExporterLvglPlugin::outputDiamondQuadrants(const QPsdShapeLayerItem *shape,
+                                                    const QPsdShapeLayerItem::FillGradient &fill,
+                                                    const QRect &box, int inset, Element *el) const
+{
+    // The centre in el's coordinates (fill.center is relative to the layer rect)
+    const QPointF c = fill.center + QPointF(shape->rect().topLeft() - box.topLeft());
+    const int w = box.width();
+    const int h = box.height();
+    // Pixels left of (above) the centre belong to the left (top) quadrants
+    const int splitX = qBound(0, qCeil(c.x()), w);
+    const int splitY = qBound(0, qCeil(c.y()), h);
+    const qreal k = fill.extent / 2;
+    const QList<GradientStop> stops = lvglGradientStopsFromLut(fill.lut, fill.stripes, fill.breaks);
+    prepareFillChildren(el, inset);
+
+    for (int sy : { -1, 1 }) {
+        for (int sx : { -1, 1 }) {
+            const QRect q(sx < 0 ? 0 : splitX, sy < 0 ? 0 : splitY,
+                          sx < 0 ? splitX : w - splitX, sy < 0 ? splitY : h - splitY);
+            if (q.isEmpty())
+                continue;
+            GradientDef def;
+            def.name = generateGradientName(shape->name());
+            def.type = GradientDef::Linear;
+            def.stops = stops;
+            const QPointF local = c - QPointF(q.topLeft());
+            def.p1x = qRound(local.x());
+            def.p1y = qRound(local.y());
+            def.p2x = qRound(local.x() + sx * k);
+            def.p2y = qRound(local.y() + sy * k);
+            exportedGradients.append(def);
+
+            Element quadrant = fillChild(q, inset);
+            quadrant.attributes.insert("style_bg_opa", "255");
+            quadrant.attributes.insert("style_bg_grad", def.name);
+            el->children.append(quadrant);
+        }
+    }
+}
+
+// Photoshop's Stripes interpolation gives each range between two stops one
+// colour (psd-zoo fill/gradient_interp_stripes_five.psd: five stops, five
+// stripes, one of them only one pixel wide). LVGL's 8 stops hold 4 stripes;
+// with more, lvglCapGradientStops would turn hard edges into ramps. Along an
+// axis-aligned line the stripes are rectangles: the sampled ramp is read at
+// every integer pixel coordinate along the axis, as Photoshop samples it,
+// and each run of one colour becomes a solid lv_obj child (inv-gradients
+// fix 3). Before position 0 and after 1 the end colours pad.
+QPsdExporterLvglPlugin::StripeRuns QPsdExporterLvglPlugin::stripeRuns(const QPsdShapeLayerItem *shape,
+                                                                     const QPsdShapeLayerItem::FillGradient &fill,
+                                                                     const QRect &box)
+{
+    StripeRuns runs;
+    if (fill.lut.isEmpty() || fill.extent <= 0)
+        return runs;
+    const QPointF c = fill.center + QPointF(shape->rect().topLeft() - box.topLeft());
+    const qreal a = qDegreesToRadians(fill.angle);
+    // 0 degrees = left to right, 90 degrees = bottom to top
+    runs.horizontal = std::abs(std::cos(a)) > 0.5;
+    const qreal sign = runs.horizontal ? (std::cos(a) > 0 ? 1 : -1) : (std::sin(a) > 0 ? -1 : 1);
+    const qreal centre = runs.horizontal ? c.x() : c.y();
+    const int size = runs.horizontal ? box.width() : box.height();
+    for (int p = 0; p < size; ++p) {
+        // position t of coordinate p: p = centre + sign * (2t - 1) * extent
+        const qreal t = qBound(0.0, ((p - centre) / (sign * fill.extent) + 1) / 2, 1.0);
+        // A pixel exactly on a break takes the range above it: in
+        // stripes_five (vertical, the ramp reversed) Photoshop's row 50 at
+        // t = 0.75 has the colour of (0.75, 1), row 0 at t = 1 the last one
+        const QRgb color = fill.lut.at(qBound<qsizetype>(0, qsizetype(std::ceil(t * (fill.lut.size() - 1) - 1e-6)), fill.lut.size() - 1));
+        if (!runs.isEmpty() && runs.last().color == color)
+            runs.last().to = p + 1;
+        else
+            runs.append({ p, p + 1, color });
+    }
+    return runs;
+}
+
+void QPsdExporterLvglPlugin::outputStripeBands(const StripeRuns &runs, const QRect &box, int inset, Element *el)
+{
+    prepareFillChildren(el, inset);
+    for (const StripeRun &run : runs) {
+        const QRect q = runs.horizontal ? QRect(run.from, 0, run.to - run.from, box.height())
+                                        : QRect(0, run.from, box.width(), run.to - run.from);
+        Element band = fillChild(q, inset);
+        band.attributes.insert("style_bg_color", u"0x%1"_s.arg(run.color & 0xFFFFFF, 6, 16, QChar('0')));
+        band.attributes.insert("style_bg_opa", QString::number(qAlpha(run.color)));
+        el->children.append(band);
+    }
+}
+
+void QPsdExporterLvglPlugin::prepareFillChildren(Element *el, int inset)
+{
+    el->attributes.insert("style_pad_all", "0");
+    el->attributes.insert("scrollbar_mode", "off");
+    if (inset > 0)
+        el->attributes.insert("style_border_post", "true");
+}
+
+QPsdExporterLvglPlugin::Element QPsdExporterLvglPlugin::fillChild(const QRect &q, int inset)
+{
+    Element child;
+    child.type = "lv_obj";
+    const QRect r = q.translated(-inset, -inset);
+    child.attributes.insert("x", QString::number(r.x()));
+    child.attributes.insert("y", QString::number(r.y()));
+    child.attributes.insert("width", QString::number(r.width()));
+    child.attributes.insert("height", QString::number(r.height()));
+    child.attributes.insert("style_border_width", "0");
+    child.attributes.insert("style_pad_all", "0");
+    child.attributes.insert("style_radius", "0");
+    child.attributes.insert("scrollbar_mode", "off");
+    return child;
 }
 
 QString QPsdExporterLvglPlugin::escapeCString(const QString &text)
@@ -2158,6 +2397,7 @@ void QPsdExporterLvglPlugin::emitGradient(QTextStream &out, const GradientDef &g
     // lv_grad_init_stops() takes at most LV_GRADIENT_MAX_STOPS (8 by default)
     // stops and hangs on more: every emitted gradient is capped here
     const QList<GradientStop> stops = lvglCapGradientStops(grad.stops);
+    const char *extend = grad.reflect ? "LV_GRAD_EXTEND_REFLECT" : "LV_GRAD_EXTEND_PAD";
     out << "    static lv_grad_dsc_t grad_" << n << ";\n";
     out << "    {\n";
     out << "        static const lv_color_t stops_" << n << "_colors[] = {";
@@ -2177,15 +2417,15 @@ void QPsdExporterLvglPlugin::emitGradient(QTextStream &out, const GradientDef &g
     switch (grad.type) {
     case GradientDef::Linear:
         out << "        lv_grad_linear_init(&grad_" << n << ", " << grad.p1x << ", " << grad.p1y
-            << ", " << grad.p2x << ", " << grad.p2y << ", LV_GRAD_EXTEND_PAD);\n";
+            << ", " << grad.p2x << ", " << grad.p2y << ", " << extend << ");\n";
         break;
     case GradientDef::Radial:
         out << "        lv_grad_radial_init(&grad_" << n << ", " << grad.p1x << ", " << grad.p1y
-            << ", " << grad.p2x << ", " << grad.p2y << ", LV_GRAD_EXTEND_PAD);\n";
+            << ", " << grad.p2x << ", " << grad.p2y << ", " << extend << ");\n";
         break;
     case GradientDef::Conical:
         out << "        lv_grad_conical_init(&grad_" << n << ", " << grad.p1x << ", " << grad.p1y
-            << ", " << grad.p2x << ", " << grad.p2y << ", LV_GRAD_EXTEND_PAD);\n";
+            << ", " << grad.p2x << ", " << grad.p2y << ", " << extend << ");\n";
         break;
     }
     out << "        lv_grad_init_stops(&grad_" << n << ", stops_" << n << "_colors, stops_" << n
@@ -2249,6 +2489,10 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_bg_grad(" << var << ", &grad_" << value << ", 0);\n";
         } else if (key == "style_radius"_L1) {
             out << ipad << "lv_obj_set_style_radius(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_clip_corner"_L1) {
+            out << ipad << "lv_obj_set_style_clip_corner(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_border_post"_L1) {
+            out << ipad << "lv_obj_set_style_border_post(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_border_width"_L1) {
             out << ipad << "lv_obj_set_style_border_width(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_border_color"_L1) {

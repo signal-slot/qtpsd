@@ -48,7 +48,7 @@ struct Row { const char *file; double floor; };
 // Floors are the measured score minus 1.5 (LVGL v9.4.0 through scripts/lvgl2png.sh, offscreen); 0 is smoke only.
 static const Row rows[] = {
     {"fill/gradient_angle.psd", 98.5}, // measured 100.00
-    {"fill/gradient_diamond.psd", 0}, // measured 0.00, smoke only; reported omission: Diamond Gradient: diamond gradient fill
+    {"fill/gradient_diamond.psd", 98.5}, // measured 100.00 (four native quadrant gradients)
     {"fill/gradient_dither.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_all_stacked.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_classic.psd", 98.5}, // measured 100.00
@@ -57,14 +57,14 @@ static const Row rows[] = {
     {"fill/gradient_interp_linear_reverse_dither.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_perceptual.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_perceptual_angle.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_perceptual_diamond.psd", 0}, // measured 0.28, smoke only; reported omission: Gradient Fill 1: diamond gradient fill
+    {"fill/gradient_interp_perceptual_diamond.psd", 98.5}, // measured 100.00 (four native quadrant gradients)
     {"fill/gradient_interp_perceptual_radial.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_perceptual_reflected.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_perceptual_scale_offset.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_smooth.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_smooth_transparency.psd", 98.5}, // measured 100.00
     {"fill/gradient_interp_stripes.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_stripes_five.psd", 91.76}, // measured 93.26
+    {"fill/gradient_interp_stripes_five.psd", 98.5}, // measured 100.00 (one solid lv_obj per stripe)
     {"fill/gradient_interp_stripes_radial.psd", 98.5}, // measured 100.00
     {"fill/gradient_linear.psd", 98.5}, // measured 100.00
     {"fill/gradient_opacity_stops.psd", 98.5}, // measured 100.00

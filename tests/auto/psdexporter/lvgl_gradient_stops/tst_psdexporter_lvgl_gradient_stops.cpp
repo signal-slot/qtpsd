@@ -29,6 +29,7 @@ private slots:
     void smoothRampStaysClose();
     void keepsHardEdges();
     void monotonicOffsets();
+    void stopsFromLut();
     void generatedCode_data();
     void generatedCode();
 
@@ -193,6 +194,38 @@ QString tst_PsdExporterLvglGradientStops::exportFile(const QString &rel, const Q
     return QString::fromUtf8(f.readAll());
 }
 
+// Stops of a sampled ramp (QPsdShapeLayerItem::FillGradient::lut): a smooth
+// ramp is sampled evenly from 0 to 255, stripes become hard steps
+void tst_PsdExporterLvglGradientStops::stopsFromLut()
+{
+    QList<quint32> lut;
+    for (int i = 0; i < 1024; ++i) {
+        const int v = qRound(i * 255 / 1023.0);
+        lut.append(0xff000000u | quint32(v) << 16 | quint32(255 - v));
+    }
+    const auto smooth = lvglGradientStopsFromLut(lut, false, {}, 16);
+    QCOMPARE(smooth.size(), 16);
+    QCOMPARE(smooth.first().offset, 0);
+    QCOMPARE(smooth.first().rgb, 0x0000ffu);
+    QCOMPARE(smooth.last().offset, 255);
+    QCOMPARE(smooth.last().rgb, 0xff0000u);
+    QCOMPARE(smooth.last().opa, 255);
+
+    // Two stripes: red up to 0.5, half transparent green after it
+    QList<quint32> striped;
+    for (int i = 0; i < 1024; ++i)
+        striped.append(i < 512 ? 0xffff0000u : 0x8000ff00u);
+    const auto steps = lvglGradientStopsFromLut(striped, true, { 0.0, 0.5, 1.0 });
+    QCOMPARE(steps.size(), 4);
+    QCOMPARE(steps.at(0).offset, 0);
+    QCOMPARE(steps.at(1).offset, 128);
+    QCOMPARE(steps.at(1).rgb, 0xff0000u);
+    QCOMPARE(steps.at(2).offset, 128);
+    QCOMPARE(steps.at(2).rgb, 0x00ff00u);
+    QCOMPARE(steps.at(2).opa, 0x80);
+    QCOMPARE(steps.at(3).offset, 255);
+}
+
 void tst_PsdExporterLvglGradientStops::generatedCode_data()
 {
     QTest::addColumn<QString>("psd");
@@ -232,7 +265,8 @@ void tst_PsdExporterLvglGradientStops::generatedCode_data()
     QTest::newRow("fill/gradient_interp_perceptual_scale_offset.psd") << u"fill/gradient_interp_perceptual_scale_offset.psd"_s;
     QTest::newRow("fill/gradient_interp_smooth.psd") << u"fill/gradient_interp_smooth.psd"_s;
     QTest::newRow("fill/gradient_interp_smooth_transparency.psd") << u"fill/gradient_interp_smooth_transparency.psd"_s;
-    QTest::newRow("fill/gradient_interp_stripes_five.psd") << u"fill/gradient_interp_stripes_five.psd"_s;
+    // fill/gradient_interp_stripes_five.psd: its five stripes are solid
+    // lv_obj children now (no gradient); lvgl_guard_fills_shapes scores it
     QTest::newRow("fill/gradient_linear.psd") << u"fill/gradient_linear.psd"_s;
     QTest::newRow("fill/gradient_opacity_stops.psd") << u"fill/gradient_opacity_stops.psd"_s;
     QTest::newRow("fill/gradient_radial.psd") << u"fill/gradient_radial.psd"_s;
