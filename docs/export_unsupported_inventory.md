@@ -368,8 +368,14 @@ slint-silent-reports, lvgl-silent-reports, flutter-silent-reports,
 rn-silent-reports, figma-json-reports, swiftui-images-reports) have since made
 them `reportUnsupported` lines; what they left is in their own handoffs. They
 are not fallbacks and needed no removal:
-- Qt for MCUs: `applyAdjustmentLayer` drops every adjustment layer silently
-  (`qtformcu.cpp:343`). `applyBlendModes` strips `blendMode` silently (:337).
+- Qt for MCUs: `applyAdjustmentLayer` (`qtformcu.cpp:347`) emits nothing for an
+  adjustment layer and calls `reportUnsupported` with the attribute
+  `adjustment layer <kind>` (for example `adjustment layer Curves`; the kind
+  name comes from `adjustmentKindName`, plain `adjustment layer` when the kind
+  is unknown). The layers below stay unadjusted and no image is generated.
+  QtQuick NoGPU reports the same attribute (`applyAdjustmentLayer`, :1360).
+  `applyBlendModes` (:337) only strips a leftover `blendMode` annotation; the
+  base class has already reported the non-Normal blend.
 - QML base:
   - an unknown adjustment key is dropped silently (:1500)
   - in NoGPU, every effect handled in `outputBase` :491 is dropped silently
