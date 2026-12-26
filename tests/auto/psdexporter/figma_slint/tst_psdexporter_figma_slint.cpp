@@ -641,6 +641,20 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
     }
 }
 
+// A capture of one colour (blank white or black) means the window was not
+// drawn yet; comparing it would only give misleading probe failures.
+static bool isBlankCapture(const QImage &img)
+{
+    if (img.isNull())
+        return true;
+    const QRgb first = img.pixel(0, 0);
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            if (img.pixel(x, y) != first)
+                return false;
+    return true;
+}
+
 // Pixel probes of the same output, captured with scripts/slint2png.sh
 // (slint-viewer under X). Skipped without the capture tools, without a display
 // at least as large as the window, or when the capture fails; then the text
@@ -691,6 +705,7 @@ void tst_PsdExporterFigmaSlint::rotationArcsPixels()
     if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
         QSKIP(qPrintable(u"capture failed: "_s + QString::fromUtf8(p.readAllStandardError())));
     const QImage img = QImage(png).convertToFormat(QImage::Format_RGB32);
+    QVERIFY2(!isBlankCapture(img), "the capture is empty or a single colour (window not drawn)");
     if (img.size() != window)
         QSKIP(qPrintable(u"capture is %1x%2, the window %3x%4 (screen too small?)"_s
                              .arg(img.width()).arg(img.height()).arg(window.width()).arg(window.height())));
@@ -1230,6 +1245,7 @@ void tst_PsdExporterFigmaSlint::maskClipsPixels()
     if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
         QSKIP(qPrintable(u"capture failed: "_s + QString::fromUtf8(p.readAllStandardError())));
     const QImage img = QImage(png).convertToFormat(QImage::Format_RGB32);
+    QVERIFY2(!isBlankCapture(img), "the capture is empty or a single colour (window not drawn)");
     if (img.size() != window)
         QSKIP(qPrintable(u"capture is %1x%2, the window %3x%4 (screen too small?)"_s
                              .arg(img.width()).arg(img.height()).arg(window.width()).arg(window.height())));
