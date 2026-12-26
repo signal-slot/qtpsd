@@ -368,7 +368,8 @@ void tst_ReactNativeMasks::pixels()
 }
 
 // A clipped adjustment layer has no element: its base is not wrapped in a
-// clipping View for it, and the adjustment is reported
+// clipping View for it. Legacy Brightness/Contrast is a View with a filter
+// around its base alone (reactnative_adjustments), so nothing is reported
 void tst_ReactNativeMasks::clippedAdjustment()
 {
     const QString file = u"adjustment/clipped.psd"_s;
@@ -384,7 +385,17 @@ void tst_ReactNativeMasks::clippedAdjustment()
     const QString tsx = exportFile(file, out.path(), {}, &reported, &exported);
     QVERIFY(exported);
     QCOMPARE(tsx.count(u"overflow: 'hidden',"_s), 1);
-    QVERIFY2(reported.join(u'\n').contains(u"adjustment layer"_s), qPrintable(reported.join(u'\n')));
+    QVERIFY2(!reported.join(u'\n').contains(u"adjustment layer"_s), qPrintable(reported.join(u'\n')));
+    // The filter View holds the base ("Top Content") and not the layers below
+    static const QRegularExpression filterStyleRe(u"^  (\\w+): \\{\\n[^}]*filter: '[^']+'"_s,
+                                                  QRegularExpression::MultilineOption);
+    const auto match = filterStyleRe.match(tsx);
+    QVERIFY2(match.hasMatch(), qPrintable(tsx));
+    QCOMPARE(tsx.count(u"filter:"_s), 1);
+    const qsizetype wrapper = tsx.indexOf(u"<View style={styles.%1}>"_s.arg(match.captured(1)));
+    QVERIFY(wrapper > 0);
+    QVERIFY(tsx.indexOf(u"base.png"_s) < wrapper);
+    QVERIFY(tsx.indexOf(u"top_content.png"_s) > wrapper);
 }
 
 // Clipping groups Photoshop's sample files do not have, on files written

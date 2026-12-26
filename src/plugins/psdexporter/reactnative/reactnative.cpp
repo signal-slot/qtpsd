@@ -35,6 +35,7 @@
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
+#include <QtPsdGui/qpsdadjustments.h>
 #include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
@@ -43,7 +44,9 @@ QT_BEGIN_NAMESPACE
 // native element and only the attribute is left out, reported through
 // QPsdExporterPlugin::reportUnsupported() (a warning and a line of
 // unsupported_attributes.txt naming the layer and the attribute). An
-// adjustment layer has no element: it is reported and nothing is emitted.
+// adjustment layer has no element: one the filter style redoes is a filter
+// on a View around the layers it changes (applyAdjustmentFilter()), any
+// other is reported with its kind and nothing is emitted.
 // Nothing is rasterized from the Photoshop-merged composite; the only raster
 // of the composite is the whole merged image of a document without layers.
 
@@ -105,6 +108,11 @@ private:
     bool outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg) const;
     // The layers drawn inside the clip of their base (outputChildren())
     mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
+    // Adjustment layers drawn as a filter on what they change
+    // (applyAdjustmentFilter())
+    mutable QSet<const QPsdAbstractLayerItem *> adjustedNatively;
+    bool applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first) const;
+    bool isClippedToBase(const QModelIndex &index) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
@@ -1073,10 +1081,63 @@ QString adjustmentKindName(const QByteArray &key)
         { "mixr", "Channel Mixer" }, { "clrL", "Color Lookup" }, { "nvrt", "Invert" },
         { "post", "Posterize" }, { "thrs", "Threshold" }, { "grdm", "Gradient Map" },
         { "selc", "Selective Color" }, { "grnA", "Grain" },
+        { "clrd", "Clarity and Dehaze" },
     };
     for (const auto &[k, name] : names) {
         if (key == k)
             return QString::fromLatin1(name);
+    }
+    return {};
+}
+
+// The React Native filter (CSS filter functions, applied left to right) that
+// redoes an adjustment layer's colour change, empty when no filter does it
+// exactly. Only per-channel affine changes are mapped, whose filter result is
+// Photoshop's formula:
+// - Invert: 1 - v; at an opacity o the layer mixes v and 1 - v, which is
+//   invert(o)
+// - legacy Brightness/Contrast: clamp(v + b), then the contrast around mid
+//   grey: (v - 0.5) / (1 - c) + 0.5 for c > 0, (v - 0.5) * (1 + c) + 0.5 for
+//   c < 0. contrast() is (v - 0.5) * k + 0.5 and brightness() is v * m, so
+//   v + b is contrast(1 / (1 + 2b)) brightness(1 + 2b) for b > 0 (the
+//   contrast keeps v inside [0, 1], the brightness clamps at 1 where v + b
+//   does) and brightness(1 / (1 - 2b)) contrast(1 - 2b) for b < 0 (the
+//   contrast clamps at 0 where v + b does). Opacity 100 % only: below that
+//   Photoshop mixes the clamped result with v, which no filter list does.
+// The rest (levels, curves, exposure, posterize, threshold, gradient map,
+// Hue/Saturation and Black & White, whose HSL formulas the luminance-based
+// saturate(), hue-rotate() and grayscale() do not reproduce, ...) has none.
+QString adjustmentFilter(const QPsdAdjustmentLayerItem *adjustment, qreal opacity)
+{
+    const QByteArray key = adjustment->adjustmentKey();
+    const auto ali = adjustment->record().additionalLayerInformation();
+    auto number = [](double v) {
+        return QString::number(std::round(v * 10000) / 10000, 'g', 6);
+    };
+    if (key == "nvrt")
+        return u"invert(%1)"_s.arg(number(opacity));
+    if (key == "brit" && qFuzzyCompare(opacity, 1.0)) {
+        // Brightness/Contrast without the legacy flag keeps its values in
+        // CgEd and uses another formula
+        const QVariant cged = ali.value("CgEd");
+        if (cged.canConvert<QPsdDescriptor>()) {
+            const auto hash = cged.value<QPsdDescriptor>().data();
+            if (hash.contains("Brgh") && !hash.value("useLegacy").toBool())
+                return {};
+        }
+        const QVariantMap data = ali.value(key).toMap();
+        const qreal b = data.value(u"brightness"_s).toDouble() / 255.0;
+        const qreal c = std::clamp(data.value(u"contrast"_s).toDouble() / 100.0, -1.0, 0.999);
+        QStringList functions;
+        if (b > 0)
+            functions << u"contrast(%1)"_s.arg(number(1 / (1 + 2 * b))) << u"brightness(%1)"_s.arg(number(1 + 2 * b));
+        else if (b < 0)
+            functions << u"brightness(%1)"_s.arg(number(1 / (1 - 2 * b))) << u"contrast(%1)"_s.arg(number(1 - 2 * b));
+        if (c > 0)
+            functions << u"contrast(%1)"_s.arg(number(1 / (1 - c)));
+        else if (c < 0)
+            functions << u"contrast(%1)"_s.arg(number(1 + c));
+        return functions.isEmpty() ? u"none"_s : functions.join(u' ');
     }
     return {};
 }
@@ -2247,6 +2308,68 @@ bool hasStyle(const QPsdExporterReactNativePlugin::Element &element, QLatin1Stri
 
 } // namespace
 
+// Whether a layer is clipped to a base layer below it
+bool QPsdExporterReactNativePlugin::isClippedToBase(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    const auto *gui = model()->guiLayerTreeItemModel();
+    if (!item || !gui || item->record().clipping() != QPsdLayerRecord::NonBase)
+        return false;
+    const QModelIndex base = model()->mapFromSource(gui->clippingMaskIndex(model()->mapToSource(index)));
+    return base.isValid() && base != index;
+}
+
+// An adjustment layer React Native redoes with the filter style
+// (adjustmentFilter()): the layers it changes, below[first...] (its siblings
+// below it in its group, or only its clipping base and the layers clipped to
+// that base below it), move into a View that fills their parent and carries
+// the filter. A filter View is its own stacking context, which is what an
+// isolated group or the document is; in a pass-through group the adjustment
+// would change the layers below the group too, so it stays reported there,
+// as does one with a blend mode, a mask that is not all white, or a kind or
+// opacity no filter redoes. Returns whether the adjustment is drawn so.
+bool QPsdExporterReactNativePlugin::applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first) const
+{
+    const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(model()->layerItem(index));
+    const auto hint = model()->layerHint(index);
+    if (!adjustment || hint.type != QPsdExporterTreeItemModel::ExportHint::Embed || isSkipped(model(), index)
+        || !hint.visible || !adjustment->isVisible())
+        return false;
+    if (adjustment->record().blendMode() != QPsdBlend::Normal
+        && adjustment->record().blendMode() != QPsdBlend::PassThrough)
+        return false;
+    if (adjustment->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
+        return false;
+    const QImage weight = QtPsdGui::adjustmentWeightMask(adjustment, nullptr, canvasSize());
+    for (int y = 0; y < weight.height(); ++y) {
+        const uchar *line = weight.constScanLine(y);
+        if (std::any_of(line, line + weight.width(), [](uchar w) { return w != 255; }))
+            return false;
+    }
+    if (!isClippedToBase(index) && index.parent().isValid()
+        && groupBlendMode(model()->layerItem(index.parent())) == QPsdBlend::PassThrough)
+        return false;
+    const QString filter = adjustmentFilter(adjustment, std::clamp(adjustment->opacity() * adjustment->fillOpacity(), 0.0, 1.0));
+    if (filter.isEmpty())
+        return false;
+
+    adjustedNatively.insert(adjustment);
+    if (filter == "none"_L1 || first >= below->size())
+        return true;
+    Element wrapper;
+    wrapper.type = "View"_L1;
+    wrapper.styles.append({"position"_L1, "'absolute'"_L1});
+    wrapper.styles.append({"left"_L1, 0});
+    wrapper.styles.append({"top"_L1, 0});
+    wrapper.styles.append({"right"_L1, 0});
+    wrapper.styles.append({"bottom"_L1, 0});
+    wrapper.styles.append({"filter"_L1, u"'%1'"_s.arg(filter)});
+    wrapper.children = below->mid(first);
+    below->remove(first, below->size() - first);
+    below->append(wrapper);
+    return true;
+}
+
 // Clipping groups. Photoshop draws the layers clipped to a base only where
 // the base has pixels, and gives the whole group the base's opacity and blend
 // mode. React Native clips to a box only (overflow: 'hidden', rounded by
@@ -2261,8 +2384,15 @@ bool hasStyle(const QPsdExporterReactNativePlugin::Element &element, QLatin1Stri
 bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const
 {
     const auto *gui = model()->guiLayerTreeItemModel();
+    // Where the layers of this group and of the current clipping base start
+    const qsizetype firstChild = element->children.size();
+    qsizetype clipBaseStart = firstChild;
     for (int i = model()->rowCount(parentIndex) - 1; i >= 0; i--) {
         const QModelIndex childIndex = model()->index(i, 0, parentIndex);
+        if (const auto *item = model()->layerItem(childIndex); item && item->type() == QPsdAbstractLayerItem::Adjustment)
+            applyAdjustmentFilter(childIndex, &element->children, isClippedToBase(childIndex) ? clipBaseStart : firstChild);
+        else if (!isClippedToBase(childIndex))
+            clipBaseStart = element->children.size();
 
         // The layers clipped to this one: the rows right above it
         QList<QModelIndex> clipped;
@@ -2336,6 +2466,8 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
             const auto *item = model()->layerItem(c);
             blended = blended || !isPlainBlendMode(effectiveBlendMode(item));
             clippedNatively.insert(item);
+            if (item->type() == QPsdAbstractLayerItem::Adjustment)
+                applyAdjustmentFilter(c, &clip.children, 0);
             Element inside;
             if (!traverseTree(c, &inside, imports, exports, std::nullopt))
                 return false;
@@ -2557,6 +2689,9 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     // An adjustment layer changes the pixels below it; React Native has no
     // element for that, so nothing of it is emitted
     if (item->type() == QPsdAbstractLayerItem::Adjustment) {
+        // (drawn as a filter by applyAdjustmentFilter())
+        if (adjustedNatively.contains(item))
+            return;
         const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
         const QString kind = adjustment ? adjustmentKindName(adjustment->adjustmentKey()) : QString();
         reportOmitted(item, kind.isEmpty() ? u"adjustment layer"_s : u"adjustment layer %1"_s.arg(kind));
@@ -3164,6 +3299,7 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
     }
     needsSvg = false;
     clippedNatively.clear();
+    adjustedNatively.clear();
 
     // Create directories
     QDir().mkpath(dir.absoluteFilePath("assets/images"_L1));
