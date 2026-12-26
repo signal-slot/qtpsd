@@ -106,10 +106,15 @@ public:
     // - OmitEffectsCallerReportsInnerGlow: as OmitEffects, but the inner
     //   glow is left to the caller, which draws it natively or reports it
     //   itself (the LVGL exporter on opaque box-shaped layers).
+    // - OmitInnerEffectsDrawnNatively: as OmitEffects, but satin and inner
+    //   glow are not reported: the caller draws them natively over the saved
+    //   pixels (the React Native exporter's react-native-svg filters) and
+    //   reports what it leaves out of them itself.
     enum class LayerImageEffects {
         OmitEffects,
         BakeEffects,
         OmitEffectsCallerReportsInnerGlow,
+        OmitInnerEffectsDrawnNatively,
     };
 
     // Report an attribute that was omitted because the target cannot
