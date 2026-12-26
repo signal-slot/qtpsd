@@ -103,8 +103,9 @@ void tst_ReactNativeText::addRows()
     omitted("text/vertical_scale.psd", "layer 'VScale': glyph scale", 75.0);               // 76.92
     omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list marker", 91.0);     // 93.07
     omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list marker", 84.0); // 86.03
-    omitted("text_warp/arc.psd", "layer 'WarpArc': text warp", 65.0);                      // 66.98
-    omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp", 47.0);                // 48.99
+    // Drawn on the warp's baseline curve (tst_psdexporter_reactnative_text_warp)
+    omitted("text_warp/arc.psd", "layer 'WarpArc': text warp glyph shape", 96.0);          // 97.57
+    omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp glyph shape", 97.1);    // 98.62
     omitted("text_warp/twist.psd", "layer 'TWIST': text warp", 72.5);                      // 74.81
 }
 

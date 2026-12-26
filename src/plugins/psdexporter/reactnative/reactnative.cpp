@@ -30,6 +30,7 @@
 #include <QtPsdCore/qpsdiglweffect.h>
 #include <QtPsdCore/qpsdoglweffect.h>
 #include <QtPsdCore/qpsdshadoweffect.h>
+#include <QtPsdCore/qpsdtypetoolobjectsetting.h>
 #include <QtPsdCore/qpsdunitfloat.h>
 #include <QtPsdCore/qpsdvectorstrokedata.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
@@ -106,6 +107,9 @@ private:
     // The layers drawn inside the clip of their base (outputChildren())
     mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
+    // Warped text on the warp's baseline curve (react-native-svg text);
+    // false when the warp has no such curve and the text stays flat
+    bool outputWarpedText(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element, ImportData *imports) const;
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     // How the fill of a shape layer is drawn (shapeFill())
@@ -358,6 +362,172 @@ bool isEmojiCodePoint(char32_t c)
     return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
 }
 
+// ---- Text warp (Photoshop's Warp Text) --------------------------------------
+// React Native has no glyph deformation. What react-native-svg can draw is
+// text whose baseline is not a straight line, so a warp is drawn when it moves
+// the baseline of one line of text along a curve; the glyphs keep their shape
+// and follow the image of the baseline under the warp:
+//  - Arc turns the line: a TextPath on the curve, stretched along it as the
+//    warp stretches the baseline (textLength);
+//  - Arc Lower, Arc Upper, Rise and Flag move the columns and keep them
+//    upright: a Text with the baseline height of every character (y list).
+// The deformation of the glyphs themselves (fanned, sheared or scaled by the
+// warp) is left out and reported as "text warp glyph shape". Every other warp
+// keeps the flat <Text> and is reported as "text warp".
+//
+// The warp maps the text's bounding box (QPsdTextLayerItem::bounds(): the
+// advance width, ascent to descent). The geometry below was measured on the
+// Photoshop composites of psd-zoo text_warp/ (bend 50 and -50, arc 30 with a
+// horizontal distortion of 50):
+//  - the horizontal distortion scales the heights about the box's middle line
+//    by 1 + distortion * u (u = -1 at the left edge, 1 at the right), before
+//    the bend;
+//  - Arc bends the box around a circle through the corners of its bottom edge
+//    (top edge for a negative bend), half angle = bend * 90 degrees, heights
+//    kept along the radius;
+//  - Arc Lower / Arc Upper keep the opposite edge and bend the named edge to
+//    that circle; the rows between are interpolated linearly;
+//  - Rise moves the columns down by 2 * bend * height at the left edge, easing
+//    to 0 at the right (cubic Bezier ordinates 1, 1, 0, 0);
+//  - Flag moves the columns by the cubic Bezier ordinates 0, -1, 1, 0 times
+//    2 * bend * height.
+struct TextWarp {
+    enum Style { Arc, ArcLower, ArcUpper, Rise, Flag };
+    Style style = Arc;
+    qreal bend = 0;         // -1 .. 1
+    qreal horizontal = 0;   // horizontal distortion, -1 .. 1
+};
+
+// The warp of text when it is one this exporter draws along a curve
+std::optional<TextWarp> baselineTextWarp(const QPsdTextLayerItem *text)
+{
+    if (!text->isWarped() || text->orientation() == Qt::Vertical
+        || text->textType() != QPsdTextLayerItem::TextType::PointText)
+        return std::nullopt;
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    const auto data = tysh.warpData().data();
+    static const QHash<QByteArray, TextWarp::Style> styles = {
+        { "warpArc", TextWarp::Arc }, { "warpArcLower", TextWarp::ArcLower }, { "warpArcUpper", TextWarp::ArcUpper },
+        { "warpRise", TextWarp::Rise }, { "warpFlag", TextWarp::Flag },
+    };
+    const auto style = styles.constFind(data.value("warpStyle").value<QPsdEnum>().value());
+    if (style == styles.cend())
+        return std::nullopt;
+    // A warp along the vertical axis and the vertical distortion have no
+    // measured geometry here
+    if (data.contains("warpRotate") && data.value("warpRotate").value<QPsdEnum>().value() != "Hrzn")
+        return std::nullopt;
+    if (qAbs(data.value("warpPerspectiveOther").toDouble()) > 0.001)
+        return std::nullopt;
+    // One unrotated, unscaled line with one baseline
+    const QTransform t = text->transform();
+    if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+        || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001)
+        return std::nullopt;
+    QString all;
+    for (const auto &run : text->runs()) {
+        if (qAbs(run.baselineShift) > 0.001)
+            return std::nullopt;
+        all += run.text;
+    }
+    all = all.trimmed();
+    if (all.isEmpty() || all.contains(u'\n') || all.contains(u'\r'))
+        return std::nullopt;
+    const QRectF box = text->bounds();
+    if (box.width() < 1 || box.height() < 1)
+        return std::nullopt;
+
+    TextWarp warp;
+    warp.style = style.value();
+    warp.bend = std::clamp(data.value("warpValue").toDouble() / 100.0, -1.0, 1.0);
+    warp.horizontal = std::clamp(data.value("warpPerspective").toDouble() / 100.0, -1.0, 1.0);
+    return warp;
+}
+
+// Where the warp puts the point p of the text box
+QPointF warpPoint(const TextWarp &warp, const QRectF &box, const QPointF &p)
+{
+    const qreal cx = box.center().x();
+    const qreal hw = box.width() / 2.0;
+    const qreal u = (p.x() - cx) / hw;
+    const qreal y = box.center().y() + (p.y() - box.center().y()) * (1.0 + warp.horizontal * u);
+    const qreal alpha = qAbs(warp.bend) * M_PI_2;
+    const qreal s = std::clamp((u + 1.0) / 2.0, 0.0, 1.0);
+    switch (warp.style) {
+    case TextWarp::Rise:
+        return { p.x(), y + 2.0 * warp.bend * box.height() * (1.0 - s * s * (3.0 - 2.0 * s)) };
+    case TextWarp::Flag:
+        return { p.x(), y - 2.0 * warp.bend * box.height() * 3.0 * s * (1.0 - s) * (1.0 - 2.0 * s) };
+    default:
+        break;
+    }
+    if (alpha < 0.0001)
+        return { p.x(), y };
+    // The circle through the corners of the bent edge
+    const qreal radius = hw / std::sin(alpha);
+    const qreal a = u * alpha;
+    const qreal sign = warp.bend > 0 ? 1.0 : -1.0;
+    switch (warp.style) {
+    case TextWarp::Arc:
+        if (warp.bend > 0) {
+            const qreal r = radius + (box.bottom() - y);
+            return { cx + r * std::sin(a), box.bottom() + radius * std::cos(alpha) - r * std::cos(a) };
+        } else {
+            const qreal r = radius + (y - box.top());
+            return { cx + r * std::sin(a), box.top() - radius * std::cos(alpha) + r * std::cos(a) };
+        }
+    case TextWarp::ArcLower: {
+        const QPointF edge(cx + radius * std::sin(a), box.bottom() + sign * radius * (std::cos(a) - std::cos(alpha)));
+        const qreal t = (y - box.top()) / box.height();
+        return { p.x() + t * (edge.x() - p.x()), box.top() + t * (edge.y() - box.top()) };
+    }
+    case TextWarp::ArcUpper: {
+        const QPointF edge(cx + radius * std::sin(a), box.top() - sign * radius * (std::cos(a) - std::cos(alpha)));
+        const qreal t = (box.bottom() - y) / box.height();
+        return { p.x() + t * (edge.x() - p.x()), box.bottom() + t * (edge.y() - box.bottom()) };
+    }
+    default:
+        break;
+    }
+    return { p.x(), y };
+}
+
+// SVG path data of a smooth curve through points (Catmull-Rom as cubic
+// Bezier segments)
+QString smoothPathData(const QList<QPointF> &points)
+{
+    const auto n = [](qreal v) { return QString::number(std::round(v * 100) / 100.0, 'g', 12); };
+    QString d = u"M%1 %2"_s.arg(n(points.first().x()), n(points.first().y()));
+    for (qsizetype i = 0; i + 1 < points.size(); ++i) {
+        const QPointF &p0 = points.at(qMax<qsizetype>(i - 1, 0));
+        const QPointF &p1 = points.at(i);
+        const QPointF &p2 = points.at(i + 1);
+        const QPointF &p3 = points.at(qMin(i + 2, points.size() - 1));
+        const QPointF c1 = p1 + (p2 - p0) / 6.0;
+        const QPointF c2 = p2 - (p3 - p1) / 6.0;
+        d += u" C%1 %2 %3 %4 %5 %6"_s.arg(n(c1.x()), n(c1.y()), n(c2.x()), n(c2.y()), n(p2.x()), n(p2.y()));
+    }
+    return d;
+}
+
+// The react-native-svg elements of warped text (outputWarpedText()); Text is
+// imported as SvgText, React Native has a Text of its own
+bool isWarpTextElement(const QString &type)
+{
+    return type == "SvgText"_L1 || type == "TextPath"_L1 || type == "TSpan"_L1;
+}
+
+void collectWarpTextImports(const QPsdExporterReactNativePlugin::Element *element, QStringList *imports)
+{
+    if (isWarpTextElement(element->type)) {
+        const QString import = element->type == "SvgText"_L1 ? u"Text as SvgText"_s : element->type;
+        if (!imports->contains(import))
+            imports->append(import);
+    }
+    for (const auto &child : element->children)
+        collectWarpTextImports(&child, imports);
+}
+
 // The attributes of a text layer a React Native <Text> leaves out or cannot
 // draw like Photoshop, one entry each (empty when it draws them all). The
 // text keeps its native <Text>; these are only reported. React Native has no
@@ -370,7 +540,7 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
 {
     QStringList ret;
     if (text->isWarped())
-        ret << u"text warp"_s;
+        ret << (baselineTextWarp(text) ? u"text warp glyph shape"_s : u"text warp"_s);
     if (text->orientation() == Qt::Vertical)
         ret << u"vertical text"_s;
     const QTransform t = text->transform();
@@ -595,6 +765,10 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
             --j;
         last.truncate(j);
     }
+
+    // A warp that moves the baseline along a curve is drawn on that curve
+    if (outputWarpedText(textIndex, runs, element, imports))
+        return true;
 
     // One line advance for the whole layer: the largest of the runs
     qreal leading = 0;
@@ -1722,6 +1896,176 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdShapeLayerItem 
     }
     svgDefs(svg).children.append(paint);
     return svgUrl(id);
+}
+
+bool QPsdExporterReactNativePlugin::outputWarpedText(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element, ImportData *imports) const
+{
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    const auto warp = text ? baselineTextWarp(text) : std::nullopt;
+    if (!warp || runs.isEmpty())
+        return false;
+
+    // The baseline of the line and the box the warp maps, in document
+    // coordinates
+    const QRectF box = text->bounds();
+    const qreal baseline = text->textOrigin().y();
+    qreal maxSize = 0;
+    for (const auto &run : runs)
+        maxSize = std::max(maxSize, run.font.pointSizeF());
+
+    // The image of the baseline and the extent of the warped box
+    constexpr int segments = 32;
+    QList<QPointF> curve;
+    QRectF extent;
+    const auto include = [&extent](const QPointF &p) {
+        extent = extent.isNull() ? QRectF(p, QSizeF(0.001, 0.001)) : extent.united(QRectF(p, QSizeF(0.001, 0.001)));
+    };
+    for (int i = 0; i <= segments; ++i) {
+        const qreal x = box.left() + box.width() * i / segments;
+        curve.append(warpPoint(*warp, box, QPointF(x, baseline)));
+        include(curve.last());
+        include(warpPoint(*warp, box, QPointF(x, box.top())));
+        include(warpPoint(*warp, box, QPointF(x, box.bottom())));
+    }
+    extent.adjust(-maxSize, -maxSize, maxSize, maxSize);
+
+    // Parent-relative position, the same convention as computeBaseRect()
+    QPointF offset;
+    if (model()->layerHint(textIndex).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
+        offset = adjustRectForMerge(textIndex, QRect()).topLeft();
+    } else if (textIndex.parent().isValid()) {
+        if (const auto *parentItem = model()->layerItem(textIndex.parent()))
+            offset = -QPointF(parentItem->rect().topLeft());
+    }
+
+    // The Svg covers the warped box; the curve is in its pixels
+    const int left = qFloor((extent.left() + offset.x()) * horizontalScale);
+    const int top = qFloor((extent.top() + offset.y()) * verticalScale);
+    const int right = qCeil((extent.right() + offset.x()) * horizontalScale);
+    const int bottom = qCeil((extent.bottom() + offset.y()) * verticalScale);
+    const auto toSvg = [&](const QPointF &p) {
+        return QPointF((p.x() + offset.x()) * horizontalScale - left, (p.y() + offset.y()) * verticalScale - top);
+    };
+
+    needsSvg = true;
+    imports->insert("react-native-svg"_L1);
+    element->type = "Svg"_L1;
+    element->props.insert("width"_L1, right - left);
+    element->props.insert("height"_L1, bottom - top);
+    element->styles.append({"position"_L1, "'absolute'"_L1});
+    element->styles.append({"left"_L1, left});
+    element->styles.append({"top"_L1, top});
+    if (auto opac = displayOpacity(text))
+        element->styles.append({"opacity"_L1, *opac});
+    if (const QString mix = layerMixBlendMode(text); !mix.isEmpty())
+        element->styles.append({"mixBlendMode"_L1, mix});
+
+    // The font and paint of a run as react-native-svg text props
+    const auto setRunProps = [this](const QPsdTextLayerItem::Run &run, Element *target) {
+        target->props.insert("fill"_L1, run.color.name(QColor::HexRgb).toUpper());
+        if (run.color.alpha() != 255)
+            target->props.insert("fillOpacity"_L1, svgNumber(run.color.alphaF()));
+        for (const auto &style : textRunStyles(run)) {
+            if (style.name == "fontFamily"_L1 || style.name == "fontWeight"_L1 || style.name == "fontStyle"_L1) {
+                // 'Roboto' -> Roboto
+                target->props.insert(style.name, style.value.toString().remove(u'\''));
+            } else if (style.name == "fontSize"_L1 || style.name == "letterSpacing"_L1) {
+                target->props.insert(style.name, svgNumber(style.value.toDouble()));
+            } else if (style.name == "textDecorationLine"_L1) {
+                target->props.insert("textDecoration"_L1, style.value.toString().remove(u'\''));
+            } else if (style.name == "fontVariant"_L1) {
+                target->props.insert("fontVariant"_L1, u"small-caps"_s);
+            }
+        }
+    };
+    // SVG text has no textTransform: all caps are upper-case characters
+    const auto runText = [](const QPsdTextLayerItem::Run &run) {
+        return jsxText(run.fontCaps == 2 ? run.text.toUpper() : run.text);
+    };
+
+    Element svgText;
+    svgText.type = "SvgText"_L1;
+    if (runs.size() == 1) {
+        setRunProps(runs.first(), &svgText);
+        svgText.textContent = runText(runs.first());
+    } else {
+        for (const auto &run : runs) {
+            if (run.text.isEmpty())
+                continue;
+            Element span;
+            span.type = "TSpan"_L1;
+            setRunProps(run, &span);
+            span.textContent = runText(run);
+            svgText.children.append(span);
+        }
+    }
+    if (warp->style == TextWarp::Arc) {
+        // The line turns with the curve: a TextPath on the baseline's image.
+        // The text takes the whole curve, as its advance takes the whole box
+        qreal length = 0;
+        for (qsizetype i = 0; i < curve.size(); ++i) {
+            curve[i] = toSvg(curve.at(i));
+            if (i > 0)
+                length += QLineF(curve.at(i - 1), curve.at(i)).length();
+        }
+        const QString id = svgId(text, "warp"_L1);
+        Element path;
+        path.type = "Path"_L1;
+        path.props.insert("id"_L1, id);
+        path.props.insert("d"_L1, smoothPathData(curve));
+        svgDefs(element).children.append(path);
+
+        Element textPath;
+        textPath.type = "TextPath"_L1;
+        textPath.props.insert("href"_L1, u"#%1"_s.arg(id));
+        textPath.props.insert("textLength"_L1, svgNumber(length));
+        textPath.props.insert("lengthAdjust"_L1, u"spacingAndGlyphs"_s);
+        textPath.textContent = std::exchange(svgText.textContent, {});
+        textPath.children = std::exchange(svgText.children, {});
+        svgText.children.append(textPath);
+    } else {
+        // The columns move and stay upright: each character at the height
+        // the warp gives the baseline under its centre (the y list of an SVG
+        // text; x flows with the advances). One entry per UTF-16 unit.
+        QList<qreal> centres;
+        qreal total = 0;
+        for (const auto &run : runs) {
+            QRawFont raw = QRawFont::fromFont(run.font);
+            const qreal size = run.font.pointSizeF();
+            if (raw.isValid() && size > 0)
+                raw.setPixelSize(size);
+            const qreal spacing = run.font.letterSpacingType() == QFont::AbsoluteSpacing ? run.font.letterSpacing() : 0;
+            const QString chars = run.fontCaps == 2 ? run.text.toUpper() : run.text;
+            for (qsizetype i = 0; i < chars.size(); ++i) {
+                if (chars.at(i).isLowSurrogate()) {
+                    centres.append(centres.isEmpty() ? 0 : centres.last());
+                    continue;
+                }
+                qreal advance = size * 0.5;
+                if (raw.isValid() && size > 0) {
+                    const auto glyphs = raw.glyphIndexesForString(chars.mid(i, chars.at(i).isHighSurrogate() ? 2 : 1));
+                    const auto advances = raw.advancesForGlyphIndexes(glyphs);
+                    if (!advances.isEmpty())
+                        advance = advances.first().x();
+                }
+                advance += spacing;
+                centres.append(total + advance / 2.0);
+                total += advance;
+            }
+        }
+        QStringList ys;
+        for (const qreal centre : std::as_const(centres)) {
+            const qreal x = box.left() + (total > 0 ? centre / total : 0.5) * box.width();
+            ys.append(QString::number(svgNumber(toSvg(warpPoint(*warp, box, QPointF(x, baseline))).y())));
+        }
+        svgText.props.insert("x"_L1, svgNumber(toSvg(QPointF(box.left(), baseline)).x()));
+        svgText.props.insert("y"_L1, ys.join(u' '));
+    }
+    element->children.append(svgText);
+
+    // An Svg has no text shadow: the shadows are reported
+    outputShadows(text, ShadowTarget::None, element);
+    return true;
 }
 
 bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
@@ -2915,6 +3259,7 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             }
         };
         collectSvgImports(element);
+        collectWarpTextImports(element, &svgNamedImports);
         if (svgNamedImports.isEmpty()) {
             out << "import Svg from 'react-native-svg';\n";
         } else {
@@ -3033,6 +3378,8 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
             result += indentStr + "</Svg>\n";
         } else if (elem->type == "Path"_L1) {
             result += indentStr + "<Path\n";
+            if (elem->props.contains("id"_L1))
+                result += indentStr + "  id=\"" + elem->props.value("id"_L1).toString() + "\"\n";
             if (elem->props.contains("d"_L1)) {
                 result += indentStr + "  d=\"" + elem->props.value("d"_L1).toString() + "\"\n";
             }
@@ -3086,6 +3433,29 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                     result += renderElement(&child, indent + 1);
                 result += indentStr + "</" + elem->type + ">\n";
             }
+        } else if (isWarpTextElement(elem->type)) {
+            // Warped text (outputWarpedText()): string props as attribute
+            // strings, numbers as expressions
+            result += indentStr + "<" + elem->type;
+            for (const auto name : { "href"_L1, "x"_L1, "y"_L1, "fontFamily"_L1, "fontSize"_L1, "fontWeight"_L1, "fontStyle"_L1,
+                                     "fontVariant"_L1, "letterSpacing"_L1, "textDecoration"_L1, "fill"_L1,
+                                     "fillOpacity"_L1, "textLength"_L1, "lengthAdjust"_L1 }) {
+                if (!elem->props.contains(name))
+                    continue;
+                const QVariant value = elem->props.value(name);
+                if (value.typeId() == QMetaType::QString)
+                    result += u" %1=\"%2\""_s.arg(name, value.toString());
+                else
+                    result += u" %1={%2}"_s.arg(name, value.toString());
+            }
+            result += ">" + elem->textContent;
+            if (!elem->children.isEmpty()) {
+                result += "\n";
+                for (auto &child : elem->children)
+                    result += renderElement(&child, indent + 1);
+                result += indentStr;
+            }
+            result += "</" + elem->type + ">\n";
         } else if (elem->type == "TouchableOpacity"_L1) {
             result += indentStr + "<TouchableOpacity";
             if (!elem->styles.isEmpty()) {
