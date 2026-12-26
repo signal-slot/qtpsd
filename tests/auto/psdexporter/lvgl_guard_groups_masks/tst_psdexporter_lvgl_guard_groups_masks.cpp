@@ -47,7 +47,7 @@ static const Row rows[] = {
     {"channel/spot_color.psd", 98.5},  // measured 100.00
     {"group/blend_clipped.psd", 98.5},  // measured 100.00
     {"group/blend_mode.psd", 36.82},  // measured 38.32
-    {"group/blend_multiply.psd", 0},  // smoke only: measured 0.00
+    {"group/blend_multiply.psd", 98.5},  // measured 100.00 (native group Multiply)
     {"group/blend_normal.psd", 98.5},  // measured 100.00
     {"group/deep_nesting_10.psd", 98.5},  // measured 100.00
     {"group/empty_group.psd", 98.5},  // measured 100.00

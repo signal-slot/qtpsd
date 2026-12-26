@@ -28,6 +28,7 @@
 
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdPlacedLayerData>
+#include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/qpsdbevleffect.h>
 #include <QtPsdCore/qpsdiglweffect.h>
@@ -437,6 +438,22 @@ bool lvglIsPlainBlend(QPsdBlend::Mode mode)
     return mode == QPsdBlend::Normal || mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid;
 }
 
+// The blend mode of a group: Photoshop stores it in the section divider
+// (lsdk, else lsct), and the layer record of a Pass Through group may still
+// say Normal, so the record is only the last resort
+QPsdBlend::Mode lvglGroupBlendMode(const QPsdAbstractLayerItem *group)
+{
+    const auto ali = group->record().additionalLayerInformation();
+    for (const QByteArray &key : { QByteArray("lsdk"), QByteArray("lsct") }) {
+        if (ali.contains(key)) {
+            const auto mode = ali.value(key).value<QPsdSectionDividerSetting>().key();
+            if (mode != QPsdBlend::Invalid)
+                return mode;
+        }
+    }
+    return group->record().blendMode();
+}
+
 // What of a text layer's transform and glyph scale the label draws with
 // style_transform_rotation / style_transform_scale_x/y about a pivot on the
 // first baseline (applyTextTransform), and what stays left out.
@@ -597,6 +614,8 @@ private:
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ExportData *exports) const;
     void outputGroup(const QModelIndex &folderIndex, const QPsdExporterTreeItemModel::ExportHint &hint,
                      Element *element, ExportData *exports, QRect *groupRect = nullptr) const;
+    // The LVGL blend mode emitted for the layer or group at index
+    QString nativeBlendMode(const QModelIndex &index) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
     // Text whose runs differ in size, color, letter space or decoration:
     // an lv_spangroup with one span (child "lv_span") per run
@@ -841,6 +860,41 @@ void QPsdExporterLvglPlugin::outputGroup(const QModelIndex &folderIndex,
     outputFolder(folderIndex, element, exports);
 }
 
+// The native LVGL blend mode of the layer or group at index, empty when it
+// has none or when the blend changes nothing in Photoshop. Photoshop blends
+// a layer with what lies beneath it inside its nearest isolated group (any
+// group but a Pass Through one) and shows the layer unchanged where that is
+// transparent. A layer with nothing visible beneath it in such a group is
+// therefore drawn as Normal, while LVGL's blend modes, which ignore the
+// alpha of what is beneath, would blend it with whatever lies outside the
+// group instead (Multiply against a transparent group layer even gives
+// black).
+QString QPsdExporterLvglPlugin::nativeBlendMode(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item)
+        return {};
+    const QString lvBlend = lvglBlendMode(item->type() == QPsdAbstractLayerItem::Folder
+                                              ? lvglGroupBlendMode(item) : item->record().blendMode());
+    if (lvBlend.isEmpty())
+        return {};
+    QModelIndex current = index;
+    while (true) {
+        for (int row = 0; row < current.row(); ++row) {
+            const auto *below = model()->layerItem(model()->index(row, 0, current.parent()));
+            if (below && below->isVisible() && below->type() != QPsdAbstractLayerItem::Adjustment)
+                return lvBlend;
+        }
+        const QModelIndex parent = current.parent();
+        if (!parent.isValid())
+            return lvBlend; // the document: blend as before
+        const auto *group = model()->layerItem(parent);
+        if (!group || lvglGroupBlendMode(group) != QPsdBlend::PassThrough)
+            return {}; // nothing beneath inside an isolated group
+        current = parent;
+    }
+}
+
 bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *parent, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(index);
@@ -868,8 +922,10 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             // Reported before the children, which reset drawn
             reportOmissions(index);
             // A group needs a container of its own as soon as its opacity,
-            // its visibility or an id has to reach the generated code
-            if (!id.isEmpty() || displayOpacity(item).has_value() || !hint.visible || !item->isVisible()) {
+            // its visibility, an id or a native blend mode (applied to the
+            // composed group) has to reach the generated code
+            if (!id.isEmpty() || displayOpacity(item).has_value() || !hint.visible || !item->isVisible()
+                || !nativeBlendMode(index).isEmpty()) {
                 outputGroup(index, hint, &element, exports, &groupRect);
             } else {
                 outputFolder(index, parent, exports);
@@ -906,7 +962,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
 
-        const QString lvBlend = lvglBlendMode(item->record().blendMode());
+        const QString lvBlend = nativeBlendMode(index);
         if (!lvBlend.isEmpty())
             element.attributes.insert("blend_mode", lvBlend);
 
@@ -1027,7 +1083,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
 
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
-        if (const QString lvBlend = lvglBlendMode(item->record().blendMode()); !lvBlend.isEmpty())
+        if (const QString lvBlend = nativeBlendMode(index); !lvBlend.isEmpty())
             element.attributes.insert("blend_mode", lvBlend);
         if (!id.isEmpty() && hint.properties.contains("visible"))
             exports->append({id, "bool"});
