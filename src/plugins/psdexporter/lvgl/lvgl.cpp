@@ -1286,15 +1286,6 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
                 omit(u"tracking"_s);
         }
     }
-    {
-        // The leading of wrapped paragraph text (no line break to space)
-        // does not reach the label (see outputText)
-        const QFont &f = first.font;
-        if (first.lineHeight > 0 && text->textType() == QPsdTextLayerItem::TextType::ParagraphText
-            && !first.text.trimmed().contains(u'\n')
-            && qRound(first.lineHeight) != montserratMetrics(montserratSize(qRound(f.pointSizeF()))).lineHeight)
-            omit(u"leading"_s);
-    }
     for (const QString &attribute : std::as_const(omitted))
         reportUnsupported(text, attribute);
 }
@@ -1430,10 +1421,15 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
             element->attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
     }
 
-    // Explicit leading maps to the space added to Montserrat's line height
+    // Explicit leading, or Photoshop's auto leading (autoLeading × size),
+    // maps to the space added to Montserrat's line height, so that the
+    // baselines of lines that follow (broken or, in paragraph text, wrapped)
+    // are the leading apart; the first line stays where it is
     int lineSpace = 0;
-    if (firstRun.lineHeight > 0 && fullText.contains(u'\n')) {
-        lineSpace = qRound(firstRun.lineHeight) - montserratMetrics(montserratSize(fontSize)).lineHeight;
+    const qreal leading = firstRun.lineHeight > 0 ? firstRun.lineHeight
+                          : firstRun.autoLeading * firstRun.font.pointSizeF();
+    if (leading > 0 && (fullText.contains(u'\n') || text->textType() == QPsdTextLayerItem::TextType::ParagraphText)) {
+        lineSpace = qRound(leading) - montserratMetrics(montserratSize(fontSize)).lineHeight;
         if (lineSpace != 0)
             element->attributes.insert("style_text_line_space", QString::number(lineSpace));
     }
@@ -1594,7 +1590,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
     int lineSpace = 0;
     const qreal leading = firstRun.lineHeight > 0 ? firstRun.lineHeight
                           : firstRun.autoLeading * firstRun.font.pointSizeF();
-    if (leading > 0 && lines.size() > 1) {
+    if (leading > 0 && (lines.size() > 1 || text->textType() == QPsdTextLayerItem::TextType::ParagraphText)) {
         lineSpace = qRound(leading) - groupMetrics.lineHeight;
         if (lineSpace != 0)
             element->attributes.insert("style_text_line_space", QString::number(lineSpace));
