@@ -32,6 +32,8 @@ private slots:
     void exportWithFolderIds();
     void positionsWithoutHints_data() { sizeRows(); }
     void positionsWithoutHints();
+    void instanceContent_data() { sizeHintRows(); }
+    void instanceContent();
     void roundedClip_data();
     void roundedClip();
     void rotationArcsStroke_data();
@@ -300,6 +302,120 @@ void tst_PsdExporterFigmaSlint::positionsWithoutHints()
     for (int n = 0; n < 3; ++n)
         QVERIFY2(closeTo(els[cells[n]].abs - row.abs, originOf(node(u"Cell %1"_s.arg(n + 1)))),
                  qPrintable(u"Cell %1"_s.arg(n + 1)));
+}
+
+// A Figma INSTANCE draws its content. The Badge instance draws exactly its
+// master: the importer keeps only a reference to the master and the exporter
+// draws the master's content inside the instance. The Chip instance hides
+// (visible: false, a boolean component property) the Flag its master shows:
+// it keeps its own children, so the Flag is not drawn in it, while the
+// master still draws it.
+void tst_PsdExporterFigmaSlint::instanceContent()
+{
+    QFETCH(bool, hinted);
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
+    if (hinted)
+        FigmaSynthetic::addFolderIds(&model);
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+
+    QFile jf(json);
+    QVERIFY(jf.open(QIODevice::ReadOnly));
+    const auto root = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
+    // The instance nodes are in the section, the masters on the page
+    const auto section = FigmaSynthetic::findNode(root, u"Section 1"_s);
+    auto bbox = [](const QJsonObject &n) {
+        const auto b = n["absoluteBoundingBox"_L1].toObject();
+        return QRectF(b["x"_L1].toDouble(), b["y"_L1].toDouble(),
+                      b["width"_L1].toDouble(), b["height"_L1].toDouble());
+    };
+    auto color = [](const QJsonObject &n) {
+        const auto c = n["fills"_L1].toArray().at(0).toObject()["color"_L1].toObject();
+        return QColor::fromRgbF(c["r"_L1].toDouble(), c["g"_L1].toDouble(), c["b"_L1].toDouble()).name();
+    };
+    // Elements filled with colour, in the subtree of element `top` (all if -1)
+    auto filled = [&](const QString &c, int top) {
+        QList<int> r;
+        for (int i = 0; i < els.size(); ++i) {
+            if (els[i].raw.value(u"background"_s) != c && els[i].raw.value(u"fill"_s) != c)
+                continue;
+            for (int a = i; a >= 0; a = els[a].parent) {
+                if (top < 0 || a == top) {
+                    r.append(i);
+                    break;
+                }
+            }
+        }
+        return r;
+    };
+    // The canvas is the page's bounding box: the section's element gives the
+    // offset of document coordinates in the window
+    const QRectF sectionBox = bbox(section);
+    const auto sections = findBySize(els, sectionBox.width(), sectionBox.height());
+    QVERIFY(!sections.isEmpty());
+    const QPointF origin = els[sections.first()].abs - sectionBox.topLeft();
+    auto closeTo = [](const QPointF &a, const QPointF &b) {
+        return qAbs(a.x() - b.x()) < 1.01 && qAbs(a.y() - b.y()) < 1.01;
+    };
+    // The instance's element: its size at its place
+    auto elementAt = [&](const QRectF &box) {
+        for (int i = 0; i < els.size(); ++i) {
+            if (nearlyEqual(els[i].props.value("width"_L1), box.width())
+                && nearlyEqual(els[i].props.value("height"_L1), box.height())
+                && closeTo(els[i].abs, origin + box.topLeft()))
+                return i;
+        }
+        return -1;
+    };
+    auto describe = [&](const QList<int> &list) {
+        QStringList s;
+        for (int i : list)
+            s << u"%1 at %2,%3"_s.arg(els[i].type).arg(els[i].abs.x()).arg(els[i].abs.y());
+        return s.join(u"; "_s);
+    };
+
+    // Badge: the instance draws the master's Dot at the Dot's place
+    const auto badge = FigmaSynthetic::findNode(section, u"Badge"_s);
+    QCOMPARE(badge["type"_L1].toString(), u"INSTANCE"_s);
+    const int badgeEl = elementAt(bbox(badge));
+    QVERIFY2(badgeEl >= 0, "no element for the Badge instance");
+    const auto dot = FigmaSynthetic::findNode(badge, u"Dot"_s);
+    const auto dots = filled(color(dot), badgeEl);
+    QCOMPARE(dots.size(), 1);
+    QVERIFY2(closeTo(els[dots.first()].abs, origin + bbox(dot).topLeft()), qPrintable(describe(dots)));
+    // and the master draws its own copy
+    QCOMPARE(filled(color(dot), -1).size(), 2);
+
+    // Chip: the instance draws its body but not the Flag it hides
+    const auto chip = FigmaSynthetic::findNode(section, u"Chip"_s);
+    QCOMPARE(chip["type"_L1].toString(), u"INSTANCE"_s);
+    const int chipEl = elementAt(bbox(chip));
+    QVERIFY2(chipEl >= 0, "no element for the Chip instance");
+    const auto body = FigmaSynthetic::findNode(chip, u"Chip Body"_s);
+    const auto bodies = filled(color(body), chipEl);
+    QCOMPARE(bodies.size(), 1);
+    QVERIFY2(closeTo(els[bodies.first()].abs, origin + bbox(body).topLeft()), qPrintable(describe(bodies)));
+    const auto flag = FigmaSynthetic::findNode(chip, u"Flag"_s);
+    QVERIFY(!flag["visible"_L1].toBool(true));
+    QVERIFY2(filled(color(flag), chipEl).isEmpty(), qPrintable(describe(filled(color(flag), chipEl))));
+    // the master shows the Flag: one element in the whole window, outside the instance
+    QJsonObject master;
+    for (const auto &c : root["children"_L1].toArray().at(0).toObject()["children"_L1].toArray()) {
+        if (c["type"_L1].toString() == "COMPONENT"_L1 && c["name"_L1].toString() == "Chip"_L1)
+            master = c.toObject();
+    }
+    const auto masterFlag = FigmaSynthetic::findNode(master, u"Flag"_s);
+    QVERIFY(masterFlag["visible"_L1].toBool(true));
+    const auto flags = filled(color(flag), -1);
+    QCOMPARE(flags.size(), 1);
+    QVERIFY2(closeTo(els[flags.first()].abs, origin + bbox(masterFlag).topLeft()), qPrintable(describe(flags)));
 }
 
 void tst_PsdExporterFigmaSlint::roundedClip_data()

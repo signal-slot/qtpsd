@@ -1007,6 +1007,7 @@ public:
                         componentName = u"Component_%1"_s.arg(id).replace(':'_L1, '_'_L1);
                     componentName = uniqueComponentName(componentName);
                     m_componentMasters.insert(id, componentName);
+                    m_componentMasterJson.insert(id, node);
                 }
             }
             const auto childSetName = (type == "COMPONENT_SET"_L1)
@@ -1542,8 +1543,9 @@ private:
             //   INSTANCE   → if the master is in the imported subtree we record
             //                only the reference and skip recursion (the instance
             //                contains a fully resolved snapshot that we don't want
-            //                to inline). If the master is missing we fall back to
-            //                the snapshot so the visual is preserved.
+            //                to inline). If the master is missing, or the
+            //                instance overrides it (instanceMatchesMaster), we
+            //                fall back to the snapshot so the visual is preserved.
             QString instanceReference;
             if (nodeType == "COMPONENT"_L1) {
                 QString masterName = m_componentMasters.value(figmaId);
@@ -1555,7 +1557,15 @@ private:
                 const auto componentId = nodeJson.value("componentId"_L1).toString();
                 if (!componentId.isEmpty()) {
                     const auto masterName = m_componentMasters.value(componentId);
-                    if (!masterName.isEmpty()) {
+                    // An instance that overrides its master (e.g. a boolean
+                    // component property hiding a node the master shows)
+                    // keeps its own children: a reference would draw the
+                    // master's look instead. So does the instance of a
+                    // hidden master, which is not imported.
+                    const auto masterJson = m_componentMasterJson.value(componentId);
+                    if (!masterName.isEmpty()
+                        && masterJson.value("visible"_L1).toBool(true)
+                        && instanceMatchesMaster(nodeJson, masterJson)) {
                         folderItem->setReferencedComponent(masterName);
                         instanceReference = masterName;
                     }
@@ -2515,6 +2525,77 @@ private:
     // INSTANCE nodes whose master is local emit a reference instead of
     // recursing into the resolved child snapshot.
     QHash<QString, QString> m_componentMasters;
+    // The JSON of those masters, to tell whether an instance overrides them
+    QHash<QString, QJsonObject> m_componentMasterJson;
+
+    // A node and its subtree in a form that compares equal for a master and
+    // an instance that draws the same: node ids, the root's name, type and
+    // component wiring and absolute positions are left out;
+    // boxes are relative to the compared root. Child names, types and
+    // transforms stay: a swapped nested instance or a moved child differs.
+    static QJsonValue instanceComparable(const QJsonObject &node, const QPointF &origin, bool isRoot)
+    {
+        // Bookkeeping that differs between a master and its instance copies
+        static const QSet<QString> ignored = {
+            "id"_L1, "overrides"_L1, "componentProperties"_L1,
+            "componentPropertyReferences"_L1, "isExposedInstance"_L1,
+            "absoluteRenderBounds"_L1, "absoluteTransform"_L1,
+        };
+        // What the root is and where it is on the page, not what it draws
+        static const QSet<QString> ignoredAtRoot = {
+            "name"_L1, "type"_L1, "componentId"_L1, "componentPropertyDefinitions"_L1,
+            "exposedInstances"_L1, "mainComponent"_L1, "description"_L1,
+            "descriptionMarkdown"_L1, "documentationLinks"_L1, "remote"_L1, "key"_L1,
+            "relativeTransform"_L1, "x"_L1, "y"_L1, "constraints"_L1,
+            "layoutAlign"_L1, "layoutGrow"_L1, "layoutPositioning"_L1,
+            "layoutSizingHorizontal"_L1, "layoutSizingVertical"_L1,
+            "interactions"_L1, "transitionNodeID"_L1, "transitionDuration"_L1,
+            "transitionEasing"_L1, "scrollBehavior"_L1,
+        };
+        QJsonObject out;
+        for (auto it = node.constBegin(); it != node.constEnd(); ++it) {
+            const QString key = it.key();
+            if (ignored.contains(key) || (isRoot && ignoredAtRoot.contains(key)))
+                continue;
+            if (key == "children"_L1) {
+                QJsonArray children;
+                for (const auto &c : it.value().toArray())
+                    children.append(instanceComparable(c.toObject(), origin, false));
+                out.insert(key, children);
+            } else if (key == "absoluteBoundingBox"_L1) {
+                const auto b = it.value().toObject();
+                // Rounded to 1/100 px: the snapshot and the master are
+                // computed separately by Figma
+                const auto r = [](qreal v) { return std::round(v * 100.0) / 100.0; };
+                out.insert(key, QJsonObject {
+                    { "x"_L1, r(b.value("x"_L1).toDouble() - origin.x()) },
+                    { "y"_L1, r(b.value("y"_L1).toDouble() - origin.y()) },
+                    { "width"_L1, r(b.value("width"_L1).toDouble()) },
+                    { "height"_L1, r(b.value("height"_L1).toDouble()) },
+                });
+            } else {
+                out.insert(key, it.value());
+            }
+        }
+        if (!node.contains("visible"_L1))
+            out.insert("visible"_L1, true);
+        return out;
+    }
+
+    // Whether an instance draws exactly what its master draws: the same
+    // children (visibility, fills, strokes, texts, geometry relative to the
+    // node) and the same own paint, size and clip. An instance that
+    // overrides anything (a component property that hides a node, a fill,
+    // a text) keeps its own resolved children instead of a reference.
+    static bool instanceMatchesMaster(const QJsonObject &instance, const QJsonObject &master)
+    {
+        const auto originOf = [](const QJsonObject &n) {
+            const auto b = n.value("absoluteBoundingBox"_L1).toObject();
+            return QPointF(b.value("x"_L1).toDouble(), b.value("y"_L1).toDouble());
+        };
+        return instanceComparable(instance, originOf(instance), true)
+            == instanceComparable(master, originOf(master), true);
+    }
 };
 
 // ─── buildQPsdModel ────────────────────────────────────────────────────────
