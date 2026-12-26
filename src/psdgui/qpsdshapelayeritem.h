@@ -31,6 +31,24 @@ public:
     void setStrokeAlignment(StrokeAlignment alignment);
     void setPathInfo(const PathInfo &info);
 
+    // The gradient fill (GdFl) as brush() samples it, for exporters that
+    // draw it in another form than the QGradient of brush(): a diamond (a
+    // texture brush), a reflected gradient as half a ramp, ...
+    // Empty type when the fill is no sampled gradient (or after setBrush()).
+    struct FillGradient {
+        QByteArray type;      // "Lnr ", "Rdl ", "Angl", "Rflc" or "Dmnd"
+        QList<QRgb> lut;      // straight alpha, positions 0..1 inclusive, reverse applied
+        bool stripes = false; // hard steps at breaks instead of a ramp
+        QList<qreal> breaks;  // stripes: positions where the colour changes
+        QPointF center;       // relative to rect(), offset applied
+        qreal angle = 0;      // degrees, counter-clockwise on screen
+        // Distance from position 0 to 1: half the line (linear: from the
+        // centre to either end; reflected: centre to 1), the radius (radial,
+        // diamond: L1 distance); scale applied
+        qreal extent = 0;
+    };
+    FillGradient fillGradient() const;
+
     QString vscgPatternId() const;
     qreal vscgPatternScale() const;
     qreal vscgPatternAngle() const;

@@ -249,6 +249,46 @@ QGradientStops stopsFromSampled(const SampledGradient &g, ToT toT, const QList<d
     return stops;
 }
 
+// Geometry of a sampled gradient in a rect: the centre (with the offset),
+// the angle and the distance from position 0 to 1 (see
+// QPsdShapeLayerItem::FillGradient::extent)
+struct SampledGradientGeometry
+{
+    QByteArray type;
+    QPointF center;
+    double angleDegrees = 0;
+    double scale = 1.0;
+    double extent = 0;
+};
+
+SampledGradientGeometry sampledGradientGeometry(const QHash<QByteArray, QVariant> &content, const QRectF &rect)
+{
+    SampledGradientGeometry geo;
+    const double w = rect.width();
+    const double h = rect.height();
+    geo.angleDegrees = content.value("Angl").value<QPsdUnitFloat>().value();
+    const double angle = qDegreesToRadians(geo.angleDegrees);
+    if (content.contains("Scl ")) {
+        const auto scl = content.value("Scl ").value<QPsdUnitFloat>();
+        if (scl.value() > 0)
+            geo.scale = scl.value() / 100.0;
+    }
+    geo.center = QPointF(w / 2, h / 2);
+    if (content.contains("Ofst")) {
+        const auto ofst = content.value("Ofst").value<QPsdDescriptor>().data();
+        geo.center += QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() * w / 100.0,
+                              ofst.value("Vrtc").value<QPsdUnitFloat>().value() * h / 100.0);
+    }
+    geo.type = content.value("Type").value<QPsdEnum>().value();
+    if (geo.type == "Lnr " || geo.type == "Rflc") {
+        // The gradient line spans the bounding box along the angle
+        geo.extent = (std::abs(std::cos(angle)) * w / 2 + std::abs(std::sin(angle)) * h / 2) * geo.scale;
+    } else {
+        geo.extent = qMax(w, h) / 2 * geo.scale;
+    }
+    return geo;
+}
+
 // Brush for a GdFl descriptor or a gradient strokeStyleContent that carries
 // an interpolation method. Returns Qt::NoBrush when the gradient has no
 // usable colour stops (e.g. noise gradients).
@@ -260,31 +300,21 @@ QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, cons
 
     const double w = rect.width();
     const double h = rect.height();
-    const double angleDegrees = content.value("Angl").value<QPsdUnitFloat>().value();
+    const SampledGradientGeometry geo = sampledGradientGeometry(content, rect);
+    const double angleDegrees = geo.angleDegrees;
     const double angle = qDegreesToRadians(angleDegrees);
     const double cosA = std::cos(angle);
     const double sinA = std::sin(angle);
+    const double scale = geo.scale;
+    const QPointF center = geo.center;
 
-    double scale = 1.0;
-    if (content.contains("Scl ")) {
-        const auto scl = content.value("Scl ").value<QPsdUnitFloat>();
-        if (scl.value() > 0)
-            scale = scl.value() / 100.0;
-    }
-    QPointF center(w / 2, h / 2);
-    if (content.contains("Ofst")) {
-        const auto ofst = content.value("Ofst").value<QPsdDescriptor>().data();
-        center += QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() * w / 100.0,
-                          ofst.value("Vrtc").value<QPsdUnitFloat>().value() * h / 100.0);
-    }
-
-    const auto typeValue = content.value("Type").value<QPsdEnum>().value();
+    const auto typeValue = geo.type;
     auto identity = [](double u) { return u; };
 
     if (typeValue == "Lnr " || typeValue == "Rflc") {
         // The gradient line spans the bounding box along the angle
         // (0 degrees = left to right, 90 degrees = bottom to top)
-        const double half = (std::abs(cosA) * w / 2 + std::abs(sinA) * h / 2) * scale;
+        const double half = geo.extent;
         const QPointF direction(cosA, -sinA);
         QLinearGradient gradient(center - direction * half, center + direction * half);
         if (typeValue == "Lnr ") {
@@ -354,6 +384,29 @@ QBrush brushFromSampledGradient(const QHash<QByteArray, QVariant> &content, cons
     }
     qWarning() << "gradient type" << typeValue << "not supported";
     return Qt::NoBrush;
+}
+
+// The gradient fill of a GdFl descriptor as brushFromGdFl() samples it;
+// empty when it has no usable colour stops
+QPsdShapeLayerItem::FillGradient fillGradientFromGdFl(const QVariant &gdflVariant, const QRectF &rect)
+{
+    QPsdShapeLayerItem::FillGradient fill;
+    const auto gdfl = gdflVariant.value<QPsdDescriptor>().data();
+    const auto g = sampleGradient(gdfl, 1.0, 1024);
+    if (g.lut.isEmpty())
+        return fill;
+    const SampledGradientGeometry geo = sampledGradientGeometry(gdfl, rect);
+    if (geo.type != "Lnr " && geo.type != "Rdl " && geo.type != "Angl" && geo.type != "Rflc" && geo.type != "Dmnd")
+        return fill;
+    fill.type = geo.type;
+    fill.lut = g.lut;
+    fill.stripes = g.stripes;
+    for (double b : g.breaks)
+        fill.breaks.append(b);
+    fill.center = geo.center;
+    fill.angle = geo.angleDegrees;
+    fill.extent = geo.extent;
+    return fill;
 }
 
 QBrush brushFromGdFl(const QVariant &gdflVariant, const QRectF &rect)
@@ -488,6 +541,7 @@ public:
     QColor cmykStroke; // valid when the solid vector stroke is a CMYK colour
     QPsdShapeLayerItem::StrokeAlignment strokeAlignment = QPsdShapeLayerItem::StrokeCenter;
     QPsdAbstractLayerItem::PathInfo path;
+    QPsdShapeLayerItem::FillGradient fillGradient;
     QString vscgPatternId;
     qreal vscgPatternScale = 1.0;
     qreal vscgPatternAngle = 0;
@@ -693,6 +747,7 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
                 d->brush = Qt::NoBrush;
             } else if (additionalLayerInformation.contains("GdFl")) {
                 d->brush = brushFromGdFl(additionalLayerInformation.value("GdFl"), rect());
+                d->fillGradient = fillGradientFromGdFl(additionalLayerInformation.value("GdFl"), rect());
             }
         }
     } else {
@@ -715,6 +770,7 @@ QPsdShapeLayerItem::QPsdShapeLayerItem(const QPsdLayerRecord &record)
             d->brush = Qt::NoBrush;
         } else if (additionalLayerInformation.contains("GdFl")) {
             d->brush = brushFromGdFl(additionalLayerInformation.value("GdFl"), rect());
+            d->fillGradient = fillGradientFromGdFl(additionalLayerInformation.value("GdFl"), rect());
         }
     }
 }
@@ -763,6 +819,7 @@ void QPsdShapeLayerItem::setIccProfile(const QByteArray &iccProfile)
 void QPsdShapeLayerItem::setBrush(const QBrush &brush)
 {
     d->brush = brush;
+    d->fillGradient = {};
 }
 
 void QPsdShapeLayerItem::setStrokeAlignment(StrokeAlignment alignment)
@@ -793,6 +850,11 @@ QPsdShapeLayerItem::StrokeAlignment QPsdShapeLayerItem::strokeAlignment() const
 QPsdAbstractLayerItem::PathInfo QPsdShapeLayerItem::pathInfo() const
 {
     return d->path;
+}
+
+QPsdShapeLayerItem::FillGradient QPsdShapeLayerItem::fillGradient() const
+{
+    return d->fillGradient;
 }
 
 QString QPsdShapeLayerItem::vscgPatternId() const

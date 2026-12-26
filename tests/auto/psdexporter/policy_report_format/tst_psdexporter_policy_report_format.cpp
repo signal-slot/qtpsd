@@ -138,9 +138,12 @@ void tst_PsdExporterPolicyReportFormat::report_data()
                 << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
                 << QStringList{ u"outer glow effect"_s };
         }
-        QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
-            << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
-            << QStringList{ u"diamond gradient fill"_s };
+        // LVGL draws the fixture's right-angle diamond natively: no row
+        if (e != PA::LVGL) {
+            QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
+                << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
+                << QStringList{ u"diamond gradient fill"_s };
+        }
     }
 
     // The QML exporters report a diamond gradient stroke of a shape layer

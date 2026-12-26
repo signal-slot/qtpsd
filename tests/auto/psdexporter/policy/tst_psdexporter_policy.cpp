@@ -260,8 +260,11 @@ void tst_PsdExporterPolicy::unsupportedRows()
     };
 
     for (const PA::Exporter e : PA::allExporters()) {
-        // No exporter draws a diamond gradient natively (inventory: fills)
-        add(e, PF::GradientDiamondId, u"diamond gradient fill"_s);
+        // No exporter draws a diamond gradient natively (inventory: fills),
+        // except LVGL for right angles (the fixture's 90 degrees): four
+        // quadrant lv_obj with linear gradients, nothing to report
+        if (e != PA::LVGL)
+            add(e, PF::GradientDiamondId, u"diamond gradient fill"_s);
 
         // Flutter draws the outer glow, the stroke effect and Dissolve
         // natively and reports none of them: no row. React Native draws the
