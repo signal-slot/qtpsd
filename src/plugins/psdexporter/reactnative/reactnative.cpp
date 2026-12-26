@@ -99,6 +99,8 @@ private:
     bool outputRect(const QRectF &rect, Element *element, bool skipEmpty = false) const;
     bool outputBase(const QModelIndex &index, Element *element, QRect rectBounds = {}) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    bool isFlattenedPassThroughGroup(const QModelIndex &index) const;
+    bool outputPassThroughChildren(const QModelIndex &groupIndex, const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const;
     // The layers of a group or of the document, bottom to top, with the
     // clipping groups among them (a base and the layers clipped to it)
     bool outputChildren(const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const;
@@ -2823,6 +2825,61 @@ bool hasStyle(const QPsdExporterReactNativePlugin::Element &element, QLatin1Stri
 // transparency, text, a group, a base with a mask, a stroke or effects) has no
 // native clip: its clipped layers are drawn unclipped and "clipping mask" is
 // reported for each (reportUnsupported()).
+// A pass-through group that holds blended layers and adds nothing of its own
+// (full opacity, no effects, masks or hints) is not emitted: React Native
+// views are stacking contexts for mixBlendMode, so the group's View would
+// isolate its children, where a pass-through group lets them blend with what
+// lies below the group. Its children go to the parent instead.
+bool QPsdExporterReactNativePlugin::isFlattenedPassThroughGroup(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item || item->type() != QPsdAbstractLayerItem::Folder || !item->isVisible())
+        return false;
+    const auto *folder = dynamic_cast<const QPsdFolderLayerItem *>(item);
+    if (!folder || folder->artboardRect().isValid() || groupBlendMode(item) != QPsdBlend::PassThrough)
+        return false;
+    const auto hint = model()->layerHint(index);
+    if (hint.type != QPsdExporterTreeItemModel::ExportHint::Embed || !hint.visible || hint.interactive
+        || !hint.id.isEmpty() || isMergedSource(index))
+        return false;
+    if (displayOpacity(item) || item->opacity() < 1.0 || item->fillOpacity() < 1.0
+        || !item->dropShadow().isEmpty() || !item->effects().isEmpty() || enabledLayerEffects(item)
+        || !item->layerMask().isNull() || item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        || item->record().clipping() != QPsdLayerRecord::Base)
+        return false;
+    return hasBlendedDescendant(model(), index);
+}
+
+bool QPsdExporterReactNativePlugin::outputPassThroughChildren(const QModelIndex &groupIndex, const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const
+{
+    reportUnsupported(groupIndex);
+    Element holder;
+    if (!outputChildren(groupIndex, &holder, imports, exports))
+        return false;
+    // The children are relative to the group; the parent takes them
+    QPoint offset = computeBaseRect(groupIndex, {}).topLeft();
+    if (const auto *parentFolder = dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(parentIndex));
+        parentFolder && !parentIndex.parent().isValid() && parentFolder->artboardRect().isValid())
+        offset += parentFolder->rect().topLeft() - computeBaseRect(parentIndex, {}).topLeft();
+    const auto shift = [&](Element &e) {
+        for (auto &style : e.styles) {
+            if (style.name == "left"_L1)
+                style.value = style.value.toDouble() + offset.x();
+            else if (style.name == "top"_L1)
+                style.value = style.value.toDouble() + offset.y();
+        }
+    };
+    for (Element &child : holder.children) {
+        shift(child);
+        for (Element &e : child.below)
+            shift(e);
+        for (Element &e : child.above)
+            shift(e);
+    }
+    element->children.append(holder.children);
+    return true;
+}
+
 bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const
 {
     const auto *gui = model()->guiLayerTreeItemModel();
@@ -2845,6 +2902,11 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
             }))
             clipped.clear();
         if (clipped.isEmpty()) {
+            if (isFlattenedPassThroughGroup(childIndex)) {
+                if (!outputPassThroughChildren(childIndex, parentIndex, element, imports, exports))
+                    return false;
+                continue;
+            }
             if (!traverseTree(childIndex, element, imports, exports, std::nullopt))
                 return false;
             continue;
