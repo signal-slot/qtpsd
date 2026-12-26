@@ -36,7 +36,9 @@ class tst_PsdExporterFigmaQtQuick : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
+    void exportWithoutHints_data() { addSizeRows(); }
     void exportWithoutHints();
+    void exportWithFolderIds_data() { addSizeRows(); }
     void exportWithFolderIds();
 
     void framePositions_data();
@@ -84,7 +86,20 @@ private:
         bool software = false;
     };
 
+    // The fixture runs at each of FigmaSynthetic::frameSizes(): selectSize()
+    // makes the members below hold that variant's JSON, node table and renders
+    struct State {
+        QString json;
+        QHash<QString, Node> nodes;
+        QHash<QString, QList<Node>> nodesByName;
+        QPointF origin;
+        QSize canvas;
+        QColor pageColor;
+        Render render[2];
+    };
     void loadFixture();
+    void selectSize(int size);
+    static void addSizeRows();
     void addHintRows();
     const Render &render(bool hints);
     static QColor pixel(const QImage &image, QPointF p);
@@ -92,7 +107,8 @@ private:
     static QString describe(const QColor &c) { return c.name(QColor::HexArgb); }
     static int brightness(const QColor &c) { return c.isValid() ? qGray(c.rgb()) : -1; }
 
-    QString m_json;
+    QString m_json; // the selected variant's document
+    QString m_fixture; // document.json, the 480 original
     QTemporaryDir m_images;
     QTemporaryDir m_out;
     QHash<QString, Node> m_nodes; // by name; the first node of a name in document order wins
@@ -102,6 +118,8 @@ private:
     QColor m_pageColor;
     bool m_software = false;
     Render m_render[2];
+    QMap<int, State> m_states; // the variants not currently selected
+    int m_size = 0;
 };
 
 static QColor solidFill(const QJsonObject &node, QLatin1StringView key = "fills"_L1)
@@ -120,6 +138,8 @@ static QColor solidFill(const QJsonObject &node, QLatin1StringView key = "fills"
 
 void tst_PsdExporterFigmaQtQuick::loadFixture()
 {
+    m_nodes.clear();
+    m_nodesByName.clear();
     QFile file(m_json);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto doc = QJsonDocument::fromJson(file.readAll()).object();
@@ -193,7 +213,9 @@ void tst_PsdExporterFigmaQtQuick::initTestCase()
     QVERIFY(m_out.isValid());
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
     QVERIFY(QPsdExporterPlugin::keys().contains("QtQuick"));
-    loadFixture();
+    m_fixture = m_json;
+    selectSize(FigmaSynthetic::frameSizes().first());
+    QVERIFY(m_size);
 
     // Which scene graph renders here: MultiEffect needs the RHI.
     {
@@ -207,15 +229,59 @@ void tst_PsdExporterFigmaQtQuick::initTestCase()
                 << probe.rendererInterface()->graphicsApi();
     }
 
-    for (const auto &name : { u"Section 1"_s, u"Frame A"_s, u"Frame B"_s, u"Card"_s, u"Badge"_s,
-                              u"Overflow"_s, u"Inner"_s, u"Dot"_s, u"Hidden"_s, u"Arc"_s, u"Row"_s,
-                              u"Cell 1"_s, u"Cell 2"_s, u"Cell 3"_s, u"Bar"_s, u"Tilt Up"_s,
-                              u"Tilt Down"_s })
-        QVERIFY2(m_nodes.contains(name), qPrintable(name));
+}
+
+void tst_PsdExporterFigmaQtQuick::addSizeRows()
+{
+    QTest::addColumn<int>("size");
+    for (int size : FigmaSynthetic::frameSizes())
+        QTest::newRow(qPrintable(QString::number(size))) << size;
+}
+
+void tst_PsdExporterFigmaQtQuick::selectSize(int size)
+{
+    if (size == m_size)
+        return;
+    if (m_size) {
+        State &old = m_states[m_size];
+        old.json = m_json;
+        old.nodes = m_nodes;
+        old.nodesByName = m_nodesByName;
+        old.origin = m_origin;
+        old.canvas = m_canvas;
+        old.pageColor = m_pageColor;
+        old.render[0] = m_render[0];
+        old.render[1] = m_render[1];
+    }
+    m_size = 0;
+    if (m_states.contains(size)) {
+        const State &st = m_states[size];
+        m_json = st.json;
+        m_nodes = st.nodes;
+        m_nodesByName = st.nodesByName;
+        m_origin = st.origin;
+        m_canvas = st.canvas;
+        m_pageColor = st.pageColor;
+        m_render[0] = st.render[0];
+        m_render[1] = st.render[1];
+    } else {
+        m_json = m_out.filePath(u"document%1.json"_s.arg(size));
+        QVERIFY(!qFuzzyIsNull(FigmaSynthetic::writeScaledDocument(m_fixture, size, m_json)));
+        m_render[0] = m_render[1] = {};
+        loadFixture();
+        for (const auto &name : { u"Section 1"_s, u"Frame A"_s, u"Frame B"_s, u"Card"_s, u"Badge"_s,
+                                  u"Overflow"_s, u"Inner"_s, u"Dot"_s, u"Hidden"_s, u"Arc"_s, u"Row"_s,
+                                  u"Cell 1"_s, u"Cell 2"_s, u"Cell 3"_s, u"Bar"_s, u"Tilt Up"_s,
+                                  u"Tilt Down"_s })
+            QVERIFY2(m_nodes.contains(name), qPrintable(name));
+    }
+    m_size = size;
 }
 
 void tst_PsdExporterFigmaQtQuick::exportWithoutHints()
 {
+    QFETCH(int, size);
+    selectSize(size);
     QPsdExporterTreeItemModel model;
     QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
     QTemporaryDir out;
@@ -226,6 +292,8 @@ void tst_PsdExporterFigmaQtQuick::exportWithoutHints()
 
 void tst_PsdExporterFigmaQtQuick::exportWithFolderIds()
 {
+    QFETCH(int, size);
+    selectSize(size);
     QPsdExporterTreeItemModel model;
     QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
     FigmaSynthetic::addFolderIds(&model);
@@ -253,7 +321,7 @@ const tst_PsdExporterFigmaQtQuick::Render &tst_PsdExporterFigmaQtQuick::render(b
     Render &r = m_render[hints ? 1 : 0];
     if (!r.dir.isEmpty())
         return r;
-    r.dir = m_out.filePath(hints ? u"hints"_s : u"nohints"_s);
+    r.dir = m_out.filePath((hints ? u"hints"_s : u"nohints"_s) + QString::number(m_size));
 
     QPsdExporterTreeItemModel model;
     if (!FigmaSynthetic::importDocument(&model, m_json, m_images.path()))
@@ -303,7 +371,7 @@ const tst_PsdExporterFigmaQtQuick::Render &tst_PsdExporterFigmaQtQuick::render(b
     // FIGMA_QTQUICK_KEEP=<dir> keeps the exported files and the render.
     QString keepDir;
     if (qEnvironmentVariableIsSet("FIGMA_QTQUICK_KEEP")) {
-        keepDir = qEnvironmentVariable("FIGMA_QTQUICK_KEEP") + (hints ? "/hints"_L1 : "/nohints"_L1);
+        keepDir = qEnvironmentVariable("FIGMA_QTQUICK_KEEP") + (hints ? "/hints"_L1 : "/nohints"_L1) + QString::number(m_size);
         QDir().mkpath(keepDir);
         for (const auto &name : QDir(r.dir).entryList(QDir::Files))
             QFile::copy(QDir(r.dir).filePath(name), keepDir + "/"_L1 + name);
@@ -346,11 +414,16 @@ bool tst_PsdExporterFigmaQtQuick::near(const QColor &a, const QColor &b, int tol
 void tst_PsdExporterFigmaQtQuick::addHintRows()
 {
     QTest::addColumn<bool>("hints");
-    QTest::newRow("no-hints") << false;
-    QTest::newRow("folder-ids") << true;
+    QTest::addColumn<int>("size");
+    for (int size : FigmaSynthetic::frameSizes()) {
+        QTest::newRow(qPrintable(u"no-hints-%1"_s.arg(size))) << false << size;
+        QTest::newRow(qPrintable(u"folder-ids-%1"_s.arg(size))) << true << size;
+    }
 }
 
 #define RENDER_OR_FAIL(r)                                                         \
+    QFETCH(int, size);                                                            \
+    selectSize(size);                                                             \
     const Render &r = render(hints);                                              \
     QVERIFY2(!r.image.isNull(), "MainWindow.ui.qml could not be rendered");       \
     QCOMPARE(r.image.size(), m_canvas)
@@ -731,7 +804,7 @@ void tst_PsdExporterFigmaQtQuick::frameStroke()
     QVERIFY(card.strokeWeight > 0);
     QCOMPARE(card.strokeAlign, u"INSIDE"_s);
     QVERIFY(qFuzzyCompare(card.box.width(), card.box.height()));
-    QVERIFY(qFuzzyCompare(card.radius * 2, card.box.width()));
+    QVERIFY(qAbs(card.radius * 2 - card.box.width()) < 0.01);
     const Node parent = m_nodes.value(card.parent);
     QVERIFY(parent.fill.isValid());
     QVERIFY(!near(card.stroke, parent.fill));

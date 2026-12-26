@@ -26,13 +26,17 @@ class tst_PsdExporterFigmaSlint : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
+    void exportWithoutHints_data() { sizeRows(); }
     void exportWithoutHints();
+    void exportWithFolderIds_data() { sizeRows(); }
     void exportWithFolderIds();
+    void positionsWithoutHints_data() { sizeRows(); }
     void positionsWithoutHints();
     void roundedClip_data();
     void roundedClip();
     void rotationArcsStroke_data();
     void rotationArcsStroke();
+    void rotationArcsPixels_data() { sizeRows(); }
     void rotationArcsPixels();
     void maskClips_data();
     void maskClips();
@@ -48,7 +52,13 @@ private slots:
     void styleImageFit();
 
 private:
+    // The fixture at each frame size (FigmaSynthetic::frameSizes())
+    static void sizeRows();
+    static void sizeHintRows();
+    QString jsonFor(int size);
+
     QString m_json;
+    QTemporaryDir m_variants;
     QString m_masks;
     QString m_vector;
     QString m_style;
@@ -87,6 +97,7 @@ void tst_PsdExporterFigmaSlint::initTestCase()
         };
         walk(QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject());
     }
+    QVERIFY(m_variants.isValid());
     QVERIFY(m_images.isValid());
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
     m_style = QFINDTESTDATA("../../shared/figma_synthetic/style.json");
@@ -98,10 +109,37 @@ void tst_PsdExporterFigmaSlint::initTestCase()
     QVERIFY(QPsdExporterPlugin::keys().contains("Slint"));
 }
 
+void tst_PsdExporterFigmaSlint::sizeRows()
+{
+    QTest::addColumn<int>("size");
+    for (int size : FigmaSynthetic::frameSizes())
+        QTest::newRow(qPrintable(QString::number(size))) << size;
+}
+
+void tst_PsdExporterFigmaSlint::sizeHintRows()
+{
+    QTest::addColumn<bool>("hinted");
+    QTest::addColumn<int>("size");
+    for (int size : FigmaSynthetic::frameSizes()) {
+        QTest::newRow(qPrintable(u"no hints, %1"_s.arg(size))) << false << size;
+        QTest::newRow(qPrintable(u"folder ids, %1"_s.arg(size))) << true << size;
+    }
+}
+
+QString tst_PsdExporterFigmaSlint::jsonFor(int size)
+{
+    const QString path = m_variants.filePath(u"document%1.json"_s.arg(size));
+    if (!QFileInfo::exists(path))
+        FigmaSynthetic::writeScaledDocument(m_json, size, path);
+    return path;
+}
+
 void tst_PsdExporterFigmaSlint::exportWithoutHints()
 {
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
     QPsdExporterTreeItemModel model;
-    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
     QTemporaryDir out;
     QVERIFY(out.isValid());
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
@@ -110,8 +148,10 @@ void tst_PsdExporterFigmaSlint::exportWithoutHints()
 
 void tst_PsdExporterFigmaSlint::exportWithFolderIds()
 {
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
     QPsdExporterTreeItemModel model;
-    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
     FigmaSynthetic::addFolderIds(&model);
     QTemporaryDir out;
     QVERIFY(out.isValid());
@@ -176,11 +216,15 @@ QList<SlintElement> parseSlint(const QString &text)
     return els;
 }
 
+// Sizes of a scaled variant may be fractional; the importer rounds boxes to
+// whole pixels, so allow half a pixel
+bool nearlyEqual(double a, double b, double eps = 0.51) { return qAbs(a - b) <= eps; }
+
 QList<int> findBySize(const QList<SlintElement> &els, double w, double h)
 {
     QList<int> r;
     for (int i = 0; i < els.size(); ++i)
-        if (qFuzzyCompare(els[i].props.value("width"_L1) + 1, w + 1) && qFuzzyCompare(els[i].props.value("height"_L1) + 1, h + 1))
+        if (nearlyEqual(els[i].props.value("width"_L1), w) && nearlyEqual(els[i].props.value("height"_L1), h))
             r.append(i);
     return r;
 }
@@ -190,8 +234,10 @@ QList<int> findBySize(const QList<SlintElement> &els, double w, double h)
 // children must still end up at their absolute place in the document.
 void tst_PsdExporterFigmaSlint::positionsWithoutHints()
 {
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
     QPsdExporterTreeItemModel model;
-    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
     QTemporaryDir out;
     QVERIFY(out.isValid());
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
@@ -200,13 +246,28 @@ void tst_PsdExporterFigmaSlint::positionsWithoutHints()
     const auto src = QString::fromUtf8(f.readAll());
     const auto els = parseSlint(src);
 
-    // Section 1 is 1300x1000 at 100,100; Frame A is at 180,240 (80,140 inside it)
-    // and Frame B 560 to the right of it.
-    const auto section = findBySize(els, 1300, 1000);
+    // Every size and offset comes from the fixture's node table: frames sit
+    // in the section at their relativeTransform, the row's cells in the row.
+    QFile jf(json);
+    QVERIFY(jf.open(QIODevice::ReadOnly));
+    const auto root = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
+    auto node = [&](const QString &name) { return FigmaSynthetic::findNode(root, name); };
+    auto sizeOf = [](const QJsonObject &n) {
+        const auto sz = n["size"_L1].toObject();
+        return QSizeF(sz["x"_L1].toDouble(), sz["y"_L1].toDouble());
+    };
+    auto originOf = [](const QJsonObject &n) {
+        const auto m = n["relativeTransform"_L1].toArray();
+        return QPointF(m.at(0).toArray().at(2).toDouble(), m.at(1).toArray().at(2).toDouble());
+    };
     // the section's own fill is emitted as a second element of the same size inside it
+    const QSizeF sectionSize = sizeOf(node(u"Section 1"_s));
+    const auto section = findBySize(els, sectionSize.width(), sectionSize.height());
     QVERIFY(!section.isEmpty());
     const QPointF secPos = els[section.first()].abs;
-    const auto frames = findBySize(els, 480, 480);
+    const QSizeF frameSize = sizeOf(node(u"Frame A"_s));
+    QCOMPARE(frameSize.width(), double(size));
+    const auto frames = findBySize(els, frameSize.width(), frameSize.height());
     QVERIFY2(frames.size() >= 2, "Frame A and Frame B are missing");
     QList<QPointF> framePos;
     for (int i : frames)
@@ -214,27 +275,30 @@ void tst_PsdExporterFigmaSlint::positionsWithoutHints()
             framePos.append(els[i].abs - secPos);
     std::sort(framePos.begin(), framePos.end(), [](const QPointF &a, const QPointF &b) { return a.x() < b.x(); });
     QVERIFY(framePos.size() >= 2);
-    QCOMPARE(framePos.first(), QPointF(80, 140));
-    QCOMPARE(framePos.last(), QPointF(80 + 560, 140));
+    // whole-pixel rounding of the absolute boxes may move a fractional offset by one pixel
+    auto closeTo = [](const QPointF &a, const QPointF &b) { return qAbs(a.x() - b.x()) < 1.01 && qAbs(a.y() - b.y()) < 1.01; };
+    QVERIFY2(closeTo(framePos.first(), originOf(node(u"Frame A"_s))), qPrintable(u"%1,%2"_s.arg(framePos.first().x()).arg(framePos.first().y())));
+    QVERIFY2(closeTo(framePos.last(), originOf(node(u"Frame B"_s))), qPrintable(u"%1,%2"_s.arg(framePos.last().x()).arg(framePos.last().y())));
 
-    // Row is 500x140 at 80,680 in the section; its three cells are 140x100,
-    // 160 apart, 20px in from the row's top-left corner.
-    const auto rows = findBySize(els, 500, 140);
+    // Row and its three cells
+    const QJsonObject rowNode = node(u"Row"_s);
+    const QSizeF rowSize = sizeOf(rowNode);
+    const auto rows = findBySize(els, rowSize.width(), rowSize.height());
     QVERIFY(!rows.isEmpty()); // the frame's own fill is a second, inner element
     QCOMPARE(els[rows.first()].parent, section.first());
     const auto &row = els[rows.first()];
-    QCOMPARE(row.abs - secPos, QPointF(80, 680));
-    const auto cells = findBySize(els, 140, 100);
+    QVERIFY(closeTo(row.abs - secPos, originOf(rowNode)));
+    const QSizeF cellSize = sizeOf(node(u"Cell 1"_s));
+    const auto cells = findBySize(els, cellSize.width(), cellSize.height());
     QCOMPARE(cells.size(), 3);
     for (int n = 0; n < 3; ++n)
-        QCOMPARE(els[cells[n]].abs - row.abs, QPointF(20 + 160 * n, 20));
+        QVERIFY2(closeTo(els[cells[n]].abs - row.abs, originOf(node(u"Cell %1"_s.arg(n + 1)))),
+                 qPrintable(u"Cell %1"_s.arg(n + 1)));
 }
 
 void tst_PsdExporterFigmaSlint::roundedClip_data()
 {
-    QTest::addColumn<bool>("hinted");
-    QTest::newRow("no hints") << false;
-    QTest::newRow("folder ids") << true;
+    sizeHintRows();
 }
 
 // A frame with clipsContent and a corner radius becomes a Rectangle with the
@@ -242,9 +306,11 @@ void tst_PsdExporterFigmaSlint::roundedClip_data()
 // natively. Judged from the generated .slint text, not from pixels.
 void tst_PsdExporterFigmaSlint::roundedClip()
 {
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
     QFETCH(bool, hinted);
     QPsdExporterTreeItemModel model;
-    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
     if (hinted)
         FigmaSynthetic::addFolderIds(&model);
     QTemporaryDir out;
@@ -256,7 +322,7 @@ void tst_PsdExporterFigmaSlint::roundedClip()
     const auto els = parseSlint(src);
 
     // sizes and radii come from the document so that no frame size is hardcoded
-    QFile jf(m_json);
+    QFile jf(json);
     QVERIFY(jf.open(QIODevice::ReadOnly));
     const auto doc = QJsonDocument::fromJson(jf.readAll()).object();
     QMultiMap<QString, QPair<double, double>> wanted; // name -> (size, radius)
@@ -277,9 +343,9 @@ void tst_PsdExporterFigmaSlint::roundedClip()
         QVERIFY2(radius > 0, qPrintable(it.key()));
         bool found = false;
         for (const auto &e : els) {
-            if (e.props.contains("clip"_L1) && qFuzzyCompare(e.props.value("width"_L1) + 1, size + 1)
-                && qFuzzyCompare(e.props.value("height"_L1) + 1, size + 1)
-                && qFuzzyCompare(e.props.value("border-radius"_L1) + 1, radius + 1))
+            if (e.props.contains("clip"_L1) && nearlyEqual(e.props.value("width"_L1), size)
+                && nearlyEqual(e.props.value("height"_L1), size)
+                && nearlyEqual(e.props.value("border-radius"_L1), radius))
                 found = true;
         }
         QVERIFY2(found, qPrintable(u"no clipping Rectangle for %1 (%2, radius %3)"_s.arg(it.key()).arg(size).arg(radius)));
@@ -297,8 +363,8 @@ void tst_PsdExporterFigmaSlint::roundedClip()
         for (const auto &e : els) {
             background |= !e.props.contains("clip"_L1) && e.parent >= 0
                 && els[e.parent].props.contains("clip"_L1)
-                && qFuzzyCompare(e.props.value("width"_L1) + 1, size + 1)
-                && qFuzzyCompare(e.props.value("border-radius"_L1) + 1, radius + 1);
+                && nearlyEqual(e.props.value("width"_L1), size)
+                && nearlyEqual(e.props.value("border-radius"_L1), radius);
         }
         QVERIFY2(background, qPrintable(name + " background has no border-radius"_L1));
     }
@@ -417,9 +483,7 @@ bool loadFixture(const QString &json, Fixture *f)
 
 void tst_PsdExporterFigmaSlint::rotationArcsStroke_data()
 {
-    QTest::addColumn<bool>("hinted");
-    QTest::newRow("no hints") << false;
-    QTest::newRow("folder ids") << true;
+    sizeHintRows();
 }
 
 // Rotated shapes and texts, arc ellipses and the frame stroke are native Slint
@@ -431,12 +495,14 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke_data()
 // expected value comes from document.json.
 void tst_PsdExporterFigmaSlint::rotationArcsStroke()
 {
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
     QFETCH(bool, hinted);
     Fixture fx;
-    QVERIFY(loadFixture(m_json, &fx));
+    QVERIFY(loadFixture(json, &fx));
 
     QPsdExporterTreeItemModel model;
-    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
     if (hinted)
         FigmaSynthetic::addFolderIds(&model);
     QTemporaryDir out;
@@ -554,7 +620,7 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
         const int stroke = findChildElement(els, card, u"Rectangle"_s, QRectF(QPointF(0, 0), size));
         QVERIFY2(stroke >= 0, "Card's stroke is not a Rectangle of Card's box");
         const auto &e = els[stroke];
-        QCOMPARE(e.props.value("border-radius"_L1), radius);
+        QVERIFY(nearlyEqual(e.props.value("border-radius"_L1), radius, 0.01));
         QCOMPARE(e.raw.value(u"border-color"_s), firstFillColor(fx.card, "strokes"));
         // The real stroke weight (it was rounded to whole pixels, 1.5 -> 2)
         QCOMPARE(rawNumber(e, u"border-width"_s), weight);
@@ -576,6 +642,8 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
 //   xvfb-run -a -s "-screen 0 1600x1600x24" ctest -R figma_slint
 void tst_PsdExporterFigmaSlint::rotationArcsPixels()
 {
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
     const QString script = QFINDTESTDATA("../../../../scripts/slint2png.sh");
     if (script.isEmpty())
         QSKIP("scripts/slint2png.sh not found");
@@ -591,9 +659,9 @@ void tst_PsdExporterFigmaSlint::rotationArcsPixels()
         QSKIP("xdotool or ImageMagick import not found");
 
     Fixture fx;
-    QVERIFY(loadFixture(m_json, &fx));
+    QVERIFY(loadFixture(json, &fx));
     QPsdExporterTreeItemModel model;
-    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
     QTemporaryDir out;
     QVERIFY(out.isValid());
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));

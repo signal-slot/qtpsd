@@ -21,24 +21,99 @@ class tst_PsdImporterFigmaSynthetic : public QObject
     Q_OBJECT
 private slots:
     void initTestCase();
+    void rotatedRectangleIsPath_data() { sizeRows(); }
     void rotatedRectangleIsPath();
+    void rotatedTextTransform_data() { sizeRows(); }
     void rotatedTextTransform();
+    void unrotatedNodesUnchanged_data() { sizeRows(); }
     void unrotatedNodesUnchanged();
     void rotatedEllipseAndPointText();
+    void framePositions_data() { sizeRows(); }
     void framePositions();
+    void roundedClipAndBackground_data() { sizeRows(); }
     void roundedClipAndBackground();
+    void hiddenInstanceChildIsDropped_data() { sizeRows(); }
     void hiddenInstanceChildIsDropped();
+    void frameStroke_data() { sizeRows(); }
     void frameStroke();
+    void arcData_data() { sizeRows(); }
     void arcData();
+    void arcDataFallback_data() { sizeRows(); }
     void arcDataFallback();
 
 private:
-    void checkArcs(const QPsdExporterTreeItemModel &model);
+    // The fixture imported at one frame size, with its JSON node table
+    struct Variant {
+        QString json;
+        QJsonObject root;   // the "document" object
+        QPsdExporterTreeItemModel model;
+        QJsonObject node(const QString &name) const { return FigmaSynthetic::findNode(root, name); }
+        // The node's relativeTransform as Qt's row-vector QTransform
+        QTransform matrix(const QString &name) const;
+        QPointF translation(const QString &name) const;
+        QSizeF size(const QString &name) const;
+        QSizeF bbox(const QString &name) const;
+    };
+    static void sizeRows();
+    Variant &variant(int size);
+    void checkArcs(Variant &v, const QPsdExporterTreeItemModel &model);
 
     QString m_json;
     QTemporaryDir m_images;
-    QPsdExporterTreeItemModel m_model;
+    QTemporaryDir m_variants;
+    QMap<int, Variant *> m_cache;
 };
+
+void tst_PsdImporterFigmaSynthetic::sizeRows()
+{
+    QTest::addColumn<int>("size");
+    for (int size : FigmaSynthetic::frameSizes())
+        QTest::newRow(qPrintable(QString::number(size))) << size;
+}
+
+QTransform tst_PsdImporterFigmaSynthetic::Variant::matrix(const QString &name) const
+{
+    const auto m = node(name).value(u"relativeTransform"_s).toArray();
+    const auto r0 = m.at(0).toArray(), r1 = m.at(1).toArray();
+    return QTransform(r0.at(0).toDouble(), r1.at(0).toDouble(), r0.at(1).toDouble(),
+                      r1.at(1).toDouble(), r0.at(2).toDouble(), r1.at(2).toDouble());
+}
+
+QPointF tst_PsdImporterFigmaSynthetic::Variant::translation(const QString &name) const
+{
+    const QTransform t = matrix(name);
+    return { t.dx(), t.dy() };
+}
+
+QSizeF tst_PsdImporterFigmaSynthetic::Variant::size(const QString &name) const
+{
+    const auto o = node(name).value(u"size"_s).toObject();
+    return { o.value(u"x"_s).toDouble(), o.value(u"y"_s).toDouble() };
+}
+
+QSizeF tst_PsdImporterFigmaSynthetic::Variant::bbox(const QString &name) const
+{
+    const auto o = node(name).value(u"absoluteBoundingBox"_s).toObject();
+    return { o.value(u"width"_s).toDouble(), o.value(u"height"_s).toDouble() };
+}
+
+tst_PsdImporterFigmaSynthetic::Variant &tst_PsdImporterFigmaSynthetic::variant(int size)
+{
+    if (auto *v = m_cache.value(size))
+        return *v;
+    auto *v = new Variant;
+    v->json = m_variants.filePath(u"document%1.json"_s.arg(size));
+    if (qFuzzyIsNull(FigmaSynthetic::writeScaledDocument(m_json, size, v->json)))
+        qFatal("cannot write the %d variant", size);
+    QFile in(v->json);
+    if (!in.open(QIODevice::ReadOnly))
+        qFatal("cannot read the %d variant", size);
+    v->root = QJsonDocument::fromJson(in.readAll()).object().value(u"document"_s).toObject();
+    if (!FigmaSynthetic::importDocument(&v->model, v->json, m_images.path()))
+        qFatal("cannot import the %d variant", size);
+    m_cache.insert(size, v);
+    return *v;
+}
 
 void tst_PsdImporterFigmaSynthetic::initTestCase()
 {
@@ -47,13 +122,10 @@ void tst_PsdImporterFigmaSynthetic::initTestCase()
     QVERIFY(m_images.isValid());
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
     QVERIFY(QPsdImporterPlugin::plugin("figma"));
-    QVERIFY(FigmaSynthetic::importDocument(&m_model, m_json, m_images.path()));
-}
-
-// Figma relativeTransform [[a,b,tx],[c,d,ty]] as Qt's row-vector QTransform
-static QTransform figmaMatrix(qreal a, qreal b, qreal tx, qreal c, qreal d, qreal ty)
-{
-    return QTransform(a, c, b, d, tx, ty);
+    QVERIFY(m_variants.isValid());
+    // The fixture's own frame size is the first variant's reference
+    const auto &v = variant(FigmaSynthetic::frameSizes().first());
+    QVERIFY(!v.root.isEmpty());
 }
 
 static bool near(const QPointF &p, const QPointF &q, qreal eps = 0.5)
@@ -68,101 +140,114 @@ static QString pt(const QPointF &p)
 
 void tst_PsdImporterFigmaSynthetic::rotatedRectangleIsPath()
 {
-    // 'Bar' is a 200x4 rectangle rotated about 96 degrees; its bbox is the
-    // rotated bounds (24.88 x 199.32).
-    const auto frame = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
-    const auto bar = FigmaSynthetic::findLayer(&m_model, u"Bar"_s, frame);
+    // 'Bar' is a thin rectangle rotated by its relativeTransform; its bbox is
+    // the rotated bounds (absoluteBoundingBox).
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    auto &model = v.model;
+    const auto frame = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
+    const auto bar = FigmaSynthetic::findLayer(&model, u"Bar"_s, frame);
     QVERIFY(frame.isValid() && bar.isValid());
-    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(bar));
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(bar));
     QVERIFY(shape);
     const auto info = shape->pathInfo();
     QCOMPARE(info.type, QPsdAbstractLayerItem::PathInfo::Path);
     const QPainterPath &path = info.path;
     QCOMPARE(path.elementCount(), 5); // moveTo + 4 lineTo (closed rectangle)
 
-    // The path's edges are the unrotated 200x4 rectangle rotated by the matrix
-    const QTransform m = figmaMatrix(-0.1045, -0.9945, 324.8838, 0.9945, -0.1045, 120.4181);
+    // The path's edges are the unrotated rectangle rotated by the matrix
+    const QTransform m = v.matrix(u"Bar"_s);
+    const QSizeF barSize = v.size(u"Bar"_s);
     const QPointF e0 = path.elementAt(0), e1 = path.elementAt(1), e3 = path.elementAt(3);
-    QVERIFY2(near(e1 - e0, m.map(QPointF(200, 0)) - m.map(QPointF(0, 0)), 0.01), qPrintable(pt(e1 - e0)));
-    QVERIFY2(near(e3 - e0, m.map(QPointF(0, 4)) - m.map(QPointF(0, 0)), 0.01), qPrintable(pt(e3 - e0)));
+    QVERIFY2(near(e1 - e0, m.map(QPointF(barSize.width(), 0)) - m.map(QPointF(0, 0)), 0.01), qPrintable(pt(e1 - e0)));
+    QVERIFY2(near(e3 - e0, m.map(QPointF(0, barSize.height())) - m.map(QPointF(0, 0)), 0.01), qPrintable(pt(e3 - e0)));
     const qreal angle = qRadiansToDegrees(std::atan2(e1.y() - e0.y(), e1.x() - e0.x()));
-    QVERIFY2(qAbs(angle - 96.0) < 0.1, qPrintable(QString::number(angle)));
-    QVERIFY(qAbs(path.boundingRect().width() - 24.8838) < 0.01);
-    QVERIFY(qAbs(path.boundingRect().height() - 199.3225) < 0.01);
+    const qreal expected = qRadiansToDegrees(std::atan2(m.m12(), m.m11()));
+    QVERIFY2(qAbs(angle - expected) < 0.1, qPrintable(QString::number(angle)));
+    const QSizeF bbox = v.bbox(u"Bar"_s);
+    QVERIFY(qAbs(path.boundingRect().width() - bbox.width()) < 0.01);
+    QVERIFY(qAbs(path.boundingRect().height() - bbox.height()) < 0.01);
     QVERIFY(near(path.boundingRect().topLeft(), QPointF(0, 0), 1e-6));
 
     // Placed at the node's rect: the path's (0,0) corner lands on the
     // matrix's translation in the parent frame
-    const QPointF frameOrigin = m_model.layerItem(frame)->rect().topLeft();
+    const QPointF frameOrigin = model.layerItem(frame)->rect().topLeft();
     const QPointF corner = QPointF(shape->rect().topLeft()) + e0;
-    QVERIFY2(near(corner - frameOrigin, QPointF(324.8838, 120.4181)), qPrintable(pt(corner - frameOrigin)));
-    QCOMPARE(shape->rect().size(), QSize(25, 199));
+    QVERIFY2(near(corner - frameOrigin, v.translation(u"Bar"_s), 1.0), qPrintable(pt(corner - frameOrigin)));
+    QVERIFY(qAbs(shape->rect().width() - bbox.width()) <= 1);
+    QVERIFY(qAbs(shape->rect().height() - bbox.height()) <= 1);
 }
 
 void tst_PsdImporterFigmaSynthetic::rotatedTextTransform()
 {
-    // Paragraph texts (textAutoResize NONE) of size 100x30, rotated 38 and
-    // -38 degrees (y-down sense: positive turns clockwise on screen).
-    const auto frame = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
+    // Paragraph texts rotated by their relativeTransform (y-down sense:
+    // positive turns clockwise on screen).
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    auto &model = v.model;
+    const auto frame = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
     QVERIFY(frame.isValid());
-    const QPointF frameOrigin = m_model.layerItem(frame)->rect().topLeft();
-    struct Case { QString name; qreal angle; QPointF translation; };
-    const QList<Case> cases = {
-        { u"Tilt Up"_s, 38.0, QPointF(168.4698, 330) },
-        { u"Tilt Down"_s, -38.0, QPointF(280, 391.5661) },
-    };
-    for (const auto &c : cases) {
-        const auto index = FigmaSynthetic::findLayer(&m_model, c.name, frame);
-        QVERIFY2(index.isValid(), qPrintable(c.name));
-        const auto *text = dynamic_cast<const QPsdTextLayerItem *>(m_model.layerItem(index));
-        QVERIFY2(text, qPrintable(c.name));
+    const QPointF frameOrigin = model.layerItem(frame)->rect().topLeft();
+    for (const QString &name : { u"Tilt Up"_s, u"Tilt Down"_s }) {
+        const QTransform m = v.matrix(name);
+        const qreal angle = qRadiansToDegrees(std::atan2(m.m12(), m.m11()));
+        QVERIFY(qAbs(angle) > 1);
+        const auto index = FigmaSynthetic::findLayer(&model, name, frame);
+        QVERIFY2(index.isValid(), qPrintable(name));
+        const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(index));
+        QVERIFY2(text, qPrintable(name));
         QCOMPARE(text->textType(), QPsdTextLayerItem::TextType::ParagraphText);
-        QVERIFY2(qAbs(text->rotationAngle() - c.angle) < 0.1,
-                 qPrintable(c.name + u": "_s + QString::number(text->rotationAngle())));
+        QVERIFY2(qAbs(text->rotationAngle() - angle) < 0.1,
+                 qPrintable(name + u": "_s + QString::number(text->rotationAngle())));
         const QTransform t = text->transform();
         QVERIFY(qAbs(std::hypot(t.m11(), t.m12()) - 1.0) < 0.01);
         // Text space is the unrotated box; its origin (the box's top-left)
         // maps onto the matrix's translation in the parent frame.
-        QCOMPARE(text->bounds(), QRectF(0, 0, 100, 30));
-        QVERIFY2(near(t.map(QPointF(0, 0)) - frameOrigin, c.translation),
-                 qPrintable(c.name + u": "_s + pt(t.map(QPointF(0, 0)) - frameOrigin)));
+        QCOMPARE(text->bounds(), QRectF(QPointF(0, 0), v.size(name)));
+        QVERIFY2(near(t.map(QPointF(0, 0)) - frameOrigin, v.translation(name), 1.0),
+                 qPrintable(name + u": "_s + pt(t.map(QPointF(0, 0)) - frameOrigin)));
         QCOMPARE(text->textOrigin(), QPointF(t.dx(), t.dy()));
         // The rotated box fills the layer rect (the rotated bounds)
         const QRectF mapped = t.mapRect(text->bounds());
-        QVERIFY2(near(mapped.topLeft(), QPointF(text->rect().topLeft())), qPrintable(pt(mapped.topLeft())));
-        QVERIFY(qAbs(mapped.width() - 97.2709) < 0.01);
-        QVERIFY(qAbs(mapped.height() - 85.2065) < 0.01);
+        QVERIFY2(near(mapped.topLeft(), QPointF(text->rect().topLeft()), 1.0), qPrintable(pt(mapped.topLeft())));
+        QVERIFY(qAbs(mapped.width() - v.bbox(name).width()) < 0.01);
+        QVERIFY(qAbs(mapped.height() - v.bbox(name).height()) < 0.01);
     }
 }
 
 void tst_PsdImporterFigmaSynthetic::unrotatedNodesUnchanged()
 {
-    const auto frame = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
-    const QPoint frameOrigin = m_model.layerItem(frame)->rect().topLeft();
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    auto &model = v.model;
+    const auto frame = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
+    const QPointF frameOrigin = model.layerItem(frame)->rect().topLeft();
+    // Rects are whole pixels: a fractional Figma box may be off by one
+    auto closeRect = [&](const QString &name, const QRect &rect) {
+        const QRectF expected(frameOrigin + v.translation(name), v.size(name));
+        return near(rect.topLeft(), expected.topLeft(), 1.01)
+            && qAbs(rect.width() - expected.width()) <= 1 && qAbs(rect.height() - expected.height()) <= 1;
+    };
 
-    const auto label = FigmaSynthetic::findLayer(&m_model, u"Label"_s, frame);
+    const auto label = FigmaSynthetic::findLayer(&model, u"Label"_s, frame);
     QVERIFY(label.isValid());
-    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(m_model.layerItem(label));
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(label));
     QVERIFY(text);
     QVERIFY(text->transform().isIdentity());
     QVERIFY(text->bounds().isNull());
-    QCOMPARE(text->rect(), QRect(frameOrigin + QPoint(120, 200), QSize(240, 40)));
+    QVERIFY(closeRect(u"Label"_s, text->rect()));
     QCOMPARE(text->textFrame().left(), qreal(text->rect().left()));
-    QCOMPARE(text->textFrame().size(), QSizeF(240, 40));
+    QVERIFY(qAbs(text->textFrame().width() - v.size(u"Label"_s).width()) <= 1);
+    QVERIFY(qAbs(text->textFrame().height() - v.size(u"Label"_s).height()) <= 1);
 
-    struct Case { QString name; QRect rect; };
-    const QList<Case> cases = {
-        { u"Overflow"_s, QRect(frameOrigin + QPoint(-60, -60), QSize(200, 200)) },
-        { u"Half"_s, QRect(frameOrigin + QPoint(220, 420), QSize(40, 40)) },
-    };
-    for (const auto &c : cases) {
-        const auto index = FigmaSynthetic::findLayer(&m_model, c.name, frame);
-        QVERIFY2(index.isValid(), qPrintable(c.name));
-        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(index));
+    for (const QString &name : { u"Overflow"_s, u"Half"_s }) {
+        const auto index = FigmaSynthetic::findLayer(&model, name, frame);
+        QVERIFY2(index.isValid(), qPrintable(name));
+        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index));
         QVERIFY(shape);
-        QCOMPARE(shape->rect(), c.rect);
+        QVERIFY2(closeRect(name, shape->rect()), qPrintable(name));
         QCOMPARE(shape->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Rectangle);
-        QCOMPARE(shape->pathInfo().rect, QRectF(QPointF(0, 0), c.rect.size()));
+        QCOMPARE(shape->pathInfo().rect, QRectF(QPointF(0, 0), shape->rect().size()));
     }
 }
 
@@ -265,36 +350,43 @@ void tst_PsdImporterFigmaSynthetic::rotatedEllipseAndPointText()
 
 void tst_PsdImporterFigmaSynthetic::framePositions()
 {
-    const auto section = FigmaSynthetic::findLayer(&m_model, u"Section 1"_s);
-    const auto a = FigmaSynthetic::findLayer(&m_model, u"Frame A"_s);
-    const auto b = FigmaSynthetic::findLayer(&m_model, u"Frame B"_s);
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    auto &model = v.model;
+    const auto section = FigmaSynthetic::findLayer(&model, u"Section 1"_s);
+    const auto a = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
+    const auto b = FigmaSynthetic::findLayer(&model, u"Frame B"_s);
     QVERIFY(section.isValid() && a.isValid() && b.isValid());
-    const QRect ra = m_model.layerItem(a)->rect();
-    const QRect rb = m_model.layerItem(b)->rect();
-    const QRect rs = m_model.layerItem(section)->rect();
-    QCOMPARE(ra.size(), QSize(480, 480));
-    QCOMPARE(rb.size(), QSize(480, 480));
-    QCOMPARE(rb.left() - ra.left(), 560);
+    const QRect ra = model.layerItem(a)->rect();
+    const QRect rb = model.layerItem(b)->rect();
+    const QRect rs = model.layerItem(section)->rect();
+    QCOMPARE(ra.size(), v.size(u"Frame A"_s).toSize());
+    QCOMPARE(rb.size(), v.size(u"Frame B"_s).toSize());
+    QCOMPARE(ra.width(), size);
+    QVERIFY(qAbs((rb.left() - ra.left()) - (v.translation(u"Frame B"_s).x() - v.translation(u"Frame A"_s).x())) <= 1);
     QCOMPARE(rb.top(), ra.top());
-    QCOMPARE(ra.topLeft() - rs.topLeft(), QPoint(80, 140));
+    QVERIFY(near(ra.topLeft() - rs.topLeft(), v.translation(u"Frame A"_s), 1.01));
 }
 
 void tst_PsdImporterFigmaSynthetic::roundedClipAndBackground()
 {
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    auto &model = v.model;
     for (const auto &name : { u"Frame A"_s, u"Frame B"_s }) {
-        const auto folder = FigmaSynthetic::findLayer(&m_model, name);
+        const auto folder = FigmaSynthetic::findLayer(&model, name);
         QVERIFY2(folder.isValid(), qPrintable(name));
-        const auto *item = m_model.layerItem(folder);
+        const auto *item = model.layerItem(folder);
         QCOMPARE(item->type(), QPsdAbstractLayerItem::Folder);
         const auto mask = item->vectorMask();
         QVERIFY2(mask.type != QPsdAbstractLayerItem::PathInfo::None, qPrintable(name));
         QCOMPARE(mask.type, QPsdAbstractLayerItem::PathInfo::RoundedRectangle);
-        QCOMPARE(mask.radius, 240.0);
-        QCOMPARE(mask.rect.size(), QSizeF(480, 480));
+        QCOMPARE(mask.radius, v.node(name).value(u"cornerRadius"_s).toDouble());
+        QCOMPARE(mask.rect.size(), v.size(name));
 
-        const auto bg = FigmaSynthetic::findLayer(&m_model, name + u" background"_s, folder);
+        const auto bg = FigmaSynthetic::findLayer(&model, name + u" background"_s, folder);
         QVERIFY2(bg.isValid(), qPrintable(name));
-        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(bg));
+        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(bg));
         QVERIFY(shape);
         QCOMPARE(shape->brush().color().rgb(), QColor(Qt::black).rgb());
     }
@@ -303,39 +395,44 @@ void tst_PsdImporterFigmaSynthetic::roundedClipAndBackground()
 void tst_PsdImporterFigmaSynthetic::hiddenInstanceChildIsDropped()
 {
     // 'Dot' is visible, 'Hidden' has visible=false in the instance.
-    QVERIFY(FigmaSynthetic::findLayer(&m_model, u"Dot"_s).isValid());
-    QVERIFY(!FigmaSynthetic::findLayer(&m_model, u"Hidden"_s).isValid());
+    QFETCH(int, size);
+    auto &model = variant(size).model;
+    QVERIFY(FigmaSynthetic::findLayer(&model, u"Dot"_s).isValid());
+    QVERIFY(!FigmaSynthetic::findLayer(&model, u"Hidden"_s).isValid());
 }
 
 void tst_PsdImporterFigmaSynthetic::frameStroke()
 {
-    const auto card = FigmaSynthetic::findLayer(&m_model, u"Card"_s);
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    auto &model = v.model;
+    const auto card = FigmaSynthetic::findLayer(&model, u"Card"_s);
     QVERIFY(card.isValid());
-    const auto st = FigmaSynthetic::findLayer(&m_model, u"Card stroke"_s, card);
+    const auto st = FigmaSynthetic::findLayer(&model, u"Card stroke"_s, card);
     QVERIFY(st.isValid());
-    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(m_model.layerItem(st));
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(st));
     QVERIFY(shape);
     QCOMPARE(shape->brush().style(), Qt::NoBrush);
-    QCOMPARE(shape->pen().widthF(), 1.5);
+    QCOMPARE(shape->pen().widthF(), v.node(u"Card"_s).value(u"strokeWeight"_s).toDouble());
     QCOMPARE(shape->pen().color().rgb(), QColor(Qt::white).rgb());
     QCOMPARE(shape->strokeAlignment(), QPsdShapeLayerItem::StrokeInside);
     const auto path = shape->pathInfo();
     QCOMPARE(path.type, QPsdAbstractLayerItem::PathInfo::RoundedRectangle);
-    QCOMPARE(path.radius, 206.0);
-    QCOMPARE(path.rect.size(), QSizeF(412, 412));
+    QCOMPARE(path.radius, v.node(u"Card"_s).value(u"cornerRadius"_s).toDouble());
+    QCOMPARE(path.rect.size().toSize(), v.size(u"Card"_s).toSize());
     // Stroke is the top-most child, above 'Inner'.
-    QCOMPARE(m_model.parent(st), card);
+    QCOMPARE(model.parent(st), card);
     QCOMPARE(st.row(), 0);
-    const auto inner = FigmaSynthetic::findLayer(&m_model, u"Inner"_s, card);
+    const auto inner = FigmaSynthetic::findLayer(&model, u"Inner"_s, card);
     QVERIFY(inner.isValid());
     QVERIFY(inner.row() > st.row());
 
     // Frames without a stroke keep their model: no stroke node.
     for (const auto &name : { u"Frame A"_s, u"Frame B"_s }) {
-        const auto f = FigmaSynthetic::findLayer(&m_model, name);
+        const auto f = FigmaSynthetic::findLayer(&model, name);
         QVERIFY(f.isValid());
-        QVERIFY(!FigmaSynthetic::findLayer(&m_model, name + u" stroke"_s, f).isValid());
-        QVERIFY(FigmaSynthetic::findLayer(&m_model, name + u" background"_s, f).isValid());
+        QVERIFY(!FigmaSynthetic::findLayer(&model, name + u" stroke"_s, f).isValid());
+        QVERIFY(FigmaSynthetic::findLayer(&model, name + u" background"_s, f).isValid());
     }
 }
 
@@ -355,38 +452,46 @@ static void collectShapes(const QPsdExporterTreeItemModel &model, const QModelIn
     }
 }
 
-void tst_PsdImporterFigmaSynthetic::checkArcs(const QPsdExporterTreeItemModel &model)
+void tst_PsdImporterFigmaSynthetic::checkArcs(Variant &v, const QPsdExporterTreeItemModel &model)
 {
-    // Arc: 468x468 ring, angles 2.618..3.665, innerRadius 0.975.
+    // Arc: a ring; angles and innerRadius come from the node's arcData.
     const auto arcIndex = FigmaSynthetic::findLayer(&model, u"Arc"_s);
     QVERIFY(arcIndex.isValid());
     const auto *arc = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(arcIndex));
     QVERIFY(arc);
     const auto arcInfo = arc->pathInfo();
     QCOMPARE(arcInfo.type, QPsdAbstractLayerItem::PathInfo::Path);
-    const QPointF c(234, 234);
-    const qreal r = 234;
-    const qreal mid = (2.618 + 3.665) / 2;
-    QVERIFY(arcInfo.path.contains(onArc(c, 0.99 * r, mid)));
+    const auto arcData = v.node(u"Arc"_s).value(u"arcData"_s).toObject();
+    const QSizeF arcSize = v.size(u"Arc"_s);
+    const QPointF c(arcSize.width() / 2, arcSize.height() / 2);
+    const qreal r = arcSize.width() / 2;
+    const qreal mid = (arcData.value(u"startingAngle"_s).toDouble() + arcData.value(u"endingAngle"_s).toDouble()) / 2;
+    const qreal inner = arcData.value(u"innerRadius"_s).toDouble();
+    QVERIFY(inner > 0);
+    QVERIFY(arcInfo.path.contains(onArc(c, (1 + inner) / 2 * r, mid)));
     QVERIFY(!arcInfo.path.contains(c));
-    QVERIFY(!arcInfo.path.contains(onArc(c, 0.5 * r, mid)));
-    QVERIFY(!arcInfo.path.contains(onArc(c, 0.99 * r, mid + M_PI)));   // outside the range
+    QVERIFY(!arcInfo.path.contains(onArc(c, 0.5 * inner * r, mid)));   // in the hole
+    QVERIFY(!arcInfo.path.contains(onArc(c, (1 + inner) / 2 * r, mid + M_PI)));   // outside the range
 
-    // Sector: 200x200 pie, angles -0.5236..0.5236.
+    // Sector: a pie; angles come from the node's arcData.
     const auto sectorIndex = FigmaSynthetic::findLayer(&model, u"Sector"_s);
     QVERIFY(sectorIndex.isValid());
     const auto *sector = dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(sectorIndex));
     QVERIFY(sector);
     const auto sectorInfo = sector->pathInfo();
     QCOMPARE(sectorInfo.type, QPsdAbstractLayerItem::PathInfo::Path);
-    const QPointF sc(100, 100);
-    QVERIFY(sectorInfo.path.contains(onArc(sc, 50, 0)));
-    QVERIFY(sectorInfo.path.contains(sc + QPointF(10, 0)));
-    QVERIFY(!sectorInfo.path.contains(onArc(sc, 50, M_PI)));
-    QVERIFY(!sectorInfo.path.contains(onArc(sc, 50, M_PI / 2)));
-    QVERIFY(!sectorInfo.path.contains(onArc(sc, 50, -M_PI / 2)));
+    const auto sd = v.node(u"Sector"_s).value(u"arcData"_s).toObject();
+    const qreal smid = (sd.value(u"startingAngle"_s).toDouble() + sd.value(u"endingAngle"_s).toDouble()) / 2;
+    const QSizeF sectorSize = v.size(u"Sector"_s);
+    const QPointF sc(sectorSize.width() / 2, sectorSize.height() / 2);
+    const qreal sr = sectorSize.width() / 2;
+    QVERIFY(sectorInfo.path.contains(onArc(sc, sr / 2, smid)));
+    QVERIFY(sectorInfo.path.contains(sc + QPointF(0.2 * sr, 0)));
+    QVERIFY(!sectorInfo.path.contains(onArc(sc, sr / 2, smid + M_PI)));
+    QVERIFY(!sectorInfo.path.contains(onArc(sc, sr / 2, smid + M_PI / 2)));
+    QVERIFY(!sectorInfo.path.contains(onArc(sc, sr / 2, smid - M_PI / 2)));
 
-    // No shape in Frame A is a full 468x468 disc.
+    // No shape in Frame A is a full disc of the Arc's size.
     const auto frameA = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
     QVERIFY(frameA.isValid());
     QList<const QPsdShapeLayerItem *> shapes;
@@ -395,7 +500,7 @@ void tst_PsdImporterFigmaSynthetic::checkArcs(const QPsdExporterTreeItemModel &m
     for (const auto *shape : shapes) {
         const auto info = shape->pathInfo();
         const bool bigEnough = info.type == QPsdAbstractLayerItem::PathInfo::Path
-            ? info.path.boundingRect().size().width() > 467 && info.path.boundingRect().height() > 467
+            ? info.path.boundingRect().width() > arcSize.width() - 1 && info.path.boundingRect().height() > arcSize.height() - 1
             : false;
         if (bigEnough)
             QVERIFY2(!info.path.contains(c), qPrintable(shape->name()));
@@ -404,7 +509,9 @@ void tst_PsdImporterFigmaSynthetic::checkArcs(const QPsdExporterTreeItemModel &m
 
 void tst_PsdImporterFigmaSynthetic::arcData()
 {
-    checkArcs(m_model);
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    checkArcs(v, v.model);
 }
 
 static void stripFillGeometry(QJsonValue &v, const QSet<QString> &names)
@@ -433,7 +540,9 @@ static void stripFillGeometry(QJsonValue &v, const QSet<QString> &names)
 void tst_PsdImporterFigmaSynthetic::arcDataFallback()
 {
     // Without fillGeometry the importer builds the arc itself.
-    QFile in(m_json);
+    QFETCH(int, size);
+    Variant &v = variant(size);
+    QFile in(v.json);
     QVERIFY(in.open(QIODevice::ReadOnly));
     QJsonValue root = QJsonDocument::fromJson(in.readAll()).object();
     stripFillGeometry(root, { u"Arc"_s, u"Sector"_s });
@@ -446,7 +555,7 @@ void tst_PsdImporterFigmaSynthetic::arcDataFallback()
     out.close();
     QPsdExporterTreeItemModel model;
     QVERIFY(FigmaSynthetic::importDocument(&model, path, m_images.path()));
-    checkArcs(model);
+    checkArcs(v, model);
 }
 
 QTEST_MAIN(tst_PsdImporterFigmaSynthetic)
