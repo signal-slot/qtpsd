@@ -84,6 +84,24 @@ jobs:
         run: |
           cmake --install build
 
+      # The LVGL guards and render tests render exports through the capture
+      # harness (tools/lvgl_capture, LVGL v9.4.0 fetched by FetchContent) and
+      # skip without it, so a CI that does not build it checks no floor.
+      - name: Cache LVGL capture build (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: build/lvgl_capture
+          key: lvgl-capture-${{ runner.os }}-${{ hashFiles('tools/lvgl_capture/**') }}
+
+      - name: Build LVGL capture harness (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S tools/lvgl_capture -B build/lvgl_capture -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/lvgl_capture --parallel
+          test -f build/lvgl_capture/capture_env.sh
+          echo "QTPSD_LVGL_CAPTURE=$GITHUB_WORKSPACE/build/lvgl_capture/capture_env.sh" >> "$GITHUB_ENV"
+
       # tst_psdexporter_similarity is excluded: it is not a check but a
       # report generator that needs external capture tools.
       - name: Test
@@ -104,6 +122,23 @@ jobs:
         run: |
           ctest --timeout 900 -V -R '^(tst_textlayout|tst_fauxbold|tst_emojifont|tst_verticaltext|tst_psdwidget_texttracking|tst_textguard|tst_textparagraph|tst_textbaseline|tst_textjustifyguard)$' > text-guards.log 2>&1 || status=$?
           grep -E 'SCORE|SKIP |FAIL!|Totals:' text-guards.log || true
+          exit ${status:-0}
+
+      # Show what the LVGL guards measured, and fail when one of them skipped
+      # because the capture harness was not found: a skip there means no
+      # floor was checked.
+      - name: LVGL guard scores (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: build
+        env:
+          QT_QPA_PLATFORM: 'offscreen'
+        run: |
+          ctest --timeout 900 -V -R '^tst_psdexporter_lvgl_' > lvgl-guards.log 2>&1 || status=$?
+          grep -E 'SCORE|SKIP |FAIL!|Totals:' lvgl-guards.log || true
+          if grep 'lvgl_capture build not found' lvgl-guards.log; then
+            echo "::error::an LVGL guard skipped: lvgl_capture build not found"
+            exit 1
+          fi
           exit ${status:-0}
 
   # Unity builds merge sources into one translation unit, so duplicate names
