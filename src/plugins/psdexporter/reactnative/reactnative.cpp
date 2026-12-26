@@ -147,6 +147,10 @@ private:
     };
     BoxShadows outputShadows(const QPsdAbstractLayerItem *item, ShadowTarget target, Element *element) const;
     static void appendBoxShadow(Element *element, const QStringList &entries);
+    // The inner glows and satins of an image layer as react-native-svg
+    // filters over its pixels (innerEffectFilter())
+    void outputInnerEffects(const QPsdAbstractLayerItem *item, const QString &imageName, Element *element,
+                            ImportData *imports) const;
     // Append element to the children of parent between its below and above
     static void appendElement(Element *parent, Element element)
     {
@@ -1160,6 +1164,9 @@ const QList<QLatin1StringView> &svgPropOrder()
         // vector masks (vectorMaskFill())
         "filterUnits"_L1, "stdDeviation"_L1, "fillOpacity"_L1, "mask"_L1,
         "transform"_L1,
+        // inner glow and satin filters (innerEffectFilter())
+        "in"_L1, "in2"_L1, "operator"_L1, "dx"_L1, "dy"_L1, "type"_L1, "values"_L1,
+        "floodColor"_L1, "floodOpacity"_L1, "result"_L1, "filter"_L1,
     };
     return order;
 }
@@ -3198,14 +3205,273 @@ bool QPsdExporterReactNativePlugin::outputLayerMask(const QPsdAbstractLayerItem 
     return true;
 }
 
+// ---- Inner glow and satin (react-native-svg filters) ------------------------
+// Both effects are a mask of the layer alpha, filled with one colour and
+// composited over the layer's own pixels. react-native-svg draws such a mask
+// with the filter primitives it implements natively (FeFlood, FeComposite,
+// FeOffset, FeGaussianBlur, FeColorMatrix), the layer pixels being the
+// SourceAlpha:
+//  inner glow, edge    blur(1 - alpha) inside alpha
+//  inner glow, center  alpha outside blur(1 - alpha)
+//  satin               blur(alpha moved +d xor alpha moved -d) inside alpha,
+//                      inverted when "Invert" is on
+// Photoshop's size is the blur radius; the Gaussian sigma is half of it, as
+// for boxShadow (blurRadius = 2 sigma). A choke stretches the glow mask
+// (alpha / (1 - choke)). The blend mode is the mixBlendMode of the Svg that
+// draws the mask over the layer. What the native filter lacks (noise, jitter,
+// a gradient glow, a contour, the precise technique, a range other than
+// 50%) is left out and reported.
+
+namespace {
+
+struct InnerEffect
+{
+    enum Kind { InnerGlow, Satin };
+    Kind kind = InnerGlow;
+    QColor color;
+    QPsdBlend::Mode blendMode = QPsdBlend::Normal;
+    qreal opacity = 0.75;
+    qreal size = 0;
+    qreal choke = 0;        // inner glow, 0-1
+    bool center = false;    // inner glow source: center instead of edge
+    qreal angle = 19;       // satin
+    qreal distance = 0;     // satin
+    bool invert = true;     // satin
+    QStringList omitted;    // attributes the filter leaves out
+};
+
+// The enabled inner glows and satins of the layer (lmfx, else lfx2; masterFXSwitch
+// applied). handled tells whether the descriptor was read at all.
+QList<InnerEffect> layerInnerEffects(const QPsdAbstractLayerItem *item, qreal globalAngle, bool *handled)
+{
+    QList<InnerEffect> ret;
+    *handled = false;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    for (const char *candidate : { "lmfx", "lfx2" }) {
+        if (info.contains(candidate) && info.value(candidate).canConvert<QPsdDescriptor>()) {
+            key = candidate;
+            break;
+        }
+    }
+    if (key.isEmpty())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    *handled = true;
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    for (const auto &[kind, name] : { std::pair{ InnerEffect::InnerGlow, QByteArray("IrGl") },
+                                      std::pair{ InnerEffect::Satin, QByteArray("ChFX") } }) {
+        const QVariant v = fx.value(name);
+        if (!v.canConvert<QPsdDescriptor>())
+            continue;
+        const auto data = v.value<QPsdDescriptor>().data();
+        if (!data.value("enab", false).toBool())
+            continue;
+        InnerEffect e;
+        e.kind = kind;
+        const bool glow = kind == InnerEffect::InnerGlow;
+        e.color = effectColor(data, glow ? QColor(255, 255, 190) : QColor(Qt::black));
+        const QByteArray mode = data.value("Md  ").value<QPsdEnum>().value();
+        e.blendMode = mode.isEmpty() ? (glow ? QPsdBlend::Screen : QPsdBlend::Multiply) : QPsdBlend::from(mode);
+        e.opacity = std::clamp(descriptorNumber(data, "Opct", glow ? 75 : 50) / 100, 0.0, 1.0);
+        e.size = std::clamp(descriptorNumber(data, "blur", glow ? 5 : 14), 0.0, 250.0);
+        if (!linearContour(data) || (data.contains("MpgS") && !linearContour({ { "TrnS", data.value("MpgS") } })))
+            e.omitted.append(u"contour"_s);
+        if (glow) {
+            e.choke = std::clamp(descriptorNumber(data, "Ckmt") / 100, 0.0, 1.0);
+            e.center = data.value("glwS").value<QPsdEnum>().value() == "SrcC";
+            if (data.contains("Grad") && !data.contains("Clr "))
+                e.omitted.append(u"gradient"_s);
+            if (descriptorNumber(data, "Nose") > 0)
+                e.omitted.append(u"noise"_s);
+            if (descriptorNumber(data, "ShdN") > 0)
+                e.omitted.append(u"jitter"_s);
+            if (data.value("GlwT").value<QPsdEnum>().value() == "PrBL")
+                e.omitted.append(u"technique precise"_s);
+            if (qAbs(descriptorNumber(data, "Inpr", 50) - 50) > 0.5)
+                e.omitted.append(u"range"_s);
+        } else {
+            e.angle = data.value("uglg", false).toBool() ? globalAngle : descriptorNumber(data, "lagl", 19);
+            e.distance = std::clamp(descriptorNumber(data, "Dstn", 11), 0.0, 250.0);
+            e.invert = data.value("Invr", true).toBool();
+        }
+        ret.append(e);
+    }
+    return ret;
+}
+
+// Does outputImage() draw the inner glows and satins of the layer
+// (outputInnerEffects()): an image layer whose lfx2/lmfx is read, without a
+// View border (which gives the Image another box)
+bool drawsInnerEffects(const QPsdAbstractLayerItem *item)
+{
+    bool handled = false;
+    layerInnerEffects(item, 0, &handled);
+    return handled && item->type() == QPsdAbstractLayerItem::Image && !nativeImageBorder(item);
+}
+
+// An SVG filter primitive of type with props
+QPsdExporterReactNativePlugin::Element filterPrimitive(const QString &type, const QVariantHash &props)
+{
+    QPsdExporterReactNativePlugin::Element e;
+    e.type = type;
+    e.props = props;
+    return e;
+}
+
+// The filter primitives the generic SVG renderer prints (saveTo())
+bool isFilterPrimitiveType(const QString &type)
+{
+    static const QStringList types = {
+        u"FeFlood"_s, u"FeComposite"_s, u"FeOffset"_s, u"FeColorMatrix"_s,
+    };
+    return types.contains(type);
+}
+
+// The Filter of one inner effect in layer pixels, its region the layer box
+// grown by how far the blur and the offset reach
+QPsdExporterReactNativePlugin::Element innerEffectFilter(const InnerEffect &e, const QString &id, const QSizeF &box)
+{
+    using Element = QPsdExporterReactNativePlugin::Element;
+    const qreal sigma = e.size / 2;
+    const qreal margin = std::ceil(3 * sigma + e.distance + 2);
+    Element filter;
+    filter.type = "Filter"_L1;
+    filter.props.insert("id"_L1, id);
+    filter.props.insert("filterUnits"_L1, "userSpaceOnUse"_L1);
+    filter.props.insert("x"_L1, -margin);
+    filter.props.insert("y"_L1, -margin);
+    filter.props.insert("width"_L1, svgNumber(box.width() + 2 * margin));
+    filter.props.insert("height"_L1, svgNumber(box.height() + 2 * margin));
+    const auto add = [&](const QString &type, const QVariantHash &props) {
+        filter.children.append(filterPrimitive(type, props));
+    };
+    const auto blur = [&](const QString &in, const QString &result) {
+        if (sigma > 0)
+            add(u"FeGaussianBlur"_s, { { "in"_L1, in }, { "stdDeviation"_L1, svgNumber(sigma) }, { "result"_L1, result } });
+        return sigma > 0 ? result : in;
+    };
+
+    QString mask;
+    if (e.kind == InnerEffect::InnerGlow) {
+        // 1 - alpha over the whole region, blurred and choked
+        add(u"FeFlood"_s, { { "floodColor"_L1, u"#000000"_s }, { "result"_L1, u"all"_s } });
+        add(u"FeComposite"_s, { { "in"_L1, u"all"_s }, { "in2"_L1, u"SourceAlpha"_s },
+                                { "operator"_L1, u"out"_s }, { "result"_L1, u"outside"_s } });
+        QString edge = blur(u"outside"_s, u"blurred"_s);
+        if (e.choke > 0) {
+            const qreal k = 1 / qMax(0.01, 1 - e.choke);
+            add(u"FeColorMatrix"_s, { { "in"_L1, edge }, { "type"_L1, u"matrix"_s },
+                                      { "values"_L1, u"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 %1 0"_s.arg(svgNumber(k)) },
+                                      { "result"_L1, u"choked"_s } });
+            edge = u"choked"_s;
+        }
+        if (e.center)
+            add(u"FeComposite"_s, { { "in"_L1, u"SourceAlpha"_s }, { "in2"_L1, edge },
+                                    { "operator"_L1, u"out"_s }, { "result"_L1, u"mask"_s } });
+        else
+            add(u"FeComposite"_s, { { "in"_L1, edge }, { "in2"_L1, u"SourceAlpha"_s },
+                                    { "operator"_L1, u"in"_s }, { "result"_L1, u"mask"_s } });
+        mask = u"mask"_s;
+    } else {
+        // The alpha moved both ways along the light angle, where only one of
+        // the two copies covers
+        const qreal a = qDegreesToRadians(e.angle);
+        const qreal dx = svgNumber(std::cos(a) * e.distance);
+        const qreal dy = svgNumber(-std::sin(a) * e.distance);
+        add(u"FeOffset"_s, { { "in"_L1, u"SourceAlpha"_s }, { "dx"_L1, dx }, { "dy"_L1, dy }, { "result"_L1, u"ahead"_s } });
+        add(u"FeOffset"_s, { { "in"_L1, u"SourceAlpha"_s }, { "dx"_L1, -dx }, { "dy"_L1, -dy }, { "result"_L1, u"behind"_s } });
+        add(u"FeComposite"_s, { { "in"_L1, u"ahead"_s }, { "in2"_L1, u"behind"_s },
+                                { "operator"_L1, u"xor"_s }, { "result"_L1, u"apart"_s } });
+        QString band = blur(u"apart"_s, u"blurred"_s);
+        if (e.invert) {
+            add(u"FeFlood"_s, { { "floodColor"_L1, u"#000000"_s }, { "result"_L1, u"all"_s } });
+            add(u"FeComposite"_s, { { "in"_L1, u"all"_s }, { "in2"_L1, band },
+                                    { "operator"_L1, u"out"_s }, { "result"_L1, u"inverted"_s } });
+            band = u"inverted"_s;
+        }
+        add(u"FeComposite"_s, { { "in"_L1, band }, { "in2"_L1, u"SourceAlpha"_s },
+                                { "operator"_L1, u"in"_s }, { "result"_L1, u"mask"_s } });
+        mask = u"mask"_s;
+    }
+    // The colour at the effect opacity through the mask
+    add(u"FeFlood"_s, { { "floodColor"_L1, e.color.name(QColor::HexRgb).toUpper() },
+                        { "floodOpacity"_L1, svgNumber(e.opacity) }, { "result"_L1, u"color"_s } });
+    add(u"FeComposite"_s, { { "in"_L1, u"color"_s }, { "in2"_L1, mask }, { "operator"_L1, u"in"_s } });
+    return filter;
+}
+
+} // namespace
+
+// Each inner glow and satin of an image layer is an Svg of the layer box
+// above the Image: the layer PNG as an SvgImage whose filter
+// (innerEffectFilter()) draws only the effect, with the effect's blend mode
+// as mixBlendMode. Photoshop draws the satin below the inner glow. Effects
+// React Native cannot blend, and attributes the filter lacks, are reported.
+void QPsdExporterReactNativePlugin::outputInnerEffects(const QPsdAbstractLayerItem *item, const QString &imageName,
+                                                       Element *element, ImportData *imports) const
+{
+    bool handled = false;
+    auto effects = layerInnerEffects(item, model()->guiLayerTreeItemModel()->globalLightAngle(), &handled);
+    std::stable_sort(effects.begin(), effects.end(), [](const InnerEffect &a, const InnerEffect &b) {
+        return a.kind == InnerEffect::Satin && b.kind != InnerEffect::Satin;
+    });
+    const QSizeF box = item->rect().size();
+    if (box.isEmpty())
+        return;
+    for (const InnerEffect &e : std::as_const(effects)) {
+        const QString name = e.kind == InnerEffect::InnerGlow ? u"inner glow"_s : u"satin"_s;
+        const QString mixBlendMode = mixBlendModeValue(e.blendMode);
+        if (!isPlainBlendMode(e.blendMode) && mixBlendMode.isEmpty()) {
+            reportOmitted(item, u"%1 effect blend mode %2"_s.arg(name, blendModeName(e.blendMode)));
+            continue;
+        }
+        for (const QString &attribute : e.omitted)
+            reportOmitted(item, u"%1 effect %2"_s.arg(name, attribute));
+
+        Element svg;
+        svg.type = "Svg"_L1;
+        for (const auto &style : std::as_const(element->styles)) {
+            if (style.name == "position"_L1 || style.name == "left"_L1 || style.name == "top"_L1
+                || style.name == "width"_L1 || style.name == "height"_L1
+                || style.name == "display"_L1 || style.name == "opacity"_L1) {
+                svg.styles.append(style);
+                if (style.name == "width"_L1 || style.name == "height"_L1)
+                    svg.props.insert(style.name, qRound(style.value.toDouble()));
+            }
+        }
+        if (!mixBlendMode.isEmpty())
+            svg.styles.append({"mixBlendMode"_L1, mixBlendMode});
+        svg.props.insert("viewBox"_L1, u"0 0 %1 %2"_s.arg(svgNumber(box.width())).arg(svgNumber(box.height())));
+        const QString id = svgId(item, e.kind == InnerEffect::InnerGlow ? "innerGlow"_L1 : "satin"_L1);
+        svgDefs(&svg).children.append(innerEffectFilter(e, id, box));
+        Element pixels;
+        pixels.type = "SvgImage"_L1;
+        pixels.props.insert("width"_L1, svgNumber(box.width()));
+        pixels.props.insert("height"_L1, svgNumber(box.height()));
+        pixels.props.insert("preserveAspectRatio"_L1, u"none"_s);
+        pixels.props.insert("href"_L1, imagePath(imageName));
+        pixels.props.insert("filter"_L1, svgUrl(id));
+        svg.children.append(pixels);
+        needsSvg = true;
+        imports->insert("react-native-svg"_L1);
+        element->above.append(svg);
+    }
+}
+
 bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
-    Q_UNUSED(imports);
     // Any layer type: an Image layer, or a layer a person marked as the
     // image of a Native Button (imageSource), is exported as its PNG
     const auto *image = model()->layerItem(imageIndex);
 
-    QString name = saveLayerImage(image);
+    // Inner glows and satins drawn over the pixels are reported by
+    // outputInnerEffects(), not by saveLayerImage(); the image of a Native
+    // Button (isMergedSourceLayer()) has them baked by its export hint
+    const bool innerEffects = drawsInnerEffects(image) && !isMergedSourceLayer(image);
+    QString name = saveLayerImage(image, innerEffects ? LayerImageEffects::OmitInnerEffectsDrawnNatively
+                                                      : LayerImageEffects::OmitEffects);
     // An empty layer has no image to show (an empty require() breaks the bundle)
     if (name.isEmpty())
         return true;
@@ -3271,6 +3537,11 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         if (border->blendMode() != QPsdBlend::Normal && border->blendMode() != QPsdBlend::Invalid)
             reportOmitted(image, u"stroke effect blend mode %1"_s.arg(blendModeName(border->blendMode())));
     }
+
+    // Inner glows and satins over the pixels (an Image with a border has
+    // another box: reportUnsupported() reports them)
+    if (innerEffects)
+        outputInnerEffects(image, name, element, imports);
 
     // Shadows and glows of pixels that fill the layer rect follow the box of
     // the Image (grown by its border). An Image draws no boxShadow, so the
@@ -3358,6 +3629,7 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     bool shadowsHandled = false;
     layerShadows(item, 0, &shadowsHandled);
     shadowsHandled = shadowsHandled && item->type() != QPsdAbstractLayerItem::Folder;
+    const bool innerEffectsDrawn = drawsInnerEffects(item);
     for (const auto &[effect, name] : layerEffectNames) {
         if (!effects.testFlag(effect))
             continue;
@@ -3384,6 +3656,10 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         if (shadowsHandled
             && (effect == LayerEffect::DropShadow || effect == LayerEffect::InnerShadow
                 || effect == LayerEffect::OuterGlow))
+            continue;
+        // Inner glows and satins of an image layer are react-native-svg
+        // filters (outputInnerEffects() reports what they leave out)
+        if (innerEffectsDrawn && (effect == LayerEffect::InnerGlow || effect == LayerEffect::Satin))
             continue;
         reportOmitted(item, QString::fromLatin1(name));
     }
@@ -3668,9 +3944,10 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                 u"Filter"_s, u"FeGaussianBlur"_s,
                 u"G"_s,
             };
+            // (the filter primitives of outputInnerEffects())
             // react-native-svg's Image would clash with React Native's
             const QString import = elem->type == "SvgImage"_L1 ? u"Image as SvgImage"_s : elem->type;
-            if (svgTypes.contains(elem->type) && !svgNamedImports.contains(import))
+            if ((svgTypes.contains(elem->type) || isFilterPrimitiveType(elem->type)) && !svgNamedImports.contains(import))
                 svgNamedImports.append(import);
             for (const auto &child : elem->children) {
                 collectSvgImports(&child);
@@ -3830,7 +4107,8 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                    || elem->type == "RadialGradient"_L1 || elem->type == "Stop"_L1
                    || elem->type == "Pattern"_L1 || elem->type == "SvgImage"_L1
                    || elem->type == "Filter"_L1 || elem->type == "FeGaussianBlur"_L1
-                   || elem->type == "G"_L1) {
+                   || elem->type == "G"_L1
+                   || isFilterPrimitiveType(elem->type)) {
             // SVG definitions and their content (svgDefs()): string props
             // as attribute strings, numbers and href as expressions
             result += indentStr + "<" + elem->type;
