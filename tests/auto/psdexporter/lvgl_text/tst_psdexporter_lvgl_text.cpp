@@ -4,10 +4,11 @@
 // LVGL text is always a native lv_label, never an image of the text layer
 // (owner, 2026-12-23: what LVGL cannot express stays unsupported). What
 // lv_label cannot draw with the built-in Montserrat (another font, bold,
-// italic, faux styles, small caps, glyph scale, baseline shift, emoji,
+// italic, faux styles, small caps, baseline shift, emoji,
 // anti-aliasing None or Strong, layer effects) is left out of the label and
 // reported as "layer name + attribute" (QPsdExporterPlugin::reportUnsupported).
-// Underline, strikethrough and tracking are native label styles.
+// Underline, strikethrough and tracking are native label styles; glyph
+// scale and the rotation of point text are label transforms.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -58,8 +59,11 @@ void tst_PsdExporterLvglText::textIsLabel_data()
                                    << u"LV_TEXT_DECOR_STRIKETHROUGH"_s;
     QTest::newRow("anti_alias_none") << u"text/anti_alias_none.psd"_s << QStringList { u"anti-aliasing None"_s } << QString();
     QTest::newRow("anti_alias_strong") << u"text/anti_alias_strong.psd"_s << QStringList { u"anti-aliasing Strong"_s } << QString();
-    QTest::newRow("horizontal_scale") << u"text/horizontal_scale.psd"_s << QStringList { u"glyph scale"_s } << QString();
-    QTest::newRow("vertical_scale") << u"text/vertical_scale.psd"_s << QStringList { u"glyph scale"_s } << QString();
+    // Glyph scale is a label transform (tst_psdexporter_lvgl_text_transform)
+    QTest::newRow("horizontal_scale") << u"text/horizontal_scale.psd"_s << QStringList { u"font family"_s }
+                                      << u"lv_obj_set_style_transform_scale_x("_s;
+    QTest::newRow("vertical_scale") << u"text/vertical_scale.psd"_s << QStringList { u"font family"_s }
+                                    << u"lv_obj_set_style_transform_scale_y("_s;
     QTest::newRow("small_caps") << u"text/small_caps.psd"_s << QStringList { u"small caps"_s } << QString();
     QTest::newRow("baseline_shift") << u"text/baseline_shift.psd"_s << QStringList { u"baseline shift"_s } << QString();
     QTest::newRow("faux_bold") << u"text/faux_bold.psd"_s << QStringList { u"faux bold"_s } << QString();

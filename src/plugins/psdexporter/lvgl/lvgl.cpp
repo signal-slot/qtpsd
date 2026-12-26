@@ -400,6 +400,94 @@ bool lvglIsPlainBlend(QPsdBlend::Mode mode)
     return mode == QPsdBlend::Normal || mode == QPsdBlend::PassThrough || mode == QPsdBlend::Invalid;
 }
 
+// What of a text layer's transform and glyph scale the label draws with
+// style_transform_rotation / style_transform_scale_x/y about a pivot on the
+// first baseline (applyTextTransform), and what stays left out.
+// QPsdTextLayerItem already sizes the font by the transform's scale across
+// the baseline, so the transform adds its rotation and the ratio of the
+// scale along the baseline to it; glyph scale (Photoshop's Horizontal and
+// Vertical Scale) multiplies in. Only point text horizontal, unwarped and
+// not on a path is transformed: a paragraph box is stored as the document
+// bounding box of the rotated frame, which has no unrotated size.
+struct LvglTextTransform
+{
+    bool drawn = false;           // the label gets a transform
+    qreal rotation = 0;           // degrees, clockwise on screen
+    qreal scaleX = 1;
+    qreal scaleY = 1;
+    bool rotationOmitted = false; // "text transform rotation"
+    bool transformOmitted = false; // "text transform": skew, mirror or scale not drawn
+    bool glyphScaleOmitted = false; // "glyph scale"
+};
+
+LvglTextTransform lvglTextTransform(const QPsdTextLayerItem *text)
+{
+    LvglTextTransform r;
+    const QTransform t = text->transform();
+    const qreal angle = text->rotationAngle();
+    const bool rotated = qAbs(angle) > 0.01;
+    const bool linear = qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001
+        || qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001;
+
+    // One glyph scale for every run with glyphs
+    std::optional<std::pair<qreal, qreal>> glyphScale;
+    bool mixedGlyphScale = false;
+    bool anyGlyphScale = false;
+    QString glyphs;
+    for (const auto &run : text->runs()) {
+        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+            anyGlyphScale = true;
+        if (run.text.trimmed().isEmpty())
+            continue;
+        glyphs += run.text;
+        const std::pair<qreal, qreal> s { run.horizontalScale > 0 ? run.horizontalScale : 1.0,
+                                          run.verticalScale > 0 ? run.verticalScale : 1.0 };
+        if (!glyphScale)
+            glyphScale = s;
+        else if (qAbs(glyphScale->first - s.first) > 0.001 || qAbs(glyphScale->second - s.second) > 0.001)
+            mixedGlyphScale = true;
+    }
+
+    const bool transformable = text->textType() == QPsdTextLayerItem::TextType::PointText
+        && text->orientation() == Qt::Horizontal && !text->isWarped() && text->textPath().isEmpty();
+    if (!transformable) {
+        r.rotationOmitted = rotated;
+        r.transformOmitted = !rotated && linear;
+        r.glyphScaleOmitted = anyGlyphScale;
+        return r;
+    }
+
+    if (linear) {
+        const qreal along = std::hypot(t.m11(), t.m12());
+        const qreal across = std::hypot(t.m21(), t.m22());
+        if (along > 0 && across > 0) {
+            r.rotation = angle;
+            r.scaleX = along / across;
+            // Skew (axes not perpendicular) or mirror has no LVGL style
+            const qreal det = t.m11() * t.m22() - t.m12() * t.m21();
+            if (qAbs(t.m11() * t.m21() + t.m12() * t.m22()) > 0.001 * along * across || det < 0)
+                r.transformOmitted = true;
+        } else {
+            r.transformOmitted = true;
+        }
+    }
+    if (mixedGlyphScale) {
+        r.glyphScaleOmitted = true;
+    } else if (glyphScale) {
+        r.scaleX *= glyphScale->first;
+        // Vertical glyph scale leaves Photoshop's line advance alone, but
+        // LVGL would scale it: only one line takes it
+        if (qAbs(glyphScale->second - 1.0) > 0.001) {
+            if (glyphs.trimmed().contains(u'\n') || glyphs.trimmed().contains(QChar(0x2029)))
+                r.glyphScaleOmitted = true;
+            else
+                r.scaleY = glyphScale->second;
+        }
+    }
+    r.drawn = qAbs(r.rotation) > 0.01 || qRound(r.scaleX * 256) != 256 || qRound(r.scaleY * 256) != 256;
+    return r;
+}
+
 // Photoshop's name of an adjustment layer kind (additional layer information key)
 QString lvglAdjustmentName(const QByteArray &key)
 {
@@ -493,6 +581,8 @@ private:
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
+    // Rotation and scale of a finished point text element (lvglTextTransform)
+    void applyTextTransform(const QPsdTextLayerItem *text, Element *element) const;
     // The Normal color overlay of a layer image as LVGL's image recolor
     void recolorImage(const QPsdAbstractLayerItem *item, Element *element) const;
     void wrapBorder(const QPsdBorder *border, Element *element) const;
@@ -1046,14 +1136,12 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
         omit(u"text on path"_s);
     if (text->orientation() == Qt::Vertical)
         omit(u"vertical text"_s);
-    {
-        const QTransform t = text->transform();
-        if (qAbs(text->rotationAngle()) > 0.01)
-            omit(u"text transform rotation"_s);
-        else if (qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001
-                 || qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001)
-            omit(u"text transform"_s);
-    }
+    // Rotation and scale are label transforms (applyTextTransform)
+    const LvglTextTransform transform = lvglTextTransform(text);
+    if (transform.rotationOmitted)
+        omit(u"text transform rotation"_s);
+    if (transform.transformOmitted)
+        omit(u"text transform"_s);
     const auto aa = text->antiAliasMethod();
     if (aa == QPsdTextLayerItem::AntiAliasMethod::None)
         omit(u"anti-aliasing None"_s);
@@ -1090,7 +1178,7 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
             omit(u"faux italic"_s);
         if (run.fontCaps == 1)
             omit(u"small caps"_s);
-        if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
+        if (transform.glyphScaleOmitted)
             omit(u"glyph scale"_s);
         if (qAbs(run.baselineShift) > 0.001)
             omit(u"baseline shift"_s);
@@ -1131,10 +1219,62 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
         reportUnsupported(text, attribute);
 }
 
+// LVGL draws a transformed object into a layer and turns and scales it about
+// style_transform_pivot (relative to the object's top left). The pivot is
+// the point of the first baseline that Photoshop puts on the text origin:
+// the left end, the middle or the right end by the alignment. The element
+// is moved so that this point lies on the origin, where the transform keeps
+// it; the glyphs then fan out from it as Photoshop's do (psd-zoo
+// text/rotated, horizontal_scale and vertical_scale).
+void QPsdExporterLvglPlugin::applyTextTransform(const QPsdTextLayerItem *text, Element *element) const
+{
+    auto &attrs = element->attributes;
+    if (element->type.isEmpty() || !attrs.contains("y"_L1)
+        || text->textType() != QPsdTextLayerItem::TextType::PointText)
+        return;
+    const LvglTextTransform t = lvglTextTransform(text);
+    if (!t.drawn)
+        return;
+
+    const QPointF origin = text->textOrigin();
+    // outputText put the first baseline on the origin's y
+    const int baselineFromTop = qRound(origin.y()) - attrs.value("y"_L1).toInt();
+    const QString align = attrs.value("style_text_align"_L1);
+    int pivotX = 0;
+    if (align == "center"_L1 || align == "right"_L1) {
+        // A box wide enough for the unscaled line, whatever the rotation
+        // (bounds() is the document box of the turned text)
+        const QRectF b = text->bounds();
+        const int width = 2 * qCeil(std::hypot(b.width(), b.height()) / qMin(1.0, t.scaleX));
+        attrs.insert("width", QString::number(width));
+        pivotX = align == "center"_L1 ? width / 2 : width;
+    }
+    attrs.insert("x", QString::number(qRound(origin.x()) - pivotX));
+
+    int rotation = qRound(t.rotation * 10) % 3600;
+    if (rotation < 0)
+        rotation += 3600;
+    if (rotation != 0)
+        attrs.insert("style_transform_rotation", QString::number(rotation));
+    const int scaleX = qRound(t.scaleX * 256);
+    const int scaleY = qRound(t.scaleY * 256);
+    if (scaleX != 256)
+        attrs.insert("style_transform_scale_x", QString::number(scaleX));
+    if (scaleY != 256)
+        attrs.insert("style_transform_scale_y", QString::number(scaleY));
+    attrs.insert("style_transform_pivot_x", QString::number(pivotX));
+    attrs.insert("style_transform_pivot_y", QString::number(baselineFromTop));
+}
+
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     const auto runs = text->runs();
+    // On every return: the element is finished, rotate and scale it
+    struct TransformAtEnd {
+        const QPsdExporterLvglPlugin *plugin; const QPsdTextLayerItem *text; Element *element;
+        ~TransformAtEnd() { plugin->applyTextTransform(text, element); }
+    } transformAtEnd { this, text, element };
 
     reportTextOmissions(text);
 
@@ -1845,6 +1985,16 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
                 align = "LV_TEXT_ALIGN_CENTER"_L1;
             if (!align.isEmpty())
                 out << ipad << "lv_obj_set_style_text_align(" << var << ", " << align << ", 0);\n";
+        } else if (key == "style_transform_rotation"_L1) {
+            out << ipad << "lv_obj_set_style_transform_rotation(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_transform_scale_x"_L1) {
+            out << ipad << "lv_obj_set_style_transform_scale_x(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_transform_scale_y"_L1) {
+            out << ipad << "lv_obj_set_style_transform_scale_y(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_transform_pivot_x"_L1) {
+            out << ipad << "lv_obj_set_style_transform_pivot_x(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_transform_pivot_y"_L1) {
+            out << ipad << "lv_obj_set_style_transform_pivot_y(" << var << ", " << value << ", 0);\n";
         } else if (key == "src"_L1) {
             out << ipad << "lv_image_set_src(" << var << ", \"" << imageSourcePath(value) << "\");\n";
         } else {
