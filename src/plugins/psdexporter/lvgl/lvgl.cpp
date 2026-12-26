@@ -1938,8 +1938,20 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
     // The layer image with its layer mask, gradient and fill opacity
     imageStore = QPsdImageStore(dir, "images"_L1);
     const QString name = saveLayerImage(image);
-    if (name.isEmpty())
+    if (name.isEmpty()) {
+        // No image file: an empty pixel layer (Photoshop gives it no bounds)
+        // has nothing to show. The layer still keeps an object, an empty one
+        // at its bounds, so its place, id and visibility stay in the tree;
+        // pixels that could not be written are reported, not dropped silently.
+        if (!image->image().isNull() && !image->rect().isEmpty())
+            reportUnsupported(image, u"layer image"_s);
+        element->type = "lv_obj";
+        if (!outputBase(imageIndex, element))
+            return false;
+        element->attributes.insert("style_bg_opa", "0");
+        element->attributes.insert("style_border_width", "0");
         return true;
+    }
     drawn.layerImage = true;
 
     const QFileInfo fi(name);
