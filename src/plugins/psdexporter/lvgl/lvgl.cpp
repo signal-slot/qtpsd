@@ -27,6 +27,7 @@
 #include <QtGui/QRadialGradient>
 
 #include <QtPsdCore/QPsdDescriptor>
+#include <QtPsdCore/QPsdPlacedLayerData>
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/qpsdbevleffect.h>
 #include <QtPsdCore/qpsdiglweffect.h>
@@ -1932,6 +1933,93 @@ void QPsdExporterLvglPlugin::outputBoxShadow(const QPsdAbstractLayerItem *item, 
     element->attributes.insert("style_shadow_opa", QString::number(qRound(s.opacity * 255)));
 }
 
+// How a placed (smart object) layer puts its source image on the canvas.
+// SoLd 'Trnf' holds the four document corners of the source (top left, top
+// right, bottom right, bottom left). lv_image draws a source rotated and
+// scaled about a pivot (lv_image_set_rotation, _scale_x/_y, _pivot), which
+// is any corner map A*p + t whose axes stay perpendicular without a mirror.
+// A skew, a mirror or a perspective (nonAffineTransform) is not expressible.
+struct LvglPlacedTransform
+{
+    bool placed = false;      // the layer has a placement differing from the source size
+    bool drawn = false;       // rotation and scale reproduce the placement
+    QPoint pos;               // lv_image position for pivot
+    QPoint pivot;             // relative to the source's top left
+    int rotation = 0;         // 0.1 degrees, clockwise, [0, 3600)
+    int scaleX = 256;         // 256 = 1.0
+    int scaleY = 256;
+};
+
+static LvglPlacedTransform lvglPlacedTransform(const QPsdImageLayerItem *image, const QSize &source)
+{
+    LvglPlacedTransform r;
+    const auto ali = image->record().additionalLayerInformation();
+    if (!ali.contains("SoLd") || source.isEmpty())
+        return r;
+    const auto descriptor = ali.value("SoLd").value<QPsdPlacedLayerData>().descriptor().data();
+    const auto corners = [&](const QByteArray &key) {
+        QList<QPointF> points;
+        const QVariantList list = descriptor.value(key).toList();
+        if (list.size() == 8) {
+            for (int i = 0; i < 8; i += 2)
+                points.append(QPointF(list.at(i).toDouble(), list.at(i + 1).toDouble()));
+        }
+        return points;
+    };
+    const QList<QPointF> quad = corners("Trnf");
+    if (quad.size() != 4)
+        return r;
+    const QPointF tl = quad.at(0);
+    const QPointF u = quad.at(1) - tl; // image x axis * width
+    const QPointF v = quad.at(3) - tl; // image y axis * height
+    const qreal w = source.width();
+    const qreal h = source.height();
+    const auto near = [](qreal a, qreal b) { return qAbs(a - b) < 0.01; };
+    r.placed = !(near(u.x(), w) && near(u.y(), 0) && near(v.x(), 0) && near(v.y(), h));
+    if (!r.placed)
+        return r;
+
+    const qreal lu = std::hypot(u.x(), u.y());
+    const qreal lv = std::hypot(v.x(), v.y());
+    if (lu < 0.01 || lv < 0.01)
+        return r;
+    // The fourth corner on the parallelogram (no perspective), and the
+    // perspective corners equal to the affine ones
+    const QPointF br = quad.at(2);
+    if (std::hypot(br.x() - (tl.x() + u.x() + v.x()), br.y() - (tl.y() + u.y() + v.y())) > 0.5)
+        return r;
+    const QList<QPointF> nonAffine = corners("nonAffineTransform");
+    for (int i = 0; i < nonAffine.size(); ++i) {
+        if (std::hypot(nonAffine.at(i).x() - quad.at(i).x(), nonAffine.at(i).y() - quad.at(i).y()) > 0.5)
+            return r;
+    }
+    // Perpendicular axes (no skew), y axis clockwise of x (no mirror)
+    const qreal cosAngle = (u.x() * v.x() + u.y() * v.y()) / (lu * lv);
+    const qreal cross = u.x() * v.y() - u.y() * v.x();
+    if (qAbs(cosAngle) > 0.002 || cross <= 0)
+        return r;
+
+    const qreal angle = qRadiansToDegrees(std::atan2(u.y(), u.x()));
+    r.rotation = qRound(angle * 10) % 3600;
+    if (r.rotation < 0)
+        r.rotation += 3600;
+    const qreal sx = lu / w;
+    const qreal sy = lv / h;
+    r.scaleX = qRound(sx * 256);
+    r.scaleY = qRound(sy * 256);
+    if (r.scaleX < 1 || r.scaleY < 1)
+        return r;
+    // The pivot p goes to tl + A*p; the image's top left then sits at
+    // tl + A*p - p
+    r.pivot = QPoint(source.width() / 2, source.height() / 2);
+    const qreal px = r.pivot.x();
+    const qreal py = r.pivot.y();
+    const QPointF mapped = tl + QPointF(u.x() * px / w + v.x() * py / h, u.y() * px / w + v.y() * py / h);
+    r.pos = QPoint(qRound(mapped.x() - px), qRound(mapped.y() - py));
+    r.drawn = true;
+    return r;
+}
+
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
@@ -1951,6 +2039,31 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
         return false;
     element->attributes.insert("src", imageName);
     recolorImage(image, element);
+
+    // saveLayerImage wrote the untransformed linked source of a placed layer
+    // (it does so when the source decodes and no image scaling is asked
+    // for): lv_image rotates and scales it into its placement natively
+    if (!imageScaling && !image->linkedFile().type.isEmpty()) {
+        const QImage source = image->linkedImage();
+        const auto placed = lvglPlacedTransform(image, source.size());
+        if (placed.drawn && image->layerMask().isNull() && !(image->border() && image->border()->isEnable())) {
+            auto &attrs = element->attributes;
+            attrs.insert("x", QString::number(placed.pos.x()));
+            attrs.insert("y", QString::number(placed.pos.y()));
+            attrs.insert("width", QString::number(source.width()));
+            attrs.insert("height", QString::number(source.height()));
+            attrs.insert("image_pivot", u"%1, %2"_s.arg(placed.pivot.x()).arg(placed.pivot.y()));
+            if (placed.rotation != 0)
+                attrs.insert("image_rotation", QString::number(placed.rotation));
+            if (placed.scaleX != 256)
+                attrs.insert("image_scale_x", QString::number(placed.scaleX));
+            if (placed.scaleY != 256)
+                attrs.insert("image_scale_y", QString::number(placed.scaleY));
+        } else if (placed.placed) {
+            // Drawn untransformed in the layer rect
+            reportUnsupported(image, u"transform"_s);
+        }
+    }
 
     drawn.stroke = image->border() && image->border()->isEnable();
     wrapBorder(image->border(), element);
@@ -2307,6 +2420,14 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_transform_pivot_x(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_transform_pivot_y"_L1) {
             out << ipad << "lv_obj_set_style_transform_pivot_y(" << var << ", " << value << ", 0);\n";
+        } else if (key == "image_pivot"_L1) {
+            out << ipad << "lv_image_set_pivot(" << var << ", " << value << ");\n";
+        } else if (key == "image_rotation"_L1) {
+            out << ipad << "lv_image_set_rotation(" << var << ", " << value << ");\n";
+        } else if (key == "image_scale_x"_L1) {
+            out << ipad << "lv_image_set_scale_x(" << var << ", " << value << ");\n";
+        } else if (key == "image_scale_y"_L1) {
+            out << ipad << "lv_image_set_scale_y(" << var << ", " << value << ");\n";
         } else if (key == "src"_L1) {
             out << ipad << "lv_image_set_src(" << var << ", \"" << imageSourcePath(value) << "\");\n";
         } else {
