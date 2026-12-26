@@ -22,8 +22,8 @@ using namespace Qt::StringLiterals;
 //  - the export succeeds and every visible non-adjustment layer is emitted
 //    (counted as lv_*_create calls in main_screen.c);
 //  - images/ holds only the PNGs of image layers (nothing is baked);
-//  - each adjustment layer is reported as 'adjustment layer <kind>' (LVGL has
-//    no adjustment layers);
+//  - each adjustment layer is reported as 'adjustment layer <kind>', unless
+//    it is a per-channel kind drawn exactly as blend-mode overlays;
 //  - the render of main_screen.c (tools/lvgl_capture, LVGL v9.4.0) scores at
 //    or above the floor against the Photoshop-merged Image Data. The score
 //    part skips without a capture build (QTPSD_LVGL_CAPTURE,
@@ -54,24 +54,24 @@ const QHash<QString, double> &floors()
 {
     static const QHash<QString, double> f = {
         { u"adjustment/black_white"_s, 8.3 }, // measured 9.80
-        { u"adjustment/brightness"_s, 47.5 }, // measured 49.02
-        { u"adjustment/brightness_legacy"_s, 0.0 }, // smoke only, measured 0.00
+        { u"adjustment/brightness"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/brightness_legacy"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/clarity_clipped"_s, 98.5 }, // measured 100.00
         { u"adjustment/clarity_dehaze"_s, 98.5 }, // measured 100.00
         { u"adjustment/clarity_dehaze_both"_s, 96.7 }, // measured 98.25
         { u"adjustment/clarity_dehaze_max"_s, 38.6 }, // measured 40.15
-        { u"adjustment/clarity_grain_stacked"_s, 32.2 }, // measured 33.77
+        { u"adjustment/clarity_grain_stacked"_s, 97.7 }, // measured 99.21 (native adjustment overlays)
         { u"adjustment/clarity_negative"_s, 98.5 }, // measured 100.00
         { u"adjustment/clarity_positive"_s, 98.5 }, // measured 100.00
-        { u"adjustment/clipped"_s, 83.0 }, // measured 84.58
+        { u"adjustment/clipped"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/color_balance"_s, 98.5 }, // measured 100.00
         { u"adjustment/color_lookup"_s, 98.5 }, // measured 100.00
         { u"adjustment/curves"_s, 98.5 }, // measured 100.00
-        { u"adjustment/curves_perchannel"_s, 88.5 }, // measured 90.02
+        { u"adjustment/curves_perchannel"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/dehaze_negative"_s, 97.8 }, // measured 99.34
         { u"adjustment/dehaze_positive"_s, 90.1 }, // measured 91.64
         { u"adjustment/disabled"_s, 98.5 }, // measured 100.00
-        { u"adjustment/exposure"_s, 0.0 }, // smoke only, measured 0.00
+        { u"adjustment/exposure"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/gradient_map"_s, 84.9 }, // measured 86.45
         { u"adjustment/gradient_map_custom"_s, 38.7 }, // measured 40.21
         { u"adjustment/gradient_map_perceptual"_s, 0.0 }, // smoke only, measured 0.09
@@ -84,16 +84,16 @@ const QHash<QString, double> &floors()
         { u"adjustment/grain_max"_s, 98.0 }, // measured 99.57
         { u"adjustment/grain_smooth_large"_s, 98.1 }, // measured 99.63
         { u"adjustment/hue_saturation"_s, 98.5 }, // measured 100.00
-        { u"adjustment/invert"_s, 0.0 }, // smoke only, measured 0.00
+        { u"adjustment/invert"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/levels"_s, 98.5 }, // measured 100.00
-        { u"adjustment/levels_perchannel"_s, 36.8 }, // measured 38.32
+        { u"adjustment/levels_perchannel"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/photo_filter"_s, 98.5 }, // measured 100.00
         { u"adjustment/posterize"_s, 36.8 }, // measured 38.32
         { u"adjustment/selective_color"_s, 98.5 }, // measured 100.00
         { u"adjustment/selective_perchannel"_s, 98.5 }, // measured 100.00
         { u"adjustment/threshold"_s, 0.0 }, // smoke only, measured 0.00
         { u"adjustment/vibrance"_s, 98.5 }, // measured 100.00
-        { u"adjustment/with_mask"_s, 67.9 }, // measured 69.47
+        { u"adjustment/with_mask"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
         { u"blend_mode/blend_interior_effects"_s, 98.4 }, // measured 99.98
         { u"blend_mode/color"_s, 0.0 }, // smoke only, measured 0.00
         { u"blend_mode/colorburn"_s, 0.0 }, // smoke only, measured 0.00
@@ -244,12 +244,18 @@ void tst_LvglGuardAdjustBlend::exports()
              qPrintable(u"%1 files in images/ for %2 image layers: %3"_s
                         .arg(e.images.size()).arg(v.images.size()).arg(e.images.join(u", "_s))));
 
-    // every adjustment layer is reported (LVGL applies none natively)
+    // every adjustment layer is reported, except a per-channel kind
+    // (Brightness/Contrast, Levels, Curves, Exposure, Invert) that the
+    // exporter draws exactly as LVGL blend-mode overlays
+    static const QStringList separable = { u"brit"_s, u"levl"_s, u"curv"_s, u"expA"_s, u"nvrt"_s };
+    const bool overlays = c.contains(u"LV_BLEND_MODE_"_s);
     for (qsizetype i = 0; i < v.adjustments.size(); ++i) {
         const QString &layer = v.adjustments.at(i);
         bool found = false;
         for (const auto &u : e.report)
             found |= u.layerName == layer && u.attribute.startsWith(u"adjustment layer "_s);
+        if (!found && overlays && separable.contains(v.adjustmentKinds.at(i)))
+            continue;
         QVERIFY2(found, qPrintable(u"adjustment layer %1 (%2) is not reported"_s.arg(layer, v.adjustmentKinds.at(i))));
     }
 }
