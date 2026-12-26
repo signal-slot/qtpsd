@@ -4,6 +4,14 @@
 const int32_t main_screen_width = 320;
 const int32_t main_screen_height = 240;
 
+#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS
+/* Frees the draw buffer of a vector-drawn shape's canvas with the canvas */
+static void qpsd_canvas_delete_cb(lv_event_t * e)
+{
+    lv_draw_buf_destroy((lv_draw_buf_t *)lv_event_get_user_data(e));
+}
+#endif
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
     lv_obj_t * root = lv_obj_create(parent);
@@ -22,12 +30,49 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_bg_opa(obj_0, 255, 0);
     }
     {
+#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS
+        lv_obj_t * obj_1 = lv_canvas_create(root);
+#else
         lv_obj_t * obj_1 = lv_obj_create(root);
-        lv_obj_set_pos(obj_1, 64, 74);
-        lv_obj_set_size(obj_1, 134, 96);
         lv_obj_set_style_bg_opa(obj_1, 0, 0);
         lv_obj_set_style_border_width(obj_1, 0, 0);
+#endif
+        lv_obj_set_pos(obj_1, 64, 74);
+        lv_obj_set_size(obj_1, 134, 96);
         lv_obj_set_style_opa(obj_1, 94, 0);
+#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS
+        {
+            lv_draw_buf_t * buf = lv_draw_buf_create(134, 96, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+            if (buf != NULL) {
+                lv_canvas_set_draw_buf(obj_1, buf);
+                lv_obj_add_event_cb(obj_1, qpsd_canvas_delete_cb, LV_EVENT_DELETE, buf);
+                lv_canvas_fill_bg(obj_1, lv_color_black(), LV_OPA_TRANSP);
+                lv_layer_t layer;
+                lv_canvas_init_layer(obj_1, &layer);
+                lv_draw_vector_dsc_t * dsc = lv_draw_vector_dsc_create(&layer);
+                lv_vector_path_t * path = lv_vector_path_create(LV_VECTOR_PATH_QUALITY_HIGH);
+                static const lv_fpoint_t pts[] = {
+                    { 66.5f, 2.0f }, { 119.027f, 20.42f }, { 132.0f, 61.809f }, { 95.65f, 95.0f },
+                    { 37.35f, 95.0f }, { 1.0f, 61.809f }, { 13.973f, 20.42f },
+                };
+                lv_vector_path_move_to(path, &pts[0]);
+                lv_vector_path_line_to(path, &pts[1]);
+                lv_vector_path_line_to(path, &pts[2]);
+                lv_vector_path_line_to(path, &pts[3]);
+                lv_vector_path_line_to(path, &pts[4]);
+                lv_vector_path_line_to(path, &pts[5]);
+                lv_vector_path_line_to(path, &pts[6]);
+                lv_vector_path_close(path);
+                lv_draw_vector_dsc_set_fill_color(dsc, lv_color_hex(0x5a6f0e));
+                lv_draw_vector_dsc_set_fill_opa(dsc, 255);
+                lv_draw_vector_dsc_add_path(dsc, path);
+                lv_draw_vector(dsc);
+                lv_vector_path_delete(path);
+                lv_draw_vector_dsc_delete(dsc);
+                lv_canvas_finish_layer(obj_1, &layer);
+            }
+        }
+#endif
     }
     return root;
 }
