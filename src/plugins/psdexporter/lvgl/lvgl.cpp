@@ -446,6 +446,11 @@ private:
         QString id;
         QMap<QString, QString> attributes;
         QList<Element> children;
+        // An "lv_canvas" (outputVectorPath): the lines that draw the shape's
+        // path with lv_draw_vector ("$obj" is the canvas), and the styles of
+        // the plain lv_obj that stands in without LV_USE_VECTOR_GRAPHIC
+        QStringList vector;
+        QMap<QString, QString> fallback;
     };
 
     mutable QList<QPair<QString, QString>> exportedImages; // name, filename
@@ -478,6 +483,10 @@ private:
     void outputTextSpans(const QPsdTextLayerItem *text, const QRect &rect, Element *element) const;
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
+    // A custom path or an ellipse as an lv_canvas drawn with lv_draw_vector
+    void outputVectorPath(const QPsdShapeLayerItem *shape, const QGradient *gradient, bool hasFill,
+                          bool hasPen, bool isEllipse, Element *element) const;
+    mutable bool usesVector = false; // LV_USE_VECTOR_GRAPHIC draws path shapes (saveHeader)
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
@@ -546,6 +555,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     exportedImages.clear();
     exportedGradients.clear();
     gradientCounter = 0;
+    usesVector = false;
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
 
@@ -1446,9 +1456,11 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
 //   (LVGL borders are one solid color)
 // - a diamond gradient fill (a texture brush), a hatch fill or a pattern fill
 // - a layer mask (an lv_obj has no raster mask)
-// - the geometry of a non-square ellipse (lv_obj radius draws a stadium) and
-//   of any other custom vector path (an empty placeholder object stands at
-//   the layer's bounds, without fill and stroke)
+// A non-square ellipse and any other custom vector path are drawn with LVGL's
+// vector drawing (outputVectorPath): an lv_canvas at the layer's bounds whose
+// generated code draws the path, which needs LV_USE_VECTOR_GRAPHIC. Only an
+// ellipse filled with an angle gradient, which lv_draw_vector lacks, stays
+// an lv_obj (its radius draws a stadium) with its geometry reported.
 bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element *element) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
@@ -1543,7 +1555,40 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         outputBoxShadow(shape, element);
     };
 
-    if (path.type == QPsdAbstractLayerItem::PathInfo::None) {
+    // lv_draw_vector fills with a color, a linear or a radial gradient
+    const bool angleGradient = gradient && gradient->type() == QGradient::ConicalGradient;
+    const bool vectorPath = path.type == QPsdAbstractLayerItem::PathInfo::Path && !path.path.isEmpty()
+                            && !shape->rect().isEmpty() && !(isEllipse && angleGradient);
+
+    if (vectorPath) {
+        if (angleGradient)
+            reportUnsupported(shape, u"angle gradient fill"_s);
+        if (!outputBase(shapeIndex, element))
+            return false;
+        const bool drawFill = hasFill && !angleGradient;
+        if (!drawFill && !hasPen) {
+            // Neither fill nor stroke to draw: an empty object keeps the
+            // layer's place, its id and its opacity
+            element->type = "lv_obj";
+            element->attributes.insert("style_bg_opa", "0");
+            element->attributes.insert("style_border_width", "0");
+            return true;
+        }
+        element->type = "lv_canvas";
+        // Without LV_USE_VECTOR_GRAPHIC: the stadium of an ellipse, else
+        // an empty object
+        Element fallback;
+        if (isEllipse) {
+            outputGradientOrSolid(&fallback);
+            fallback.attributes.insert("style_radius",
+                                       QString::number(qRound(qMin(path.rect.width(), path.rect.height()) / 2)));
+        } else {
+            fallback.attributes.insert("style_bg_opa", "0");
+            fallback.attributes.insert("style_border_width", "0");
+        }
+        element->fallback = fallback.attributes;
+        outputVectorPath(shape, angleGradient ? nullptr : gradient, drawFill, hasPen, isEllipse, element);
+    } else if (path.type == QPsdAbstractLayerItem::PathInfo::None) {
         element->type = "lv_obj";
         if (!outputBase(shapeIndex, element))
             return false;
@@ -1574,8 +1619,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         if (!isEllipse || qAbs(path.rect.width() - path.rect.height()) < 0.5)
             boxShadow();
     } else {
-        // LVGL draws no custom vector path: an empty object keeps the
-        // layer's place, its id and its opacity
+        // A path without elements or without bounds: an empty object keeps
+        // the layer's place, its id and its opacity
         reportUnsupported(shape, u"path geometry"_s);
         element->type = "lv_obj";
         if (!outputBase(shapeIndex, element))
@@ -1584,6 +1629,233 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         element->attributes.insert("style_border_width", "0");
     }
     return true;
+}
+
+namespace {
+
+// A coordinate as a C float literal
+QString lvglFloat(qreal v)
+{
+    QString s = QString::number(v, 'f', 3);
+    while (s.endsWith(u'0'))
+        s.chop(1);
+    if (s.endsWith(u'.'))
+        s.append(u'0');
+    if (s == "-0.0"_L1)
+        s = u"0.0"_s;
+    return s + u'f';
+}
+
+// The lv_vector_path_* calls that build `path` (relative to the canvas) in
+// the lv_vector_path_t `path` of the generated code, from the points array
+// `pts`. A subpath that ends where it starts is closed.
+void lvglAppendVectorPath(QStringList *lines, const QString &pts, const QPainterPath &path)
+{
+    QStringList points;
+    QStringList calls;
+    const auto point = [&](const QPointF &p) {
+        points.append(u"{ %1, %2 }"_s.arg(lvglFloat(p.x()), lvglFloat(p.y())));
+        return u"&%1[%2]"_s.arg(pts).arg(points.size() - 1);
+    };
+    const auto same = [](const QPointF &a, const QPointF &b) {
+        return qAbs(a.x() - b.x()) < 0.0005 && qAbs(a.y() - b.y()) < 0.0005;
+    };
+    QPointF start;
+    QPointF last;
+    int segments = 0;       // of the current subpath
+    bool lastIsLine = false; // its last segment is a line
+    const auto endSubpath = [&] {
+        if (segments > 1 && same(start, last)) {
+            // The line back to the start is what closing draws
+            if (lastIsLine) {
+                calls.removeLast();
+                points.removeLast();
+            }
+            calls.append(u"lv_vector_path_close(path);"_s);
+        }
+        segments = 0;
+    };
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const QPainterPath::Element e = path.elementAt(i);
+        switch (e.type) {
+        case QPainterPath::MoveToElement:
+            endSubpath();
+            start = last = e;
+            calls.append(u"lv_vector_path_move_to(path, %1);"_s.arg(point(e)));
+            break;
+        case QPainterPath::LineToElement:
+            last = e;
+            ++segments;
+            lastIsLine = true;
+            calls.append(u"lv_vector_path_line_to(path, %1);"_s.arg(point(e)));
+            break;
+        case QPainterPath::CurveToElement: {
+            if (i + 2 >= path.elementCount())
+                break;
+            const QPointF c2 = path.elementAt(i + 1);
+            const QPointF end = path.elementAt(i + 2);
+            i += 2;
+            // A corner knot of Photoshop: both handles lie on their knots
+            if (same(e, last) && same(c2, end)) {
+                last = end;
+                ++segments;
+                lastIsLine = true;
+                calls.append(u"lv_vector_path_line_to(path, %1);"_s.arg(point(end)));
+                break;
+            }
+            last = end;
+            ++segments;
+            lastIsLine = false;
+            const QString a = point(e);
+            const QString b = point(c2);
+            calls.append(u"lv_vector_path_cubic_to(path, %1, %2, %3);"_s.arg(a, b, point(end)));
+            break; }
+        default:
+            break;
+        }
+    }
+    endSubpath();
+
+    lines->append(u"static const lv_fpoint_t %1[] = {"_s.arg(pts));
+    for (qsizetype i = 0; i < points.size(); i += 4)
+        lines->append(u"    "_s + points.mid(i, 4).join(u", "_s) + u","_s);
+    lines->append(u"};"_s);
+    lines->append(calls);
+}
+
+} // namespace
+
+// The path of a shape layer, drawn at run time by LVGL's vector drawing
+// (lv_draw_vector, LV_USE_VECTOR_GRAPHIC) into an lv_canvas of the layer's
+// bounds: draw commands in the generated C, no image file. The path keeps
+// its subpaths, its curves and its fill rule; it is filled with the shape's
+// color or its linear or radial gradient and stroked with the solid pen.
+// lv_draw_vector strokes on the path's center line: an ellipse is stroked
+// along the ellipse moved by half the width, as its inside or outside
+// alignment asks; for another path the alignment is left out and reported.
+void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, const QGradient *gradient,
+                                              bool hasFill, bool hasPen, bool isEllipse, Element *element) const
+{
+    usesVector = true;
+    const auto info = shape->pathInfo();
+    const QSize size = shape->rect().size();
+    QStringList &out = element->vector;
+    const auto hex = [](const QColor &c) {
+        return u"lv_color_hex(0x%1)"_s.arg(c.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+    };
+
+    out << u"lv_draw_buf_t * buf = lv_draw_buf_create(%1, %2, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);"_s
+               .arg(size.width()).arg(size.height());
+    out << u"if (buf != NULL) {"_s;
+    QStringList body;
+    body << u"lv_canvas_set_draw_buf($obj, buf);"_s;
+    body << u"lv_obj_add_event_cb($obj, qpsd_canvas_delete_cb, LV_EVENT_DELETE, buf);"_s;
+    body << u"lv_canvas_fill_bg($obj, lv_color_black(), LV_OPA_TRANSP);"_s;
+    body << u"lv_layer_t layer;"_s;
+    body << u"lv_canvas_init_layer($obj, &layer);"_s;
+    body << u"lv_draw_vector_dsc_t * dsc = lv_draw_vector_dsc_create(&layer);"_s;
+    body << u"lv_vector_path_t * path = lv_vector_path_create(LV_VECTOR_PATH_QUALITY_HIGH);"_s;
+    lvglAppendVectorPath(&body, u"pts"_s, info.path);
+
+    // Fill
+    if (hasFill && gradient) {
+        const QList<GradientStop> stops = [&] {
+            QList<GradientStop> list;
+            for (const auto &stop : gradient->stops())
+                list.append({ qRound(stop.first * 255), stop.second.rgb() & 0xFFFFFF, stop.second.alpha() });
+            // lv_vector_gradient_t holds LV_GRADIENT_MAX_STOPS stops
+            return lvglCapGradientStops(list);
+        }();
+        QString line = u"static const lv_grad_stop_t stops[] = {"_s;
+        for (const auto &stop : stops) {
+            line += u" { LV_COLOR_MAKE(0x%1, 0x%2, 0x%3), %4, %5 },"_s
+                        .arg((stop.rgb >> 16) & 0xFF, 2, 16, QChar('0'))
+                        .arg((stop.rgb >> 8) & 0xFF, 2, 16, QChar('0'))
+                        .arg(stop.rgb & 0xFF, 2, 16, QChar('0'))
+                        .arg(stop.opa).arg(stop.offset);
+        }
+        body << line + u" };"_s;
+        if (gradient->type() == QGradient::RadialGradient) {
+            const auto *rg = static_cast<const QRadialGradient *>(gradient);
+            body << u"lv_draw_vector_dsc_set_fill_radial_gradient(dsc, %1, %2, %3);"_s
+                        .arg(lvglFloat(rg->center().x()), lvglFloat(rg->center().y()), lvglFloat(rg->radius()));
+        } else {
+            const auto *lg = static_cast<const QLinearGradient *>(gradient);
+            body << u"lv_draw_vector_dsc_set_fill_linear_gradient(dsc, %1, %2, %3, %4);"_s
+                        .arg(lvglFloat(lg->start().x()), lvglFloat(lg->start().y()),
+                             lvglFloat(lg->finalStop().x()), lvglFloat(lg->finalStop().y()));
+        }
+        body << u"lv_draw_vector_dsc_set_fill_gradient_color_stops(dsc, stops, %1);"_s.arg(stops.size());
+        if (gradient->spread() != QGradient::PadSpread) {
+            body << u"lv_draw_vector_dsc_set_fill_gradient_spread(dsc, %1);"_s
+                        .arg(gradient->spread() == QGradient::ReflectSpread ? "LV_VECTOR_GRADIENT_SPREAD_REFLECT"_L1
+                                                                            : "LV_VECTOR_GRADIENT_SPREAD_REPEAT"_L1);
+        }
+    } else if (hasFill) {
+        const QColor color = shape->brush().color();
+        body << u"lv_draw_vector_dsc_set_fill_color(dsc, %1);"_s.arg(hex(color));
+        body << u"lv_draw_vector_dsc_set_fill_opa(dsc, %1);"_s.arg(color.alpha());
+    } else {
+        body << u"lv_draw_vector_dsc_set_fill_opa(dsc, LV_OPA_TRANSP);"_s;
+    }
+    if (info.path.fillRule() == Qt::OddEvenFill)
+        body << u"lv_draw_vector_dsc_set_fill_rule(dsc, LV_VECTOR_FILL_EVENODD);"_s;
+
+    // Stroke
+    QStringList stroke;
+    QPainterPath strokePath;
+    if (hasPen) {
+        const QPen pen = shape->pen();
+        const qreal width = computeStrokeWidth(pen, unitScale);
+        const auto alignment = shape->strokeAlignment();
+        if (alignment != QPsdShapeLayerItem::StrokeCenter) {
+            if (isEllipse) {
+                const qreal d = alignment == QPsdShapeLayerItem::StrokeInside ? width / 2 : -width / 2;
+                const QRectF r = info.rect.adjusted(d, d, -d, -d);
+                if (r.width() > 0 && r.height() > 0)
+                    strokePath.addEllipse(r);
+            } else {
+                reportUnsupported(shape, alignment == QPsdShapeLayerItem::StrokeInside
+                                             ? u"stroke alignment Inside"_s : u"stroke alignment Outside"_s);
+            }
+        }
+        stroke << u"lv_draw_vector_dsc_set_stroke_color(dsc, %1);"_s.arg(hex(pen.color()));
+        stroke << u"lv_draw_vector_dsc_set_stroke_opa(dsc, %1);"_s.arg(pen.color().alpha());
+        stroke << u"lv_draw_vector_dsc_set_stroke_width(dsc, %1);"_s.arg(lvglFloat(width));
+        if (pen.capStyle() == Qt::RoundCap)
+            stroke << u"lv_draw_vector_dsc_set_stroke_cap(dsc, LV_VECTOR_STROKE_CAP_ROUND);"_s;
+        else if (pen.capStyle() == Qt::SquareCap)
+            stroke << u"lv_draw_vector_dsc_set_stroke_cap(dsc, LV_VECTOR_STROKE_CAP_SQUARE);"_s;
+        if (pen.joinStyle() == Qt::RoundJoin) {
+            stroke << u"lv_draw_vector_dsc_set_stroke_join(dsc, LV_VECTOR_STROKE_JOIN_ROUND);"_s;
+        } else if (pen.joinStyle() == Qt::BevelJoin) {
+            stroke << u"lv_draw_vector_dsc_set_stroke_join(dsc, LV_VECTOR_STROKE_JOIN_BEVEL);"_s;
+        } else {
+            stroke << u"lv_draw_vector_dsc_set_stroke_miter_limit(dsc, %1);"_s
+                          .arg(qBound(1, qRound(pen.miterLimit()), 65535));
+        }
+    }
+    if (strokePath.isEmpty()) {
+        // Fill and stroke of the one path
+        body << stroke;
+        body << u"lv_draw_vector_dsc_add_path(dsc, path);"_s;
+    } else {
+        // The fill, then the stroke along its own ellipse
+        if (hasFill)
+            body << u"lv_draw_vector_dsc_add_path(dsc, path);"_s;
+        body << u"lv_vector_path_clear(path);"_s;
+        lvglAppendVectorPath(&body, u"stroke_pts"_s, strokePath);
+        body << u"lv_draw_vector_dsc_set_fill_opa(dsc, LV_OPA_TRANSP);"_s;
+        body << stroke;
+        body << u"lv_draw_vector_dsc_add_path(dsc, path);"_s;
+    }
+    body << u"lv_draw_vector(dsc);"_s;
+    body << u"lv_vector_path_delete(path);"_s;
+    body << u"lv_draw_vector_dsc_delete(dsc);"_s;
+    body << u"lv_canvas_finish_layer($obj, &layer);"_s;
+    for (const QString &line : std::as_const(body))
+        out << u"    "_s + line;
+    out << u"}"_s;
 }
 
 // The shape layer's raster as an lv_image. Nothing calls it: a shape is
@@ -1958,7 +2230,27 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
 
     out << pad << "{\n";
     const QString ipad = pad + "    "_L1;
-    out << ipad << "lv_obj_t * " << var << " = " << createFunc << "(" << parentVar << ");\n";
+    // A vector-drawn path (outputVectorPath) is an lv_canvas when LVGL has
+    // vector drawing, else a plain lv_obj with the fallback styles
+    const bool isVector = element.type == "lv_canvas"_L1;
+    if (isVector) {
+        out << "#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS\n";
+        out << ipad << "lv_obj_t * " << var << " = lv_canvas_create(" << parentVar << ");\n";
+        out << "#else\n";
+        out << ipad << "lv_obj_t * " << var << " = lv_obj_create(" << parentVar << ");\n";
+        for (auto it = element.fallback.constBegin(); it != element.fallback.constEnd(); ++it) {
+            const QString &key = it.key();
+            QString value = it.value();
+            if (key.endsWith("_color"_L1))
+                value = u"lv_color_hex(%1)"_s.arg(value);
+            else if (key == "style_bg_grad"_L1)
+                value.prepend("&grad_"_L1);
+            out << ipad << "lv_obj_set_" << key << "(" << var << ", " << value << ", 0);\n";
+        }
+        out << "#endif\n";
+    } else {
+        out << ipad << "lv_obj_t * " << var << " = " << createFunc << "(" << parentVar << ");\n";
+    }
     if (!element.id.isEmpty() && exportIds.contains(element.id))
         out << ipad << "s_" << element.id << " = " << var << ";\n";
 
@@ -2051,6 +2343,15 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         }
     }
 
+    if (isVector) {
+        out << "#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS\n";
+        out << ipad << "{\n";
+        for (QString line : element.vector)
+            out << ipad << "    " << line.replace("$obj"_L1, var) << "\n";
+        out << ipad << "}\n";
+        out << "#endif\n";
+    }
+
     bool hasSpans = false;
     for (const Element &child : element.children) {
         if (child.type == "lv_span"_L1) {
@@ -2103,6 +2404,17 @@ bool QPsdExporterLvglPlugin::saveHeader(const QString &baseName, const ExportDat
         out << "#error \"" << baseName << " needs LV_USE_SPAN 1 in lv_conf.h (lv_spangroup)\"\n";
         out << "#endif\n\n";
     }
+    if (usesVector) {
+        out << "/* Shape layers with a custom path or an ellipse are drawn at run time with\n";
+        out << " * lv_draw_vector on an lv_canvas (an ARGB8888 draw buffer of the layer's\n";
+        out << " * size). That needs in lv_conf.h:\n";
+        out << " *   LV_USE_VECTOR_GRAPHIC 1, LV_USE_CANVAS 1, LV_USE_MATRIX 1, LV_USE_FLOAT 1\n";
+        out << " *   and a vector renderer such as LV_USE_THORVG_INTERNAL 1 (C++: link the\n";
+        out << " *   C++ runtime).\n";
+        out << " * Without LV_USE_VECTOR_GRAPHIC and LV_USE_CANVAS these shapes are not drawn:\n";
+        out << " * an empty object stands at the layer's place (for an ellipse, an object\n";
+        out << " * with a radius). */\n\n";
+    }
     out << "#ifdef __cplusplus\n";
     out << "extern \"C\" {\n";
     out << "#endif\n\n";
@@ -2140,6 +2452,16 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
 
     for (const QString &id : std::as_const(exportIds))
         out << "\nstatic lv_obj_t * s_" << id << ";\n";
+
+    if (usesVector) {
+        out << "\n#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS\n";
+        out << "/* Frees the draw buffer of a vector-drawn shape's canvas with the canvas */\n";
+        out << "static void qpsd_canvas_delete_cb(lv_event_t * e)\n";
+        out << "{\n";
+        out << "    lv_draw_buf_destroy((lv_draw_buf_t *)lv_event_get_user_data(e));\n";
+        out << "}\n";
+        out << "#endif\n";
+    }
 
     out << "\nlv_obj_t * " << baseName << "_create(lv_obj_t * parent)\n";
     out << "{\n";

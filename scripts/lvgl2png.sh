@@ -46,6 +46,7 @@ cc -O1 -o "${tmp_dir}/capture" \
   "${input_c}" \
   -Wl,--whole-archive "${HARNESS_LIB}" -Wl,--no-whole-archive \
   "${LVGL_LIB}" \
+  ${LVGL_EXTRA_LIBS:-} \
   -lm -lpthread
 
 mkdir -p "$(dirname "${output_png}")"
