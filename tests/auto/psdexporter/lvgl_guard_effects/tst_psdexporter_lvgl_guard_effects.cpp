@@ -81,12 +81,12 @@ const Row rows[] = {
     { "effect/global_light.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/gradient_overlay.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/gradient_overlay2.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
-    { "effect/gradient_overlay_classic.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_linear.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_perceptual.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_perceptual_radial.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_smooth.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_stripes.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_classic.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_linear.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_perceptual.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_perceptual_radial.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_smooth.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_stripes.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
     { "effect/inner_glow.psd", 91.90, true }, // measured 93.40, 2 image files, 0 omissions reported
     { "effect/inner_glow_center.psd", 13.80, true }, // measured 15.30, 2 image files, 0 omissions reported
     { "effect/inner_shadow.psd", 93.23, true }, // measured 94.73, 2 image files, 0 omissions reported

@@ -44,7 +44,8 @@ QT_BEGIN_NAMESPACE
 // mode is rendered into a layer of its own). LVGL has no adjustment layers,
 // no clipping masks, no masks on labels or groups and of the layer effects
 // only a stroke, a color overlay and, on box-shaped shapes, one drop shadow
-// or outer glow as the object's box shadow (outputBoxShadow). What
+// or outer glow as the object's box shadow (outputBoxShadow) and one
+// gradient overlay as its background gradient (gradientOverlay). What
 // it cannot draw stays unsupported: the layer keeps its native object, only
 // the attribute is left out and reported (reportUnsupported). Nothing is
 // baked from the Photoshop-merged composite.
@@ -322,6 +323,41 @@ QList<LvglShadow> lvglShadows(const QPsdAbstractLayerItem *item, bool glow, qrea
     return ret;
 }
 
+// The enabled gradient overlays (GrFl, gradientFillMulti) of the layer's
+// lmfx or lfx2 descriptor, in Photoshop's order; none when its effects are
+// switched off
+QList<QHash<QByteArray, QVariant>> lvglGradientOverlays(const QPsdAbstractLayerItem *item)
+{
+    QList<QHash<QByteArray, QVariant>> ret;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    if (info.contains("lmfx"))
+        key = "lmfx";
+    else if (info.contains("lfx2"))
+        key = "lfx2";
+    if (key.isEmpty() || !info.value(key).canConvert<QPsdDescriptor>())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    if (key == "lmfx"_ba && info.value("lfx2").canConvert<QPsdDescriptor>()
+        && !info.value("lfx2").value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+        return ret;
+    QVariantList entries;
+    if (fx.contains("gradientFillMulti"))
+        entries = fx.value("gradientFillMulti").toList();
+    else if (fx.contains("GrFl"))
+        entries.append(fx.value("GrFl"));
+    for (const auto &entry : std::as_const(entries)) {
+        if (!entry.canConvert<QPsdDescriptor>())
+            continue;
+        const auto data = entry.value<QPsdDescriptor>().data();
+        if (data.value("enab", false).toBool())
+            ret.append(data);
+    }
+    return ret;
+}
+
 // The top-most enabled Normal color overlay, which LVGL can draw as a
 // recolor (images) or a mixed text color (labels)
 // The color overlays of item->effects() that Photoshop draws: with lfx2 or
@@ -488,6 +524,7 @@ private:
         bool colorOverlay = false; // the Normal color overlay as recolor or text color
         bool stroke = false;       // the stroke effect as a border (wrapBorder)
         bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
+        bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it
         bool dropShadow = false;   // the drop shadow as the lv_obj box shadow (outputBoxShadow)
         bool outerGlow = false;    // the outer glow as the lv_obj box shadow (outputBoxShadow)
     };
@@ -495,6 +532,11 @@ private:
     // The first enabled drop shadow, else the outer glow, of a box-shaped
     // shape layer as LVGL's box shadow (style_shadow_*)
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
+    // The single gradient overlay of a shape layer drawn as an lv_obj when
+    // its bg_grad gives Photoshop's result; null otherwise, the overlay then
+    // reported
+    const QGradient *gradientOverlay(const QPsdShapeLayerItem *shape, const QGradient *fillGradient,
+                                     bool hasFill, bool hasPen) const;
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
     // The Normal color overlay of a layer image as LVGL's image recolor
@@ -955,11 +997,15 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         switch (effect) {
         case LvglEffect::InnerGlow:
         case LvglEffect::Satin:
-        case LvglEffect::GradientOverlay:
             // Not baked: saveLayerImage writes the layer's pixels only and
             // reports these effects itself through reportUnsupported, so
             // they are not reported a second time here
             isDrawn = drawn.layerImage;
+            break;
+        case LvglEffect::GradientOverlay:
+            // Drawn as a shape's bg_grad (outputShape, which reports the
+            // overlays it leaves out itself), or reported by saveLayerImage
+            isDrawn = drawn.layerImage || drawn.gradientOverlay;
             break;
         case LvglEffect::ColorOverlay:
             isDrawn = drawn.colorOverlay && !lvglHasSeveralColorOverlays(item);
@@ -1475,7 +1521,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     if (hasPen && shape->pen().style() != Qt::SolidLine)
         reportUnsupported(shape, u"stroke dash"_s);
 
-    const QGradient *gradient = effectiveGradient(shape);
+    // The fill; QPsdAbstractLayerItem::gradient() is the gradient overlay
+    const QGradient *gradient = shape->brush().gradient();
     bool hasFill = gradient || shape->brush().style() == Qt::SolidPattern;
     if (!gradient) {
         const Qt::BrushStyle bs = shape->brush().style();
@@ -1490,8 +1537,15 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     if (!shape->layerMask().isNull())
         reportUnsupported(shape, u"layer mask"_s);
 
+    const QGradient *overlay = gradientOverlay(shape, gradient, hasFill, hasPen);
+
     auto outputGradientOrSolid = [&](Element *el) {
-        if (gradient) {
+        if (overlay) {
+            el->attributes.insert("style_bg_opa", "255");
+            QString gradName = generateGradientName(shape->name());
+            exportedGradients.append(makeGradientDef(gradName, overlay));
+            el->attributes.insert("style_bg_grad", gradName);
+        } else if (gradient) {
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
             exportedGradients.append(makeGradientDef(gradName, gradient));
@@ -1577,6 +1631,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         // LVGL draws no custom vector path: an empty object keeps the
         // layer's place, its id and its opacity
         reportUnsupported(shape, u"path geometry"_s);
+        if (overlay)
+            reportUnsupported(shape, lvglEffectName(LvglEffect::GradientOverlay));
         element->type = "lv_obj";
         if (!outputBase(shapeIndex, element))
             return false;
@@ -1584,6 +1640,63 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         element->attributes.insert("style_border_width", "0");
     }
     return true;
+}
+
+// Photoshop paints a gradient overlay over every pixel of the layer: the
+// fill and the stroke. LVGL draws it natively as the object's bg_grad in
+// place of the fill (makeGradientDef: linear, radial, angle and reflected;
+// the geometry of QPsdAbstractLayerItem::gradient(), as for gradient fills)
+// when that is Photoshop's result: one enabled overlay in Normal mode at 100%
+// opacity, aligned with the layer, with opaque stops, over an opaque fill and
+// without a stroke under it (an LVGL border is one solid color). Otherwise
+// the fill is drawn without the overlay and the overlay is reported: a
+// diamond overlay as "diamond gradient overlay effect" (no LVGL gradient
+// has its shape), any other as "gradient overlay effect". Calibrated against
+// the Photoshop composites of psd-zoo effect/gradient_overlay_*.psd.
+const QGradient *QPsdExporterLvglPlugin::gradientOverlay(const QPsdShapeLayerItem *shape, const QGradient *fillGradient,
+                                                         bool hasFill, bool hasPen) const
+{
+    const auto overlays = lvglGradientOverlays(shape);
+    if (overlays.isEmpty() && !shape->hasGradientOverlay())
+        return nullptr;
+    // reportOmissions leaves the overlay to this function
+    drawn.gradientOverlay = true;
+    const QGradient *overlay = shape->gradient();
+    const auto data = overlays.value(0);
+    const bool opaqueFill = [&] {
+        if (!hasFill)
+            return false;
+        if (!fillGradient)
+            return shape->brush().color().alpha() == 255;
+        for (const auto &stop : fillGradient->stops()) {
+            if (stop.second.alpha() < 255)
+                return false;
+        }
+        return true;
+    }();
+    const bool opaqueStops = [&] {
+        if (!overlay)
+            return false;
+        for (const auto &stop : overlay->stops()) {
+            if (stop.second.alpha() < 255)
+                return false;
+        }
+        return true;
+    }();
+    const QByteArray mode = data.value("Md  ").value<QPsdEnum>().value();
+    const QByteArray type = data.value("Type").value<QPsdEnum>().value();
+    if (overlays.size() == 1 && type == "Dmnd") {
+        reportUnsupported(shape, u"diamond gradient overlay effect"_s);
+        return nullptr;
+    }
+    if (overlays.size() == 1 && overlay && opaqueStops && opaqueFill && !hasPen
+        && (mode.isEmpty() || QPsdBlend::from(mode) == QPsdBlend::Normal)
+        && lvglDescriptorNumber(data, "Opct", 100) >= 99.5
+        && data.value("Algn", true).toBool()) {
+        return overlay;
+    }
+    reportUnsupported(shape, lvglEffectName(LvglEffect::GradientOverlay));
+    return nullptr;
 }
 
 // The shape layer's raster as an lv_image. Nothing calls it: a shape is

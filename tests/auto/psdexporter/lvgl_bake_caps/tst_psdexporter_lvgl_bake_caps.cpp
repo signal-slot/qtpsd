@@ -253,7 +253,9 @@ void tst_PsdExporterLvglBakeCaps::nativeOverlays_data()
                                       << u"gradient overlay effect"_s;
 }
 
-// A gradient overlay on a shape drawn as lv_obj is left out and reported
+// A gradient overlay on a shape drawn as lv_obj is its native background
+// gradient (style_bg_grad, see tst_psdexporter_lvgl_gradient_overlay): not
+// baked and not reported
 void tst_PsdExporterLvglBakeCaps::shapeGradientOverlay()
 {
     auto doc = load(u"effect/gradient_overlay_linear.psd"_s);
@@ -263,10 +265,8 @@ void tst_PsdExporterLvglBakeCaps::shapeGradientOverlay()
     QVERIFY(exportFile(u"effect/gradient_overlay_linear.psd"_s, model, &dir, &source));
     QVERIFY(!source.code.contains("_baked"_L1));
     QVERIFY(source.code.contains("lv_obj_create(root)"_L1));
-    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected {
-        { u"Rectangle 1"_s, u"gradient overlay effect"_s },
-    };
-    QCOMPARE(plugin->unsupportedAttributes(), expected);
+    QVERIFY(source.code.contains("lv_obj_set_style_bg_grad("_L1));
+    QCOMPARE(plugin->unsupportedAttributes(), QList<QPsdExporterPlugin::UnsupportedAttribute>());
 }
 
 // A Normal color overlay is LVGL's image recolor and is not reported. LVGL
