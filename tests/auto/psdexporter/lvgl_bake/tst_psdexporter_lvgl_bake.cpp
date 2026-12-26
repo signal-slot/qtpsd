@@ -16,7 +16,7 @@ using namespace Qt::StringLiterals;
 // checks that nothing is baked (owner, 2026-12-23: what LVGL cannot express
 // stays unsupported): blend modes other than Multiply, Linear Dodge,
 // Subtract and Difference, group blend modes, adjustment layers, clipping
-// and effects LVGL does not draw keep the layer's own native object, are
+// to a base whose alpha is not its box and effects LVGL does not draw keep the layer's own native object, are
 // left out and reported as "layer name + attribute". No image is cut from
 // the Photoshop-merged composite (no *_baked.png, no merged.png), an
 // adjustment layer emits nothing, and the four native blend modes stay native.
@@ -154,6 +154,8 @@ private slots:
     void nativeBlendModes();
     void policyFixtures_data();
     void policyFixtures();
+    void clipRectBase_data();
+    void clipRectBase();
 
 private:
     // Exports file into the build tree and parses main_screen.c
@@ -212,9 +214,6 @@ void tst_PsdExporterLvglBake::exportBaked_data()
         const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
         QTest::newRow(qPrintable(file)) << file << u"adjustment layer "_s;
     }
-    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"clipping mask"_s;
-    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
-    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
     QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << u"group blend mode "_s;
     QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
     QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << QString();
@@ -228,6 +227,10 @@ void tst_PsdExporterLvglBake::exportBaked_data()
     QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << QString();
     // A Multiply group: a native LVGL blend mode on the group container
     QTest::newRow("group/blend_mode") << u"group/blend_mode.psd"_s << QString();
+    // Clipped to opaque rectangular image layers: clipped natively (clipRectBase)
+    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << QString();
+    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << QString();
+    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << QString();
 }
 
 void tst_PsdExporterLvglBake::exportBaked()
@@ -400,6 +403,89 @@ void tst_PsdExporterLvglBake::policyFixtures()
     QCOMPARE(QFile::exists(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName())), !expected.isEmpty());
     if (fixture == QLatin1StringView(PolicyFixtures::MultiplyId))
         QVERIFY(source.code.contains("LV_BLEND_MODE_MULTIPLY"_L1));
+}
+
+void tst_PsdExporterLvglBake::clipRectBase_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s;
+    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s;
+    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s;
+}
+
+// Layers clipped to an opaque rectangular image layer are clipped natively:
+// the base and its clipped layers sit, in their stacking order, in a plain
+// lv_obj at the base's rect (LVGL clips children to their parent's box), the
+// layers keep their canvas rects, and no "clipping mask" is reported
+void tst_PsdExporterLvglBake::clipRectBase()
+{
+    QFETCH(QString, file);
+
+    auto doc = load(file);
+    const auto &model = doc->model;
+    QVERIFY(model.rowCount() > 0);
+
+    // The base and the layers clipped to it, bottom to top (top level)
+    QModelIndex baseIndex;
+    QList<QModelIndex> clipped;
+    for (int r = model.rowCount() - 1; r >= 0; --r) {
+        const QModelIndex index = model.index(r, 0);
+        const auto *item = model.layerItem(index);
+        QVERIFY(item);
+        if (item->record().clipping() == QPsdLayerRecord::NonBase) {
+            QVERIFY(baseIndex.isValid());
+            clipped.append(index);
+        } else if (clipped.isEmpty()) {
+            baseIndex = index;
+        }
+    }
+    QVERIFY2(!clipped.isEmpty(), "the file has no clipped layer");
+    const auto *base = model.layerItem(baseIndex);
+    QCOMPARE(base->type(), QPsdAbstractLayerItem::Image);
+
+    QDir dir;
+    LvglSource source;
+    QVERIFY(exportFile(file, model, &dir, &source));
+
+    // The container: an lv_obj at the base's rect holding 1 + clipped objects
+    const Object *container = nullptr;
+    for (const Object &o : std::as_const(source.objects)) {
+        if (o.type == "lv_obj"_L1 && source.absoluteRect(o) == base->rect())
+            container = &o;
+    }
+    QVERIFY2(container, qPrintable(source.code));
+    QList<const Object *> children;
+    for (const Object &o : std::as_const(source.objects)) {
+        if (o.parent == container->var)
+            children.append(&o);
+    }
+    QCOMPARE(children.size(), 1 + clipped.size());
+    // A plain container: no background, border or padding; scrollbars off
+    for (const QString &call : { u"lv_obj_set_style_bg_opa(%1, 0, 0);"_s,
+                                 u"lv_obj_set_style_border_width(%1, 0, 0);"_s,
+                                 u"lv_obj_set_style_pad_all(%1, 0, 0);"_s,
+                                 u"lv_obj_set_scrollbar_mode(%1, LV_SCROLLBAR_MODE_OFF);"_s }) {
+        QVERIFY2(source.code.contains(call.arg(container->var)), qPrintable(call.arg(container->var)));
+    }
+    QVERIFY(!container->hasOpacity);
+
+    // The base first, at the container's origin, then the clipped layers in
+    // stacking order at their canvas rects
+    QCOMPARE(children.first()->type, u"lv_image"_s);
+    QCOMPARE(children.first()->pos, QPoint(0, 0));
+    QCOMPARE(source.absoluteRect(*children.first()), base->rect());
+    for (qsizetype i = 0; i < clipped.size(); ++i) {
+        const auto *item = model.layerItem(clipped.at(i));
+        const Object *o = children.at(i + 1);
+        QCOMPARE(o->type, u"lv_image"_s);
+        QCOMPARE(source.absoluteRect(*o), item->rect());
+        // A clipped layer's own opacity stays on its object
+        QCOMPARE(o->hasOpacity, item->opacity() < 1.0);
+    }
+
+    // Narrowed report: nothing about clipping
+    for (const auto &u : plugin->unsupportedAttributes())
+        QVERIFY2(u.attribute != "clipping mask"_L1, qPrintable(u.layerName + u": "_s + u.attribute));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglBake)

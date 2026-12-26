@@ -62,9 +62,9 @@ static const Row rows[] = {
     {"group/passthrough.psd", 98.5},  // measured 100.00
     {"group/siblings.psd", 98.5},  // measured 100.00
     {"group/with_vector_mask.psd", 98.5},  // measured 100.00
-    {"mask/clipping_chain.psd", 35.71},  // measured 37.21
-    {"mask/clipping_mask.psd", 24.51},  // measured 26.01
-    {"mask/clipping_mask_chain.psd", 48.91},  // measured 50.41
+    {"mask/clipping_chain.psd", 98.5},  // measured 100.00 (native clip; was 37.21)
+    {"mask/clipping_mask.psd", 98.5},  // measured 100.00 (native clip; was 26.01)
+    {"mask/clipping_mask_chain.psd", 98.5},  // measured 100.00 (native clip; was 50.41)
     {"mask/density.psd", 98.5},  // measured 100.00
     {"mask/disabled.psd", 98.5},  // measured 100.00
     {"mask/feather.psd", 98.5},  // measured 100.00
