@@ -459,7 +459,7 @@ void QPsdExporterPlugin::finishLayerImage(QImage &image, const QPsdAbstractLayer
     }
     if (!item->satin().isEmpty())
         reportUnsupported(item, u"satin effect"_s);
-    if (!item->innerGlow().isEmpty())
+    if (!item->innerGlow().isEmpty() && effects != LayerImageEffects::OmitEffectsCallerReportsInnerGlow)
         reportUnsupported(item, u"inner glow effect"_s);
     if (item->hasGradientOverlay() || item->gradient())
         reportUnsupported(item, u"gradient overlay effect"_s);
