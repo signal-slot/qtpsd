@@ -109,8 +109,8 @@ QtQuick defaults to `EffectMaker` and can be set to `NoGPU` or `Qt5Effects`
 
 Qt for MCUs does not override `effectMode()`, so it always runs as **NoGPU**
 and reaches every NoGPU path. It overrides only these:
-- `applyBlendModes`, which strips `blendMode` (`qtformcu.cpp:337`)
-- `applyAdjustmentLayer`, a no-op (:343)
+- `applyBlendModes`, which strips `blendMode` (`qtformcu.cpp:340`)
+- `applyAdjustmentLayer`, which reports `adjustment layer <Kind>` and emits nothing (`qtformcu.cpp:349`)
 - the `supports*` and `buttonHighlightedSupported` flags
 - `adjustComponentRoot`
 
@@ -368,8 +368,17 @@ slint-silent-reports, lvgl-silent-reports, flutter-silent-reports,
 rn-silent-reports, figma-json-reports, swiftui-images-reports) have since made
 them `reportUnsupported` lines; what they left is in their own handoffs. They
 are not fallbacks and needed no removal:
-- Qt for MCUs: `applyAdjustmentLayer` drops every adjustment layer silently
-  (`qtformcu.cpp:343`). `applyBlendModes` strips `blendMode` silently (:337).
+- Qt for MCUs: no longer silent. `applyAdjustmentLayer` (`qtformcu.cpp:349`)
+  calls `reportUnsupported` with the layer name and the attribute
+  `adjustment layer <Kind>`, where `<Kind>` comes from
+  `QPsdQmlExporterPlugin::adjustmentKindName` (for example
+  `adjustment layer Curves`; a key it does not know is reported with its raw
+  4-character key, for example `adjustment layer xxxx`). Nothing is emitted for
+  the adjustment (no ShaderEffect, no LUT or weight image), so no image is
+  generated and the layers below stay unadjusted. QtQuick NoGPU does the same
+  (`qpsdqmlexporterplugin.cpp:1360`). `applyBlendModes` (`qtformcu.cpp:340`)
+  only strips the leftover `blendMode` annotation; the base class has already
+  drawn the layer as Normal and reported the blend mode.
 - QML base:
   - an unknown adjustment key is dropped silently (:1500)
   - in NoGPU, every effect handled in `outputBase` :491 is dropped silently
