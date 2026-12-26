@@ -101,8 +101,12 @@ Pair clipping(const QString &dir)
             l.record.setClipping(QPsdLayerRecord::NonBase);
         return l;
     };
-    return { writeDoc(dir, u"clipped.psd"_s, { pixelLayer(), make(true) }),
-             writeDoc(dir, u"clipped_plain.psd"_s, { pixelLayer(), make(false) }) };
+    // The base's alpha is not its box (transparent pixels): LVGL, which
+    // clips to boxes only, cannot clip to it. A box-shaped base is clipped
+    // natively (tst_psdexporter_lvgl_bake::clipRectBase).
+    const Layer base = makeLayer("Policy Clip Base", PF::FeatureRect, QColor(), {});
+    return { writeDoc(dir, u"clipped.psd"_s, { pixelLayer(), base, make(true) }),
+             writeDoc(dir, u"clipped_plain.psd"_s, { pixelLayer(), base, make(false) }) };
 }
 
 } // namespace

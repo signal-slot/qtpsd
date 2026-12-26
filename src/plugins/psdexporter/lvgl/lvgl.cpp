@@ -592,6 +592,12 @@ private:
     using ExportData = QList<QPair<QString, QString>>; // id, type for API props
 
     bool traverseTree(const QModelIndex &index, Element *parent, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
+    // The children of parentIndex, bottom to top; a clipping base whose
+    // coverage is its box gets a clipping container (see the definition)
+    bool traverseChildren(const QModelIndex &parentIndex, Element *parent, ExportData *exports) const;
+    bool clipsToBox(const QModelIndex &baseIndex, const Element &base) const;
+    // Clipped layers drawn inside the clipping container of their base
+    mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
 
     bool outputRect(const QRect &rect, Element *element) const;
     bool outputBase(const QModelIndex &index, Element *element, QRect rectBounds = {}) const;
@@ -719,11 +725,9 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     view.attributes.insert("style_pad_all", "0");
     view.attributes.insert("scrollbar_mode", "off");
 
-    for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model->index(i, 0, QModelIndex {});
-        if (!traverseTree(childIndex, &view, &exports, std::nullopt))
-            return false;
-    }
+    clippedNatively.clear();
+    if (!traverseChildren(QModelIndex {}, &view, &exports))
+        return false;
 
     // Flattened PSD fallback: if no layers were produced, use the merged image
     if (view.children.isEmpty()) {
@@ -821,12 +825,175 @@ bool QPsdExporterLvglPlugin::outputFolder(const QModelIndex &folderIndex, Elemen
         element->children.append(artboard);
     }
 
-    for (int i = model()->rowCount(folderIndex) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model()->index(i, 0, folderIndex);
-        if (!traverseTree(childIndex, element, exports, std::nullopt))
+    return traverseChildren(folderIndex, element, exports);
+}
+
+// Clipping groups. Photoshop draws the layers clipped to a base only where
+// the base has pixels, and gives the whole group the base's opacity and blend
+// mode. LVGL clips children to their parent's box, rounded by style_radius
+// when style_clip_corner is set, so a base whose coverage is its box
+// (clipsToBox) is native: it and its clipped layers sit in a plain lv_obj at
+// the base's box that carries the base's opacity (as style_opa_layered, the
+// group as a whole), blend mode, visibility and id. Any other base keeps its
+// clipped layers unclipped, each reported as "clipping mask"
+// (reportOmissions).
+bool QPsdExporterLvglPlugin::traverseChildren(const QModelIndex &parentIndex, Element *parent, ExportData *exports) const
+{
+    const auto *gui = model()->guiLayerTreeItemModel();
+    for (int i = model()->rowCount(parentIndex) - 1; i >= 0; i--) {
+        const QModelIndex childIndex = model()->index(i, 0, parentIndex);
+
+        // The layers clipped to this one: the rows right above it
+        QList<QModelIndex> clipped;
+        for (int j = i - 1; gui && j >= 0; --j) {
+            const QModelIndex c = model()->index(j, 0, parentIndex);
+            const auto *item = model()->layerItem(c);
+            if (!item || item->record().clipping() != QPsdLayerRecord::NonBase
+                || model()->mapFromSource(gui->clippingMaskIndex(model()->mapToSource(c))) != childIndex)
+                break;
+            clipped.append(c);
+        }
+        // A clipped adjustment layer has no object (reportOmissions)
+        if (std::all_of(clipped.cbegin(), clipped.cend(), [&](const QModelIndex &c) {
+                return model()->layerItem(c)->type() == QPsdAbstractLayerItem::Adjustment;
+            })) {
+            clipped.clear();
+        }
+        if (clipped.isEmpty()) {
+            if (!traverseTree(childIndex, parent, exports, std::nullopt))
+                return false;
+            continue;
+        }
+
+        Element holder;
+        if (!traverseTree(childIndex, &holder, exports, std::nullopt))
             return false;
+        if (holder.children.size() != 1 || !clipsToBox(childIndex, holder.children.first())) {
+            // The clipped layers follow as ordinary layers, reported
+            parent->children.append(holder.children);
+            continue;
+        }
+
+        const auto *baseItem = model()->layerItem(childIndex);
+        Element base = holder.children.takeFirst();
+        Element clip;
+        clip.type = "lv_obj";
+        clip.id = base.id;
+        base.id.clear();
+        const int cx = base.attributes.value("x").toInt();
+        const int cy = base.attributes.value("y").toInt();
+        for (const char *key : { "x", "y", "hidden", "blend_mode" }) {
+            if (base.attributes.contains(QLatin1StringView(key)))
+                clip.attributes.insert(QLatin1StringView(key), base.attributes.take(QLatin1StringView(key)));
+        }
+        clip.attributes.insert("width", base.attributes.value("width"));
+        clip.attributes.insert("height", base.attributes.value("height"));
+        base.attributes.insert("x", "0");
+        base.attributes.insert("y", "0");
+        // Strip the widget decoration LVGL's theme adds
+        clip.attributes.insert("style_bg_opa", "0");
+        clip.attributes.insert("style_border_width", "0");
+        clip.attributes.insert("style_pad_all", "0");
+        clip.attributes.insert("scrollbar_mode", "off");
+        const QString radius = base.attributes.value("style_radius");
+        if (!radius.isEmpty() && radius != "0"_L1) {
+            clip.attributes.insert("style_radius", radius);
+            clip.attributes.insert("style_clip_corner", "true");
+        } else {
+            clip.attributes.insert("style_radius", "0");
+        }
+        // The base's opacity applies to the whole group, its fill opacity to
+        // the base alone (clipsToBox: no effects, so style_opa is both)
+        base.attributes.remove("style_opa");
+        if (baseItem->opacity() < 1.0)
+            clip.attributes.insert("style_opa_layered", QString::number(qRound(baseItem->opacity() * 255)));
+        if (baseItem->fillOpacity() < 1.0)
+            base.attributes.insert("style_opa", QString::number(qRound(baseItem->fillOpacity() * 255)));
+        clip.children.append(base);
+
+        for (const QModelIndex &c : std::as_const(clipped)) {
+            clippedNatively.insert(model()->layerItem(c));
+            Element inside;
+            if (!traverseTree(c, &inside, exports, std::nullopt))
+                return false;
+            // relative to the container
+            for (Element &e : inside.children) {
+                if (e.attributes.contains("x") && e.attributes.contains("y")) {
+                    e.attributes.insert("x", QString::number(e.attributes.value("x").toInt() - cx));
+                    e.attributes.insert("y", QString::number(e.attributes.value("y").toInt() - cy));
+                }
+                clip.children.append(e);
+            }
+        }
+        parent->children.append(clip);
+        i -= clipped.size();
     }
     return true;
+}
+
+// Whether the clipping base at baseIndex, drawn as base, covers exactly its
+// box: a rectangle or rounded rectangle shape (or a fill without a path)
+// drawn with an opaque fill and no border, or an image layer whose pixels
+// are all opaque; without a mask, effects, blur or transform. Text, paths,
+// ellipses, images with transparency and masked bases are alpha-shaped
+// (their clipped layers stay reported).
+bool QPsdExporterLvglPlugin::clipsToBox(const QModelIndex &baseIndex, const Element &base) const
+{
+    const auto *item = model()->layerItem(baseIndex);
+    if (!item || !item->layerMask().isNull() || !lvglLayerEffects(item).isEmpty() || item->layerBlur() > 0)
+        return false;
+    if (!base.children.isEmpty() || base.attributes.value("width").toInt() <= 0
+        || base.attributes.value("height").toInt() <= 0)
+        return false;
+    for (auto it = base.attributes.constBegin(); it != base.attributes.constEnd(); ++it) {
+        if (it.key().startsWith("style_transform"_L1) || it.key().startsWith("style_shadow"_L1))
+            return false;
+    }
+
+    switch (item->type()) {
+    case QPsdAbstractLayerItem::Shape: {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        const auto pathType = shape->pathInfo().type;
+        if (pathType != QPsdAbstractLayerItem::PathInfo::None
+            && pathType != QPsdAbstractLayerItem::PathInfo::Rectangle
+            && pathType != QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+            return false;
+        if (base.type != "lv_obj"_L1 || base.attributes.value("style_border_width") != "0"_L1
+            || base.attributes.value("style_bg_opa") != "255"_L1)
+            return false;
+        if (const QGradient *gradient = shape->brush().gradient()) {
+            for (const auto &stop : gradient->stops()) {
+                if (stop.second.alpha() < 255)
+                    return false;
+            }
+        } else if (shape->brush().style() != Qt::SolidPattern || shape->brush().color().alpha() < 255) {
+            return false;
+        }
+        return true; }
+    case QPsdAbstractLayerItem::Image: {
+        if (base.type != "lv_image"_L1 || item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
+            return false;
+        // The image is drawn at the layer's rect
+        if (base.attributes.value("width").toInt() != item->rect().width()
+            || base.attributes.value("height").toInt() != item->rect().height())
+            return false;
+        const QImage image = item->image();
+        if (image.isNull() || image.size() != item->rect().size())
+            return false;
+        if (!image.hasAlphaChannel())
+            return true;
+        const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < argb.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+            for (int x = 0; x < argb.width(); ++x) {
+                if (qAlpha(line[x]) != 255)
+                    return false;
+            }
+        }
+        return true; }
+    default:
+        return false;
+    }
 }
 
 // A group's opacity and visibility belong to the group as a whole. LVGL's
@@ -1093,9 +1260,11 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
                                     .arg(lvglBlendName(blendMode)));
     }
 
-    // A clipped layer needs a base layer below it in the same group
+    // A clipped layer needs a base layer below it in the same group; over a
+    // box-shaped base it is clipped natively (traverseChildren)
     if (item->record().clipping() == QPsdLayerRecord::NonBase
-        && index.row() + 1 < model()->rowCount(index.parent())) {
+        && index.row() + 1 < model()->rowCount(index.parent())
+        && !clippedNatively.contains(item)) {
         reportUnsupported(item, u"clipping mask"_s);
     }
 
@@ -2596,6 +2765,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         } else if (key == "scrollbar_mode"_L1) {
             if (value == "off"_L1)
                 out << ipad << "lv_obj_set_scrollbar_mode(" << var << ", LV_SCROLLBAR_MODE_OFF);\n";
+        } else if (key == "style_clip_corner"_L1) {
+            out << ipad << "lv_obj_set_style_clip_corner(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_pad_all"_L1) {
             out << ipad << "lv_obj_set_style_pad_all(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_opa"_L1) {
