@@ -18,8 +18,10 @@ using namespace Qt::StringLiterals;
 // effects) keep their own native element, only the attribute is left out,
 // and every omission is reported through QPsdExporterPlugin::reportUnsupported()
 // (a warning, unsupportedAttributes() and unsupported_attributes.txt, read
-// as "layer '<name>': <attribute>"). An adjustment layer has no element and
-// is only reported. No *_baked.* raster of
+// as "layer '<name>': <attribute>"). An adjustment layer has no element: one
+// React Native's filter style redoes is a filter View around the layers it
+// changes (reactnative_adjustments), any other is only reported. No *_baked.*
+// raster of
 // the Photoshop-merged composite is written for a document with layers; only
 // a document without layers is its merged image (assets/images/merged.png).
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
@@ -67,10 +69,10 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         { u"layer 'Curves 1': adjustment layer Curves"_s });
     row("adjustment/hue_saturation.psd", 98.0,  // 100.00
         { u"layer 'Hue/Saturation 1': adjustment layer Hue/Saturation"_s });
-    // The gradient is a native LinearGradient (reactnative_fills); the
-    // omitted Invert leaves it uninverted, Photoshop's composite is inverted
-    row("psb/gradient_and_adjustment.psb", 0.0,  // 0.01
-        { u"layer 'Invert 1': adjustment layer Invert"_s });
+    // The gradient is a native LinearGradient (reactnative_fills) inverted
+    // by a View with filter: 'invert(1)' (reactnative_adjustments)
+    row("psb/gradient_and_adjustment.psb", 98.0,  // 100.00
+        {});
     // Screen and Color are native mixBlendMode (reactnative_blend); Linear
     // Burn has none and is reported
     row("blend_mode/screen.psd", 98.0,  // 100.00
@@ -195,7 +197,8 @@ void tst_ReactNativeFallback::structure()
     // A layer with an omitted attribute keeps its element: one element per
     // kept layer besides the root View and the boxShadow Views next to an
     // image layer (self-closing Views whose style has a boxShadow and no
-    // backgroundColor; an Image draws no boxShadow)
+    // backgroundColor; an Image draws no boxShadow) and the filter Views of
+    // adjustment layers (a style with a filter)
     if (!layerless) {
         static const QRegularExpression elementRe(u"<(View|Image|Text|Svg|TouchableOpacity)\\b"_s);
         int elements = -1;
@@ -205,10 +208,18 @@ void tst_ReactNativeFallback::structure()
                                                 QRegularExpression::MultilineOption
                                                     | QRegularExpression::DotMatchesEverythingOption);
         QStringList shadowStyles;
+        QStringList filterStyles;
         for (auto m = styleRe.globalMatch(tsx); m.hasNext();) {
             const auto match = m.next();
             if (match.captured(2).contains(u"boxShadow:"_s) && !match.captured(2).contains(u"backgroundColor:"_s))
                 shadowStyles.append(match.captured(1));
+            if (match.captured(2).contains(u"filter:"_s))
+                filterStyles.append(match.captured(1));
+        }
+        static const QRegularExpression filterViewRe(u"<View style=\\{styles\\.(\\w+)\\}>"_s);
+        for (auto m = filterViewRe.globalMatch(tsx); m.hasNext();) {
+            if (filterStyles.contains(m.next().captured(1)))
+                --elements;
         }
         static const QRegularExpression shadowViewRe(u"<View style=\\{styles\\.(\\w+)\\} />"_s);
         for (auto m = shadowViewRe.globalMatch(tsx); m.hasNext();) {
