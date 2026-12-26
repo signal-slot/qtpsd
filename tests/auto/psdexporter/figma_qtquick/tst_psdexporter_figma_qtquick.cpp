@@ -49,6 +49,8 @@ private slots:
     void roundedClip();
     void hiddenInstanceChild_data();
     void hiddenInstanceChild();
+    void instanceOverride_data();
+    void instanceOverride();
     void autoLayoutRow_data();
     void autoLayoutRow();
     void rotatedBar_data();
@@ -622,6 +624,67 @@ void tst_PsdExporterFigmaQtQuick::hiddenInstanceChild()
         const QColor got = pixel(r.image, h.box.center());
         QVERIFY2(!near(got, hiddenColor), qPrintable(describe(got)));
     }
+}
+
+void tst_PsdExporterFigmaQtQuick::instanceOverride_data() { addHintRows(); }
+
+// (4b) An instance that hides a node its master shows (Chip: the boolean
+// component property "Show Flag" is false, so the instance's copy of Flag has
+// visible=false) draws its own content without that node; the master still
+// draws it. The instance keeps its own children instead of a reference to
+// the master, which would draw the Flag.
+void tst_PsdExporterFigmaQtQuick::instanceOverride()
+{
+    QFETCH(bool, hints);
+    RENDER_OR_FAIL(r);
+
+    const QList<Node> chips = m_nodesByName.value(u"Chip"_s);
+    const auto instance = std::find_if(chips.cbegin(), chips.cend(),
+                                       [](const Node &n) { return n.type == "INSTANCE"_L1; });
+    const auto master = std::find_if(chips.cbegin(), chips.cend(),
+                                     [](const Node &n) { return n.type == "COMPONENT"_L1; });
+    QVERIFY(instance != chips.cend());
+    QVERIFY(master != chips.cend());
+    const QList<Node> flags = m_nodesByName.value(u"Flag"_s);
+    const QList<Node> bodies = m_nodesByName.value(u"Chip Body"_s);
+    QCOMPARE(flags.size(), 2);
+    QCOMPARE(bodies.size(), 2);
+    // Document order: the instance (in the section) before the master (on the page)
+    QVERIFY(!flags.at(0).visible);
+    QVERIFY(flags.at(1).visible);
+    QVERIFY(master->box.adjusted(-1, -1, 1, 1).contains(flags.at(1).box));
+
+    for (const Node &body : bodies)
+        PROBE(r.image, body.box.center(), body.fill);
+    for (const Node &flag : flags) {
+        if (flag.visible) {
+            PROBE(r.image, flag.box.center(), flag.fill); // the master's
+        } else {
+            QVERIFY(instance->box.adjusted(-1, -1, 1, 1).contains(flag.box));
+            const QColor got = pixel(r.image, flag.box.center());
+            QVERIFY2(!near(got, flag.fill), qPrintable(describe(got)));
+            PROBE(r.image, flag.box.center(), instance->fill);
+        }
+    }
+
+    // The generated instance has no Flag item: one visible item in the whole
+    // window has its colour, the master's
+    QQuickView view;
+    view.setSource(QUrl::fromLocalFile(r.dir + "/MainWindow.ui.qml"_L1));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    int found = 0;
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (!item->isVisible())
+            return;
+        const QVariant color = item->property("color");
+        if (color.isValid() && near(color.value<QColor>(), flags.first().fill, 2)
+            && item->width() > 0 && item->height() > 0)
+            ++found;
+        for (auto *child : item->childItems())
+            walk(child);
+    };
+    walk(view.rootObject());
+    QCOMPARE(found, 1);
 }
 
 void tst_PsdExporterFigmaQtQuick::autoLayoutRow_data() { addHintRows(); }

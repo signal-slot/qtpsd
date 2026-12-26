@@ -1282,6 +1282,197 @@
                     ]
                   }
                 ]
+              },
+              {
+                "id": "5:10",
+                "name": "Chip",
+                "type": "INSTANCE",
+                "visible": true,
+                "absoluteBoundingBox": {
+                  "x": 760,
+                  "y": 800,
+                  "width": 200,
+                  "height": 200
+                },
+                "absoluteRenderBounds": {
+                  "x": 760,
+                  "y": 800,
+                  "width": 200,
+                  "height": 200
+                },
+                "size": {
+                  "x": 200,
+                  "y": 200
+                },
+                "relativeTransform": [
+                  [
+                    1,
+                    0,
+                    660
+                  ],
+                  [
+                    0,
+                    1,
+                    700
+                  ]
+                ],
+                "fills": [
+                  {
+                    "blendMode": "NORMAL",
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.95,
+                      "g": 0.95,
+                      "b": 0.95,
+                      "a": 1
+                    }
+                  }
+                ],
+                "strokes": [],
+                "strokeWeight": 1,
+                "strokeAlign": "INSIDE",
+                "blendMode": "PASS_THROUGH",
+                "constraints": {
+                  "vertical": "TOP",
+                  "horizontal": "LEFT"
+                },
+                "effects": [],
+                "cornerRadius": 0,
+                "clipsContent": false,
+                "componentId": "6:1",
+                "componentProperties": {
+                  "Show Flag": {
+                    "type": "BOOLEAN",
+                    "value": false
+                  }
+                },
+                "children": [
+                  {
+                    "id": "5:11",
+                    "name": "Chip Body",
+                    "type": "RECTANGLE",
+                    "visible": true,
+                    "absoluteBoundingBox": {
+                      "x": 760,
+                      "y": 800,
+                      "width": 200,
+                      "height": 100
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 760,
+                      "y": 800,
+                      "width": 200,
+                      "height": 100
+                    },
+                    "size": {
+                      "x": 200,
+                      "y": 100
+                    },
+                    "relativeTransform": [
+                      [
+                        1,
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        1,
+                        0
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 0.2,
+                          "g": 0.7,
+                          "b": 0.3,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "NORMAL",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "fillGeometry": [
+                      {
+                        "path": "M0 0L200 0L200 100L0 100L0 0Z",
+                        "windingRule": "NONZERO"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "5:12",
+                    "name": "Flag",
+                    "type": "RECTANGLE",
+                    "visible": false,
+                    "absoluteBoundingBox": {
+                      "x": 860,
+                      "y": 900,
+                      "width": 100,
+                      "height": 100
+                    },
+                    "absoluteRenderBounds": {
+                      "x": 860,
+                      "y": 900,
+                      "width": 100,
+                      "height": 100
+                    },
+                    "size": {
+                      "x": 100,
+                      "y": 100
+                    },
+                    "relativeTransform": [
+                      [
+                        1,
+                        0,
+                        100
+                      ],
+                      [
+                        0,
+                        1,
+                        100
+                      ]
+                    ],
+                    "fills": [
+                      {
+                        "blendMode": "NORMAL",
+                        "type": "SOLID",
+                        "color": {
+                          "r": 1.0,
+                          "g": 0.6,
+                          "b": 0.1,
+                          "a": 1
+                        }
+                      }
+                    ],
+                    "strokes": [],
+                    "strokeWeight": 1,
+                    "strokeAlign": "INSIDE",
+                    "blendMode": "NORMAL",
+                    "constraints": {
+                      "vertical": "TOP",
+                      "horizontal": "LEFT"
+                    },
+                    "effects": [],
+                    "fillGeometry": [
+                      {
+                        "path": "M0 0L100 0L100 100L0 100L0 0Z",
+                        "windingRule": "NONZERO"
+                      }
+                    ],
+                    "componentPropertyReferences": {
+                      "visible": "Show Flag"
+                    }
+                  }
+                ]
               }
             ]
           },
@@ -1459,6 +1650,196 @@
                     "windingRule": "NONZERO"
                   }
                 ]
+              }
+            ]
+          },
+          {
+            "id": "6:1",
+            "name": "Chip",
+            "type": "COMPONENT",
+            "visible": true,
+            "absoluteBoundingBox": {
+              "x": 600,
+              "y": 1200,
+              "width": 200,
+              "height": 200
+            },
+            "absoluteRenderBounds": {
+              "x": 600,
+              "y": 1200,
+              "width": 200,
+              "height": 200
+            },
+            "size": {
+              "x": 200,
+              "y": 200
+            },
+            "relativeTransform": [
+              [
+                1,
+                0,
+                600
+              ],
+              [
+                0,
+                1,
+                1200
+              ]
+            ],
+            "fills": [
+              {
+                "blendMode": "NORMAL",
+                "type": "SOLID",
+                "color": {
+                  "r": 0.95,
+                  "g": 0.95,
+                  "b": 0.95,
+                  "a": 1
+                }
+              }
+            ],
+            "strokes": [],
+            "strokeWeight": 1,
+            "strokeAlign": "INSIDE",
+            "blendMode": "PASS_THROUGH",
+            "constraints": {
+              "vertical": "TOP",
+              "horizontal": "LEFT"
+            },
+            "effects": [],
+            "cornerRadius": 0,
+            "clipsContent": false,
+            "componentPropertyDefinitions": {
+              "Show Flag": {
+                "type": "BOOLEAN",
+                "defaultValue": true
+              }
+            },
+            "children": [
+              {
+                "id": "6:21",
+                "name": "Chip Body",
+                "type": "RECTANGLE",
+                "visible": true,
+                "absoluteBoundingBox": {
+                  "x": 600,
+                  "y": 1200,
+                  "width": 200,
+                  "height": 100
+                },
+                "absoluteRenderBounds": {
+                  "x": 600,
+                  "y": 1200,
+                  "width": 200,
+                  "height": 100
+                },
+                "size": {
+                  "x": 200,
+                  "y": 100
+                },
+                "relativeTransform": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ]
+                ],
+                "fills": [
+                  {
+                    "blendMode": "NORMAL",
+                    "type": "SOLID",
+                    "color": {
+                      "r": 0.2,
+                      "g": 0.7,
+                      "b": 0.3,
+                      "a": 1
+                    }
+                  }
+                ],
+                "strokes": [],
+                "strokeWeight": 1,
+                "strokeAlign": "INSIDE",
+                "blendMode": "NORMAL",
+                "constraints": {
+                  "vertical": "TOP",
+                  "horizontal": "LEFT"
+                },
+                "effects": [],
+                "fillGeometry": [
+                  {
+                    "path": "M0 0L200 0L200 100L0 100L0 0Z",
+                    "windingRule": "NONZERO"
+                  }
+                ]
+              },
+              {
+                "id": "6:22",
+                "name": "Flag",
+                "type": "RECTANGLE",
+                "visible": true,
+                "absoluteBoundingBox": {
+                  "x": 700,
+                  "y": 1300,
+                  "width": 100,
+                  "height": 100
+                },
+                "absoluteRenderBounds": {
+                  "x": 700,
+                  "y": 1300,
+                  "width": 100,
+                  "height": 100
+                },
+                "size": {
+                  "x": 100,
+                  "y": 100
+                },
+                "relativeTransform": [
+                  [
+                    1,
+                    0,
+                    100
+                  ],
+                  [
+                    0,
+                    1,
+                    100
+                  ]
+                ],
+                "fills": [
+                  {
+                    "blendMode": "NORMAL",
+                    "type": "SOLID",
+                    "color": {
+                      "r": 1.0,
+                      "g": 0.6,
+                      "b": 0.1,
+                      "a": 1
+                    }
+                  }
+                ],
+                "strokes": [],
+                "strokeWeight": 1,
+                "strokeAlign": "INSIDE",
+                "blendMode": "NORMAL",
+                "constraints": {
+                  "vertical": "TOP",
+                  "horizontal": "LEFT"
+                },
+                "effects": [],
+                "fillGeometry": [
+                  {
+                    "path": "M0 0L100 0L100 100L0 100L0 0Z",
+                    "windingRule": "NONZERO"
+                  }
+                ],
+                "componentPropertyReferences": {
+                  "visible": "Show Flag"
+                }
               }
             ]
           }

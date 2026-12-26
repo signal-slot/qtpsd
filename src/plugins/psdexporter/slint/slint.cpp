@@ -469,6 +469,25 @@ bool slintFolderClips(const QPsdAbstractLayerItem *item)
         && clip->rect.size() == QSizeF(item->rect().size());
 }
 
+// The folder of the component master named name (componentName(), set by
+// the Figma importer on a COMPONENT), depth first
+QModelIndex slintComponentMaster(const QPsdExporterTreeItemModel *model, const QString &name,
+                                 const QModelIndex &parent = {})
+{
+    for (int i = 0; i < model->rowCount(parent); ++i) {
+        const QModelIndex index = model->index(i, 0, parent);
+        const auto *item = model->layerItem(index);
+        if (!item || item->type() != QPsdAbstractLayerItem::Folder)
+            continue;
+        if (item->componentName() == name)
+            return index;
+        const QModelIndex found = slintComponentMaster(model, name, index);
+        if (found.isValid())
+            return found;
+    }
+    return {};
+}
+
 // A pen Slint can draw: a plain colour (no gradient, no texture)
 bool slintPlainPen(const QPen &pen)
 {
@@ -568,6 +587,9 @@ private:
         bool groupClip = false;  // the vector mask drawn as a native clip
     };
     mutable Drawn drawn;
+    // Inside the master content of an instance (outputFolder): the content
+    // is a second copy, so its export ids are left out
+    mutable int inlinedInstanceDepth = 0;
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
     void reportShapeOmissions(const QPsdShapeLayerItem *shape) const;
@@ -708,6 +730,38 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
         if (!traverseTree(childIndex, element, imports, exports, std::nullopt))
             return false;
     }
+
+    // A Figma INSTANCE that draws exactly its master keeps no children, only
+    // a reference to the master (referencedComponent). The MainWindow draws
+    // every frame of the page inline, the master too, so the instance draws
+    // the master's content inline as well: its background and its children,
+    // placed relative to the master as they are relative to the instance.
+    // The copy gets no export ids (they would repeat the master's).
+    if (!folderItem->referencedComponent().isEmpty() && model()->rowCount(folderIndex) == 0) {
+        const QModelIndex master = slintComponentMaster(model(), folderItem->referencedComponent());
+        if (!master.isValid()) {
+            qWarning() << folderItem->name() << ": component" << folderItem->referencedComponent()
+                       << "is not in the document; the instance content is not drawn";
+            return true;
+        }
+        const auto *masterFolder = dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(master));
+        if (masterFolder && masterFolder->artboardRect().isValid()
+            && masterFolder->artboardBackground() != Qt::transparent) {
+            Element background;
+            background.type = "Rectangle"_L1;
+            outputRect(QRect(QPoint(0, 0), folderItem->rect().size()), &background);
+            background.properties.insert("background"_L1, masterFolder->artboardBackground().name());
+            element->children.append(background);
+        }
+        ExportData copyExports;
+        ++inlinedInstanceDepth;
+        bool ok = true;
+        for (int i = model()->rowCount(master) - 1; ok && i >= 0; i--)
+            ok = traverseTree(model()->index(i, 0, master), element, imports, &copyExports, std::nullopt);
+        --inlinedInstanceDepth;
+        if (!ok)
+            return false;
+    }
     return true;
 };
 
@@ -715,7 +769,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(index);
     const auto hint = model()->layerHint(index);
-    const auto id = toKebabCase(hint.id);
+    const auto id = inlinedInstanceDepth > 0 ? QString() : toKebabCase(hint.id);
     auto type = hint.type;
     if (hintOverload.has_value()) {
         type = *hintOverload;

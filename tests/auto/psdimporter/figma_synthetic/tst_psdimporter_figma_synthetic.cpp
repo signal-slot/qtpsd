@@ -34,6 +34,8 @@ private slots:
     void roundedClipAndBackground();
     void hiddenInstanceChildIsDropped_data() { sizeRows(); }
     void hiddenInstanceChildIsDropped();
+    void instanceOverrideKeepsChildren_data() { sizeRows(); }
+    void instanceOverrideKeepsChildren();
     void frameStroke_data() { sizeRows(); }
     void frameStroke();
     void arcData_data() { sizeRows(); }
@@ -399,6 +401,60 @@ void tst_PsdImporterFigmaSynthetic::hiddenInstanceChildIsDropped()
     auto &model = variant(size).model;
     QVERIFY(FigmaSynthetic::findLayer(&model, u"Dot"_s).isValid());
     QVERIFY(!FigmaSynthetic::findLayer(&model, u"Hidden"_s).isValid());
+}
+
+// An instance that draws exactly its master (Badge) is a reference to the
+// master with no children. An instance that hides a node its master shows
+// (Chip: the boolean component property "Show Flag" is false, so the
+// instance's copy of Flag has visible=false) keeps its own children, without
+// the hidden one; the master keeps the Flag.
+void tst_PsdImporterFigmaSynthetic::instanceOverrideKeepsChildren()
+{
+    QFETCH(int, size);
+    auto &model = variant(size).model;
+    // every folder named name, depth first
+    std::function<void(const QModelIndex &, const QString &, QList<QModelIndex> *)> collect =
+            [&](const QModelIndex &parent, const QString &name, QList<QModelIndex> *found) {
+        for (int i = 0; i < model.rowCount(parent); ++i) {
+            const QModelIndex index = model.index(i, 0, parent);
+            const auto *item = model.layerItem(index);
+            if (item && item->type() == QPsdAbstractLayerItem::Folder && item->name() == name)
+                found->append(index);
+            collect(index, name, found);
+        }
+    };
+    auto instanceAndMaster = [&](const QString &name, QModelIndex *instance, QModelIndex *master) {
+        QList<QModelIndex> found;
+        collect({}, name, &found);
+        for (const auto &index : found) {
+            if (!model.layerItem(index)->componentName().isEmpty())
+                *master = index;
+            else
+                *instance = index;
+        }
+    };
+
+    QModelIndex badge, badgeMaster;
+    instanceAndMaster(u"Badge"_s, &badge, &badgeMaster);
+    QVERIFY(badge.isValid());
+    QVERIFY(badgeMaster.isValid());
+    QCOMPARE(model.layerItem(badgeMaster)->componentName(), u"Badge"_s);
+    QCOMPARE(model.layerItem(badge)->referencedComponent(), u"Badge"_s);
+    QCOMPARE(model.rowCount(badge), 0);
+    QVERIFY(FigmaSynthetic::findLayer(&model, u"Dot"_s, badgeMaster).isValid());
+
+    QModelIndex chip, chipMaster;
+    instanceAndMaster(u"Chip"_s, &chip, &chipMaster);
+    QVERIFY(chip.isValid());
+    QVERIFY(chipMaster.isValid());
+    QCOMPARE(model.layerItem(chipMaster)->componentName(), u"Chip"_s);
+    QVERIFY(model.layerItem(chip)->referencedComponent().isEmpty());
+    QVERIFY(FigmaSynthetic::findLayer(&model, u"Chip Body"_s, chip).isValid());
+    QVERIFY(!FigmaSynthetic::findLayer(&model, u"Flag"_s, chip).isValid());
+    QVERIFY(FigmaSynthetic::findLayer(&model, u"Chip Body"_s, chipMaster).isValid());
+    QVERIFY(FigmaSynthetic::findLayer(&model, u"Flag"_s, chipMaster).isValid());
+    // the instance keeps its own fill as a background shape
+    QVERIFY(FigmaSynthetic::findLayer(&model, u"Chip background"_s, chip).isValid());
 }
 
 void tst_PsdImporterFigmaSynthetic::frameStroke()
