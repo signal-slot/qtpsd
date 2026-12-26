@@ -1,0 +1,448 @@
+{
+ "name": "SyntheticStrokes",
+ "lastModified": "2026-01-01T00:00:00Z",
+ "version": "1",
+ "role": "owner",
+ "document": {
+  "id": "0:0",
+  "name": "Document",
+  "type": "DOCUMENT",
+  "children": [
+   {
+    "id": "0:1",
+    "name": "Page 1",
+    "type": "CANVAS",
+    "backgroundColor": {
+     "r": 0.96,
+     "g": 0.96,
+     "b": 0.96,
+     "a": 1
+    },
+    "children": [
+     {
+      "id": "5:1",
+      "name": "Strokes",
+      "type": "FRAME",
+      "visible": true,
+      "absoluteBoundingBox": {
+       "x": 100,
+       "y": 100,
+       "width": 240,
+       "height": 160
+      },
+      "absoluteRenderBounds": {
+       "x": 100,
+       "y": 100,
+       "width": 240,
+       "height": 160
+      },
+      "size": {
+       "x": 240,
+       "y": 160
+      },
+      "relativeTransform": [
+       [
+        1,
+        0,
+        100
+       ],
+       [
+        0,
+        1,
+        100
+       ]
+      ],
+      "fills": [
+       {
+        "blendMode": "NORMAL",
+        "type": "SOLID",
+        "color": {
+         "r": 1,
+         "g": 1,
+         "b": 1,
+         "a": 1
+        }
+       }
+      ],
+      "strokes": [],
+      "strokeWeight": 1,
+      "strokeAlign": "INSIDE",
+      "blendMode": "PASS_THROUGH",
+      "constraints": {
+       "vertical": "TOP",
+       "horizontal": "LEFT"
+      },
+      "effects": [],
+      "clipsContent": true,
+      "children": [
+       {
+        "id": "5:2",
+        "name": "Stroke Check",
+        "type": "VECTOR",
+        "visible": true,
+        "absoluteBoundingBox": {
+         "x": 140,
+         "y": 140,
+         "width": 24,
+         "height": 16
+        },
+        "absoluteRenderBounds": {
+         "x": 139.0,
+         "y": 139.0,
+         "width": 26.0,
+         "height": 18.0
+        },
+        "size": {
+         "x": 24,
+         "y": 16
+        },
+        "relativeTransform": [
+         [
+          1,
+          0,
+          40
+         ],
+         [
+          0,
+          1,
+          40
+         ]
+        ],
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "fills": [],
+        "strokes": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 0.2,
+           "g": 0.4,
+           "b": 0.8,
+           "a": 1
+          },
+          "opacity": 0.8
+         }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "CENTER",
+        "strokeCap": "ROUND",
+        "strokeJoin": "ROUND",
+        "fillGeometry": [],
+        "strokeGeometry": [
+         {
+          "path": "M-0.7071 8.7071 L7.2929 16.7071 L7.5 16.866 L7.7412 16.9659 L8 17 L8.2588 16.9659 L8.5 16.866 L8.7071 16.7071 L24.7071 0.7071 L24.866 0.5 L24.9659 0.2588 L25 0 L24.9659 -0.2588 L24.866 -0.5 L24.7071 -0.7071 L24.5 -0.866 L24.2588 -0.9659 L24 -1 L23.7412 -0.9659 L23.5 -0.866 L23.2929 -0.7071 L8 14.5858 L0.7071 7.2929 L0.5 7.134 L0.2588 7.0341 L0 7 L-0.2588 7.0341 L-0.5 7.134 L-0.7071 7.2929 L-0.866 7.5 L-0.9659 7.7412 L-1 8 L-0.9659 8.2588 L-0.866 8.5 Z",
+          "windingRule": "NONZERO"
+         }
+        ]
+       },
+       {
+        "id": "5:3",
+        "name": "Stroke Ring",
+        "type": "VECTOR",
+        "visible": true,
+        "absoluteBoundingBox": {
+         "x": 220,
+         "y": 140,
+         "width": 26,
+         "height": 26
+        },
+        "absoluteRenderBounds": {
+         "x": 219.1,
+         "y": 139.1,
+         "width": 27.8,
+         "height": 27.8
+        },
+        "size": {
+         "x": 26,
+         "y": 26
+        },
+        "relativeTransform": [
+         [
+          1,
+          0,
+          120
+         ],
+         [
+          0,
+          1,
+          40
+         ]
+        ],
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "fills": [],
+        "strokes": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 0.1,
+           "g": 0.1,
+           "b": 0.1,
+           "a": 1
+          }
+         }
+        ],
+        "strokeWeight": 1.8,
+        "strokeAlign": "CENTER",
+        "fillGeometry": [],
+        "strokeGeometry": [
+         {
+          "path": "M26.9 13 C26.9 20.6768 20.6768 26.9 13 26.9 C5.3232 26.9 -0.9 20.6768 -0.9 13 C-0.9 5.3232 5.3232 -0.9 13 -0.9 C20.6768 -0.9 26.9 5.3232 26.9 13 Z M25.1 13 C25.1 6.3174 19.6826 0.9 13 0.9 C6.3174 0.9 0.9 6.3174 0.9 13 C0.9 19.6826 6.3174 25.1 13 25.1 C19.6826 25.1 25.1 19.6826 25.1 13 Z",
+          "windingRule": "NONZERO"
+         }
+        ]
+       },
+       {
+        "id": "5:4",
+        "name": "Stroke Frame Rotated",
+        "type": "VECTOR",
+        "visible": true,
+        "absoluteBoundingBox": {
+         "x": 140,
+         "y": 200,
+         "width": 10,
+         "height": 20
+        },
+        "absoluteRenderBounds": {
+         "x": 139,
+         "y": 199,
+         "width": 12,
+         "height": 22
+        },
+        "size": {
+         "x": 20,
+         "y": 10
+        },
+        "relativeTransform": [
+         [
+          0,
+          -1,
+          50
+         ],
+         [
+          1,
+          0,
+          100
+         ]
+        ],
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "fills": [],
+        "strokes": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 0.8,
+           "g": 0.2,
+           "b": 0.2,
+           "a": 1
+          }
+         }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "CENTER",
+        "strokeJoin": "MITER",
+        "fillGeometry": [],
+        "strokeGeometry": [
+         {
+          "path": "M-1 -1 L21 -1 L21 11 L-1 11 Z M1 1 L1 9 L19 9 L19 1 Z",
+          "windingRule": "NONZERO"
+         }
+        ]
+       },
+       {
+        "id": "5:5",
+        "name": "Stroke Gradient",
+        "type": "VECTOR",
+        "visible": true,
+        "absoluteBoundingBox": {
+         "x": 220,
+         "y": 200,
+         "width": 30,
+         "height": 10
+        },
+        "absoluteRenderBounds": {
+         "x": 219.0020732097645,
+         "y": 199.0020732097645,
+         "width": 31.995853580471014,
+         "height": 11.991019814729025
+        },
+        "size": {
+         "x": 30,
+         "y": 10
+        },
+        "relativeTransform": [
+         [
+          1,
+          0,
+          120
+         ],
+         [
+          0,
+          1,
+          100
+         ]
+        ],
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "fills": [],
+        "strokes": [
+         {
+          "blendMode": "NORMAL",
+          "type": "GRADIENT_LINEAR",
+          "gradientHandlePositions": [
+           {
+            "x": 0,
+            "y": 0.5
+           },
+           {
+            "x": 1,
+            "y": 0.5
+           },
+           {
+            "x": 0,
+            "y": 1
+           }
+          ],
+          "gradientStops": [
+           {
+            "position": 0,
+            "color": {
+             "r": 1,
+             "g": 0,
+             "b": 0,
+             "a": 1
+            }
+           },
+           {
+            "position": 1,
+            "color": {
+             "r": 0,
+             "g": 0,
+             "b": 1,
+             "a": 1
+            }
+           }
+          ]
+         }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "CENTER",
+        "strokeCap": "ROUND",
+        "strokeJoin": "ROUND",
+        "fillGeometry": [],
+        "strokeGeometry": [
+         {
+          "path": "M-0.5547 0.8321 L14.4453 10.8321 L14.6545 10.9384 L14.8827 10.9931 L15.1173 10.9931 L15.3455 10.9384 L15.5547 10.8321 L30.5547 0.8321 L30.7511 0.6601 L30.8964 0.4432 L30.9806 0.1961 L30.9979 -0.0644 L30.9473 -0.3204 L30.8321 -0.5547 L30.6601 -0.7511 L30.4432 -0.8964 L30.1961 -0.9806 L29.9356 -0.9979 L29.6796 -0.9473 L29.4453 -0.8321 L15 8.7981 L0.5547 -0.8321 L0.3204 -0.9473 L0.0644 -0.9979 L-0.1961 -0.9806 L-0.4432 -0.8964 L-0.6601 -0.7511 L-0.8321 -0.5547 L-0.9473 -0.3204 L-0.9979 -0.0644 L-0.9806 0.1961 L-0.8964 0.4432 L-0.7511 0.6601 Z",
+          "windingRule": "NONZERO"
+         }
+        ]
+       },
+       {
+        "id": "5:6",
+        "name": "Stroke Filled Badge",
+        "type": "VECTOR",
+        "visible": true,
+        "absoluteBoundingBox": {
+         "x": 280,
+         "y": 140,
+         "width": 20,
+         "height": 20
+        },
+        "absoluteRenderBounds": {
+         "x": 280,
+         "y": 140,
+         "width": 20,
+         "height": 20
+        },
+        "size": {
+         "x": 20,
+         "y": 20
+        },
+        "relativeTransform": [
+         [
+          1,
+          0,
+          180
+         ],
+         [
+          0,
+          1,
+          40
+         ]
+        ],
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "fills": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 1,
+           "g": 0.8,
+           "b": 0.2,
+           "a": 1
+          }
+         }
+        ],
+        "strokes": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 0.3,
+           "g": 0.3,
+           "b": 0.3,
+           "a": 1
+          }
+         }
+        ],
+        "strokeWeight": 2,
+        "strokeAlign": "INSIDE",
+        "fillGeometry": [
+         {
+          "path": "M0 0L20 0L20 20L0 20Z",
+          "windingRule": "NONZERO"
+         }
+        ],
+        "strokeGeometry": [
+         {
+          "path": "M0 0L20 0L20 20L0 20Z M2 2L2 18L18 18L18 2Z",
+          "windingRule": "NONZERO"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "components": {},
+ "componentSets": {},
+ "styles": {},
+ "schemaVersion": 0
+}
