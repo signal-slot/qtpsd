@@ -41,6 +41,7 @@
 #include <QtPsdCore/qpsdunitfloat.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
+#include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -445,6 +446,33 @@ QList<QHash<QByteArray, QVariant>> lvglGradientOverlays(const QPsdAbstractLayerI
     return ret;
 }
 
+// The descriptor of the top-most enabled stroke effect (frameFXMulti or FrFX
+// of lmfx, else FrFX of lfx2), the one QPsdAbstractLayerItem::border() holds
+std::optional<QPsdDescriptor> lvglStrokeDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    QVariantList frames;
+    if (info.value("lmfx").canConvert<QPsdDescriptor>()) {
+        const auto lmfx = info.value("lmfx").value<QPsdDescriptor>().data();
+        frames = lmfx.value("frameFXMulti").toList();
+        if (frames.isEmpty() && lmfx.contains("FrFX"))
+            frames.append(lmfx.value("FrFX"));
+    }
+    if (frames.isEmpty() && info.value("lfx2").canConvert<QPsdDescriptor>()) {
+        const auto lfx2 = info.value("lfx2").value<QPsdDescriptor>().data();
+        if (lfx2.contains("FrFX"))
+            frames.append(lfx2.value("FrFX"));
+    }
+    for (const auto &frame : std::as_const(frames)) {
+        if (!frame.canConvert<QPsdDescriptor>())
+            continue;
+        const auto descriptor = frame.value<QPsdDescriptor>();
+        if (descriptor.data().value("enab", false).toBool())
+            return descriptor;
+    }
+    return std::nullopt;
+}
+
 // The top-most enabled Normal color overlay, which LVGL can draw as a
 // recolor (images) or a mixed text color (labels)
 // The color overlays of item->effects() that Photoshop draws: with lfx2 or
@@ -722,7 +750,7 @@ private:
     struct Drawn {
         bool layerImage = false;   // saveLayerImage wrote the layer's own pixels as an image
         bool colorOverlay = false; // the Normal color overlay as recolor or text color
-        bool stroke = false;       // the stroke effect as a border (wrapBorder)
+        bool stroke = false;       // the stroke effect as a border, outline or bg_grad container (wrapBorder, outputStrokeEffect)
         bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
         bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it
         bool dropShadow = false;   // the drop shadow as the lv_obj box shadow (outputBoxShadow)
@@ -750,6 +778,10 @@ private:
     // The Normal color overlay of a layer image as LVGL's image recolor
     void recolorImage(const QPsdAbstractLayerItem *item, Element *element) const;
     void wrapBorder(const QPsdBorder *border, Element *element) const;
+    // The top-most stroke effect of a box-shaped shape layer (element is its
+    // finished lv_obj): solid as border or outline, a linear gradient as a
+    // bg_grad container around the shape; anything else stays reported
+    void outputStrokeEffect(const QPsdAbstractLayerItem *item, Element *element) const;
 
     QString generateGradientName(const QString &layerName) const;
     GradientDef makeGradientDef(const QString &name, const QGradient *gradient) const;
@@ -2198,6 +2230,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         outputGradientOrSolid(element, shape->rect());
         boxShadow();
         innerEffects();
+        outputStrokeEffect(shape, element);
     } else if (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle
                || path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle || isEllipse) {
         if (isEllipse)
@@ -2229,6 +2262,9 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             boxShadow();
         if (!isEllipse && qRound(radius) == 0)
             innerEffects();
+        // The stadium of a non-circular ellipse is not its outline either
+        if (!isEllipse || qAbs(path.rect.width() - path.rect.height()) < 0.5)
+            outputStrokeEffect(shape, element);
     } else {
         // LVGL draws no custom vector path: an empty object keeps the
         // layer's place, its id and its opacity
@@ -2682,8 +2718,15 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
         && image->linkedFile().type.isEmpty() && lvglOpaqueImage(image->image()))
         outputInnerEffects(image, element);
 
-    drawn.stroke = image->border() && image->border()->isEnable();
-    wrapBorder(image->border(), element);
+    // An LVGL border is one solid colour in Normal mode: a gradient or
+    // pattern stroke, or one in another blend mode, is not drawn as one (it
+    // would show in the stroke's fallback colour) and stays reported
+    const QPsdBorder *border = image->border();
+    if (border && border->isEnable() && border->fillType() == QPsdBorder::Solid
+        && (border->blendMode() == QPsdBlend::Normal || border->blendMode() == QPsdBlend::Invalid)) {
+        drawn.stroke = true;
+        wrapBorder(border, element);
+    }
     return true;
 }
 
@@ -2749,6 +2792,189 @@ void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *eleme
     element->id = QString();
     wrapper.children.append(*element);
     *element = wrapper;
+}
+
+// Photoshop's stroke effect on a box-shaped shape layer (a rectangle, a
+// rounded rectangle, a circle), drawn with LVGL's own styles
+// (inv-remaining-effects, measured on the Photoshop composites of psd-zoo
+// effect/stroke_gradient_smooth.psd and stroke_gradient_stripes.psd):
+// - solid, inside: the object's border (inside its box, over the fill);
+// - solid, outside: the outline with outline_pad 0; centred: the outline
+//   with outline_pad -size/2. LVGL rounds the outline by radius + pad +
+//   width, as Photoshop rounds a stroke around a corner;
+// - a linear gradient, outside: a container grown by the stroke size with
+//   the gradient as its bg_grad, laid over the shape's box as Photoshop lays
+//   it, and the shape on top of it (the fill has to be opaque to hide the
+//   container's middle); inside: a container of the shape's box with the
+//   gradient, and the shape shrunk by the stroke size on top of it (an
+//   opaque stroke over an opaque solid fill).
+// The container takes the shape's id, opacity, visibility, blend mode and
+// box shadow (Photoshop casts the shadow from the stroked shape). Left out
+// and reported (reportOmissions): pattern strokes, other gradient types and
+// placements, centred gradients, blend modes other than Normal, an inside
+// stroke over a shape with its own stroke or with fill or inner-effect
+// children, and every stroke after the top-most one.
+void QPsdExporterLvglPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    // Read from the layer's effect descriptor, as the other effects
+    const auto descriptor = lvglStrokeDescriptor(item);
+    if (!descriptor || !lvglLayerEffects(item).contains(LvglEffect::Stroke))
+        return;
+    const QPsdBorder stroke(*descriptor);
+    const QPsdBorder *border = &stroke;
+    if (border->blendMode() != QPsdBlend::Normal && border->blendMode() != QPsdBlend::Invalid)
+        return;
+    const int size = qRound(border->size() * unitScale);
+    if (size <= 0) {
+        // Nothing to draw
+        drawn.stroke = true;
+        return;
+    }
+    auto &attrs = element->attributes;
+    const bool hasBorder = attrs.value("style_border_width", "0"_L1) != "0"_L1;
+    const bool hasChildren = !element->children.isEmpty();
+    const int radius = attrs.value("style_radius").toInt();
+    const int opa = qRound(qBound(0.0, border->opacity(), 1.0) * 255);
+    // The colour as the layer item converted it (a CMYK colour through the
+    // document profile)
+    const QColor color = item->border() ? item->border()->color() : border->color();
+    const QString hex = u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+
+    if (border->fillType() == QPsdBorder::Solid) {
+        int grow = 0; // how far the stroke reaches outside the box
+        switch (border->position()) {
+        case QPsdBorder::Inner:
+            // The border moves LVGL's content area: fill children and
+            // inner-effect strips would move with it
+            if (hasBorder || hasChildren)
+                return;
+            attrs.insert("style_border_width", QString::number(size));
+            attrs.insert("style_border_color", hex);
+            attrs.insert("style_border_opa", QString::number(opa));
+            break;
+        case QPsdBorder::Outer:
+        case QPsdBorder::Center: {
+            const int pad = border->position() == QPsdBorder::Outer ? 0 : -(size / 2);
+            grow = size + pad;
+            attrs.insert("style_outline_width", QString::number(size));
+            attrs.insert("style_outline_pad", QString::number(pad));
+            attrs.insert("style_outline_color", hex);
+            attrs.insert("style_outline_opa", QString::number(opa));
+            break; }
+        }
+        // The shadow is cast by the stroked shape
+        if (grow > 0 && attrs.contains("style_shadow_width"))
+            attrs.insert("style_shadow_spread", QString::number(attrs.value("style_shadow_spread").toInt() + grow));
+        drawn.stroke = true;
+        return;
+    }
+
+    if (border->fillType() != QPsdBorder::Gradient || border->gradientType() != "Lnr ")
+        return;
+    // Aligned with the layer and not moved: the gradient spans the shape's box
+    const auto data = descriptor->data();
+    if (!data.value("Algn", true).toBool())
+        return;
+    if (data.value("Ofst").canConvert<QPsdDescriptor>()) {
+        const auto offset = data.value("Ofst").value<QPsdDescriptor>().data();
+        if (qAbs(lvglDescriptorNumber(offset, "Hrzn")) > 0.01 || qAbs(lvglDescriptorNumber(offset, "Vrtc")) > 0.01)
+            return;
+    }
+    const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                          border->isGradientReversed());
+    if (spec.colorStops.isEmpty())
+        return;
+    const QGradientStops stops = QtPsdGui::gradientStops(spec);
+    const bool opaqueStops = std::all_of(stops.cbegin(), stops.cend(),
+                                         [](const QGradientStop &s) { return s.second.alpha() == 255; });
+    const bool opaqueFill = [&] {
+        if (attrs.value("style_bg_opa") != "255"_L1)
+            return false;
+        const QString grad = attrs.value("style_bg_grad");
+        if (grad.isEmpty())
+            return true;
+        for (const auto &def : std::as_const(exportedGradients)) {
+            if (def.name == grad)
+                return std::all_of(def.stops.cbegin(), def.stops.cend(),
+                                   [](const GradientStop &s) { return s.opa == 255; });
+        }
+        return false;
+    }();
+    if (!opaqueFill)
+        return;
+
+    const int x = attrs.value("x").toInt();
+    const int y = attrs.value("y").toInt();
+    const int w = attrs.value("width").toInt();
+    const int h = attrs.value("height").toInt();
+    QRect wrapperRect;  // on the canvas
+    QRect shapeRect;    // the shape inside the container
+    int wrapperRadius = radius;
+    switch (border->position()) {
+    case QPsdBorder::Outer:
+        wrapperRect = QRect(x - size, y - size, w + 2 * size, h + 2 * size);
+        shapeRect = QRect(size, size, w, h);
+        wrapperRadius = radius + size;
+        break;
+    case QPsdBorder::Inner:
+        // The shape shrinks to the inside of the stroke: its own stroke,
+        // children and gradient would not follow
+        if (hasBorder || hasChildren || attrs.contains("style_bg_grad") || !opaqueStops || opa < 255
+            || w <= 2 * size || h <= 2 * size)
+            return;
+        wrapperRect = QRect(x, y, w, h);
+        shapeRect = QRect(size, size, w - 2 * size, h - 2 * size);
+        break;
+    case QPsdBorder::Center:
+        return;
+    }
+
+    // Photoshop's linear gradient over the shape's box: through its centre,
+    // as long as the box projected on the gradient direction, times the scale
+    const QRectF box(border->position() == QPsdBorder::Outer ? QPointF(size, size) : QPointF(0, 0), QSizeF(w, h));
+    const qreal a = qDegreesToRadians(border->gradientAngle());
+    const QPointF dir(std::cos(a), -std::sin(a));
+    const qreal length = (qAbs(w * std::cos(a)) + qAbs(h * std::sin(a))) * border->gradientScale();
+    QLinearGradient gradient(box.center() - dir * length / 2, box.center() + dir * length / 2);
+    gradient.setStops(stops);
+    const QString gradName = generateGradientName(item->name());
+    exportedGradients.append(makeGradientDef(gradName, &gradient));
+
+    Element wrapper;
+    wrapper.type = "lv_obj";
+    wrapper.id = element->id;
+    element->id = QString();
+    wrapper.attributes.insert("x", QString::number(wrapperRect.x()));
+    wrapper.attributes.insert("y", QString::number(wrapperRect.y()));
+    wrapper.attributes.insert("width", QString::number(wrapperRect.width()));
+    wrapper.attributes.insert("height", QString::number(wrapperRect.height()));
+    for (const char *key : { "hidden", "blend_mode", "style_shadow_width", "style_shadow_spread",
+                             "style_shadow_offset_x", "style_shadow_offset_y", "style_shadow_color",
+                             "style_shadow_opa" }) {
+        if (attrs.contains(QLatin1StringView(key)))
+            wrapper.attributes.insert(QLatin1StringView(key), attrs.take(QLatin1StringView(key)));
+    }
+    // The layer opacity applies to the stroked shape as a whole: the shape
+    // overlaps the gradient, so it is composed in a layer first
+    if (attrs.contains("style_opa"_L1))
+        wrapper.attributes.insert("style_opa_layered", attrs.take("style_opa"_L1));
+    wrapper.attributes.insert("style_bg_opa", QString::number(opa));
+    wrapper.attributes.insert("style_bg_grad", gradName);
+    wrapper.attributes.insert("style_border_width", "0");
+    wrapper.attributes.insert("style_pad_all", "0");
+    wrapper.attributes.insert("style_radius", QString::number(wrapperRadius));
+    wrapper.attributes.insert("scrollable", "false");
+    wrapper.attributes.insert("scrollbar_mode", "off");
+
+    attrs.insert("x", QString::number(shapeRect.x()));
+    attrs.insert("y", QString::number(shapeRect.y()));
+    attrs.insert("width", QString::number(shapeRect.width()));
+    attrs.insert("height", QString::number(shapeRect.height()));
+    if (border->position() == QPsdBorder::Inner && radius > 0)
+        attrs.insert("style_radius", QString::number(qMax(0, radius - size)));
+    wrapper.children.append(*element);
+    *element = wrapper;
+    drawn.stroke = true;
 }
 
 QString QPsdExporterLvglPlugin::generateGradientName(const QString &layerName) const
@@ -3302,6 +3528,14 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_shadow_offset_y(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_shadow_spread"_L1) {
             out << ipad << "lv_obj_set_style_shadow_spread(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_outline_width"_L1) {
+            out << ipad << "lv_obj_set_style_outline_width(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_outline_pad"_L1) {
+            out << ipad << "lv_obj_set_style_outline_pad(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_outline_color"_L1) {
+            out << ipad << "lv_obj_set_style_outline_color(" << var << ", lv_color_hex(" << value << "), 0);\n";
+        } else if (key == "style_outline_opa"_L1) {
+            out << ipad << "lv_obj_set_style_outline_opa(" << var << ", " << value << ", 0);\n";
         } else if (key == "text"_L1) {
             out << ipad << "lv_label_set_text(" << var << ", \"" << escapeCString(value) << "\");\n";
         } else if (key == "long_mode"_L1) {

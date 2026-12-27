@@ -269,11 +269,12 @@ void tst_PsdExporterPolicy::unsupportedRows()
 
         // Flutter draws the outer glow, the stroke effect and Dissolve
         // natively and reports none of them: no row. React Native draws the
-        // stroke effect natively (react-native-svg), which leaves the outer
-        // glow of that shape without a native construct.
+        // stroke effect natively (react-native-svg), LVGL as the object's
+        // outline, which leaves the outer glow of that shape without a
+        // native construct.
         if (e != PA::Flutter) {
             add(e, PF::EffectsShapeId, u"outer glow effect"_s);
-            if (e != PA::ReactNative)
+            if (e != PA::ReactNative && e != PA::LVGL)
                 add(e, PF::EffectsShapeId, u"stroke effect"_s);
             add(e, PF::DissolveId, u"blend mode Dissolve"_s);
         }
