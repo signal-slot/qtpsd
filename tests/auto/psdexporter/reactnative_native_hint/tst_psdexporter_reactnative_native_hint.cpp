@@ -161,8 +161,9 @@ void tst_ReactNativeNativeHint::noHintStaysEmbedded()
 {
     const Result r = exportHinted(u"effect/satin.psd"_s, u"Satin"_s, Hint::Container, false);
     QVERIFY(r.ok);
-    // The same report as before this change comes from Embed
-    QVERIFY(PA::isReported(r.unsupported, u"Satin"_s, u"satin effect"_s));
+    // Embed draws a satin natively (outputInnerEffects()), so it reports none;
+    // a Native hint does not draw it and reports it (see reports())
+    QVERIFY(!PA::isReported(r.unsupported, u"Satin"_s, u"satin effect"_s));
 }
 
 QTEST_MAIN(tst_ReactNativeNativeHint)
