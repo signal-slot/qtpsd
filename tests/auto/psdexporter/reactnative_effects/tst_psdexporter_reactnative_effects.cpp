@@ -123,7 +123,8 @@ void tst_ReactNativeEffects::addRows()
 
     row("effect/color_overlay_blendmode.psd", "effect", 53.5, "layer 'ColorOverlayBlend': color overlay effect"); // 55.44
     row("effect/multiple_effects.psd", "boxshadow", 26.0, "layer 'MultiEffect': color overlay effect"); // 27.91 (21.62)
-    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect"); // 100.00
+    // (a gradient stroke effect of a pixel layer: an SVG stroke around its box)
+    row("effect/stroke_gradient.psd", "", 98.0); // 100.00
     row("effect/gradient_overlay_linear.psd", "effect", 32.0, "layer 'Rectangle 1': gradient overlay effect"); // 33.91
     row("effect/pattern_overlay_angle.psd", "effect", 0.0, "layer 'Rectangle 1': pattern overlay effect"); // 1.36
     row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect"); // 95.93

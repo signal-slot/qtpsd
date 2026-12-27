@@ -170,7 +170,7 @@ private:
         parent->children.append(element);
         parent->children.append(above);
     }
-    QString outputSvgStroke(const QPsdShapeLayerItem *shape, const QPsdBorder *effect, const QRectF &effectBox,
+    QString outputSvgStroke(const QPsdAbstractLayerItem *item, const QPsdBorder *effect, const QRectF &effectBox,
                             Element *svg, const std::function<QColor(const QColor &)> &color) const;
     void reportUnsupported(const QModelIndex &index) const;
     void reportAdvancedBlending(const QPsdAbstractLayerItem *item) const;
@@ -1852,6 +1852,39 @@ bool opaqueRect(const QImage &image)
     return true;
 }
 
+// The stroke effect of an image layer React Native draws as an SVG stroke
+// around the layer box (outputImage()): one enabled stroke filled with a
+// linear, radial or reflected gradient or a pattern whose image is there,
+// around pixels that fill the layer rect and have no layer mask (only then
+// is the box the pixels' outline the band follows). A one-colour stroke is a
+// View border (nativeImageBorder()).
+const QPsdBorder *svgImageBorder(const QPsdAbstractLayerItem *item, const QPsdGuiLayerTreeItemModel *gui)
+{
+    if (!item || item->type() != QPsdAbstractLayerItem::Image
+        || !enabledLayerEffects(item).testFlag(LayerEffect::Stroke))
+        return nullptr;
+    const auto *border = item->border();
+    if (!border || !border->isEnable() || border->size() <= 0 || item->borders().size() > 1)
+        return nullptr;
+    if (border->fillType() == QPsdBorder::Gradient) {
+        const QByteArray type = border->gradientType();
+        if (type != "Lnr " && type != "Rdl " && type != "Rflc")
+            return nullptr;
+        const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                               border->isGradientReversed());
+        if (spec.colorStops.isEmpty())
+            return nullptr;
+    } else if (border->fillType() == QPsdBorder::Pattern) {
+        if (!border->patternFill() || !gui || gui->patternImage(border->patternFill()->patternID()).isNull())
+            return nullptr;
+    } else {
+        return nullptr;
+    }
+    if (!item->layerMask().isNull() || !opaqueRect(item->image()))
+        return nullptr;
+    return border;
+}
+
 // "Multiply", "Overlay", ...
 QString blendModeName(QPsdBlend::Mode mode)
 {
@@ -2231,12 +2264,16 @@ void QPsdExporterReactNativePlugin::appendBlendedShadows(Element *element, const
 // ("none" when there is nothing to paint). The geometry is in layer pixels
 // like the fill's (outputSvgFill()); color maps each colour (a native colour
 // overlay). The stroke opacity of a gradient is in its stops, that of a
-// pattern in the pen colour (strokeOpacity, set by the caller).
-QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdShapeLayerItem *shape, const QPsdBorder *effect,
+// pattern in the pen colour (strokeOpacity, set by the caller). item is a
+// shape layer, or an image layer with a stroke effect (svgImageBorder()).
+QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdAbstractLayerItem *item, const QPsdBorder *effect,
                                                        const QRectF &effectBox, Element *svg,
                                                        const std::function<QColor(const QColor &)> &color) const
 {
-    const QString id = svgId(shape, "stroke"_L1);
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    if (!effect && !shape)
+        return u"none"_s;
+    const QString id = svgId(item, "stroke"_L1);
     const QTransform exportScale = QTransform::fromScale(horizontalScale, verticalScale);
     Element paint;
     paint.props.insert("id"_L1, id);
@@ -2327,7 +2364,7 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdShapeLayerItem 
         paint.props.insert("width"_L1, width);
         paint.props.insert("height"_L1, height);
         const QTransform t = QPsdPatternFill::brushTransform(patternAngle, patternPhase,
-                                                             -QPointF(shape->rect().topLeft()));
+                                                             -QPointF(item->rect().topLeft()));
         const QString transform = svgTransform(t * exportScale);
         if (!transform.isEmpty())
             paint.props.insert("patternTransform"_L1, transform);
@@ -3706,6 +3743,70 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     element->props.insert("source"_L1, imagePath(name));
     element->props.insert("resizeMode"_L1, "'contain'"_L1);
 
+    // A gradient or pattern stroke effect around pixels that fill the layer
+    // rect (svgImageBorder()): an Svg above the Image, grown by the band
+    // outside the box, strokes the rect at the middle of the band with the
+    // SVG paint (outputSvgStroke()). Round joins give the band's outer
+    // corners the radius of Photoshop's distance band; the inner ones stay
+    // square. It goes above the inner shadows, as in Photoshop.
+    QList<Element> strokeAbove;
+    if (const auto *stroke = svgImageBorder(image, model()->guiLayerTreeItemModel())) {
+        imports->insert("react-native-svg"_L1);
+        const qreal size = stroke->size();
+        qreal out = 0;
+        switch (stroke->position()) {
+        case QPsdBorder::Outer: out = size; break;
+        case QPsdBorder::Center: out = size / 2; break;
+        case QPsdBorder::Inner: break;
+        }
+        const QRectF layerBox(QPointF(), QSizeF(image->rect().size()));
+        const QRectF effectBox = layerBox.adjusted(-out, -out, out, out);
+        const QPoint grow(qCeil(out * horizontalScale), qCeil(out * verticalScale));
+        Element svg;
+        svg.type = "Svg"_L1;
+        for (const auto &style : std::as_const(element->styles)) {
+            if (style.name == "left"_L1 || style.name == "top"_L1) {
+                const int by = style.name == "left"_L1 ? grow.x() : grow.y();
+                svg.styles.append({style.name, style.value.metaType() == QMetaType::fromType<double>()
+                                                   ? QVariant(style.value.toDouble() - by)
+                                                   : QVariant(style.value.toInt() - by)});
+            } else if (style.name == "position"_L1 || style.name == "display"_L1 || style.name == "opacity"_L1) {
+                svg.styles.append(style);
+            }
+        }
+        const int width = qCeil(layerBox.width() * horizontalScale) + 2 * grow.x();
+        const int height = qCeil(layerBox.height() * verticalScale) + 2 * grow.y();
+        svg.props.insert("width"_L1, width);
+        svg.props.insert("height"_L1, height);
+        svg.styles.append({"width"_L1, width});
+        svg.styles.append({"height"_L1, height});
+
+        const qreal mid = out - size / 2;
+        const QRectF centre = layerBox.adjusted(-mid, -mid, mid, mid);
+        QPainterPath path;
+        path.addRect(centre);  // (outputPathData() applies the export scale)
+        const auto num = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
+        Element band;
+        band.type = "Path"_L1;
+        band.props.insert("d"_L1, outputPathData(path));
+        band.props.insert("fill"_L1, "none"_L1);
+        const auto identity = [](const QColor &c) { return c; };
+        band.props.insert("stroke"_L1, outputSvgStroke(image, stroke, effectBox, &svg, identity));
+        const qreal opacity = std::clamp(stroke->opacity(), 0.0, 1.0);
+        if (opacity < 1.0)
+            band.props.insert("strokeOpacity"_L1, num(opacity));
+        band.props.insert("strokeWidth"_L1, num(size * unitScale));
+        band.props.insert("strokeLinejoin"_L1, "round"_L1);
+        Element group;
+        group.type = "G"_L1;
+        group.props.insert("transform"_L1, u"translate(%1 %2)"_s.arg(grow.x()).arg(grow.y()));
+        group.children.append(band);
+        svg.children.append(group);
+        strokeAbove.append(svg);
+        if (stroke->blendMode() != QPsdBlend::Normal && stroke->blendMode() != QPsdBlend::Invalid)
+            reportOmitted(image, u"stroke effect blend mode %1"_s.arg(blendModeName(stroke->blendMode())));
+    }
+
     // A Normal colour overlay at full opacity (imageTintColor)
     const QColor tint = imageTintColor(image);
     if (tint.isValid())
@@ -3731,6 +3832,7 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     // outer glows, one above for the inner shadows (inset over the pixels).
     if (!opaqueRect(image->image()) || !image->layerMask().isNull()) {
         outputShadows(image, ShadowTarget::None, element);
+        element->above.append(strokeAbove);
         return true;
     }
     Element shadows;
@@ -3753,6 +3855,7 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         element->above.append(above);
     }
     appendBlendedShadows(element, shadows, boxShadows);
+    element->above.append(strokeAbove);
 
     return true;
 }
@@ -3867,6 +3970,9 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
             continue;
         // A one-colour stroke effect of an image layer is a View border
         if (effect == LayerEffect::Stroke && nativeImageBorder(item))
+            continue;
+        // A gradient or pattern one is an Svg stroke around it (outputImage())
+        if (effect == LayerEffect::Stroke && svgImageBorder(item, model()->guiLayerTreeItemModel()))
             continue;
         // The stroke effect of a shape is its SVG stroke (outputShape())
         if (effect == LayerEffect::Stroke && shapeStrokeEffect(item, model()->guiLayerTreeItemModel()))
