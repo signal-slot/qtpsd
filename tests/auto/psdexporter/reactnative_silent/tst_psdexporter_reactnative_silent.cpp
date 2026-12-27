@@ -144,7 +144,12 @@ void tst_PsdExporterReactNativeSilent::roundJoinOnRectangle()
     QTemporaryDir dir;
     const QString psd = writeStrokedShape(dir.path(), "strokeStyleRoundJoin", true);
     QVERIFY(!psd.isEmpty());
-    CHECK_EXPORT(psd, QString::fromLatin1(ShapeName), "<View style={styles.style1}", QStringList { u"stroke join Round"_s });
+    // The join is the strokeLinejoin of the outline's SVG stroke: drawn, so
+    // not reported (reactnative_shape_stroke)
+    CHECK_EXPORT(psd, QString::fromLatin1(ShapeName), "strokeLinejoin=\"round\"", QStringList {});
+    QTemporaryDir out;
+    PA::exportWith(PA::ReactNative, psd, &out);
+    QVERIFY(!PA::isReported(PA::readUnsupportedReport(out.path()), QString::fromLatin1(ShapeName), u"stroke join Round"_s));
 }
 
 void tst_PsdExporterReactNativeSilent::bevelJoinOnRectangle()
@@ -152,7 +157,12 @@ void tst_PsdExporterReactNativeSilent::bevelJoinOnRectangle()
     QTemporaryDir dir;
     const QString psd = writeStrokedShape(dir.path(), "strokeStyleBevelJoin", true);
     QVERIFY(!psd.isEmpty());
-    CHECK_EXPORT(psd, QString::fromLatin1(ShapeName), "<View style={styles.style1}", QStringList { u"stroke join Bevel"_s });
+    // The join is the strokeLinejoin of the outline's SVG stroke: drawn, so
+    // not reported (reactnative_shape_stroke)
+    CHECK_EXPORT(psd, QString::fromLatin1(ShapeName), "strokeLinejoin=\"bevel\"", QStringList {});
+    QTemporaryDir out;
+    PA::exportWith(PA::ReactNative, psd, &out);
+    QVERIFY(!PA::isReported(PA::readUnsupportedReport(out.path()), QString::fromLatin1(ShapeName), u"stroke join Bevel"_s));
 }
 
 void tst_PsdExporterReactNativeSilent::strokeOfShapeWithoutPath()

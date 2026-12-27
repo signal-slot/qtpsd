@@ -1457,6 +1457,48 @@ bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, con
     return true;
 }
 
+// The angle gradient of a vector stroke, as svgGeometricGradientPaint() takes
+// it. QPsdShapeLayerItem gives the pen a QConicalGradient at the gradient's
+// centre and angle whose stops run counter-clockwise (position 1 - t for
+// Photoshop's clockwise t), with hard steps for stripes: two stops next to
+// each other in different colours.
+QPsdShapeLayerItem::FillGradient strokeAngleGradient(const QConicalGradient *gradient)
+{
+    QPsdShapeLayerItem::FillGradient fill;
+    const QGradientStops stops = gradient->stops();
+    if (stops.isEmpty())
+        return fill;
+    fill.type = "Angl";
+    fill.center = gradient->center();
+    fill.angle = gradient->angle();
+    fill.extent = 1; // unused by an angle gradient
+    const auto at = [&](qreal position) {
+        if (position <= stops.first().first)
+            return stops.first().second;
+        for (qsizetype i = 1; i < stops.size(); ++i) {
+            const auto &a = stops.at(i - 1);
+            const auto &b = stops.at(i);
+            if (position > b.first)
+                continue;
+            const qreal f = b.first > a.first ? (position - a.first) / (b.first - a.first) : 1.0;
+            return QColor::fromRgbF(a.second.redF() + (b.second.redF() - a.second.redF()) * f,
+                                    a.second.greenF() + (b.second.greenF() - a.second.greenF()) * f,
+                                    a.second.blueF() + (b.second.blueF() - a.second.blueF()) * f,
+                                    a.second.alphaF() + (b.second.alphaF() - a.second.alphaF()) * f);
+        }
+        return stops.last().second;
+    };
+    constexpr int Size = 1024;
+    for (int i = 0; i < Size; ++i)
+        fill.lut.append(at(1.0 - i / qreal(Size - 1)).rgba());
+    for (qsizetype i = 1; i < stops.size(); ++i) {
+        if (stops.at(i).first - stops.at(i - 1).first < 1e-4 && stops.at(i).second != stops.at(i - 1).second)
+            fill.breaks.append(1.0 - (stops.at(i).first + stops.at(i - 1).first) / 2);
+    }
+    fill.stripes = !fill.breaks.isEmpty();
+    return fill;
+}
+
 // The GdFl descriptor of a gradient fill layer (empty without one)
 QHash<QByteArray, QVariant> gradientFillDescriptor(const QPsdAbstractLayerItem *item)
 {
@@ -2252,7 +2294,20 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdShapeLayerItem 
         patternPhase = shape->strokePatternPhase();
     }
 
-    if (g) {
+    if (g && g->type() == QGradient::ConicalGradient) {
+        // Vector geometry in a Pattern covering the layer rect and the
+        // canvas, as for the fill (outputSvgFill())
+        QRectF tile = QRectF(QPointF(), QSizeF(shape->rect().size()))
+            | QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvasSize()));
+        tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
+                      QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
+        QList<Element> gradients;
+        bool opaque = false;
+        if (!svgGeometricGradientPaint(strokeAngleGradient(static_cast<const QConicalGradient *>(g)), tile, exportScale,
+                                       color, &paint, &gradients, &opaque))
+            return u"none"_s;
+        svgDefs(svg).children.append(gradients);
+    } else if (g) {
         if (!svgGradientPaint(g, exportScale, color, &paint))
             return u"none"_s;
     } else if (!patternId.isEmpty()) {
@@ -2466,9 +2521,9 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     auto path = shape->pathInfo();
 
     // The stroke React Native draws: one colour (a View border, an SVG
-    // stroke), or a linear, radial or pattern SVG paint (outputSvgStroke()).
-    // Other gradient strokes are left out and reported; the fill and the
-    // shape stay native either way.
+    // stroke), or a linear, radial, angle or pattern SVG paint
+    // (outputSvgStroke()). A diamond gradient stroke is left out and
+    // reported; the fill and the shape stay native either way.
     QPen pen = shape->pen();
     auto strokeAlignment = shape->strokeAlignment();
     bool hasStroke = pen.style() != Qt::NoPen;
@@ -2483,9 +2538,11 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
             svgStroke = true;
         }
     } else if (const QGradient *g = pen.brush().gradient(); hasStroke && g
-               && (g->type() == QGradient::LinearGradient || g->type() == QGradient::RadialGradient)) {
+               && (g->type() == QGradient::LinearGradient || g->type() == QGradient::RadialGradient
+                   || g->type() == QGradient::ConicalGradient)) {
         svgStroke = true;
     } else if (hasStroke && (pen.brush().gradient() || pen.brush().style() == Qt::TexturePattern)) {
+        // A diamond gradient stroke: QPsdShapeLayerItem has it as pixels only
         reportOmitted(shape, u"gradient stroke"_s);
         hasStroke = false;
     }
@@ -2525,11 +2582,29 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     }
     // A raster layer mask is an SVG mask of the whole shape (outputLayerMask())
     const bool layerMasked = !shape->layerMask().isNull();
-    if ((svgPaint || maskedFill || layerMasked) && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
+    // A View border has neither dashes nor round or bevel joins, and the
+    // View's fill lies below all of it: a dashed stroke, a rectangle's round
+    // or bevel join and a translucent stroke outside the fill are the SVG
+    // stroke of the outline instead. A filled View with shadows stays one
+    // (an Svg has no boxShadow); what its border lacks is reported there.
+    bool strokePath = false;
+    if (hasStroke && !svgPaint && (path.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+                                   || path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)) {
+        const bool filled = fill == ShapeFill::Plain && (shape->gradient() || shape->brush() != Qt::NoBrush);
+        const bool dashed = pen.style() == Qt::CustomDashLine && !pen.dashPattern().isEmpty();
+        const bool joined = path.type == QPsdAbstractLayerItem::PathInfo::Rectangle && pen.joinStyle() != Qt::MiterJoin;
+        const bool overFill = filled && pen.color().alpha() != 255 && strokeAlignment != QPsdShapeLayerItem::StrokeInside;
+        bool handled = false;
+        strokePath = (dashed || joined || overFill)
+            && !(filled && !layerShadows(shape, model()->guiLayerTreeItemModel()->globalLightAngle(), &handled).isEmpty());
+    }
+    if ((svgPaint || maskedFill || layerMasked || strokePath) && path.type != QPsdAbstractLayerItem::PathInfo::Path) {
         const QRectF r = path.type == QPsdAbstractLayerItem::PathInfo::None || path.rect.isEmpty()
             ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
         QPainterPath p;
-        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+        if (strokePath && path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && !path.path.isEmpty())
+            p = path.path; // Photoshop's outline: the dashes start where it starts
+        else if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
             p.addRoundedRect(r, path.radius, path.radius);
         else
             p.addRect(r);
@@ -2898,6 +2973,11 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
                         e->props.insert("x"_L1, -grow.x());
                         e->props.insert("y"_L1, -grow.y());
                     }
+                } else {
+                    // (an SVG mask starts at -10% by default, which would
+                    // cut the stroke on the right and at the bottom)
+                    clip.props.insert("x"_L1, 0);
+                    clip.props.insert("y"_L1, 0);
                 }
                 all.props.insert("width"_L1, element->props.value("width"_L1));
                 all.props.insert("height"_L1, element->props.value("height"_L1));
