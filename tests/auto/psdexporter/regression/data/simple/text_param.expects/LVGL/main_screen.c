@@ -18,46 +18,51 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_0 = lv_obj_create(root);
         lv_obj_set_pos(obj_0, 0, 0);
         lv_obj_set_size(obj_0, 320, 240);
+        lv_obj_remove_flag(obj_0, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_0, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_style_bg_color(obj_0, lv_color_hex(0x1b868a), 0);
         lv_obj_set_style_bg_opa(obj_0, 255, 0);
-    }
-    {
-        lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 145, 22);
-        lv_obj_set_size(obj_1, 0, 52);
-        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
-        lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);
-        lv_obj_set_style_text_letter_space(obj_1, 5, 0);
-        lv_label_set_text(obj_1, "");
-    }
-    {
-        lv_obj_t * obj_2 = lv_obj_create(root);
-        lv_obj_set_pos(obj_2, 29, 19);
-        lv_obj_set_size(obj_2, 242, 100);
-        lv_obj_set_style_bg_color(obj_2, lv_color_hex(0xa8f6ed), 0);
-        lv_obj_set_style_bg_opa(obj_2, 255, 0);
-        lv_obj_set_style_border_width(obj_2, 0, 0);
-    }
-    {
-        lv_obj_t * obj_3 = lv_obj_create(root);
-        lv_obj_set_pos(obj_3, 29, 19);
-        lv_obj_set_size(obj_3, 242, 52);
-        lv_obj_set_style_bg_color(obj_3, lv_color_hex(0x7f64f6), 0);
-        lv_obj_set_style_bg_opa(obj_3, 255, 0);
-        lv_obj_set_style_border_width(obj_3, 0, 0);
-    }
-    {
-        lv_obj_t * obj_4 = lv_label_create(root);
-        lv_obj_set_pos(obj_4, -89, 21);
-        lv_obj_set_size(obj_4, 478, 52);
-        lv_label_set_long_mode(obj_4, LV_LABEL_LONG_MODE_CLIP);
-        lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(obj_4, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_48, 0);
-        lv_obj_set_style_text_letter_space(obj_4, 5, 0);
-        lv_label_set_text(obj_4, "shooting");
+        lv_obj_set_style_border_width(obj_0, 0, 0);
+        lv_obj_set_style_pad_all(obj_0, 0, 0);
+        lv_obj_set_style_radius(obj_0, 0, 0);
+        {
+            lv_obj_t * obj_1 = lv_label_create(obj_0);
+            lv_obj_set_pos(obj_1, 145, 22);
+            lv_obj_set_size(obj_1, 0, 52);
+            lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_48, 0);
+            lv_obj_set_style_text_letter_space(obj_1, 5, 0);
+            lv_label_set_text(obj_1, "");
+        }
+        {
+            lv_obj_t * obj_2 = lv_obj_create(obj_0);
+            lv_obj_set_pos(obj_2, 29, 19);
+            lv_obj_set_size(obj_2, 242, 100);
+            lv_obj_set_style_bg_color(obj_2, lv_color_hex(0xa8f6ed), 0);
+            lv_obj_set_style_bg_opa(obj_2, 255, 0);
+            lv_obj_set_style_border_width(obj_2, 0, 0);
+        }
+        {
+            lv_obj_t * obj_3 = lv_obj_create(obj_0);
+            lv_obj_set_pos(obj_3, 29, 19);
+            lv_obj_set_size(obj_3, 242, 52);
+            lv_obj_set_style_bg_color(obj_3, lv_color_hex(0x7f64f6), 0);
+            lv_obj_set_style_bg_opa(obj_3, 255, 0);
+            lv_obj_set_style_border_width(obj_3, 0, 0);
+        }
+        {
+            lv_obj_t * obj_4 = lv_label_create(obj_0);
+            lv_obj_set_pos(obj_4, -89, 21);
+            lv_obj_set_size(obj_4, 478, 52);
+            lv_label_set_long_mode(obj_4, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_text_color(obj_4, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_48, 0);
+            lv_obj_set_style_text_letter_space(obj_4, 5, 0);
+            lv_label_set_text(obj_4, "shooting");
+        }
     }
     return root;
 }

@@ -1124,15 +1124,39 @@ bool QPsdExporterLvglPlugin::outputFolder(const QModelIndex &folderIndex, Elemen
             return false;
     }
 
-    if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent) {
+    // An artboard shows its contents only inside its rectangle, over its
+    // background colour: an lv_obj at the artboard rect, which clips its
+    // children (no LV_OBJ_FLAG_OVERFLOW_VISIBLE), with the children placed
+    // relative to it
+    if (folder && folder->artboardRect().isValid()) {
+        const QRect rect = folder->artboardRect();
         Element artboard;
         artboard.type = "lv_obj";
-        QRect bgRect(QPoint(0, 0), folder->artboardRect().size());
-        outputRect(bgRect, &artboard);
-        QColor color = folder->artboardBackground();
-        artboard.attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
-        artboard.attributes.insert("style_bg_opa", "255");
+        outputRect(rect, &artboard);
+        // Strip the widget decoration LVGL's theme adds
+        artboard.attributes.insert("style_border_width", "0");
+        artboard.attributes.insert("style_pad_all", "0");
+        artboard.attributes.insert("style_radius", "0");
+        artboard.attributes.insert("scrollbar_mode", "off");
+        artboard.attributes.insert("scrollable", "false");
+        const QColor color = folder->artboardBackground();
+        if (color.isValid() && color.alpha() > 0) {
+            artboard.attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+            artboard.attributes.insert("style_bg_opa", QString::number(color.alpha()));
+        } else {
+            artboard.attributes.insert("style_bg_opa", "0");
+        }
+        if (!traverseChildren(folderIndex, &artboard, exports))
+            return false;
+        // The children were placed in canvas coordinates
+        for (Element &e : artboard.children) {
+            if (e.attributes.contains("x") && e.attributes.contains("y")) {
+                e.attributes.insert("x", QString::number(e.attributes.value("x").toInt() - rect.x()));
+                e.attributes.insert("y", QString::number(e.attributes.value("y").toInt() - rect.y()));
+            }
+        }
         element->children.append(artboard);
+        return true;
     }
 
     return traverseChildren(folderIndex, element, exports);
