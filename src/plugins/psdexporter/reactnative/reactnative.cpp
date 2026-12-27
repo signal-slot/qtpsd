@@ -195,6 +195,9 @@ private:
     // filters over its pixels (innerEffectFilter())
     void outputInnerEffects(const QPsdAbstractLayerItem *item, const QString &imageName, Element *element,
                             ImportData *imports) const;
+    // The inset boxShadow entries approximating the bevel and emboss of a
+    // View target (outputBevel()); reported when left out
+    QStringList outputBevel(const QPsdAbstractLayerItem *item, ShadowTarget target) const;
     // Append element to the children of parent between its below and above
     static void appendElement(Element *parent, Element element)
     {
@@ -2790,6 +2793,189 @@ void QPsdExporterReactNativePlugin::appendBlendedShadows(Element *element, const
     }
 }
 
+// ---- Bevel and emboss (inset boxShadow) --------------------------------------
+// Photoshop lights the slope of a bevel: the edges facing the light take the
+// highlight colour, the edges facing away the shadow colour, fading towards
+// the flat inside over the bevel size. React Native has no bump lighting; the
+// inner part of the bevel is approximated by two inset boxShadows on the box
+// of a View: the highlight offset away from the light (so it shows on the
+// edges facing it) and the shadow offset towards it. Only what lies inside
+// the layer box is drawn; the profile of the slope (technique, depth,
+// altitude, contours, soften, texture) is not, and the approximation itself
+// is reported.
+
+namespace {
+
+struct LayerBevel
+{
+    QByteArray style = "InrB";      // InrB, OtrB, Embs, PlEb, strokeEmboss
+    QByteArray technique = "SfBL";  // SfBL smooth, PrBL chisel hard, Slmt chisel soft
+    bool up = true;                 // direction Up (bvlD "In  ")
+    qreal angle = 120;              // light angle, counter-clockwise from +x
+    qreal altitude = 30;
+    qreal depth = 1;                // srgR / 100
+    qreal size = 5;
+    qreal soften = 0;
+    QColor highlightColor = Qt::white;
+    QPsdBlend::Mode highlightMode = QPsdBlend::Screen;
+    qreal highlightOpacity = 0.75;
+    QColor shadowColor = Qt::black;
+    QPsdBlend::Mode shadowMode = QPsdBlend::Multiply;
+    qreal shadowOpacity = 0.75;
+    bool linearGloss = true;        // gloss contour (TrnS)
+    bool contour = false;           // Contour (useShape)
+    bool texture = false;           // Texture (useTexture)
+};
+
+// The colour of a bevel descriptor key (hglC, sdwC), as effectColor() reads "Clr "
+QColor bevelColor(const QHash<QByteArray, QVariant> &data, const QByteArray &key, const QColor &defaultColor)
+{
+    const auto it = data.constFind(key);
+    if (it == data.constEnd())
+        return defaultColor;
+    QHash<QByteArray, QVariant> wrapped;
+    wrapped.insert("Clr ", *it);
+    return effectColor(wrapped, defaultColor);
+}
+
+// The enabled bevel and emboss of the layer read from lmfx or lfx2 (a
+// legacy lrFX one is reported by reportUnsupported())
+std::optional<LayerBevel> layerBevel(const QPsdAbstractLayerItem *item, qreal globalAngle)
+{
+    if (!item)
+        return std::nullopt;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    for (const char *candidate : { "lmfx", "lfx2" }) {
+        if (info.contains(candidate) && info.value(candidate).canConvert<QPsdDescriptor>()) {
+            key = candidate;
+            break;
+        }
+    }
+    if (key.isEmpty())
+        return std::nullopt;
+    // (masterFXSwitch of lmfx and lfx2 included)
+    if (!enabledLayerEffects(item).testFlag(LayerEffect::BevelEmboss))
+        return std::nullopt;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("ebbl").canConvert<QPsdDescriptor>())
+        return std::nullopt;
+    const auto data = fx.value("ebbl").value<QPsdDescriptor>().data();
+    if (!data.value("enab", false).toBool())
+        return std::nullopt;
+    const auto enumValue = [&](const char *k) { return data.value(k).value<QPsdEnum>().value(); };
+    LayerBevel b;
+    if (const QByteArray style = enumValue("bvlS"); !style.isEmpty())
+        b.style = style;
+    if (const QByteArray technique = enumValue("bvlT"); !technique.isEmpty())
+        b.technique = technique;
+    b.up = enumValue("bvlD") != "Out ";
+    b.angle = data.value("uglg", false).toBool() ? globalAngle : descriptorNumber(data, "lagl", 120);
+    b.altitude = std::clamp(descriptorNumber(data, "Lald", 30), 0.0, 90.0);
+    b.depth = std::clamp(descriptorNumber(data, "srgR", 100) / 100, 0.01, 10.0);
+    b.size = std::clamp(descriptorNumber(data, "blur", 5), 0.0, 250.0);
+    b.soften = std::clamp(descriptorNumber(data, "Sftn"), 0.0, 16.0);
+    b.highlightColor = bevelColor(data, "hglC", Qt::white);
+    const QByteArray highlightMode = enumValue("hglM");
+    b.highlightMode = highlightMode.isEmpty() ? QPsdBlend::Screen : QPsdBlend::from(highlightMode);
+    b.highlightOpacity = std::clamp(descriptorNumber(data, "hglO", 75) / 100, 0.0, 1.0);
+    b.shadowColor = bevelColor(data, "sdwC", Qt::black);
+    const QByteArray shadowMode = enumValue("sdwM");
+    b.shadowMode = shadowMode.isEmpty() ? QPsdBlend::Multiply : QPsdBlend::from(shadowMode);
+    b.shadowOpacity = std::clamp(descriptorNumber(data, "sdwO", 75) / 100, 0.0, 1.0);
+    b.linearGloss = linearContour(data);
+    b.contour = data.value("useShape", false).toBool();
+    b.texture = data.value("useTexture", false).toBool();
+    return b;
+}
+
+// Can a Normal inset shadow of color draw a bevel light blending with mode:
+// Normal itself, Screen with white and Multiply with black are the same as
+// Normal in that colour
+bool normalBevelLight(QPsdBlend::Mode mode, const QColor &color)
+{
+    if (mode == QPsdBlend::Normal || mode == QPsdBlend::Invalid)
+        return true;
+    if (mode == QPsdBlend::Screen)
+        return color.red() == 255 && color.green() == 255 && color.blue() == 255;
+    if (mode == QPsdBlend::Multiply)
+        return color.lightness() == 0;
+    return false;
+}
+
+} // namespace
+
+QStringList QPsdExporterReactNativePlugin::outputBevel(const QPsdAbstractLayerItem *item, ShadowTarget target) const
+{
+    QStringList ret;
+    const auto bevel = layerBevel(item, model()->guiLayerTreeItemModel()->globalLightAngle());
+    if (!bevel)
+        return ret;
+    const LayerBevel &b = *bevel;
+
+    // The part inside the layer box: all of an inner bevel, the inner half
+    // of an emboss or pillow emboss; an outer bevel and a stroke emboss lie
+    // outside it (around the pixels or along the stroke)
+    qreal size = 0;
+    if (b.style == "InrB")
+        size = b.size;
+    else if (b.style == "Embs" || b.style == "PlEb")
+        size = b.size / 2;
+    if (target != ShadowTarget::View || size <= 0) {
+        reportOmitted(item, u"bevel and emboss effect"_s);
+        return ret;
+    }
+    if (b.style == "Embs")
+        reportOmitted(item, u"bevel and emboss effect emboss outer half"_s);
+    else if (b.style == "PlEb")
+        reportOmitted(item, u"bevel and emboss effect pillow emboss outer half"_s);
+    // Inset shadows give a blurred band, not the slope Photoshop lights
+    reportOmitted(item, u"bevel and emboss effect approximation"_s);
+    if (b.technique == "PrBL")
+        reportOmitted(item, u"bevel and emboss effect technique chisel hard"_s);
+    else if (b.technique == "Slmt")
+        reportOmitted(item, u"bevel and emboss effect technique chisel soft"_s);
+    // The band is fitted to Photoshop's composite at the default depth
+    // (100%) and altitude (30°); neither is read
+    reportOmitted(item, u"bevel and emboss effect depth"_s);
+    reportOmitted(item, u"bevel and emboss effect altitude"_s);
+    if (b.soften > 0)
+        reportOmitted(item, u"bevel and emboss effect soften"_s);
+    if (!b.linearGloss)
+        reportOmitted(item, u"bevel and emboss effect gloss contour"_s);
+    if (b.contour)
+        reportOmitted(item, u"bevel and emboss effect contour"_s);
+    if (b.texture)
+        reportOmitted(item, u"bevel and emboss effect texture"_s);
+
+    // Fitted to the Photoshop composite of psd-zoo/bevel (inner bevel,
+    // smooth, size 5; the inner half of an emboss): the highlight band is an
+    // inset shadow offset by 0.6 × size with a blur radius (2σ) of 0.6 ×
+    // size, the shadow band offset by 0.72 × size with 0.4 × size
+    const qreal a = qDegreesToRadians(b.angle);
+    // away from the light: an inset shadow offset that way shows on the
+    // edges facing the light (Down swaps the lights)
+    const QPointF away(-std::cos(a), std::sin(a));
+    const auto num = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
+    const auto entry = [&](const QColor &c, qreal opacity, const QPointF &direction, qreal offset, qreal blur) {
+        QColor color = c;
+        color.setAlphaF(opacity);
+        const QPointF o = direction * offset;
+        return u"{ offsetX: %1, offsetY: %2, blurRadius: %3, spreadDistance: 0, color: %4, inset: true }"_s
+            .arg(num(o.x() * horizontalScale), num(o.y() * verticalScale), num(blur * unitScale), colorValue(color));
+    };
+    const QPointF highlightDirection = b.up ? away : -away;
+    if (!normalBevelLight(b.highlightMode, b.highlightColor))
+        reportOmitted(item, u"bevel and emboss effect highlight blend mode %1"_s.arg(blendModeName(b.highlightMode)));
+    else if (b.highlightOpacity > 0)
+        ret.append(entry(b.highlightColor, b.highlightOpacity, highlightDirection, 0.6 * size, 0.6 * size));
+    if (!normalBevelLight(b.shadowMode, b.shadowColor))
+        reportOmitted(item, u"bevel and emboss effect shadow blend mode %1"_s.arg(blendModeName(b.shadowMode)));
+    else if (b.shadowOpacity > 0)
+        ret.append(entry(b.shadowColor, b.shadowOpacity, -highlightDirection, 0.72 * size, 0.4 * size));
+    return ret;
+}
+
 // The SVG paint of a gradient or pattern vector stroke, added to the Defs of
 // svg with the id svgId(shape, "stroke"); returns the stroke attribute value
 // ("none" when there is nothing to paint). The geometry is in layer pixels
@@ -3601,10 +3787,11 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
            });
     if (filledView) {
         const auto shadows = outputShadows(shape, ShadowTarget::View, element);
-        appendBoxShadow(element, shadows.outer + shadows.inset);
+        appendBoxShadow(element, outputBevel(shape, ShadowTarget::View) + shadows.outer + shadows.inset);
         appendBlendedShadows(element, *element, shadows);
     } else {
         outputShadows(shape, ShadowTarget::None, element);
+        outputBevel(shape, ShadowTarget::None);
     }
 
     if (layerMasked)
@@ -4334,6 +4521,7 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     // outer glows, one above for the inner shadows (inset over the pixels).
     if (!opaqueRect(image->image()) || !image->layerMask().isNull()) {
         outputShadows(image, ShadowTarget::None, element);
+        outputBevel(image, ShadowTarget::None);
         return true;
     }
     Element shadows;
@@ -4356,6 +4544,12 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         element->above.append(above);
     }
     appendBlendedShadows(element, shadows, boxShadows);
+    // The bevel above the inner shadows (outputBevel())
+    if (const QStringList bevel = outputBevel(image, ShadowTarget::View); !bevel.isEmpty()) {
+        Element above = shadows;
+        appendBoxShadow(&above, bevel);
+        element->above.append(above);
+    }
 
     return true;
 }
@@ -4477,6 +4671,11 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
             continue;
         // The stroke effect of a shape is its SVG stroke (outputShape())
         if (effect == LayerEffect::Stroke && shapeStrokeEffect(item, model()->guiLayerTreeItemModel()))
+            continue;
+        // The bevel of an image or shape layer read from lfx2/lmfx is drawn
+        // or reported by outputBevel()
+        if (effect == LayerEffect::BevelEmboss && shadowsHandled
+            && (item->type() == QPsdAbstractLayerItem::Image || item->type() == QPsdAbstractLayerItem::Shape))
             continue;
         // Drop shadows, inner shadows and outer glows read from lfx2/lmfx
         // are drawn or reported by outputShadows()

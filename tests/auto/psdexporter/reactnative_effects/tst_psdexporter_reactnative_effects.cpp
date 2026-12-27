@@ -34,8 +34,9 @@ using namespace Qt::StringLiterals;
 // text layer. Inner glows and satins of pixel layers are react-native-svg
 // filters (guarded by tst_psdexporter_reactnative_glow). Colour, gradient and
 // pattern overlays are react-native-svg paints over the layer's content
-// (guarded by reactnative_overlays). Every other layer effect (other blend
-// modes, bevel, other strokes) is left out and reported, never rasterized from
+// (guarded by reactnative_overlays). The inner part of a bevel is approximated
+// by inset boxShadows and reported as such. Every other layer effect (other
+// blend modes, other strokes) is left out and reported, never rasterized from
 // the composite (the owner's rule of 2026-12-23). Those files score lower than
 // Photoshop, which is expected.
 //
@@ -125,7 +126,9 @@ void tst_ReactNativeEffects::addRows()
     // (color_overlay_blendmode, multiple_effects, gradient_overlay_linear and
     // pattern_overlay_angle: drawn natively, in reactnative_overlays)
     row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect"); // 100.00
-    row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect"); // 95.93
+    // An inner bevel is approximated by inset boxShadows and reported as
+    // such (tests/auto/psdexporter/reactnative_bevel)
+    row("bevel/emboss.psd", "inset", 97.8, "layer 'Bevel Layer': bevel and emboss effect approximation"); // 99.82 (95.93)
     row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': bevel and emboss effect"); // 100.00
     // Disabled effects are not drawn, so nothing is reported
     row("effect/disabled.psd", "", 98.0); // 100.00
