@@ -161,7 +161,9 @@ private:
     }
     QString outputSvgStroke(const QPsdShapeLayerItem *shape, const QPsdBorder *effect, const QRectF &effectBox,
                             Element *svg, const std::function<QColor(const QColor &)> &color) const;
-    void reportUnsupported(const QModelIndex &index) const;
+    // drawn: false for a Native export hint, which draws none of the layer's
+    // own content (fill, mask, effects, text), only its box (outputBase())
+    void reportUnsupported(const QModelIndex &index, bool drawn = true) const;
     // One omitted attribute of item (QPsdExporterPlugin::reportUnsupported())
     void reportOmitted(const QPsdAbstractLayerItem *item, const QString &attribute) const
     {
@@ -3578,7 +3580,7 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
 // export shows, hidden ones included: skipped and Merged-hint layers are not reported):
 // what the layer has beyond Normal blending, less what this exporter draws
 // natively. Attribute names follow docs/export_unsupported_inventory.md.
-void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) const
+void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index, bool drawn) const
 {
     const auto *item = model()->layerItem(index);
     if (!item || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged || isSkipped(model(), index))
@@ -3617,39 +3619,40 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     }
     // saveLayerImage() applies the layer mask of an image layer; a shape
     // layer's is a react-native-svg Mask (outputLayerMask())
-    if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Image
-        && item->type() != QPsdAbstractLayerItem::Shape)
+    if (!item->layerMask().isNull()
+        && (!drawn || (item->type() != QPsdAbstractLayerItem::Image
+                       && item->type() != QPsdAbstractLayerItem::Shape)))
         reportOmitted(item, u"layer mask"_s);
     // The vector mask of a shape layer is its shape
-    if (item->type() != QPsdAbstractLayerItem::Shape && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
+    if ((!drawn || item->type() != QPsdAbstractLayerItem::Shape) && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
         reportOmitted(item, u"vector mask"_s);
 
     const LayerEffects effects = enabledLayerEffects(item);
     // (a group has no outputShadows(): its shadows are reported here)
     bool shadowsHandled = false;
     layerShadows(item, 0, &shadowsHandled);
-    shadowsHandled = shadowsHandled && item->type() != QPsdAbstractLayerItem::Folder;
-    const bool innerEffectsDrawn = drawsInnerEffects(item);
+    shadowsHandled = drawn && shadowsHandled && item->type() != QPsdAbstractLayerItem::Folder;
+    const bool innerEffectsDrawn = drawn && drawsInnerEffects(item);
     for (const auto &[effect, name] : layerEffectNames) {
         if (!effects.testFlag(effect))
             continue;
         // Normal colour overlays are native on shape layers (the solid fill
         // and stroke colours, withColorOverlay()) and, at full opacity, on
         // image layers (an <Image> tintColor)
-        if (effect == LayerEffect::ColorOverlay
+        if (drawn && effect == LayerEffect::ColorOverlay
             && ((item->type() == QPsdAbstractLayerItem::Shape && nativeColorOverlay(item))
                 || imageTintColor(item).isValid()))
             continue;
         // The gradient overlay of a shape layer gives its fill colour
         // (outputShape() reports it)
-        if (effect == LayerEffect::GradientOverlay
+        if (drawn && effect == LayerEffect::GradientOverlay
             && item->type() == QPsdAbstractLayerItem::Shape && item->gradient())
             continue;
         // A one-colour stroke effect of an image layer is a View border
-        if (effect == LayerEffect::Stroke && nativeImageBorder(item))
+        if (drawn && effect == LayerEffect::Stroke && nativeImageBorder(item))
             continue;
         // The stroke effect of a shape is its SVG stroke (outputShape())
-        if (effect == LayerEffect::Stroke && shapeStrokeEffect(item, model()->guiLayerTreeItemModel()))
+        if (drawn && effect == LayerEffect::Stroke && shapeStrokeEffect(item, model()->guiLayerTreeItemModel()))
             continue;
         // Drop shadows, inner shadows and outer glows read from lfx2/lmfx
         // are drawn or reported by outputShadows()
@@ -3666,7 +3669,7 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
 
     // Text a React Native <Text> draws differently from Photoshop
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item);
-    if (!text)
+    if (!text || !drawn)
         return;
     for (const QString &attribute : reactNativeTextOmissions(text))
         reportOmitted(item, attribute);
@@ -3763,10 +3766,20 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         Element element;
         element.id = id;
 
+        // The hint consumes the box, opacity, visibility and the native
+        // blend mode (outputBase()); what else the layer has is reported.
+        // A folder Container's own blend mode and isolation come from
+        // outputFolder(), exactly as for an embedded group.
+        reportUnsupported(index, false);
         switch (hint.baseElement) {
         case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Container:
-            element.type = "View"_L1;
-            outputBase(index, &element);
+            if (item->type() == QPsdAbstractLayerItem::Folder) {
+                // The View holds the group's children
+                outputFolder(index, &element, imports, exports);
+            } else {
+                element.type = "View"_L1;
+                outputBase(index, &element);
+            }
             break;
         case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button:
         case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button_Highlighted:
