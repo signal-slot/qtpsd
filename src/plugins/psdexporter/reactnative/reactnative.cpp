@@ -21,6 +21,7 @@
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
+#include <QtGui/QTextLayout>
 
 #include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
@@ -66,6 +67,9 @@ public:
     ExportType exportType() const override { return QPsdExporterPlugin::Directory; }
 
     bool exportTo(const QPsdExporterTreeItemModel *model, const QString &to, const ExportConfig &config) const override;
+    // Whether outputParagraphs() lays out the paragraphs of the text:
+    // horizontal box text without list items (lists keep their own layout)
+    static bool paragraphsDrawnNatively(const QPsdTextLayerItem *text);
 
     struct StyleProperty {
         QString name;
@@ -116,6 +120,10 @@ private:
     mutable QSet<const QPsdAbstractLayerItem *> adjustedNatively;
     bool applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first) const;
     bool isClippedToBase(const QModelIndex &index) const;
+    // Box text whose paragraph settings one <Text> cannot hold (justified
+    // lines, indents, paragraph spacing, mixed alignments) as a column of
+    // paragraph <Text>s (outputText()); false when it stays one <Text>
+    bool outputParagraphs(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs, qreal width, Element *element) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     // Warped text on the warp's baseline curve (react-native-svg text);
     // false when the warp has no such curve and the text stays flat
@@ -629,6 +637,10 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
     }
     if (ligatures)
         ret << u"ligatures"_s;
+    // Box text sets them with a <Text> per paragraph and per justified line
+    // (outputParagraphs())
+    if (QPsdExporterReactNativePlugin::paragraphsDrawnNatively(text))
+        indent = spacing = lastLine = false;
     if (indent)
         ret << u"paragraph indent"_s;
     if (spacing)
@@ -940,6 +952,410 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     element->styles.append({"includeFontPadding"_L1, "false"_L1});
     // A drop shadow (or outer glow) of the glyphs; nested spans inherit it
     outputShadows(text, ShadowTarget::Text, element);
+    // Box text: justified lines, indents, paragraph spacing and alignments
+    // per paragraph
+    if (paragraphsDrawnNatively(text))
+        outputParagraphs(text, runs, width, element);
+    return true;
+}
+
+bool QPsdExporterReactNativePlugin::paragraphsDrawnNatively(const QPsdTextLayerItem *text)
+{
+    if (text->textType() != QPsdTextLayerItem::TextType::ParagraphText || !text->textFrame().isValid()
+        || text->orientation() == Qt::Vertical)
+        return false;
+    const auto runs = text->runs();
+    return std::none_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listLevel >= 0; });
+}
+
+namespace {
+// Photoshop's paragraph settings of a paragraph: those of its first run
+struct ParagraphSettings
+{
+    Qt::Alignment alignment;
+    Qt::Alignment lastLineAlignment;
+    bool justifyAll;
+    qreal maxWordSpacing;
+    qreal firstLineIndent;
+    qreal startIndent;
+    qreal endIndent;
+    qreal spaceBefore;
+    qreal spaceAfter;
+};
+
+ParagraphSettings paragraphSettings(const QPsdTextLayerItem::Run &run)
+{
+    return { run.alignment & Qt::AlignHorizontal_Mask, run.lastLineAlignment & Qt::AlignHorizontal_Mask,
+             run.justifyAll, run.maxWordSpacing, run.firstLineIndent, run.startIndent, run.endIndent,
+             run.spaceBefore, run.spaceAfter };
+}
+
+// The textAlign of a line Photoshop aligns `alignment`, the last line of a
+// justified paragraph by its last-line alignment
+QString lineTextAlign(Qt::Alignment alignment)
+{
+    if (alignment & Qt::AlignHCenter)
+        return u"'center'"_s;
+    if (alignment & (Qt::AlignRight | Qt::AlignTrailing))
+        return u"'right'"_s;
+    return u"'left'"_s;
+}
+} // namespace
+
+bool QPsdExporterReactNativePlugin::outputParagraphs(const QPsdTextLayerItem *text,
+                                                     const QList<QPsdTextLayerItem::Run> &runs,
+                                                     qreal width, Element *element) const
+{
+    Q_UNUSED(text);
+    // The paragraphs, each the pieces of the runs between two line breaks;
+    // an empty paragraph keeps one empty piece (its line)
+    QList<QList<QPsdTextLayerItem::Run>> paragraphs(1);
+    for (const auto &run : runs) {
+        QString rest = run.text;
+        rest.replace("\r\n"_L1, "\n"_L1);
+        rest.replace(u'\r', u'\n');
+        while (true) {
+            const qsizetype nl = rest.indexOf(u'\n');
+            QPsdTextLayerItem::Run piece = run;
+            piece.text = nl < 0 ? rest : rest.left(nl);
+            if (!piece.text.isEmpty() || (nl >= 0 && paragraphs.last().isEmpty()))
+                paragraphs.last().append(piece);
+            if (nl < 0)
+                break;
+            rest = rest.mid(nl + 1);
+            paragraphs.append(QList<QPsdTextLayerItem::Run>());
+        }
+    }
+    if (paragraphs.last().isEmpty())
+        paragraphs.removeLast();
+    if (paragraphs.isEmpty())
+        return false;
+
+    // One <Text> holds all of it unless a paragraph is justified (React
+    // Native widens only the word gaps and never the last line, Photoshop
+    // spreads the letters past its word spacing limit and may stretch or
+    // move the last line), indented or spaced, or the paragraphs differ in
+    // alignment
+    const auto nonZero = [](qreal v) { return qAbs(v) > 0.001; };
+    bool needed = false;
+    const Qt::Alignment firstAlignment = paragraphSettings(paragraphs.first().first()).alignment;
+    for (const auto &paragraph : std::as_const(paragraphs)) {
+        const ParagraphSettings s = paragraphSettings(paragraph.first());
+        needed = needed || (s.alignment & Qt::AlignJustify) || s.alignment != firstAlignment
+            || nonZero(s.firstLineIndent) || nonZero(s.startIndent) || nonZero(s.endIndent)
+            || nonZero(s.spaceBefore) || nonZero(s.spaceAfter);
+    }
+    if (!needed)
+        return false;
+
+    // The layer becomes a View at the place and width of the <Text>, holding
+    // the paragraphs; the glyph styles go to the paragraph <Text>s, the rest
+    // (position, width, opacity, blend, transform) stays on the View. Each
+    // paragraph <Text> has the layer's line height, so the first baseline and
+    // the line advance are the single <Text>'s.
+    static const QSet<QString> textOnly = {
+        u"fontFamily"_s, u"fontSize"_s, u"color"_s, u"fontWeight"_s, u"fontStyle"_s,
+        u"letterSpacing"_s, u"textDecorationLine"_s, u"textTransform"_s, u"fontVariant"_s,
+        u"lineHeight"_s, u"textAlign"_s, u"includeFontPadding"_s,
+        u"textShadowColor"_s, u"textShadowOffset"_s, u"textShadowRadius"_s,
+    };
+    QList<StyleProperty> viewStyles;
+    QList<StyleProperty> common;
+    for (const auto &style : std::as_const(element->styles)) {
+        if (!textOnly.contains(style.name))
+            viewStyles.append(style);
+        else if (style.name == "lineHeight"_L1 || style.name == "includeFontPadding"_L1
+                 || style.name.startsWith("textShadow"_L1))
+            common.append(style);
+    }
+    element->type = "View"_L1;
+    element->styles = viewStyles;
+    element->children.clear();
+    element->textContent.clear();
+
+    const auto num = [](qreal v) { return qRound(v * 100) / 100.0; };
+    // The <Text> width the box text had, in output pixels
+    const qreal boxWidth = qRound(width * horizontalScale);
+    // Room a line set in a <Text> of its own gets past its width, so that a
+    // line the browser measures a little wider than Qt does not wrap
+    qreal maxPixelSize = 0;
+    for (const auto &run : runs)
+        maxPixelSize = std::max(maxPixelSize, run.font.pointSizeF() * fontScaleFactor);
+    const qreal slack = std::ceil(2 * maxPixelSize);
+
+    // The letter spacing a run's <Text> style has, in output pixels
+    const auto styleLetterSpacing = [](const QList<StyleProperty> &styles) {
+        for (const auto &s : styles) {
+            if (s.name == "letterSpacing"_L1)
+                return s.value.toDouble();
+        }
+        return 0.0;
+    };
+    // The run's font as the renderer sets it, at `k` times the output size
+    // (Qt lays out in 1/64 pixel)
+    constexpr qreal k = 64;
+    const auto layoutFont = [&](const QPsdTextLayerItem::Run &run) {
+        QFont f = run.font;
+        f.setPixelSize(std::max(1, qRound(run.font.pointSizeF() * fontScaleFactor * k)));
+        f.setLetterSpacing(QFont::PercentageSpacing, 100);
+        if (const qreal ls = styleLetterSpacing(textRunStyles(run)); qAbs(ls) > 0.001)
+            f.setLetterSpacing(QFont::AbsoluteSpacing, ls * k);
+        f.setWordSpacing(0);
+        if (run.fontCaps == 2)
+            f.setCapitalization(QFont::AllUppercase);
+        else if (run.fontCaps == 1)
+            f.setCapitalization(QFont::SmallCaps);
+        return f;
+    };
+    // A paragraph's <Text> style: the run's own when it has one run, else the
+    // font of its largest run, the runs as nested spans
+    const auto paragraphFont = [&](const QList<QPsdTextLayerItem::Run> &pieces) {
+        QList<StyleProperty> styles;
+        auto largest = std::max_element(pieces.cbegin(), pieces.cend(), [](const auto &a, const auto &b) {
+            return a.font.pointSizeF() < b.font.pointSizeF();
+        });
+        styles.append({"fontFamily"_L1, u"'%1'"_s.arg(largest->font.family())});
+        styles.append({"fontSize"_L1, largest->font.pointSizeF() * fontScaleFactor});
+        return styles;
+    };
+    const auto span = [&](const QPsdTextLayerItem::Run &run, const QString &content, std::optional<qreal> letterSpacing = {}) {
+        Element e;
+        e.type = "Text"_L1;
+        e.styles = textRunStyles(run);
+        if (letterSpacing) {
+            e.styles.removeIf([](const StyleProperty &s) { return s.name == "letterSpacing"_L1; });
+            if (qAbs(*letterSpacing) > 0.001)
+                e.styles.append({"letterSpacing"_L1, num(*letterSpacing)});
+        }
+        e.textContent = jsxText(content);
+        return e;
+    };
+
+    for (qsizetype p = 0; p < paragraphs.size(); ++p) {
+        const auto &pieces = paragraphs.at(p);
+        const ParagraphSettings s = paragraphSettings(pieces.first());
+        const bool justified = s.alignment & Qt::AlignJustify;
+        const qreal startIndent = s.startIndent * horizontalScale;
+        const qreal endIndent = s.endIndent * horizontalScale;
+        const qreal firstIndent = s.firstLineIndent * horizontalScale;
+        // Photoshop adds the space after a paragraph and the space before the
+        // next between them, nothing above the first one
+        const qreal spaceAbove = p > 0 ? (paragraphs.at(p - 1).first().spaceAfter + s.spaceBefore) * verticalScale : 0;
+
+        const auto paragraphText = [&](const QList<StyleProperty> &extra) {
+            Element t;
+            t.type = "Text"_L1;
+            t.styles = paragraphFont(pieces);
+            t.styles.append(common);
+            t.styles.append(extra);
+            return t;
+        };
+        bool firstOfParagraph = true;
+        const auto place = [&](Element *t) {
+            if (firstOfParagraph && nonZero(spaceAbove))
+                t->styles.append({"marginTop"_L1, num(spaceAbove)});
+            firstOfParagraph = false;
+            element->children.append(*t);
+        };
+
+        const bool emptyParagraph = pieces.size() == 1 && pieces.first().text.isEmpty();
+        if (emptyParagraph || (!justified && !nonZero(firstIndent))) {
+            // The renderer wraps it in the box between the indents
+            Element t = paragraphText({});
+            t.styles.append({"textAlign"_L1, lineTextAlign(s.alignment)});
+            if (nonZero(startIndent))
+                t.styles.append({"paddingLeft"_L1, num(startIndent)});
+            if (nonZero(endIndent))
+                t.styles.append({"paddingRight"_L1, num(endIndent)});
+            if (emptyParagraph) {
+                t.styles = span(pieces.first(), {}).styles + common;
+                t.textContent = jsxText(u" "_s);
+            } else {
+                for (const auto &piece : pieces)
+                    t.children.append(span(piece, piece.text));
+            }
+            place(&t);
+            continue;
+        }
+
+        // The line breaks, from the runs' fonts laid out in the widths
+        // Photoshop gives the lines: the first line between the first-line
+        // and the right indent, the others between the left and right ones
+        QString all;
+        QList<QTextLayout::FormatRange> formats;
+        QList<qsizetype> pieceStart;
+        for (const auto &piece : pieces) {
+            QTextLayout::FormatRange range;
+            range.start = all.size();
+            range.length = piece.text.size();
+            range.format.setFont(layoutFont(piece));
+            formats.append(range);
+            pieceStart.append(all.size());
+            all += piece.text;
+        }
+        const auto pieceAt = [&](qsizetype i) {
+            qsizetype index = 0;
+            while (index + 1 < pieceStart.size() && pieceStart.at(index + 1) <= i)
+                ++index;
+            return index;
+        };
+        const qreal firstWidth = qMax<qreal>(0, boxWidth - startIndent - firstIndent - endIndent);
+        const qreal otherWidth = qMax<qreal>(0, boxWidth - startIndent - endIndent);
+        QTextLayout layout(all, formats.first().format.font());
+        QTextOption option;
+        option.setWrapMode(QTextOption::WordWrap);
+        layout.setTextOption(option);
+        layout.setFormats(formats);
+        layout.beginLayout();
+        QList<std::pair<qsizetype, qsizetype>> lines;
+        while (true) {
+            QTextLine line = layout.createLine();
+            if (!line.isValid())
+                break;
+            line.setLineWidth((lines.isEmpty() ? firstWidth : otherWidth) * k);
+            lines.append({ line.textStart(), line.textStart() + line.textLength() });
+        }
+        layout.endLayout();
+        if (lines.isEmpty())
+            continue;
+
+        if (!justified) {
+            // A first-line indent: the first line in a <Text> of its own,
+            // the rest of the paragraph wrapped by the renderer below it
+            const auto [s0, e0] = lines.first();
+            // The first line's trailing blanks hang over its edge
+            qsizetype e0Ink = e0;
+            while (e0Ink > s0 && all.at(e0Ink - 1).isSpace())
+                --e0Ink;
+            Element first = paragraphText({});
+            first.styles.append({"textAlign"_L1, lineTextAlign(s.alignment)});
+            first.styles.append({"marginLeft"_L1, num(startIndent + firstIndent)});
+            const bool left = lineTextAlign(s.alignment) == "'left'"_L1;
+            first.styles.append({"width"_L1, num(firstWidth + (left ? slack : 0))});
+            Element rest = paragraphText({});
+            rest.styles.append({"textAlign"_L1, lineTextAlign(s.alignment)});
+            if (nonZero(startIndent))
+                rest.styles.append({"paddingLeft"_L1, num(startIndent)});
+            if (nonZero(endIndent))
+                rest.styles.append({"paddingRight"_L1, num(endIndent)});
+            for (qsizetype i = 0; i < pieces.size(); ++i) {
+                const qsizetype ps = pieceStart.at(i);
+                const qsizetype pe = ps + pieces.at(i).text.size();
+                const QString head = all.mid(std::max(ps, s0), std::max<qsizetype>(0, std::min(pe, e0Ink) - std::max(ps, s0)));
+                const QString tail = all.mid(std::max(ps, e0), std::max<qsizetype>(0, pe - std::max(ps, e0)));
+                if (!head.isEmpty())
+                    first.children.append(span(pieces.at(i), head));
+                if (!tail.isEmpty())
+                    rest.children.append(span(pieces.at(i), tail));
+            }
+            place(&first);
+            if (!rest.children.isEmpty())
+                place(&rest);
+            continue;
+        }
+
+        // Justified: every line a <Text> of its own. A stretched line (all
+        // but the last, the last too for justify-all) gets Photoshop's
+        // spacing (QPsdTextLayerItem::justifiedSpacing()): the word gaps
+        // widen within the word spacing limit, else the letters spread
+        // evenly; the last line is aligned by the last-line alignment.
+        for (qsizetype li = 0; li < lines.size(); ++li) {
+            // Plain variables: the lambdas below capture them (capturing
+            // structured bindings needs C++20)
+            const qsizetype ls = lines.at(li).first;
+            qsizetype le = lines.at(li).second;
+            while (le > ls && all.at(le - 1).isSpace())
+                --le;
+            const bool last = li + 1 == lines.size();
+            const qreal lineWidth = li == 0 ? firstWidth : otherWidth;
+            const qreal indent = startIndent + (li == 0 ? firstIndent : 0);
+            Element line = paragraphText({});
+            if (le <= ls) {
+                line.textContent = jsxText(u" "_s);
+                place(&line);
+                continue;
+            }
+
+            // Natural width, space advances and gaps of the line
+            QTextLayout natural(all.mid(ls, le - ls), formats.first().format.font());
+            QList<QTextLayout::FormatRange> lineFormats;
+            qreal spaceWidth = 0;
+            int characters = 0;
+            for (qsizetype i = ls; i < le; ++i) {
+                const QFont font = formats.at(pieceAt(i)).format.font();
+                if (lineFormats.isEmpty() || lineFormats.last().format.font() != font) {
+                    QTextLayout::FormatRange r;
+                    r.start = int(i - ls);
+                    r.length = 0;
+                    r.format.setFont(font);
+                    lineFormats.append(r);
+                }
+                ++lineFormats.last().length;
+                if (all.at(i).isSpace())
+                    spaceWidth += QFontMetricsF(font).horizontalAdvance(all.at(i)) / k;
+                if (!all.at(i).isLowSurrogate())
+                    ++characters;
+            }
+            QTextOption noWrap;
+            noWrap.setWrapMode(QTextOption::NoWrap);
+            natural.setTextOption(noWrap);
+            natural.setFormats(lineFormats);
+            natural.beginLayout();
+            QTextLine nl = natural.createLine();
+            nl.setLineWidth(1e9);
+            natural.endLayout();
+            const qreal naturalWidth = nl.naturalTextWidth() / k;
+
+            const bool stretch = !last || s.justifyAll;
+            QPsdTextLayerItem::JustifiedSpacing spacing;
+            if (stretch && characters > 1) {
+                spacing = QPsdTextLayerItem::justifiedSpacing(lineWidth - naturalWidth, spaceWidth,
+                                                              characters - 1, s.maxWordSpacing);
+            }
+            const bool spread = spacing.letterSpacing > 0.001 || spacing.wordSpacing > 0.001;
+            const QString align = spread ? u"'left'"_s : lineTextAlign(s.lastLineAlignment);
+            line.styles.append({"textAlign"_L1, align});
+            if (nonZero(indent))
+                line.styles.append({"marginLeft"_L1, num(indent)});
+            line.styles.append({"width"_L1, num(lineWidth + (align == "'left'"_L1 ? slack : 0))});
+
+            // Spans of the characters that share a run and an added spacing;
+            // CSS letter spacing follows every character, the last one gets
+            // none (Photoshop spreads over the gaps between them)
+            qsizetype i = ls;
+            while (i < le) {
+                const qsizetype pi = pieceAt(i);
+                const auto &piece = pieces.at(pi);
+                const qreal base = styleLetterSpacing(textRunStyles(piece));
+                const auto extraAt = [&](qsizetype c) -> qreal {
+                    if (!spread)
+                        return 0;
+                    qsizetype next = c + 1;
+                    if (all.at(c).isHighSurrogate() && next < le)
+                        ++next;
+                    if (next >= le)
+                        return 0;
+                    qreal extra = spacing.letterSpacing;
+                    if (all.at(c).isSpace())
+                        extra += spacing.wordSpacing * QFontMetricsF(formats.at(pi).format.font()).horizontalAdvance(all.at(c)) / k;
+                    return extra;
+                };
+                const qreal extra = extraAt(i);
+                qsizetype j = i + 1;
+                if (all.at(i).isHighSurrogate() && j < le)
+                    ++j;
+                while (j < le && pieceAt(j) == pi && qAbs(extraAt(j) - extra) < 0.0005) {
+                    ++j;
+                    if (all.at(j - 1).isHighSurrogate() && j < le)
+                        ++j;
+                }
+                const QString content = all.mid(i, j - i);
+                line.children.append(spread ? span(piece, content, base + extra) : span(piece, content));
+                i = j;
+            }
+            place(&line);
+        }
+    }
     return true;
 }
 
