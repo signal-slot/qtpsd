@@ -34,6 +34,7 @@ private slots:
     void positionsWithoutHints();
     void instanceContent_data() { sizeHintRows(); }
     void instanceContent();
+    void componentRoot();
     void roundedClip_data();
     void roundedClip();
     void rotationArcsStroke_data();
@@ -415,6 +416,69 @@ void tst_PsdExporterFigmaSlint::instanceContent()
     const auto flags = filled(color(flag), -1);
     QCOMPARE(flags.size(), 1);
     QVERIFY2(closeTo(els[flags.first()].abs, origin + bbox(masterFlag).topLeft()), qPrintable(describe(flags)));
+}
+
+// With Component hints (the importer's network path) the Badge master is
+// written as its own component, Badge.slint. The master is a rounded, clipping
+// frame: its root carries border-radius and clip, which only Rectangle has, so
+// the root must inherit Rectangle (a bare component root is rejected by
+// slint-viewer: "Unknown property border-radius").
+void tst_PsdExporterFigmaSlint::componentRoot()
+{
+    const QString json = jsonFor(FigmaSynthetic::frameSizes().first());
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
+    int hinted = 0;
+    std::function<void(const QModelIndex &)> componentHints = [&](const QModelIndex &parent) {
+        for (int row = 0; row < model.rowCount(parent); ++row) {
+            const QModelIndex index = model.index(row, 0, parent);
+            const auto *item = model.layerItem(index);
+            if (item && !item->componentName().isEmpty()) {
+                auto hint = model.layerHint(index);
+                hint.type = QPsdExporterTreeItemModel::ExportHint::Component;
+                hint.componentName = item->componentName();
+                model.setLayerHint(index, hint);
+                ++hinted;
+            }
+            componentHints(index);
+        }
+    };
+    componentHints({});
+    QVERIFY(hinted > 0);
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+
+    QFile f(out.filePath("Badge.slint"));
+    QVERIFY2(f.open(QIODevice::ReadOnly), "no Badge.slint");
+    const QString badge = QString::fromUtf8(f.readAll());
+    const qsizetype root = badge.indexOf("export component Badge"_L1);
+    QVERIFY(root >= 0);
+    const QString head = badge.mid(root, badge.indexOf(u'{', root) - root);
+    // the master clips with a radius, so the root has both
+    QVERIFY2(badge.contains("border-radius"_L1), qPrintable(badge));
+    QVERIFY2(badge.contains("clip: true"_L1), qPrintable(badge));
+    QVERIFY2(head.contains("inherits Rectangle"_L1), qPrintable(head));
+    // the root keeps the master's size
+    QVERIFY(badge.contains("width:"_L1) && badge.contains("height:"_L1));
+
+    // the main window still uses the component
+    QFile mf(out.filePath("MainWindow.slint"));
+    QVERIFY(mf.open(QIODevice::ReadOnly));
+    QVERIFY(QString::fromUtf8(mf.readAll()).contains("Badge"_L1));
+
+    // slint-viewer must accept the component file (--check compiles only)
+    const QString viewer = qEnvironmentVariableIsEmpty("QTPSD_SLINT_VIEWER")
+        ? QStandardPaths::findExecutable(u"slint-viewer"_s)
+        : qEnvironmentVariable("QTPSD_SLINT_VIEWER");
+    if (viewer.isEmpty())
+        QSKIP("slint-viewer not found (set QTPSD_SLINT_VIEWER); text checks passed");
+    QProcess p;
+    p.start(viewer, { u"--check"_s, out.filePath("Badge.slint") });
+    QVERIFY(p.waitForFinished(60000));
+    const QString err = QString::fromUtf8(p.readAllStandardError());
+    QVERIFY2(p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0
+                 && !err.contains("Unknown property"_L1), qPrintable(err));
 }
 
 void tst_PsdExporterFigmaSlint::roundedClip_data()
