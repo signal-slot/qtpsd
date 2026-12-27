@@ -190,8 +190,8 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement_data()
     QTest::newRow("curved path") << u"local:curved"_s << u"path geometry"_s;
     // Gradient stroke: LVGL borders have one colour
     QTest::newRow("gradient stroke") << u"shape/stroke_gradient.psd"_s << u"gradient stroke"_s;
-    // Shape with a layer mask: LVGL has no masks
-    QTest::newRow("layer mask") << u"mask/multiple_masks.psd"_s << u"layer mask"_s;
+    // Shape with a soft layer mask: LVGL clips only to a rectangular one
+    QTest::newRow("layer mask") << u"psb/layer_mask.psb"_s << u"layer mask"_s;
     // Shape with a feathered vector mask: the feather is left out
     QTest::newRow("feathered vector mask") << u"mask/vector_mask_feather.psd"_s
                                            << u"vector mask feather"_s;
