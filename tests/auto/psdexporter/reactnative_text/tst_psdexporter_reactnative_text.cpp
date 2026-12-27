@@ -18,9 +18,10 @@ using namespace Qt::StringLiterals;
 //    the text origin, box text one ascender height below the frame top),
 //    point text that never wraps, lineHeight from the leading, letterSpacing
 //    from the tracking, numeric font weights, one textDecorationLine, all /
-//    small caps, newlines as a JS string, style runs as nested <Text> spans;
+//    small caps, newlines as a JS string, style runs as nested <Text> spans,
+//    faux italic as a skewX of the regular face;
 //  - text React Native cannot draw like Photoshop (warped, vertical,
-//    rotated, faux bold/italic, scaled glyphs, list markers, emoji) keeps
+//    rotated, faux bold, scaled glyphs, list markers, emoji) keeps
 //    its native <Text>; the attribute it leaves out is reported through
 //    QPsdExporterPlugin::reportUnsupported() (unsupported_attributes.txt,
 //    read as "layer '<name>': <attribute>") and nothing is
@@ -43,6 +44,8 @@ private slots:
     void structure();
     void render_data() { addRows(); }
     void render();
+    void italic_data();
+    void italic();
 
 private:
     static void addRows();
@@ -85,6 +88,9 @@ void tst_ReactNativeText::addRows()
     native("with_color", 98.0);              // 100.00
     native("long_content", 94.0);            // 96.30
     native("multiple_text_layers", 94.0);    // 96.18
+    // Faux italic: the regular face slanted 10 degrees (see italic())
+    native("italic", 95.5, { u"transform: [{ skewX: '-10deg' }],"_s });       // 97.76
+    native("faux_italic", 95.0, { u"transform: [{ skewX: '-10deg' }],"_s });  // 97.30
 
     // Native <Text> with the attribute React Native cannot draw left out and
     // reported. These were the composite raster fallback (100.00 each)
@@ -94,7 +100,6 @@ void tst_ReactNativeText::addRows()
         QTest::newRow(file) << QString::fromLatin1(file) << QString::fromUtf8(omission) << QStringList() << floorScore;
     };
     omitted("text/bold.psd", "layer 'Bold': faux bold", 84.5);                            // 86.49
-    omitted("text/italic.psd", "layer 'Italic': faux italic", 76.5);                       // 78.54
     omitted("text/rotated.psd", "layer 'Rotated': text transform", 61.5);                  // 63.50
     omitted("text/vertical.psd", "layer 'Vertical': vertical text", 89.5);                 // 91.52
     // The layer name is the three emoji U+1F600 U+1F680 U+2764 (UTF-8)
@@ -208,6 +213,67 @@ void tst_ReactNativeText::render()
         return;
     }
     QVERIFY2(score >= floorScore, qPrintable(u"%1: %2% < floor %3%"_s.arg(file).arg(score, 0, 'f', 2).arg(floorScore)));
+}
+
+// Italic: a run set in an italic face (font.italic()) asks for the family's
+// italic face with fontStyle 'italic'; Photoshop's faux italic slants the
+// regular face, so it is drawn with the regular face and a skewX transform
+// about the first baseline, not with the italic face (whose glyphs are
+// narrower and shaped differently). The slant is 10 degrees: the stem of
+// the "I" in the Photoshop composite of text/italic.psd leans 4.24 px over
+// 24 rows (10.0 degrees), the "F" of text/faux_italic.psd the same.
+void tst_ReactNativeText::italic_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("layer");
+    // true: faux italic (skewX on the regular face); false: the italic face
+    QTest::addColumn<bool>("faux");
+
+    QTest::newRow("text/italic.psd") << u"text/italic.psd"_s << u"Italic"_s << true;
+    QTest::newRow("text/faux_italic.psd") << u"text/faux_italic.psd"_s << u"Faux Italic"_s << true;
+    // The run of the layer's last line is set in Roboto Italic
+    QTest::newRow("text/list_numbered_mixed_fonts.psd") << u"text/list_numbered_mixed_fonts.psd"_s
+                                                       << u"Regular Bold Italic"_s << false;
+}
+
+void tst_ReactNativeText::italic()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, layer);
+    QFETCH(bool, faux);
+    if (!QFileInfo::exists(QStringLiteral(PSD_ZOO_DIR) + u'/' + file))
+        QSKIP("psd-zoo submodule is not checked out");
+    if (!QPsdExporterPlugin::keys().contains("ReactNative"))
+        QSKIP("ReactNative exporter plugin is not available");
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(QStringLiteral(PSD_ZOO_DIR) + u'/' + file);
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    auto *plugin = QPsdExporterPlugin::plugin("ReactNative");
+    QVERIFY(plugin->exportTo(&model, out.path(), config));
+    const QString tsx = readComponents(out.path());
+    QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
+    const QString reported = ReactNativeReport::reported(plugin);
+
+    // Italic or not, the text stays a native <Text> in its own family
+    QVERIFY2(tsx.contains(u"<Text"_s), "no <Text> in the export");
+    QVERIFY2(tsx.contains(u"fontFamily: 'Roboto'"_s), "the family is not Roboto");
+    QCOMPARE(ReactNativeReport::compositeRasters(out.path()), QStringList());
+    QVERIFY2(!reported.split(u'\n').contains(u"layer '%1': faux italic"_s.arg(layer)),
+             qPrintable(u"faux italic reported as left out:\n"_s + reported));
+    if (faux) {
+        QVERIFY2(tsx.contains(u"transform: [{ skewX: '-10deg' }]"_s), "faux italic is not a 10 degree skewX");
+        QVERIFY2(tsx.contains(u"transformOrigin: '"_s), "the skew has no origin on the baseline");
+        QVERIFY2(!tsx.contains(u"fontStyle: 'italic'"_s), "faux italic picks the family's italic face");
+    } else {
+        QVERIFY2(tsx.contains(u"fontStyle: 'italic'"_s), "the italic face is not asked for");
+        QVERIFY2(!tsx.contains(u"skewX"_s), "a real italic face is skewed");
+    }
 }
 
 QTEST_MAIN(tst_ReactNativeText)

@@ -542,14 +542,47 @@ void collectWarpTextImports(const QPsdExporterReactNativePlugin::Element *elemen
         collectWarpTextImports(&child, imports);
 }
 
+// Photoshop's faux italic shears the regular glyphs by 10 degrees: the stem
+// of the "I" in the Photoshop-merged composite of psd-zoo text/italic.psd,
+// and of the "F" in text/faux_italic.psd, leans 4.24 px over 24 rows
+// (see also FauxItalicShear in src/psdwidget/qpsdtextitem.cpp)
+constexpr qreal reactNativeFauxItalicSkewDegrees = -10.0;
+
+// Whether a text layer's faux italic is drawn as a skewX of its <Text>
+// about the first baseline, on the regular face. Nested <Text> spans take
+// no transform, so every run with glyphs must be faux italic (and not set in
+// an italic face); a shear moves every line below the first one sideways,
+// so only one-line, horizontal, unwarped point text off a path is skewed.
+// Otherwise the faux italic is drawn with the family's italic face and
+// reported as left out.
+bool reactNativeFauxItalicSkew(const QPsdTextLayerItem *text)
+{
+    if (text->textType() != QPsdTextLayerItem::TextType::PointText
+        || text->orientation() != Qt::Horizontal || text->isWarped() || !text->textPath().isEmpty())
+        return false;
+    bool any = false;
+    QString glyphs;
+    for (const auto &run : text->runs()) {
+        if (run.text.trimmed().isEmpty())
+            continue;
+        if (!run.fauxItalic || run.font.italic())
+            return false;
+        any = true;
+        glyphs += run.text;
+    }
+    const QString trimmed = glyphs.trimmed();
+    return any && !trimmed.contains(u'\n') && !trimmed.contains(u'\r')
+        && !trimmed.contains(QChar(0x2028)) && !trimmed.contains(QChar(0x2029));
+}
+
 // The attributes of a text layer a React Native <Text> leaves out or cannot
 // draw like Photoshop, one entry each (empty when it draws them all). The
 // text keeps its native <Text>; these are only reported. React Native has no
 // warp, no vertical writing mode, no transform of the text, no glyph scaling,
 // no faux bold, no list markers and no colour emoji font in a style; faux
-// italic is drawn with the family's italic face, whose glyphs differ from
-// Photoshop's slanted regular face, and only the first run's baseline shift
-// is applied.
+// italic not drawn as a skew (reactNativeFauxItalicSkew()) is drawn with the
+// family's italic face, whose glyphs differ from Photoshop's slanted regular
+// face, and only the first run's baseline shift is applied.
 QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
 {
     QStringList ret;
@@ -583,7 +616,7 @@ QStringList reactNativeTextOmissions(const QPsdTextLayerItem *text)
     }
     if (fauxBold)
         ret << u"faux bold"_s;
-    if (fauxItalic)
+    if (fauxItalic && !reactNativeFauxItalicSkew(text))
         ret << u"faux italic"_s;
     if (scaled)
         ret << u"glyph scale"_s;
@@ -898,6 +931,21 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         horizontalAlignmentString(firstRun.alignment, {"'left'"_L1, "'right'"_L1, "'center'"_L1, "'justify'"_L1})});
     // Android adds the font's extra top/bottom padding unless told not to
     element->styles.append({"includeFontPadding"_L1, "false"_L1});
+    if (reactNativeFauxItalicSkew(text)) {
+        // Faux italic: the regular face slanted about the first baseline,
+        // which stays where Photoshop has it, not the family's italic face
+        // (whose glyphs are narrower and shaped differently)
+        const auto isFontStyle = [](const StyleProperty &s) { return s.name == "fontStyle"_L1; };
+        element->styles.removeIf(isFontStyle);
+        for (auto &span : element->children)
+            span.styles.removeIf(isFontStyle);
+        const qreal pivotY = baseline * verticalScale
+            - (qRound(baseline * verticalScale) - qFloor(baselineOffset));
+        element->styles.append({"transform"_L1,
+            u"[{ skewX: '%1deg' }]"_s.arg(reactNativeFauxItalicSkewDegrees)});
+        element->styles.append({"transformOrigin"_L1,
+            u"'0px %1px'"_s.arg(QString::number(qRound(pivotY * 10000) / 10000.0))});
+    }
     // A drop shadow (or outer glow) of the glyphs; nested spans inherit it
     outputShadows(text, ShadowTarget::Text, element);
     return true;
