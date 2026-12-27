@@ -383,7 +383,7 @@ void tst_PsdExporterLvglBake::policyFixtures_data()
     QTest::newRow("multiply") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
                               << QStringList() << 1;
     QTest::newRow("effects_shape") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
-                                   << QStringList { u"outer glow effect"_s, u"stroke effect"_s } << 1;
+                                   << QStringList { u"outer glow effect"_s } << 1; // the stroke is the outline
 }
 
 // PsdWriter-made documents (tests/auto/psdexporter/shared/policyfixtures.h):
