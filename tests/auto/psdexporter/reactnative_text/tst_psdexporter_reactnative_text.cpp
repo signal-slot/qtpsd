@@ -21,7 +21,7 @@ using namespace Qt::StringLiterals;
 //    small caps, newlines as a JS string, style runs as nested <Text> spans,
 //    faux italic as a skewX of the regular face;
 //  - text React Native cannot draw like Photoshop (warped, vertical,
-//    faux bold, list markers, emoji) keeps
+//    faux bold) keeps
 //    its native <Text>; the attribute it leaves out is reported through
 //    QPsdExporterPlugin::reportUnsupported() (unsupported_attributes.txt,
 //    read as "layer '<name>': <attribute>") and nothing is
@@ -91,6 +91,11 @@ void tst_ReactNativeText::addRows()
     // Faux italic: the regular face slanted 10 degrees (see italic())
     native("italic", 95.5, { u"transform: [{ skewX: '-10deg' }],"_s });       // 97.76
     native("faux_italic", 95.0, { u"transform: [{ skewX: '-10deg' }],"_s });  // 97.30
+    // List markers and colour emoji are drawn natively (scored in
+    // reactnative_text_style)
+    native("emoji", 96.0);                   // 97.99
+    native("list_bullet", 93.5);             // 95.45
+    native("list_numbered_mixed_fonts", 93.5);  // 95.69
 
     // Native <Text> with the attribute React Native cannot draw left out and
     // reported. These were the composite raster fallback (100.00 each)
@@ -103,10 +108,6 @@ void tst_ReactNativeText::addRows()
     // text/italic, rotated, horizontal_scale and vertical_scale are drawn
     // with the transform style: tests/auto/psdexporter/reactnative_text_transform
     // text/vertical is drawn as a column: tests/auto/psdexporter/reactnative_text_vertical
-    // The layer name is the three emoji U+1F600 U+1F680 U+2764 (UTF-8)
-    omitted("text/emoji.psd", "layer '\xF0\x9F\x98\x80\xF0\x9F\x9A\x80\xE2\x9D\xA4': color emoji glyphs", 34.0);                                        // 36.18
-    omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list marker", 91.0);     // 93.07
-    omitted("text/list_numbered_mixed_fonts.psd", "layer 'Regular Bold Italic': list marker", 84.0); // 86.03
     // Drawn on the warp's baseline curve (tst_psdexporter_reactnative_text_warp)
     omitted("text_warp/arc.psd", "layer 'WarpArc': text warp glyph shape", 96.0);          // 97.57
     omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp glyph shape", 97.1);    // 98.62
