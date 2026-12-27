@@ -854,9 +854,14 @@ private:
     // The LVGL blend mode emitted for the layer or group at index
     QString nativeBlendMode(const QModelIndex &index) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
+    // The label or span group of the given runs of the text layer
+    bool outputTextRuns(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element) const;
+    // List paragraphs at different indents: one label or span group each
+    bool outputTextParts(const QModelIndex &textIndex, const QList<int> &indents, Element *element) const;
     // Text whose runs differ in size, color, letter space or decoration:
     // an lv_spangroup with one span (child "lv_span") per run
-    void outputTextSpans(const QPsdTextLayerItem *text, const QRect &rect, Element *element) const;
+    void outputTextSpans(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
+                         const QRect &rect, Element *element) const;
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     // A custom path or an ellipse as an lv_canvas drawn with lv_draw_vector
@@ -2004,11 +2009,40 @@ static int lvglFauxBoldSpace(const QPsdTextLayerItem::Run &run)
     return qMax(1, qRound(run.font.pointSizeF() / 32.0));
 }
 
-// A run's letter space in whole px as the label or span draws it: its
-// tracking and its faux bold
-static int lvglRunLetterSpace(const QPsdTextLayerItem::Run &run)
+// All Caps: Photoshop sets the capitals with the font's OpenType capital
+// spacing (cpsp), which TinyTTF does not apply. psd-zoo text/all_caps
+// (Roboto 36 px): the glyphs are as wide as LVGL's, but each one starts
+// about 1.4 px further than the one before, as cpsp moves them (Qt's shaper:
+// "ALL CAPS" 162.1 px plain, 171.0 px with cpsp). The extra advance per
+// character, from the run's font with and without cpsp, is added to the
+// letter space of the label or span when the run is drawn from its own font
+// file (ownFont, ttfFace); the built-in Montserrat is wider than the font
+// already, and the spacing would only push it further from Photoshop
+// (all_caps: 77.01 with it, 83.77 without).
+static qreal lvglCapsSpacing(const QPsdTextLayerItem::Run &run, bool ownFont)
 {
-    return qRound(lvglLetterSpace(run.font)) + lvglFauxBoldSpace(run);
+    if (run.fontCaps != 2 || !ownFont)
+        return 0;
+    QString glyphs = run.text.toUpper();
+    glyphs.remove(u'\n');
+    glyphs.remove(u'\r');
+    glyphs.remove(QChar(0x2029));
+    glyphs = glyphs.trimmed();
+    if (glyphs.isEmpty())
+        return 0;
+    QFont font = run.font;
+    font.setPixelSize(qMax(1, qRound(run.font.pointSizeF())));
+    QFont spaced = font;
+    spaced.setFeature(QFont::Tag("cpsp"), 1);
+    const qreal extra = QFontMetricsF(spaced).horizontalAdvance(glyphs) - QFontMetricsF(font).horizontalAdvance(glyphs);
+    return extra > 0 ? extra / glyphs.size() : 0;
+}
+
+// A run's letter space in whole px as the label or span draws it: its
+// tracking, for All Caps the capital spacing, and its faux bold
+static int lvglRunLetterSpace(const QPsdTextLayerItem::Run &run, bool ownFont)
+{
+    return qRound(lvglLetterSpace(run.font) + lvglCapsSpacing(run, ownFont)) + lvglFauxBoldSpace(run);
 }
 
 // Small caps: the lower-case letters of a Small Caps run are drawn as
@@ -2039,7 +2073,7 @@ static int lvglBaselineShift(const QPsdTextLayerItem::Run &run)
 // shift, and Small Caps runs with lower-case letters, need an lv_spangroup
 // (LV_USE_SPAN) with one styled span per run; runs of one style are one
 // lv_label. Runs of white space alone (paragraph ends) do not count.
-static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs)
+static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs, bool ownFont)
 {
     const QPsdTextLayerItem::Run *first = nullptr;
     for (const auto &run : runs) {
@@ -2054,7 +2088,7 @@ static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs)
             continue;
         }
         if (run.font.pointSizeF() != first->font.pointSizeF() || run.color != first->color
-            || lvglRunLetterSpace(run) != lvglRunLetterSpace(*first)
+            || lvglRunLetterSpace(run, ownFont) != lvglRunLetterSpace(*first, ownFont)
             || run.underline != first->underline || run.strikethrough != first->strikethrough) {
             return true;
         }
@@ -2221,10 +2255,79 @@ void QPsdExporterLvglPlugin::applyTextTransform(const QPsdTextLayerItem *text, E
     attrs.insert("style_transform_pivot_y", QString::number(baselineFromTop));
 }
 
+// Width of the marker of a list item run at the whole pixel size of its
+// font. Photoshop draws bullets about as wide as U+2022 whatever the glyph
+// (QPsdTextLayerItem::Run::listBullet).
+static qreal lvglListMarkerAdvance(const QPsdTextLayerItem::Run &run)
+{
+    QFont font = run.listMarkerFont;
+    font.setPixelSize(qMax(1, qRound(run.listMarkerFont.pointSizeF())));
+    const QFontMetricsF fm(font);
+    const qreal advance = fm.horizontalAdvance(run.listMarker);
+    if (run.listBullet) {
+        const qreal bullet = fm.horizontalAdvance(QChar(0x2022));
+        if (advance > bullet && bullet > 0)
+            return bullet;
+    }
+    return advance;
+}
+
+// List paragraphs: Photoshop indents every line of a list item by the
+// widest marker of its list plus the list gap, from the paragraph start for a
+// top-level list; a nested list starts where the enclosing list's text
+// starts for bullets, one gap after the enclosing marker for numbered lists
+// (the geometry of the Flutter exporter). The marker itself is left out and
+// reported ("list marker"); the item's text is drawn at its indent: per run,
+// the indent in whole px. Empty when the text is no list or the indent is not
+// drawn: only left-aligned horizontal text that is not transformed, warped or
+// on a path, and in paragraph text only one indent for all paragraphs (the
+// box wraps every line at the same width).
+static QList<int> lvglListIndents(const QPsdTextLayerItem *text, bool transformed)
+{
+    const auto runs = text->runs();
+    if (runs.isEmpty() || transformed || text->orientation() != Qt::Horizontal || text->isWarped()
+        || !text->textPath().isEmpty())
+        return {};
+    if (std::none_of(runs.cbegin(), runs.cend(), [](const QPsdTextLayerItem::Run &run) { return run.listId >= 0; }))
+        return {};
+    for (const auto &run : runs) {
+        if ((run.alignment & Qt::AlignHorizontal_Mask & ~Qt::AlignAbsolute) != Qt::AlignLeft)
+            return {};
+    }
+    struct Geometry { qreal widest = 0; qreal markerX = 0; qreal textX = 0; bool bullet = false; bool placed = false; };
+    QHash<int, Geometry> lists;
+    for (const auto &run : runs) {
+        if (run.listId < 0)
+            continue;
+        auto &g = lists[run.listId];
+        g.bullet = run.listBullet;
+        if (!run.listMarker.isEmpty())
+            g.widest = std::max(g.widest, lvglListMarkerAdvance(run));
+    }
+    for (const auto &run : runs) {
+        if (run.listId < 0 || lists[run.listId].placed)
+            continue;
+        auto &g = lists[run.listId];
+        const auto parent = lists.constFind(run.listParentId);
+        if (parent != lists.constEnd() && parent->placed)
+            g.markerX = parent->markerX + run.listGap + (parent->bullet ? parent->widest : 0);
+        g.textX = g.markerX + g.widest + run.listGap;
+        g.placed = true;
+    }
+    QList<int> indents;
+    for (const auto &run : runs)
+        indents.append(run.listId >= 0 ? qRound(lists.value(run.listId).textX) : 0);
+    if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText
+        && std::any_of(indents.cbegin(), indents.cend(), [&](int i) { return i != indents.first(); }))
+        return {};
+    if (std::all_of(indents.cbegin(), indents.cend(), [](int i) { return i == 0; }))
+        return {};
+    return indents;
+}
+
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
-    const auto runs = text->runs();
     // On every return: the element is finished, rotate and scale it
     struct TransformAtEnd {
         const QPsdExporterLvglPlugin *plugin; const QPsdTextLayerItem *text; Element *element;
@@ -2233,6 +2336,113 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
 
     reportTextOmissions(text);
 
+    const QList<int> indents = lvglListIndents(text, lvglTextTransform(text).drawn);
+    if (indents.isEmpty())
+        return outputTextRuns(textIndex, text->runs(), element);
+    if (std::any_of(indents.cbegin(), indents.cend(), [&](int i) { return i != indents.first(); }))
+        return outputTextParts(textIndex, indents, element);
+
+    // One indent for every paragraph: the label or span group starts that
+    // much further right (a paragraph box keeps its right edge)
+    if (!outputTextRuns(textIndex, text->runs(), element))
+        return false;
+    auto &attrs = element->attributes;
+    attrs.insert("x", QString::number(attrs.value("x"_L1).toInt() + indents.first()));
+    bool fixedWidth = false;
+    const int width = attrs.value("width"_L1).toInt(&fixedWidth);
+    if (fixedWidth && text->textType() == QPsdTextLayerItem::TextType::ParagraphText)
+        attrs.insert("width", QString::number(qMax(1, width - indents.first())));
+    return true;
+}
+
+// List paragraphs at different indents (nested lists, or plain paragraphs
+// and list items in one text): the layer is a plain lv_obj with one label or
+// span group per run of consecutive paragraphs at one indent, each at its
+// indent and its first baseline where Photoshop's leading puts it
+bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const QList<int> &indents, Element *element) const
+{
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    const auto runs = text->runs();
+    const auto leadingOf = [](const QPsdTextLayerItem::Run &run) {
+        return run.lineHeight > 0 ? run.lineHeight : run.autoLeading * run.font.pointSizeF();
+    };
+    const auto isBreak = [](QChar c) { return c == u'\n' || c == u'\r' || c == QChar(0x2029); };
+
+    QList<Element> parts;
+    qreal baselineOffset = 0; // from the first baseline to the part's first line
+    qsizetype start = 0;
+    while (start < runs.size()) {
+        qsizetype end = start + 1;
+        while (end < runs.size() && indents.at(end) == indents.at(start))
+            ++end;
+        const QList<QPsdTextLayerItem::Run> partRuns = runs.mid(start, end - start);
+        // The part's text is drawn without the white space around it: line
+        // breaks before its first glyph move it down
+        qreal partOffset = baselineOffset;
+        bool glyphSeen = false;
+        for (qsizetype i = start; i < end; ++i) {
+            const QString &t = runs.at(i).text;
+            for (qsizetype c = 0; c < t.size(); ++c) {
+                if (isBreak(t.at(c))) {
+                    if (t.at(c) == u'\r' && c + 1 < t.size() && t.at(c + 1) == u'\n')
+                        continue;
+                    // The next line is the leading of its first run lower
+                    const auto &next = c + 1 < t.size() || i + 1 >= runs.size() ? runs.at(i) : runs.at(i + 1);
+                    baselineOffset += leadingOf(next);
+                    if (!glyphSeen)
+                        partOffset = baselineOffset;
+                } else if (!t.at(c).isSpace()) {
+                    glyphSeen = true;
+                }
+            }
+        }
+        if (glyphSeen) {
+            Element part;
+            if (!outputTextRuns(textIndex, partRuns, &part))
+                return false;
+            if (!part.type.isEmpty()) {
+                auto &attrs = part.attributes;
+                // The layer's opacity is the container's
+                attrs.remove("style_opa"_L1);
+                attrs.insert("x", QString::number(attrs.value("x"_L1).toInt() + indents.at(start)));
+                attrs.insert("y", QString::number(attrs.value("y"_L1).toInt() + qRound(partOffset)));
+                parts.append(part);
+            }
+        }
+        start = end;
+    }
+
+    // The container covers the parts: as wide as a centered label's box
+    // (outputText) from the text's left edge, as high as the parts reach
+    const QRect rect = computeTextBounds(text);
+    int top = rect.y();
+    int bottom = rect.y() + rect.height();
+    for (const Element &part : std::as_const(parts)) {
+        const int y = part.attributes.value("y"_L1).toInt();
+        top = qMin(top, y);
+        bottom = qMax(bottom, y + part.attributes.value("height"_L1).toInt());
+    }
+    element->type = "lv_obj";
+    if (!outputBase(textIndex, element, QRect(rect.x(), top, rect.width() * 2, bottom - top)))
+        return false;
+    element->attributes.insert("style_bg_opa", "0");
+    element->attributes.insert("style_border_width", "0");
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("style_radius", "0");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->attributes.insert("scrollable", "false");
+    for (Element &part : parts) {
+        part.attributes.insert("x", QString::number(part.attributes.value("x"_L1).toInt() - rect.x()));
+        part.attributes.insert("y", QString::number(part.attributes.value("y"_L1).toInt() - top));
+        element->children.append(part);
+    }
+    return true;
+}
+
+bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs,
+                                            Element *element) const
+{
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     if (runs.isEmpty())
         return true;
 
@@ -2240,12 +2450,12 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     const bool facesDiffer = std::any_of(runs.cbegin(), runs.cend(), [&](const QPsdTextLayerItem::Run &run) {
         return ttfFace(run.font).path != ttfFace(runs.first().font).path;
     });
-    if (lvglRunsNeedSpans(runs) || facesDiffer) {
+    if (lvglRunsNeedSpans(runs, ttfFace(runs.first().font).isValid()) || facesDiffer) {
         element->type = "lv_spangroup";
         const QRect rect = computeTextBounds(text);
         if (!outputBase(textIndex, element, rect))
             return false;
-        outputTextSpans(text, rect, element);
+        outputTextSpans(text, runs, rect, element);
         return true;
     }
 
@@ -2300,14 +2510,10 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     const RunFont labelFont = runFont(firstRun);
     element->attributes.insert("style_text_font", labelFont.value);
 
-    // Letter space in px, as Photoshop's tracking
+    // Letter space in px, as Photoshop's tracking (and All Caps' capital
+    // spacing, lvglCapsSpacing)
     {
-        const QFont &f = firstRun.font;
-        qreal ls = 0;
-        if (f.letterSpacingType() == QFont::AbsoluteSpacing)
-            ls = f.letterSpacing();
-        else if (f.letterSpacing() > 0.01)
-            ls = (f.letterSpacing() - 100.0) / 100.0 * f.pointSizeF();
+        const qreal ls = lvglLetterSpace(firstRun.font) + lvglCapsSpacing(firstRun, ttfFace(firstRun.font).isValid());
         if (qAbs(ls) > 0.01 || firstRun.fauxBold)
             element->attributes.insert("style_text_letter_space", QString::number(qRound(ls) + lvglFauxBoldSpace(firstRun)));
     }
@@ -2372,10 +2578,10 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
 // position and wrapping as outputText does for a label); every span carries
 // its run's color, Montserrat size, letter space and decoration. A span
 // keeps the line breaks of its run: the group does not break between spans.
-void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, const QRect &rect, Element *element) const
+void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
+                                             const QRect &rect, Element *element) const
 {
     usesSpans = true;
-    const auto runs = text->runs();
 
     // The runs' text, without the white space before the first glyph and
     // after the last one (as the label trims it)
@@ -2502,7 +2708,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         span.attributes.insert("style_text_font", shift != 0 ? shiftedFont(spanFont.value, shift) : spanFont.value);
         shiftUp = qMax(shiftUp, shift);
         shiftDown = qMax(shiftDown, -shift);
-        if (const int ls = lvglRunLetterSpace(run); ls != 0)
+        if (const int ls = lvglRunLetterSpace(run, ttfFace(run.font).isValid()); ls != 0)
             span.attributes.insert("style_text_letter_space", QString::number(ls));
         if (run.underline || run.strikethrough) {
             QStringList decor;
