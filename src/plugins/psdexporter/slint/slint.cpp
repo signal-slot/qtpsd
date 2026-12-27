@@ -1491,10 +1491,12 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             }
         } else {
             const QPen pen = shape->pen();
-            element->properties.insert("stroke-width", slintLength(slintStrokeWidth(pen, unitScale, false)));
-            if (!slintPlainPen(pen)) {
-                element->properties.insert("stroke", "transparent");
-            } else {
+            // Only a visible stroke is written. stroke-width on a fill-only
+            // Path (even with a transparent stroke) makes FemtoVG fit the
+            // viewbox into (width - stroke-width), shrinking the shape.
+            const qreal strokeWidth = slintStrokeWidth(pen, unitScale, false);
+            if (slintPlainPen(pen) && strokeWidth > 0 && pen.color().alpha() > 0) {
+                element->properties.insert("stroke-width", slintLength(strokeWidth));
                 element->properties.insert("stroke", pen.color().name());
                 // Path caps and joins are native; Slint's defaults (butt,
                 // miter) are left implicit so that such output is unchanged

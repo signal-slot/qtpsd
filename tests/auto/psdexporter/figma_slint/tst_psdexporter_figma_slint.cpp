@@ -47,6 +47,7 @@ private slots:
     void maskClipsPixels();
     void vectorPrecision_data();
     void vectorPrecision();
+    void vectorPixels();
         void styleBars();
     void styleCheckStroke();
     void fontWeights();
@@ -732,6 +733,9 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
         QVERIFY2(arc >= 0, qPrintable(name + " is not a Path of its node's size"_L1));
         const auto &e = els[arc];
         QCOMPARE(e.raw.value(u"fill"_s), firstFillColor(node));
+        // A fill-only Path has no stroke-width: FemtoVG would shrink its viewbox
+        QVERIFY2(!e.raw.contains(u"stroke-width"_s), qPrintable(name));
+        QVERIFY2(!e.raw.contains(u"stroke"_s), qPrintable(name));
         QCOMPARE(rawNumber(e, u"viewbox-x"_s), 0.);
         QCOMPARE(rawNumber(e, u"viewbox-y"_s), 0.);
         QCOMPARE(rawNumber(e, u"viewbox-width"_s), e.props.value("width"_L1));
@@ -1456,6 +1460,94 @@ void tst_PsdExporterFigmaSlint::maskClipsPixels()
     }
 }
 
+// Pixel probe of the Waveform (fill-only Path, no stroke-width): FemtoVG fits a
+// Path's viewbox into width - stroke-width, so a stray "stroke-width: 1px" used
+// to pull both ends of the 800px wave about 6.7px inwards. The left and right
+// ends of the drawn wave sit within ~1.5px of the node box. Skipped without
+// the capture tools (run under Xvfb like rotationArcsPixels).
+void tst_PsdExporterFigmaSlint::vectorPixels()
+{
+    const QString script = QFINDTESTDATA("../../../../scripts/slint2png.sh");
+    if (script.isEmpty())
+        QSKIP("scripts/slint2png.sh not found");
+    const QString viewer = qEnvironmentVariableIsEmpty("QTPSD_SLINT_VIEWER")
+        ? QStandardPaths::findExecutable(u"slint-viewer"_s)
+        : qEnvironmentVariable("QTPSD_SLINT_VIEWER");
+    if (viewer.isEmpty())
+        QSKIP("slint-viewer not found (set QTPSD_SLINT_VIEWER)");
+    if (qEnvironmentVariableIsEmpty("DISPLAY"))
+        QSKIP("DISPLAY is not set (run under Xvfb)");
+    if (QStandardPaths::findExecutable(u"xdotool"_s).isEmpty()
+        || QStandardPaths::findExecutable(u"import"_s).isEmpty())
+        QSKIP("xdotool or ImageMagick import not found");
+
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_vector, m_images.path()));
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+    const auto &els = ex.els;
+    QVERIFY(!els.isEmpty());
+    const QSize window(els[0].props.value("width"_L1), els[0].props.value("height"_L1));
+
+    const auto index = FigmaSynthetic::findLayer(&model, u"Waveform"_s);
+    QVERIFY(index.isValid());
+    const QRectF box = model.layerItem(index)->rect();
+    int wave = -1;
+    for (int i = 0; i < els.size(); ++i) {
+        if (els[i].type == "Path"_L1 && qAbs(els[i].props.value("width"_L1) - box.width()) <= 1
+            && qAbs(els[i].props.value("height"_L1) - box.height()) <= 1) {
+            QVERIFY2(wave < 0, "more than one Path of the Waveform's size");
+            wave = i;
+        }
+    }
+    QVERIFY(wave >= 0);
+
+    const QString png = out.filePath("render.png");
+    QProcess p;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(u"SLINT_VIEWER_BIN"_s, viewer);
+    p.setProcessEnvironment(env);
+    p.start(script, { out.filePath("MainWindow.slint"), png });
+    if (!p.waitForFinished(120000)) {
+        p.kill();
+        p.waitForFinished();
+        QSKIP("capture timed out");
+    }
+    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
+        QSKIP(qPrintable(u"capture failed: "_s + QString::fromUtf8(p.readAllStandardError())));
+    const QImage img = QImage(png).convertToFormat(QImage::Format_RGB32);
+    QVERIFY2(!isBlankCapture(img), "the capture is empty or a single colour (window not drawn)");
+    if (img.size() != window)
+        QSKIP(qPrintable(u"capture is %1x%2, the window %3x%4 (screen too small?)"_s
+                             .arg(img.width()).arg(img.height()).arg(window.width()).arg(window.height())));
+
+    // Columns inside the node's rows that have the fill colour
+    const QColor fill(0x1a, 0x66, 0xcc);
+    const QRectF abs(els[wave].abs, QSizeF(els[wave].props.value("width"_L1), els[wave].props.value("height"_L1)));
+    int left = img.width(), right = -1;
+    for (int y = qMax(0, int(abs.top())); y < qMin(img.height(), int(abs.bottom()) + 1); ++y) {
+        for (int x = qMax(0, int(abs.left()) - 20); x < qMin(img.width(), int(abs.right()) + 21); ++x) {
+            const QColor c(img.pixel(x, y));
+            if (qAbs(c.red() - fill.red()) < 40 && qAbs(c.green() - fill.green()) < 40
+                && qAbs(c.blue() - fill.blue()) < 40) {
+                left = qMin(left, x);
+                right = qMax(right, x);
+            }
+        }
+    }
+    QVERIFY2(right >= 0, "the Waveform is not drawn");
+    // The ends of the drawn wave are those of its path commands, in the
+    // node's own coordinates (viewbox = element size, no scaling)
+    double minX = 1e9, maxX = -1e9;
+    for (const QPointF &pt : pathPoints(els, wave)) {
+        minX = qMin(minX, pt.x());
+        maxX = qMax(maxX, pt.x());
+    }
+    QVERIFY2(qAbs(left - (abs.left() + minX)) <= 1.5, qPrintable(u"left end %1, expected %2"_s.arg(left).arg(abs.left() + minX)));
+    QVERIFY2(qAbs(right + 1 - (abs.left() + maxX)) <= 1.5, qPrintable(u"right end %1, expected %2"_s.arg(right + 1).arg(abs.left() + maxX)));
+}
+
 void tst_PsdExporterFigmaSlint::vectorPrecision_data()
 {
     QTest::addColumn<QString>("layerName");
@@ -1529,6 +1621,10 @@ void tst_PsdExporterFigmaSlint::vectorPrecision()
             candidates.append(i);
     QCOMPARE(candidates.size(), 1);
     const QList<int> cmds = commandsOf(candidates.first());
+    // Both layers are fill-only: no stroke-width (FemtoVG fits the viewbox
+    // into width - stroke-width and would shrink the shape)
+    QVERIFY2(!els[candidates.first()].raw.contains(u"stroke-width"_s), qPrintable(layerName));
+    QVERIFY2(!els[candidates.first()].raw.contains(u"stroke"_s), qPrintable(layerName));
 
     const auto near = [](double a, double b) { return qAbs(a - b) <= 0.01; };
     for (qsizetype k = 0; k < expected.size(); ++k) {
