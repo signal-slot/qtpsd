@@ -120,6 +120,13 @@ private:
     // Warped text on the warp's baseline curve (react-native-svg text);
     // false when the warp has no such curve and the text stays flat
     bool outputWarpedText(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element, ImportData *imports) const;
+
+    // Vertical point text as a column (verticalTextDrawn()): the <Text>
+    // turned a quarter clockwise, or per-character <Text>s for the upright
+    // CJK glyphs; false when the text is not drawn that way
+    bool outputVerticalText(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element, ImportData *imports) const;
+    // Set while outputVerticalText() lays the line out with outputText()
+    mutable bool verticalTextLine = false;
     QList<StyleProperty> textRunStyles(const QPsdTextLayerItem::Run &run) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     // How the fill of a shape layer is drawn (shapeFill())
@@ -782,6 +789,9 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
 
     // A warp that moves the baseline along a curve is drawn on that curve
     if (outputWarpedText(textIndex, runs, element, imports))
+        return true;
+    // Vertical text is set as a column
+    if (outputVerticalText(textIndex, runs, element, imports))
         return true;
 
     // One line advance for the whole layer: the largest of the runs
@@ -2187,6 +2197,379 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdShapeLayerItem 
     }
     svgDefs(svg).children.append(paint);
     return svgUrl(id);
+}
+
+namespace {
+
+// Vertical text (Photoshop's vertical type tool) is drawn as a column when
+// it is point text, unwarped and not on a path. Vertical paragraph (box)
+// text, warped vertical text and vertical text on a path stay horizontal
+// and are reported as "vertical text".
+bool verticalTextDrawn(const QPsdTextLayerItem *text)
+{
+    return text->orientation() == Qt::Vertical
+        && text->textType() == QPsdTextLayerItem::TextType::PointText
+        && !text->isWarped() && text->textPath().isEmpty();
+}
+
+// Characters Photoshop keeps upright in a column: the CJK scripts and their
+// full-width punctuation and symbols. Every other character is turned a
+// quarter clockwise with its line.
+bool isUprightInColumn(char32_t c)
+{
+    return (c >= 0x1100 && c <= 0x11FF)     // Hangul Jamo
+        || (c >= 0x2E80 && c <= 0x2FDF)     // CJK radicals, Kangxi radicals
+        || (c >= 0x2FF0 && c <= 0x303F)     // ideographic description, CJK symbols and punctuation
+        || (c >= 0x3040 && c <= 0x31FF)     // kana, Bopomofo, Hangul compatibility, kanbun, CJK strokes
+        || (c >= 0x3200 && c <= 0x4DBF)     // enclosed CJK, compatibility, extension A
+        || (c >= 0x4E00 && c <= 0x9FFF)     // CJK unified ideographs
+        || (c >= 0xA960 && c <= 0xA97F)     // Hangul Jamo extended A
+        || (c >= 0xAC00 && c <= 0xD7FF)     // Hangul syllables, Jamo extended B
+        || (c >= 0xF900 && c <= 0xFAFF)     // CJK compatibility ideographs
+        || (c >= 0xFE30 && c <= 0xFE4F)     // CJK compatibility forms
+        || (c >= 0xFF01 && c <= 0xFF60)     // full-width forms
+        || (c >= 0xFFE0 && c <= 0xFFE6)
+        || (c >= 0x20000 && c <= 0x3FFFF);  // CJK extensions B and later
+}
+
+// Upright characters whose glyph Photoshop replaces by its vertical form
+// (OpenType vert / vrt2) or moves to the upper right of its em box in a
+// column: CJK punctuation, brackets, the prolonged sound mark, small kana.
+// A <Text> style has no font feature for that.
+bool hasVerticalForm(char32_t c)
+{
+    switch (c) {
+    case 0x3001: case 0x3002:                   // 、。
+    case 0x301C: case 0x30FC:                   // 〜 ー
+    case 0xFF08: case 0xFF09: case 0xFF0C: case 0xFF0E: case 0xFF1A: case 0xFF1B:
+    case 0xFF3B: case 0xFF3D: case 0xFF5B: case 0xFF5D: case 0xFF5E: case 0xFF0D: case 0xFF1D:
+    // small kana
+    case 0x3041: case 0x3043: case 0x3045: case 0x3047: case 0x3049: case 0x3063:
+    case 0x3083: case 0x3085: case 0x3087: case 0x308E: case 0x3095: case 0x3096:
+    case 0x30A1: case 0x30A3: case 0x30A5: case 0x30A7: case 0x30A9: case 0x30C3:
+    case 0x30E3: case 0x30E5: case 0x30E7: case 0x30EE: case 0x30F5: case 0x30F6:
+        return true;
+    default:
+        return (c >= 0x3008 && c <= 0x3011) || (c >= 0x3014 && c <= 0x301B)
+            || (c >= 0x31F0 && c <= 0x31FF);    // brackets, small Katakana extensions
+    }
+}
+
+bool hasUprightVerticalGlyphs(const QPsdTextLayerItem *text)
+{
+    for (const auto &run : text->runs()) {
+        for (const char32_t c : run.text.toUcs4()) {
+            if (isUprightInColumn(c))
+                return true;
+        }
+    }
+    return false;
+}
+
+// The attributes of vertical text left out (reported in place of
+// reactNativeTextOmissions()' "vertical text"): all of the orientation when
+// the text is not drawn as a column, otherwise the vertical glyph forms of
+// the upright characters
+QStringList verticalTextOmissions(const QPsdTextLayerItem *text)
+{
+    if (!verticalTextDrawn(text))
+        return { u"vertical text"_s };
+    QStringList ret;
+    for (const auto &run : text->runs()) {
+        for (const char32_t c : run.text.toUcs4()) {
+            if (hasVerticalForm(c)) {
+                ret << u"vertical glyph forms"_s;
+                return ret;
+            }
+        }
+    }
+    return ret;
+}
+
+// Half the cap height of font at pixelSize: Photoshop centres the cap height
+// of the turned Latin glyphs of a column on its centre line, the x of the
+// text origin (the measure of the Flutter exporter, which matches psd-zoo
+// text/vertical). Without the face (no font database, as on a headless
+// Windows host, where Qt draws boxes one em high) a typical cap height of
+// 0.7 em is used instead.
+qreal columnHalfCapHeight(const QFont &font, qreal pixelSize)
+{
+    const qreal fallback = pixelSize * 0.35;
+    QRawFont raw = QRawFont::fromFont(font);
+    if (pixelSize <= 0 || !raw.isValid())
+        return fallback;
+    raw.setPixelSize(pixelSize);
+    const qreal capHeight = raw.capHeight();
+    if (capHeight <= 0 || capHeight >= pixelSize * 0.9)
+        return fallback;
+    return capHeight / 2;
+}
+
+// The horizontal advance of text in font at pixelSize, letter spacing apart
+qreal horizontalAdvance(const QFont &font, qreal pixelSize, const QString &text)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (pixelSize <= 0 || !raw.isValid()) {
+        QFont f = font;
+        f.setPixelSize(qMax(1, qRound(pixelSize)));
+        f.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+        return QFontMetricsF(f).horizontalAdvance(text);
+    }
+    raw.setPixelSize(pixelSize);
+    qreal advance = 0;
+    const auto glyphs = raw.glyphIndexesForString(text);
+    for (const QPointF &a : raw.advancesForGlyphIndexes(glyphs, QRawFont::KernedAdvances))
+        advance += a.x();
+    return advance;
+}
+
+// A run's letter spacing in document pixels (as textRunStyles() reads it)
+qreal runLetterSpacing(const QPsdTextLayerItem::Run &run)
+{
+    const qreal fontSize = run.font.pointSizeF();
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        qreal ls = run.font.letterSpacing();
+        if (fontSize > 0)
+            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
+        return qAbs(ls) > 0.01 ? ls : 0;
+    }
+    if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
+        const qreal ls = run.font.letterSpacing();
+        if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
+            return (ls - 100.0) / 100.0 * fontSize;
+    }
+    return 0;
+}
+
+// The style named name of element, or nullptr
+QPsdExporterReactNativePlugin::StyleProperty *findStyle(QPsdExporterReactNativePlugin::Element *element, QLatin1StringView name)
+{
+    for (auto &style : element->styles) {
+        if (style.name == name)
+            return &style;
+    }
+    return nullptr;
+}
+
+// A text shadow is offset in document space; inside a <Text> turned a
+// quarter clockwise, (x, y) on screen is (y, -x) in the text
+void unturnTextShadowOffset(QPsdExporterReactNativePlugin::Element *element)
+{
+    auto *style = findStyle(element, "textShadowOffset"_L1);
+    if (!style)
+        return;
+    // "{ width: x, height: y }" (outputShadows())
+    QString value = style->value.toString();
+    value.remove(u'{').remove(u'}').remove(u"width:"_s).remove(u"height:"_s);
+    const QStringList parts = value.split(u',');
+    bool okX = false, okY = false;
+    const qreal x = parts.value(0).trimmed().toDouble(&okX);
+    const qreal y = parts.value(1).trimmed().toDouble(&okY);
+    if (parts.size() != 2 || !okX || !okY)
+        return;
+    const auto num = [](qreal v) { return QString::number(qRound(v * 100) / 100.0); };
+    style->value = u"{ width: %1, height: %2 }"_s.arg(num(y), num(-x));
+}
+
+} // namespace
+
+bool QPsdExporterReactNativePlugin::outputVerticalText(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element, ImportData *imports) const
+{
+    const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    if (verticalTextLine || !text || runs.isEmpty() || !verticalTextDrawn(text))
+        return false;
+
+    // Parent-relative position, the same convention as computeBaseRect()
+    QPointF offset;
+    if (model()->layerHint(textIndex).type == QPsdExporterTreeItemModel::ExportHint::Merged) {
+        offset = adjustRectForMerge(textIndex, QRect()).topLeft();
+    } else if (textIndex.parent().isValid()) {
+        if (const auto *parentItem = model()->layerItem(textIndex.parent()))
+            offset = -QPointF(parentItem->rect().topLeft());
+    }
+    const QPointF origin = text->textOrigin() + offset;
+    const auto num = [](qreal v) { return qRound(v * 100) / 100.0; };
+    const auto firstVisible = std::find_if(runs.cbegin(), runs.cend(), [](const QPsdTextLayerItem::Run &run) {
+        return !run.text.trimmed().isEmpty();
+    });
+    const QPsdTextLayerItem::Run &first = firstVisible != runs.cend() ? *firstVisible : runs.first();
+    qreal maxSize = 0;
+    qreal leading = 0;
+    for (const auto &run : runs) {
+        maxSize = std::max(maxSize, run.font.pointSizeF());
+        leading = std::max(leading, runLeading(run));
+    }
+    if (leading <= 0)
+        leading = maxSize * 1.2;
+
+    // Photoshop sets each line as a column running down from the text
+    // origin; further lines are further columns to the left, one leading
+    // apart. Left, centre and right alignment of the line are top, centre
+    // and bottom alignment of the column about the origin.
+    const Qt::Alignment hAlign = first.alignment & Qt::AlignHorizontal_Mask;
+
+    if (!hasUprightVerticalGlyphs(text)) {
+        // Only turned glyphs: the horizontal <Text> of outputText(), turned
+        // a quarter clockwise about the text origin on its first baseline,
+        // so its top faces right and its lines go to the left; then moved
+        // left by half the cap height, which centres the caps on the origin
+        verticalTextLine = true;
+        const bool ok = outputText(textIndex, element, imports);
+        verticalTextLine = false;
+        if (!ok || element->type != "Text"_L1)
+            return ok;
+        auto *left = findStyle(element, "left"_L1);
+        auto *top = findStyle(element, "top"_L1);
+        auto *width = findStyle(element, "width"_L1);
+        if (!left || !top || !width)
+            return true;
+        // A box as long as the column (bounds() is the column, its long
+        // side the line), so the line does not wrap
+        const QRectF bounds = text->bounds();
+        const int oldWidth = width->value.toInt();
+        const int newWidth = qMax(oldWidth, qCeil((std::max(bounds.width(), bounds.height()) * 1.25 + 2 * maxSize) * horizontalScale));
+        const int grow = newWidth - oldWidth;
+        int l = left->value.toInt();
+        if (hAlign & Qt::AlignHCenter)
+            l -= grow / 2;
+        else if (hAlign & (Qt::AlignRight | Qt::AlignTrailing))
+            l -= grow;
+        left->value = l;
+        width->value = newWidth;
+        const qreal pivotX = origin.x() * horizontalScale - l;
+        const qreal pivotY = origin.y() * verticalScale - top->value.toInt();
+        const qreal halfCap = columnHalfCapHeight(first.font, first.font.pointSizeF() * fontScaleFactor);
+        unturnTextShadowOffset(element);
+        element->styles.append({"transform"_L1, u"[{ translateX: %1 }, { rotate: '90deg' }]"_s.arg(num(-halfCap))});
+        element->styles.append({"transformOrigin"_L1, u"'%1px %2px'"_s.arg(num(pivotX)).arg(num(pivotY))});
+        return true;
+    }
+
+    // Upright glyphs: a View of the column(s), each upright character a
+    // <Text> of its own centred on the column's centre line and one em (plus
+    // the tracking) below the previous one, each run of other characters a
+    // <Text> turned a quarter clockwise about the start of its baseline,
+    // with the caps centred on the centre line
+    struct Segment {
+        const QPsdTextLayerItem::Run *run;
+        QString text;
+        bool upright;
+        qreal advance;  // along the column, document pixels
+    };
+    QList<QList<Segment>> columns(1);
+    for (const auto &run : runs) {
+        const QString chars = run.fontCaps == 2 ? run.text.toUpper() : run.text;
+        const qreal size = run.font.pointSizeF();
+        const qreal spacing = runLetterSpacing(run);
+        const QList<uint> ucs4 = chars.toUcs4();
+        for (const uint c : ucs4) {
+            if (c == '\n' || c == '\r' || c == 0x2029 || c == 0x03) {
+                columns.append(QList<Segment>());
+                continue;
+            }
+            const QString ch = QString::fromUcs4(reinterpret_cast<const char32_t *>(&c), 1);
+            const bool upright = isUprightInColumn(c);
+            auto &column = columns.last();
+            if (upright || column.isEmpty() || column.last().upright || column.last().run != &run)
+                column.append({ &run, ch, upright, 0 });
+            else
+                column.last().text += ch;
+        }
+        for (auto &column : columns) {
+            for (auto &segment : column) {
+                if (segment.run != &run || segment.advance > 0)
+                    continue;
+                if (segment.upright)
+                    segment.advance = size + spacing;
+                else
+                    segment.advance = horizontalAdvance(run.font, size, segment.text) + spacing * segment.text.toUcs4().size();
+            }
+        }
+    }
+
+    QList<Element> children;
+    QRectF extent;
+    for (qsizetype i = 0; i < columns.size(); ++i) {
+        const auto &column = columns.at(i);
+        qreal length = 0;
+        for (const auto &segment : column)
+            length += segment.advance;
+        qreal y = origin.y();
+        if (hAlign & Qt::AlignHCenter)
+            y -= length / 2.0;
+        else if (hAlign & (Qt::AlignRight | Qt::AlignTrailing))
+            y -= length;
+        const qreal centreX = origin.x() - i * leading;
+        for (const auto &segment : column) {
+            const auto &run = *segment.run;
+            const qreal size = run.font.pointSizeF();
+            const qreal x = centreX + run.baselineShift;
+            extent = extent.united(QRectF(x - size, y, 2 * size, std::max(segment.advance, size)));
+            if (segment.text.trimmed().isEmpty()) {
+                y += segment.advance;
+                continue;
+            }
+            Element child;
+            child.type = "Text"_L1;
+            child.styles.append({"position"_L1, "'absolute'"_L1});
+            QList<StyleProperty> runStyles = textRunStyles(run);
+            if (segment.upright) {
+                // The em box of the character: a line box one em high, as
+                // wide as two, the glyph centred in it
+                runStyles.removeIf([](const StyleProperty &s) { return s.name == "letterSpacing"_L1; });
+                child.styles.append({"left"_L1, num((x - size) * horizontalScale)});
+                child.styles.append({"top"_L1, num(y * verticalScale)});
+                child.styles.append({"width"_L1, num(2 * size * horizontalScale)});
+                child.styles.append(runStyles);
+                child.styles.append({"lineHeight"_L1, num(size * fontScaleFactor)});
+                child.styles.append({"textAlign"_L1, "'center'"_L1});
+            } else {
+                const qreal px = size * fontScaleFactor;
+                const qreal ascent = lineAscentDescent(run.font, px).first;
+                const qreal halfCap = columnHalfCapHeight(run.font, px);
+                child.styles.append({"left"_L1, num((x - halfCap) * horizontalScale)});
+                child.styles.append({"top"_L1, num(y * verticalScale - ascent)});
+                child.styles.append({"width"_L1, qCeil((segment.advance * 1.5 + 2 * size) * horizontalScale)});
+                child.styles.append(runStyles);
+                child.styles.append({"textAlign"_L1, "'left'"_L1});
+            }
+            child.styles.append({"includeFontPadding"_L1, "false"_L1});
+            child.textContent = jsxText(segment.text);
+            outputShadows(text, ShadowTarget::Text, &child);
+            if (!segment.upright) {
+                unturnTextShadowOffset(&child);
+                const qreal px = size * fontScaleFactor;
+                child.styles.append({"transform"_L1, "[{ rotate: '90deg' }]"_L1});
+                child.styles.append({"transformOrigin"_L1, u"'0px %1px'"_s.arg(num(lineAscentDescent(run.font, px).first))});
+            }
+            children.append(child);
+            y += segment.advance;
+        }
+    }
+
+    // The View covers the column(s); the characters are in its pixels
+    const int left = qFloor(extent.left() * horizontalScale);
+    const int top = qFloor(extent.top() * verticalScale);
+    element->type = "View"_L1;
+    element->styles.append({"position"_L1, "'absolute'"_L1});
+    element->styles.append({"left"_L1, left});
+    element->styles.append({"top"_L1, top});
+    element->styles.append({"width"_L1, qCeil(extent.right() * horizontalScale) - left});
+    element->styles.append({"height"_L1, qCeil(extent.bottom() * verticalScale) - top});
+    if (auto opac = displayOpacity(text))
+        element->styles.append({"opacity"_L1, *opac});
+    if (const QString mix = layerMixBlendMode(text); !mix.isEmpty())
+        element->styles.append({"mixBlendMode"_L1, mix});
+    for (auto &child : children) {
+        for (auto &style : child.styles) {
+            if (style.name == "left"_L1)
+                style.value = num(style.value.toDouble() - left);
+            else if (style.name == "top"_L1)
+                style.value = num(style.value.toDouble() - top);
+        }
+        element->children.append(child);
+    }
+    return true;
 }
 
 bool QPsdExporterReactNativePlugin::outputWarpedText(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element, ImportData *imports) const
@@ -3668,8 +4051,19 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(item);
     if (!text)
         return;
-    for (const QString &attribute : reactNativeTextOmissions(text))
+    for (const QString &attribute : reactNativeTextOmissions(text)) {
+        // Vertical text drawn as a column leaves out only what
+        // verticalTextOmissions() names
+        if (attribute == "vertical text"_L1) {
+            for (const QString &vertical : verticalTextOmissions(text))
+                reportOmitted(item, vertical);
+            continue;
+        }
+        // (the column of upright glyphs shifts each run by its own)
+        if (attribute == "baseline shift"_L1 && verticalTextDrawn(text) && hasUprightVerticalGlyphs(text))
+            continue;
         reportOmitted(item, attribute);
+    }
 }
 
 bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
