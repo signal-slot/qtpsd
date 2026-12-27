@@ -235,6 +235,10 @@ void tst_LvglGuardText::text()
     QVERIFY2(labels >= textLayers,
              qPrintable(u"%1: %2 text layers, %3 lv_label or lv_spangroup"_s.arg(file).arg(textLayers).arg(labels)));
     // images/ holds only image layers (no baked text)
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, e.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
     QVERIFY2(e.images.size() <= imageLayers,
              qPrintable(u"%1: %2 image layers, images/ holds %3"_s.arg(file).arg(imageLayers)
                             .arg(e.images.join(u", "_s))));

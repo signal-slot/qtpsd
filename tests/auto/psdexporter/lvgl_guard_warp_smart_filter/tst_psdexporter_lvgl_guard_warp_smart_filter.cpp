@@ -222,6 +222,10 @@ void tst_LvglGuardWarpSmartFilter::score()
         QVERIFY2(labels >= counts.warped.size(), "warped text is not a label");
 
     // images/ holds only image layers (smart objects and linked images are image layers)
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, s.exportInfo.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
     QVERIFY2(s.exportInfo.images.size() <= counts.images,
              qPrintable(u"%1 image files for %2 image layers: %3"_s.arg(s.exportInfo.images.size())
                                 .arg(counts.images).arg(s.exportInfo.images.join(u", "_s))));

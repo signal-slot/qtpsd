@@ -194,6 +194,10 @@ void tst_LvglGuardLayer::scored()
              qPrintable(u"%1: %2 visible layers, %3 objects"_s.arg(file).arg(visible).arg(created)));
 
     // images/ holds image layers only: never more files than image layers
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, info.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
     QVERIFY2(info.images.size() <= imageLayers,
              qPrintable(u"%1: %2 image files for %3 image layers: %4"_s.arg(file).arg(info.images.size())
                         .arg(imageLayers).arg(info.images.join(u", "_s))));
