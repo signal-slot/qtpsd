@@ -928,6 +928,11 @@ private:
     // with the linear gradient of the L1 distance in its quadrant
     void outputDiamondQuadrants(const QPsdShapeLayerItem *shape, const QPsdShapeLayerItem::FillGradient &fill,
                                 const QRect &box, int inset, Element *el) const;
+    // A pattern fill: the tile of the pattern, saved once per pattern id, as
+    // the tiled bg_image of a child of el (box: el's canvas rect, inset: its
+    // border width), scaled and rotated by the fill's scale and angle with
+    // style transforms. False without the tile.
+    bool outputPatternFill(const QPsdShapeLayerItem *shape, const QRect &box, int inset, Element *el) const;
     // A linear stripes gradient fill of a right angle along el (box: its
     // canvas rect): the runs of one colour, [from, to) along the axis
     struct StripeRun {
@@ -2474,9 +2479,14 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             reportUnsupported(shape, u"diamond gradient fill"_s);
         else if (bs != Qt::NoBrush && bs != Qt::SolidPattern)
             reportUnsupported(shape, u"fill"_s);
-        else if (bs == Qt::NoBrush && !shape->vscgPatternId().isEmpty())
-            reportUnsupported(shape, u"pattern fill"_s);
     }
+    // A pattern fill is drawn from its tile, by a box (not by a custom path)
+    const bool patternFill = !gradient && shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty()
+            && !model()->guiLayerTreeItemModel()->patternImage(shape->vscgPatternId()).isNull()
+            && path.type != QPsdAbstractLayerItem::PathInfo::Path;
+    if (!gradient && !diamondFill && !patternFill && shape->brush().style() == Qt::NoBrush
+        && !shape->vscgPatternId().isEmpty())
+        reportUnsupported(shape, u"pattern fill"_s);
 
     if (!shape->layerMask().isNull())
         reportUnsupported(shape, u"layer mask"_s);
@@ -2514,6 +2524,13 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             const int inset = hasPen ? qRound(computeStrokeWidth(shape->pen(), unitScale)) : 0;
             outputDiamondQuadrants(shape, fill, box, inset, el);
             fillChildren = true;
+        } else if (patternFill) {
+            el->attributes.insert("style_bg_opa", "0");
+            const int inset = hasPen ? qRound(computeStrokeWidth(shape->pen(), unitScale)) : 0;
+            if (outputPatternFill(shape, box, inset, el))
+                fillChildren = true;
+            else
+                reportUnsupported(shape, u"pattern fill"_s);
         } else if (hasFill) {
             QColor color = shape->brush().color();
             el->attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
@@ -3621,6 +3638,78 @@ void QPsdExporterLvglPlugin::outputStripeBands(const StripeRuns &runs, const QRe
     }
 }
 
+bool QPsdExporterLvglPlugin::outputPatternFill(const QPsdShapeLayerItem *shape, const QRect &box, int inset,
+                                               Element *el) const
+{
+    const QString patternId = shape->vscgPatternId();
+    const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
+    if (tile.isNull() || tile.width() <= 0 || tile.height() <= 0)
+        return false;
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    // One file per pattern id, shared by every layer that uses the pattern
+    const QString name = imageStore.save(imageFileName(u"pattern_%1"_s.arg(patternId), "PNG"_L1, patternId.toUtf8()),
+                                         tile, "PNG");
+    if (name.isEmpty())
+        return false;
+    const QString imageName = QFileInfo(name).completeBaseName();
+    const bool known = std::any_of(exportedImages.cbegin(), exportedImages.cend(),
+                                   [&](const auto &pair) { return pair.first == imageName; });
+    if (!known)
+        exportedImages.append(qMakePair(imageName, name));
+
+    qreal scale = shape->vscgPatternScale();
+    if (scale <= 0)
+        scale = 1;
+    const qreal angle = shape->vscgPatternAngle();
+    const QRectF content(box.x() + inset, box.y() + inset, box.width() - 2 * inset, box.height() - 2 * inset);
+    if (content.isEmpty())
+        return false;
+
+    // The tile space (pixels of the tile) in the document: scaled, then
+    // rotated counterclockwise by the angle, about the document origin
+    QTransform t;
+    if (angle != 0)
+        t.rotate(-angle);
+    t.scale(scale, scale);
+    const QRectF bounds = t.inverted().mapRect(content);
+    const int tw = tile.width();
+    const int th = tile.height();
+    const int bx = int(std::floor(bounds.left() / tw)) * tw;
+    const int by = int(std::floor(bounds.top() / th)) * th;
+    const int w = int(std::ceil(bounds.right())) - bx;
+    const int h = int(std::ceil(bounds.bottom())) - by;
+    if (w <= 0 || h <= 0 || qint64(w) * h > 64 * 1024 * 1024)
+        return false;
+
+    prepareFillChildren(el, inset);
+    Element child;
+    child.type = "lv_obj";
+    child.attributes.insert("x", QString::number(qRound(bx - content.x())));
+    child.attributes.insert("y", QString::number(qRound(by - content.y())));
+    child.attributes.insert("width", QString::number(w));
+    child.attributes.insert("height", QString::number(h));
+    child.attributes.insert("style_bg_opa", "0");
+    child.attributes.insert("style_bg_image_src", imageName);
+    child.attributes.insert("style_bg_image_tiled", "true");
+    child.attributes.insert("style_border_width", "0");
+    child.attributes.insert("style_pad_all", "0");
+    child.attributes.insert("style_radius", "0");
+    child.attributes.insert("scrollbar_mode", "off");
+    if (angle != 0 || scale != 1) {
+        child.attributes.insert("style_transform_pivot_x", QString::number(-bx));
+        child.attributes.insert("style_transform_pivot_y", QString::number(-by));
+        if (angle != 0)
+            child.attributes.insert("style_transform_rotation", QString::number(qRound(-angle * 10)));
+        if (scale != 1) {
+            const QString s = QString::number(qRound(scale * 256));
+            child.attributes.insert("style_transform_scale_x", s);
+            child.attributes.insert("style_transform_scale_y", s);
+        }
+    }
+    el->children.append(child);
+    return true;
+}
+
 void QPsdExporterLvglPlugin::prepareFillChildren(Element *el, int inset)
 {
     el->attributes.insert("style_pad_all", "0");
@@ -3994,6 +4083,10 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_text_opa(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_text_decor"_L1) {
             out << ipad << "lv_obj_set_style_text_decor(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_bg_image_src"_L1) {
+            out << ipad << "lv_obj_set_style_bg_image_src(" << var << ", \"" << imageSourcePath(value) << "\", 0);\n";
+        } else if (key == "style_bg_image_tiled"_L1) {
+            out << ipad << "lv_obj_set_style_bg_image_tiled(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_image_recolor"_L1) {
             out << ipad << "lv_obj_set_style_image_recolor(" << var << ", lv_color_hex(" << value << "), 0);\n";
         } else if (key == "style_image_recolor_opa"_L1) {

@@ -74,11 +74,11 @@ static const Row rows[] = {
     {"fill/multiple_solid_colors.psd", 98.5}, // measured 100.00
     {"fill/opacity.psd", 98.5}, // measured 100.00
     {"fill/opacity_1.psd", 98.5}, // measured 100.00
-    {"fill/pattern.psd", 0}, // measured 0.00, smoke only; reported omission: Pattern Fill: pattern fill
-    {"fill/pattern_angle_0.psd", 40.67}, // measured 42.17; reported omission: Pattern Fill 1: pattern fill
-    {"fill/pattern_angle_30.psd", 56.99}, // measured 58.49; reported omission: Pattern Fill 1: pattern fill
-    {"fill/pattern_angle_45_scale_50.psd", 86.34}, // measured 87.84; reported omission: Pattern Fill 1: pattern fill
-    {"fill/pattern_angle_negative_scale_200.psd", 35.16}, // measured 36.66; reported omission: Pattern Fill 1: pattern fill
+    {"fill/pattern.psd", 98.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_0.psd", 98.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_30.psd", 98.49}, // measured 99.99 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_45_scale_50.psd", 98.48}, // measured 99.98 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_negative_scale_200.psd", 98.42}, // measured 99.92 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
     {"fill/solid_color_fill.psd", 98.5}, // measured 100.00
     {"fill/vs_opacity.psd", 98.5}, // measured 100.00
     {"shape/circle.psd", 98.5}, // measured 100.00
@@ -92,7 +92,7 @@ static const Row rows[] = {
     {"shape/multiple_paths.psd", 98.5}, // measured 100.00
     {"shape/no_fill.psd", 98.5}, // measured 100.00
     {"shape/path_bezier.psd", 98.5}, // measured 100.00
-    {"shape/pattern_fill_angle.psd", 58.37}, // measured 59.87; reported omission: Ellipse 1: pattern fill
+    {"shape/pattern_fill_angle.psd", 98.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
     {"shape/rect_full.psd", 98.5}, // measured 100.00
     {"shape/rect_small.psd", 98.5}, // measured 100.00
     {"shape/saved_path.psd", 98.5}, // measured 100.00

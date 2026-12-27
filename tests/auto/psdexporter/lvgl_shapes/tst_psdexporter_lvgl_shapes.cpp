@@ -35,6 +35,8 @@ private slots:
     void strokedRoundedRect();
     void unsupportedStaysNative_data();
     void unsupportedStaysNative();
+    void patternFillDrawn_data();
+    void patternFillDrawn();
 
 private:
     // What an export of a file with a single shape layer kept and reported
@@ -402,8 +404,6 @@ void tst_PsdExporterLvglShapes::unsupportedStaysNative_data()
 {
     QTest::addColumn<QString>("psd");
     QTest::addColumn<QString>("attribute");
-    QTest::newRow("pattern_fill_angle") << "shape/pattern_fill_angle.psd" << "pattern fill";
-    QTest::newRow("fill_pattern") << "fill/pattern.psd" << "pattern fill";
     QTest::newRow("multiple_masks") << "mask/multiple_masks.psd" << "layer mask";
     QTest::newRow("stroke_pattern_angle") << "shape/stroke_pattern_angle.psd" << "pattern stroke";
 }
@@ -421,6 +421,36 @@ void tst_PsdExporterLvglShapes::unsupportedStaysNative()
         // No solid border stands in for the pattern
         QVERIFY2(!e.code.contains("lv_obj_set_style_border_color(obj_"), qPrintable(e.code));
     }
+}
+
+// A pattern fill is drawn by the tiled tile of the pattern (the only image
+// written besides image layers), rotated and scaled by style transforms
+void tst_PsdExporterLvglShapes::patternFillDrawn_data()
+{
+    QTest::addColumn<QString>("psd");
+    QTest::newRow("pattern_fill_angle") << "shape/pattern_fill_angle.psd";
+    QTest::newRow("fill_pattern") << "fill/pattern.psd";
+    QTest::newRow("fill_pattern_angle_30") << "fill/pattern_angle_30.psd";
+}
+
+void tst_PsdExporterLvglShapes::patternFillDrawn()
+{
+    QFETCH(QString, psd);
+    QTemporaryDir tmp;
+    const ShapeExport e = exportShape(psd, QDir(tmp.path()));
+    QVERIFY(!e.code.isEmpty());
+    QCOMPARE(e.code.count("lv_image_create("), e.imageLayers);
+    QVERIFY2(e.code.contains("lv_obj_set_style_bg_image_tiled("), qPrintable(e.code));
+    QVERIFY2(e.code.contains("lv_obj_set_style_bg_image_src("), qPrintable(e.code));
+    int tiles = 0;
+    for (const QString &png : e.pngs) {
+        if (png.startsWith("pattern_"_L1))
+            ++tiles;
+    }
+    QCOMPARE(tiles, 1);
+    QVERIFY2(e.pngs.size() <= e.imageLayers + tiles, qPrintable(e.pngs.join(", ")));
+    QVERIFY2(!e.omitted.contains(QPsdExporterPlugin::UnsupportedAttribute { e.shapeName, u"pattern fill"_s }),
+             qPrintable(e.shapeName));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglShapes)
