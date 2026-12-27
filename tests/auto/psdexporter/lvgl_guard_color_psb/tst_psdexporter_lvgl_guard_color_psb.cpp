@@ -83,7 +83,7 @@ const Row rows[] = {
     { "color_mode/lab_mode.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "color_mode/lab_with_layers.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "color_mode/multichannel_mode.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/artboards.psb", 68.26, true }, // measured 69.76, 0 image files, 0 omissions reported
+    { "psb/artboards.psb", 98.50, true }, // measured 100.00 (69.76 before the artboards were clipped lv_obj containers with their background), 0 image files, 0 omissions reported
     { "psb/blank.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/clarity_and_grain.psb", 98.43, true }, // measured 99.93, 1 image files, 2 omissions reported (Clarity and dehaze 1: adjustment layer clrd; Grain 1: adjustment layer grnA)
     { "psb/cmyk.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported

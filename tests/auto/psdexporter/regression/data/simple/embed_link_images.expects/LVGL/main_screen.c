@@ -18,59 +18,64 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_0 = lv_obj_create(root);
         lv_obj_set_pos(obj_0, 0, 0);
         lv_obj_set_size(obj_0, 320, 240);
+        lv_obj_remove_flag(obj_0, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_0, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_style_bg_color(obj_0, lv_color_hex(0xf9cff4), 0);
         lv_obj_set_style_bg_opa(obj_0, 255, 0);
-    }
-    {
-        lv_obj_t * obj_1 = lv_image_create(root);
-        lv_obj_set_pos(obj_1, 40, 80);
-        lv_obj_set_size(obj_1, 64, 46);
-        lv_image_set_src(obj_1, "A:images/qtquick.png");
-    }
-    {
-        lv_obj_t * obj_2 = lv_image_create(root);
-        lv_obj_set_pos(obj_2, 12, -24);
-        lv_obj_set_size(obj_2, 128, 128);
-        lv_image_set_pivot(obj_2, 64, 64);
-        lv_image_set_scale_x(obj_2, 128);
-        lv_image_set_scale_y(obj_2, 128);
-        lv_image_set_src(obj_2, "A:images/qtquick_1.png");
-    }
-    {
-        lv_obj_t * obj_3 = lv_image_create(root);
-        lv_obj_set_pos(obj_3, 40, 150);
-        lv_obj_set_size(obj_3, 64, 46);
-        lv_image_set_src(obj_3, "A:images/7c7c45584dc3695d.png");
-    }
-    {
-        lv_obj_t * obj_4 = lv_image_create(root);
-        lv_obj_set_pos(obj_4, 104, 39);
-        lv_obj_set_size(obj_4, 128, 128);
-        lv_image_set_pivot(obj_4, 64, 64);
-        lv_image_set_scale_x(obj_4, 128);
-        lv_image_set_scale_y(obj_4, 128);
-        lv_image_set_src(obj_4, "A:images/slint.png");
-    }
-    {
-        lv_obj_t * obj_5 = lv_image_create(root);
-        lv_obj_set_pos(obj_5, 150, 149);
-        lv_obj_set_size(obj_5, 36, 48);
-        lv_image_set_src(obj_5, "A:images/55f66e81a5e64db8.png");
-    }
-    {
-        lv_obj_t * obj_6 = lv_image_create(root);
-        lv_obj_set_pos(obj_6, 197, 38);
-        lv_obj_set_size(obj_6, 128, 128);
-        lv_image_set_pivot(obj_6, 64, 64);
-        lv_image_set_scale_x(obj_6, 100);
-        lv_image_set_scale_y(obj_6, 100);
-        lv_image_set_src(obj_6, "A:images/flutter.png");
-    }
-    {
-        lv_obj_t * obj_7 = lv_image_create(root);
-        lv_obj_set_pos(obj_7, 240, 152);
-        lv_obj_set_size(obj_7, 32, 40);
-        lv_image_set_src(obj_7, "A:images/flutter_pixeled.png");
+        lv_obj_set_style_border_width(obj_0, 0, 0);
+        lv_obj_set_style_pad_all(obj_0, 0, 0);
+        lv_obj_set_style_radius(obj_0, 0, 0);
+        {
+            lv_obj_t * obj_1 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_1, 40, 80);
+            lv_obj_set_size(obj_1, 64, 46);
+            lv_image_set_src(obj_1, "A:images/qtquick.png");
+        }
+        {
+            lv_obj_t * obj_2 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_2, 12, -24);
+            lv_obj_set_size(obj_2, 128, 128);
+            lv_image_set_pivot(obj_2, 64, 64);
+            lv_image_set_scale_x(obj_2, 128);
+            lv_image_set_scale_y(obj_2, 128);
+            lv_image_set_src(obj_2, "A:images/qtquick_1.png");
+        }
+        {
+            lv_obj_t * obj_3 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_3, 40, 150);
+            lv_obj_set_size(obj_3, 64, 46);
+            lv_image_set_src(obj_3, "A:images/7c7c45584dc3695d.png");
+        }
+        {
+            lv_obj_t * obj_4 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_4, 104, 39);
+            lv_obj_set_size(obj_4, 128, 128);
+            lv_image_set_pivot(obj_4, 64, 64);
+            lv_image_set_scale_x(obj_4, 128);
+            lv_image_set_scale_y(obj_4, 128);
+            lv_image_set_src(obj_4, "A:images/slint.png");
+        }
+        {
+            lv_obj_t * obj_5 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_5, 150, 149);
+            lv_obj_set_size(obj_5, 36, 48);
+            lv_image_set_src(obj_5, "A:images/55f66e81a5e64db8.png");
+        }
+        {
+            lv_obj_t * obj_6 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_6, 197, 38);
+            lv_obj_set_size(obj_6, 128, 128);
+            lv_image_set_pivot(obj_6, 64, 64);
+            lv_image_set_scale_x(obj_6, 100);
+            lv_image_set_scale_y(obj_6, 100);
+            lv_image_set_src(obj_6, "A:images/flutter.png");
+        }
+        {
+            lv_obj_t * obj_7 = lv_image_create(obj_0);
+            lv_obj_set_pos(obj_7, 240, 152);
+            lv_obj_set_size(obj_7, 32, 40);
+            lv_image_set_src(obj_7, "A:images/flutter_pixeled.png");
+        }
     }
     return root;
 }
