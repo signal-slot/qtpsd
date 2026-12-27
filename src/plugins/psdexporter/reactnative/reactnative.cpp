@@ -144,7 +144,18 @@ private:
     struct BoxShadows {
         QStringList outer;
         QStringList inset;
+        // Drop and inner shadows blending other than Normal: each is a View
+        // of its own with the mixBlendMode (appendBlendedShadows())
+        struct Blended {
+            QString entry;
+            QString mixBlendMode;
+            bool inset = false;
+        };
+        QList<Blended> blended;
     };
+    // The blended shadows as Views of the box (box's position, size, opacity,
+    // transform and corner radii) below (drop) and above (inner) element
+    static void appendBlendedShadows(Element *element, const Element &box, const BoxShadows &shadows);
     BoxShadows outputShadows(const QPsdAbstractLayerItem *item, ShadowTarget target, Element *element) const;
     static void appendBoxShadow(Element *element, const QStringList &entries);
     // Append element to the children of parent between its below and above
@@ -269,6 +280,8 @@ bool isSkipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
     return false;
 }
 
+bool hasBlendedShadow(const QPsdAbstractLayerItem *item);
+
 // A layer or group a child of which blends with something other than Normal
 bool hasBlendedDescendant(const QPsdExporterTreeItemModel *model, const QModelIndex &folder)
 {
@@ -277,7 +290,7 @@ bool hasBlendedDescendant(const QPsdExporterTreeItemModel *model, const QModelIn
         const auto *item = model->layerItem(child);
         if (!item || !item->isVisible())
             continue;
-        if (!isPlainBlendMode(effectiveBlendMode(item)))
+        if (!isPlainBlendMode(effectiveBlendMode(item)) || hasBlendedShadow(item))
             return true;
         // blends inside a pass-through group reach this group's backdrop
         if (item->type() == QPsdAbstractLayerItem::Folder
@@ -1712,6 +1725,29 @@ QString shadowBlendProblem(const LayerShadow &s)
     return u"blend mode %1"_s.arg(blendModeName(s.blendMode));
 }
 
+// The mixBlendMode of a drop or inner shadow drawn by a View of its own
+// (empty when the shadow blends Normal, see shadowBlendProblem(), or React
+// Native has no such mode)
+QString shadowMixBlendMode(const LayerShadow &s)
+{
+    if (s.kind == LayerShadow::OuterGlow || shadowBlendProblem(s).isEmpty())
+        return {};
+    return mixBlendModeValue(s.blendMode);
+}
+
+// Has the layer a drop or inner shadow that may blend with what lies below
+// it (a View with a mixBlendMode): its group is then its blending backdrop
+bool hasBlendedShadow(const QPsdAbstractLayerItem *item)
+{
+    if (item->type() == QPsdAbstractLayerItem::Folder)
+        return false;
+    bool handled = false;
+    const auto shadows = layerShadows(item, 0, &handled);
+    return std::any_of(shadows.cbegin(), shadows.cend(), [](const LayerShadow &s) {
+        return !shadowMixBlendMode(s).isEmpty();
+    });
+}
+
 // The shadow offset from the light angle and distance (the shadow falls
 // away from the light)
 QPointF shadowOffset(const LayerShadow &s)
@@ -1991,11 +2027,15 @@ QPsdExporterReactNativePlugin::Element vectorMaskFill(const QPsdShapeLayerItem *
 //        box, inner shadows inset), the element's box being the layer's alpha
 //  Text  textShadowColor/Offset/Radius for one drop shadow (else one outer
 //        glow) on the glyphs
-// What blends other than Normal (or Multiply in black, which is the same),
-// and everything with target None (an Svg path, a shape without a fill,
-// pixels that do not fill the layer rect), is left out and reported
-// ("<effect> effect"), as is any attribute the native shadow lacks (noise, contour,
-// the spread of a text shadow).
+// A drop or inner shadow of a View blending other than Normal (or Multiply
+// in black, which is the same) is returned in blended: a View of the same
+// box with only that boxShadow and the shadow's mixBlendMode
+// (appendBlendedShadows()). Other blends (modes React Native lacks, a Text
+// or an outer glow not blending Normal) and everything with target None (an
+// Svg path, a shape without a fill, pixels that do not fill the layer rect)
+// are left out and reported ("<effect> effect"), as is any attribute the
+// native shadow lacks (noise, contour, the spread of a text shadow, a
+// knockout the target does not do under a fill below full opacity).
 //
 // Photoshop spreads the alpha by size × spread and blurs it by the rest of
 // the size; CSS and React Native spread by spreadDistance and blur with a
@@ -2033,7 +2073,10 @@ QPsdExporterReactNativePlugin::BoxShadows QPsdExporterReactNativePlugin::outputS
             reportOmitted(item, u"%1 effect"_s.arg(name));
             continue;
         }
-        if (const QString problem = shadowBlendProblem(s); !problem.isEmpty()) {
+        // A drop or inner shadow of a View blending other than Normal is a
+        // View of its own blending with mixBlendMode
+        const QString mix = target == ShadowTarget::View ? shadowMixBlendMode(s) : QString();
+        if (const QString problem = shadowBlendProblem(s); !problem.isEmpty() && mix.isEmpty()) {
             reportOmitted(item, u"%1 effect"_s.arg(name));
             continue;
         }
@@ -2045,6 +2088,15 @@ QPsdExporterReactNativePlugin::BoxShadows QPsdExporterReactNativePlugin::outputS
             reportOmitted(item, u"%1 effect noise"_s.arg(name));
         if (!s.linearContour)
             reportOmitted(item, u"%1 effect contour"_s.arg(name));
+        // Under a fill below full opacity Photoshop shows the drop shadow
+        // unless the layer knocks it out; a boxShadow is always knocked out
+        // under its box, a textShadow never under its glyphs
+        if (s.kind == LayerShadow::Drop && item->fillOpacity() < 1) {
+            if (target == ShadowTarget::View && !s.knockout)
+                reportOmitted(item, u"%1 effect knockout off"_s.arg(name));
+            else if (target == ShadowTarget::Text && s.knockout)
+                reportOmitted(item, u"%1 effect knockout"_s.arg(name));
+        }
 
         QColor color = s.color;
         color.setAlphaF(s.opacity);
@@ -2064,7 +2116,10 @@ QPsdExporterReactNativePlugin::BoxShadows QPsdExporterReactNativePlugin::outputS
                                   .arg(num(offset.x() * horizontalScale), num(offset.y() * verticalScale),
                                        num(blur), num(spread), colorValue(color),
                                        s.kind == LayerShadow::Inner ? u", inset: true"_s : QString());
-        (s.kind == LayerShadow::Inner ? ret.inset : ret.outer).append(entry);
+        if (!mix.isEmpty())
+            ret.blended.append({ entry, mix, s.kind == LayerShadow::Inner });
+        else
+            (s.kind == LayerShadow::Inner ? ret.inset : ret.outer).append(entry);
     }
     return ret;
 }
@@ -2074,6 +2129,25 @@ void QPsdExporterReactNativePlugin::appendBoxShadow(Element *element, const QStr
 {
     if (!entries.isEmpty())
         element->styles.append({"boxShadow"_L1, u"[%1]"_s.arg(entries.join(", "_L1))});
+}
+
+void QPsdExporterReactNativePlugin::appendBlendedShadows(Element *element, const Element &box, const BoxShadows &shadows)
+{
+    for (const auto &blended : shadows.blended) {
+        Element view;
+        view.type = "View"_L1;
+        for (const auto &style : box.styles) {
+            if (style.name == "position"_L1 || style.name == "left"_L1 || style.name == "top"_L1
+                || style.name == "width"_L1 || style.name == "height"_L1
+                || style.name == "display"_L1 || style.name == "opacity"_L1
+                || style.name == "transform"_L1 || style.name == "transformOrigin"_L1
+                || (style.name.startsWith("border"_L1) && style.name.endsWith("Radius"_L1)))
+                view.styles.append(style);
+        }
+        view.styles.append({"boxShadow"_L1, u"[%1]"_s.arg(blended.entry)});
+        view.styles.append({"mixBlendMode"_L1, blended.mixBlendMode});
+        (blended.inset ? element->above : element->below).append(view);
+    }
 }
 
 // The SVG paint of a gradient or pattern vector stroke, added to the Defs of
@@ -2836,6 +2910,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     if (filledView) {
         const auto shadows = outputShadows(shape, ShadowTarget::View, element);
         appendBoxShadow(element, shadows.outer + shadows.inset);
+        appendBlendedShadows(element, *element, shadows);
     } else {
         outputShadows(shape, ShadowTarget::None, element);
     }
@@ -3091,7 +3166,7 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
         bool blended = false;
         for (const QModelIndex &c : std::as_const(clipped)) {
             const auto *item = model()->layerItem(c);
-            blended = blended || !isPlainBlendMode(effectiveBlendMode(item));
+            blended = blended || !isPlainBlendMode(effectiveBlendMode(item)) || hasBlendedShadow(item);
             clippedNatively.insert(item);
             if (item->type() == QPsdAbstractLayerItem::Adjustment)
                 applyAdjustmentFilter(c, &clip.children, 0);
@@ -3299,6 +3374,7 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
         appendBoxShadow(&above, boxShadows.inset);
         element->above.append(above);
     }
+    appendBlendedShadows(element, shadows, boxShadows);
 
     return true;
 }
