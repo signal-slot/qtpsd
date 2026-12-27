@@ -404,7 +404,7 @@ void tst_PsdExporterLvglShapes::unsupportedStaysNative_data()
 {
     QTest::addColumn<QString>("psd");
     QTest::addColumn<QString>("attribute");
-    QTest::newRow("multiple_masks") << "mask/multiple_masks.psd" << "layer mask";
+    QTest::newRow("layer_mask") << "psb/layer_mask.psb" << "layer mask";
     QTest::newRow("stroke_pattern_angle") << "shape/stroke_pattern_angle.psd" << "pattern stroke";
 }
 
