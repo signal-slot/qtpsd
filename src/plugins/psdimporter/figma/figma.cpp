@@ -1129,6 +1129,17 @@ public:
         return refs;
     }
 
+    // Name of the image layer for a Figma id (also its _imgbg fill layer)
+    QString imageLayerName(const QString &figmaId) const
+    {
+        for (const QString &id : { figmaId, QString(figmaId + "_imgbg"_L1) }) {
+            const quintptr nid = findByFigmaId(id);
+            if (nid != 0 && m_nodes.value(nid).layerItem)
+                return m_nodes.value(nid).layerItem->name();
+        }
+        return figmaId;
+    }
+
     void setNodeImage(const QString &figmaId, const QImage &image)
     {
         quintptr id = findByFigmaId(figmaId);
@@ -3461,7 +3472,14 @@ public:
             const auto fillRefs = figmaModel.imageFillRefs();
             for (auto it = fillRefs.cbegin(); it != fillRefs.cend(); ++it) {
                 const QImage img(QDir(imagesDir).filePath(sanitizeImageName(it.key()) + u".png"_s));
-                if (img.isNull()) continue;
+                if (img.isNull()) {
+                    // The layer stays (rect, no pixels); say what is absent
+                    for (const auto &figmaId : it.value())
+                        qWarning().noquote() << "Figma layer" << u"\"%1\""_s.arg(figmaModel.imageLayerName(figmaId))
+                                             << "(" << figmaId << "): image fill missing:"
+                                             << it.key() + u".png"_s;
+                    continue;
+                }
                 for (const auto &figmaId : it.value())
                     figmaModel.setNodeImage(figmaId, img);
             }
@@ -3470,6 +3488,10 @@ public:
                 const QImage img(QDir(imagesDir).filePath(sanitizeImageName(figmaId) + u".png"_s));
                 if (!img.isNull())
                     figmaModel.setNodeImage(figmaId, img);
+                else
+                    qWarning().noquote() << "Figma layer" << u"\"%1\""_s.arg(figmaModel.imageLayerName(figmaId))
+                                         << "(" << figmaId << "): node image missing:"
+                                         << sanitizeImageName(figmaId) + u".png"_s;
             }
 
             auto *widgetModel = buildQPsdModel(&figmaModel, model);
