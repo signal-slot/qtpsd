@@ -3,6 +3,7 @@
 
 #include "figmasynthetic.h"
 
+#include <QtPsdGui/QPsdImageLayerItem>
 #include <QtPsdGui/QPsdShapeLayerItem>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -25,6 +26,7 @@ private slots:
     void outlineFrameStroke();
     void circularClip();
     void vectorMaskNode();
+    void missingNodeImageIsReported();
 
 private:
     QJsonObject json(const QString &name) const { return m_nodes.value(name); }
@@ -81,7 +83,32 @@ void tst_PsdImporterFigmaMasks::initTestCase()
     QVERIFY(m_images.isValid());
     QVERIFY(FigmaSynthetic::writeImages(m_images.path()));
     QVERIFY(QPsdImporterPlugin::plugin("figma"));
+    // The fixture has no <nodeId>.png files: each image node is reported
+    for (const auto &name : { u"Circle Photo"_s, u"Masked Rect"_s })
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+            u"Figma layer \"%1\" .*node image missing"_s.arg(name)));
     QVERIFY(FigmaSynthetic::importDocument(&m_model, jsonPath, m_images.path()));
+}
+
+// An image node whose picture is absent keeps its layer (with its rect) and
+// is reported by layer name; no pixels are invented.
+void tst_PsdImporterFigmaMasks::missingNodeImageIsReported()
+{
+    const QString jsonPath = QFINDTESTDATA("../../shared/figma_synthetic/masks.json");
+    for (const auto &name : { u"Circle Photo"_s, u"Masked Rect"_s })
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+            u"Figma layer \"%1\" .*node image missing"_s.arg(name)));
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, jsonPath, m_images.path()));
+    for (const auto &name : { u"Circle Photo"_s, u"Masked Rect"_s }) {
+        const auto ix = FigmaSynthetic::findLayer(&model, name);
+        QVERIFY2(ix.isValid(), qPrintable(name));
+        const auto *l = model.layerItem(ix);
+        QVERIFY(l);
+        QCOMPARE(l->type(), QPsdAbstractLayerItem::Image);
+        QVERIFY(!l->rect().isEmpty());
+        QVERIFY(static_cast<const QPsdImageLayerItem *>(l)->image().isNull());
+    }
 }
 
 // INSTANCE with an IMAGE fill, clipsContent and a uniform cornerRadius: the
