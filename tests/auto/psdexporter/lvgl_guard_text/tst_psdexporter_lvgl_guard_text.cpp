@@ -83,10 +83,10 @@ static const Row rows[] = {
     {"text/anti_alias_smooth.psd", 96.9, 80.5}, // 98.46, 82.03
     {"text/anti_alias_strong.psd", 95.8, 79.2}, // 97.33, 80.70
     {"text/baseline_shift.psd", 95.4, 75.6}, // 96.97, 77.13 (79.64, 72.59 before the shift was drawn)
-    {"text/bold.psd", 85.0, 69.4}, // 86.55, 70.92
+    {"text/bold.psd", 95.6, 72.0}, // 97.15, 73.50 (86.55, 70.92 before the faux bold letter space)
     {"text/drop_shadow.psd", 98.4, 97.6}, // 99.97, 99.11
     {"text/emoji.psd", 38.5, 38.9}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
-    {"text/faux_bold.psd", 79.7, 76.8}, // 81.20, 78.34
+    {"text/faux_bold.psd", 94.5, 79.2}, // 96.06, 80.78 (81.20, 78.34 before the faux bold letter space)
     {"text/faux_italic.psd", 87.3, 85.4}, // 88.80, 86.90
     {"text/horizontal_scale.psd", 94.9, 73.6}, // 96.48, 75.11
     {"text/hyphenation.psd", 96.4, 96.3}, // 97.90, 97.51
