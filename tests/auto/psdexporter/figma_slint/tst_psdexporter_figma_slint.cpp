@@ -47,8 +47,7 @@ private slots:
     void maskClipsPixels();
     void vectorPrecision_data();
     void vectorPrecision();
-    void styleBars_data();
-    void styleBars();
+        void styleBars();
     void styleCheckStroke();
     void fontWeights();
     void styleImageFit();
@@ -1552,24 +1551,11 @@ void tst_PsdExporterFigmaSlint::vectorPrecision()
     }
 }
 
-void tst_PsdExporterFigmaSlint::styleBars_data()
-{
-    QTest::addColumn<bool>("fractional");
-    // The importer rounds a node's box to whole pixels (QPsdAbstractLayerItem
-    // keeps a QRect), so the bars come in at whole pixels
-    QTest::newRow("as imported") << false;
-    // A model that keeps the fraction: each bar's pixel bounds are whole
-    // pixels and its rectangle sits at the fraction inside them, as a PSD
-    // shape's vector rect inside its layer rect
-    QTest::newRow("fractional geometry") << true;
-}
-
 // 20 bars of 2 x 40 at x = 0.75 + 3.5 * i in "Style Bars": each bar stays a
 // 2px Rectangle at its own place (the x and width the model holds, to 3
 // decimals); neighbours do not overlap, so the rows do not merge into a band
 void tst_PsdExporterFigmaSlint::styleBars()
 {
-    QFETCH(bool, fractional);
     QFile jf(m_style);
     QVERIFY(jf.open(QIODevice::ReadOnly));
     const QJsonObject document = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
@@ -1598,18 +1584,6 @@ void tst_PsdExporterFigmaSlint::styleBars()
         auto *bar = const_cast<QPsdShapeLayerItem *>(dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index)));
         QVERIFY2(bar, qPrintable(name));
         QCOMPARE(bar->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Rectangle);
-        if (!fractional) {
-            expectedX.append(qRound(b.x()) - qRound(frameBox.x()));
-            continue;
-        }
-        // The fraction the importer rounded away, put back into the model
-        const QRect r = bar->rect();
-        const double x = r.x() + (b.x() - qRound(b.x()));
-        const int left = int(std::floor(x));
-        bar->setRect(QRect(left, r.y(), int(std::ceil(x + b.width())) - left, r.height()));
-        auto info = bar->pathInfo();
-        info.rect = QRectF(x - left, 0, b.width(), b.height());
-        bar->setPathInfo(info);
         expectedX.append(b.x() - frameBox.x());
     }
 
@@ -1640,7 +1614,7 @@ void tst_PsdExporterFigmaSlint::styleBars()
         if (i > 0)
             QVERIFY2(xs.at(i - 1) + 2 < xs.at(i), qPrintable(u"bars %1 and %2 overlap"_s.arg(i - 1).arg(i)));
     }
-    if (fractional) {
+    {
         // Written with their fraction, e.g. `x: 0.75px;`, not as whole pixels
         int fractionalX = 0;
         for (int i : bars)

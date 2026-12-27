@@ -30,7 +30,6 @@ private slots:
     void imageFillModes_data();
     void imageFillModes();
     void unspecifiedFitKeepsPreserveAspectFit();
-    void bars_data();
     void bars();
     void strokeWidthCapJoin();
     void fontWeights();
@@ -175,23 +174,11 @@ void tst_PsdExporterFigmaQtQuickStyle::unspecifiedFitKeepsPreserveAspectFit()
     QVERIFY(!prop(blocks(qml, u"Image"_s).first(), u"clip"_s).contains(u"true"_s));
 }
 
-void tst_PsdExporterFigmaQtQuickStyle::bars_data()
-{
-    QTest::addColumn<bool>("fractional");
-    // The importer rounds a node's box to whole pixels (QPsdAbstractLayerItem
-    // keeps a QRect), so the bars come in at whole pixels
-    QTest::newRow("as imported") << false;
-    // A model that keeps the fraction, as a PSD shape's vector rect inside
-    // its whole-pixel layer rect
-    QTest::newRow("fractional geometry") << true;
-}
-
 // 20 bars of 2 x 40 at x = 0.75 + 3.5 * i: each stays a 2px Rectangle at its
 // own place and does not overlap its neighbours; where the model holds the
 // fraction it is written as it is (x: 0.75), not rounded to a pixel
 void tst_PsdExporterFigmaQtQuickStyle::bars()
 {
-    QFETCH(bool, fractional);
     QFile jf(m_style);
     QVERIFY(jf.open(QIODevice::ReadOnly));
     const QJsonObject document = QJsonDocument::fromJson(jf.readAll()).object()["document"_L1].toObject();
@@ -219,25 +206,13 @@ void tst_PsdExporterFigmaQtQuickStyle::bars()
         auto *bar = const_cast<QPsdShapeLayerItem *>(dynamic_cast<const QPsdShapeLayerItem *>(model.layerItem(index)));
         QVERIFY2(bar, qPrintable(name));
         QCOMPARE(bar->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Rectangle);
-        if (!fractional) {
-            expectedX.append(qRound(b.x()) - qRound(frameBox.x()));
-            continue;
-        }
-        const QRect r = bar->rect();
-        const double x = r.x() + (b.x() - qRound(b.x()));
-        const int left = int(std::floor(x));
-        bar->setRect(QRect(left, r.y(), int(std::ceil(x + b.width())) - left, r.height()));
-        auto info = bar->pathInfo();
-        info.rect = QRectF(x - left, 0, b.width(), b.height());
-        bar->setPathInfo(info);
         expectedX.append(b.x() - frameBox.x());
     }
 
     QTemporaryDir out;
     const QString qml = exportQml(&model, &out);
     QVERIFY(!qml.isEmpty());
-    // A bar: a Rectangle of 2 x 40 with the frame's black. As imported it is
-    // the element itself; with a fraction it sits at that fraction (x) inside
+    // A bar: a Rectangle of 2 x 40 with the frame's black. It sits at that fraction (x) inside
     // the Item that carries its whole-pixel layer rect (anchors.leftMargin)
     QList<double> xs;
     int fractionalX = 0;
@@ -250,17 +225,12 @@ void tst_PsdExporterFigmaQtQuickStyle::bars()
         xs.append(base + (!x.isEmpty() ? x.toDouble() : margin.toDouble()));
         fractionalX += x.contains(u'.') || margin.contains(u'.');
     };
-    if (!fractional) {
-        for (const auto &rect : blocks(qml, u"Rectangle"_s))
-            bar(rect, 0);
-    } else {
-        for (const auto &item : blocks(qml, u"Item"_s)) {
-            if (prop(item, u"height"_s) != "40"_L1 || blocks(item.mid(1), u"Item"_s).size() != 0)
-                continue;
-            const auto rects = blocks(item, u"Rectangle"_s);
-            QCOMPARE(rects.size(), 1);
-            bar(rects.first(), prop(item, u"anchors.leftMargin"_s).toDouble());
-        }
+    for (const auto &item : blocks(qml, u"Item"_s)) {
+        if (prop(item, u"height"_s) != "40"_L1 || blocks(item.mid(1), u"Item"_s).size() != 0)
+            continue;
+        const auto rects = blocks(item, u"Rectangle"_s);
+        QCOMPARE(rects.size(), 1);
+        bar(rects.first(), prop(item, u"anchors.leftMargin"_s).toDouble());
     }
     QCOMPARE(xs.size(), 20);
     std::sort(xs.begin(), xs.end());
@@ -269,10 +239,8 @@ void tst_PsdExporterFigmaQtQuickStyle::bars()
                  qPrintable(u"bar %1 at %2, expected %3"_s.arg(i).arg(xs.at(i)).arg(expectedX.at(i))));
     for (int i = 1; i < 20; ++i)
         QVERIFY2(xs.at(i - 1) + 2 <= xs.at(i), qPrintable(u"bars %1 and %2 overlap"_s.arg(i - 1).arg(i)));
-    if (fractional) {
-        // Written with their fraction, e.g. `x: 0.75`, not as whole pixels
-        QVERIFY2(fractionalX == 20, qPrintable(u"%1 fractional of 20"_s.arg(fractionalX)));
-    }
+    // Written with their fraction, e.g. `x: 0.75`, not as whole pixels
+    QVERIFY2(fractionalX == 20, qPrintable(u"%1 fractional of 20"_s.arg(fractionalX)));
 }
 
 // "Style Check": a 1.5px ring (ELLIPSE) and a 1.5px check mark (VECTOR) with
