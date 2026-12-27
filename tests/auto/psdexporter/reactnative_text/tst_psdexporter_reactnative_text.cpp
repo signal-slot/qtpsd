@@ -96,7 +96,7 @@ void tst_ReactNativeText::addRows()
     omitted("text/bold.psd", "layer 'Bold': faux bold", 84.5);                            // 86.49
     // text/italic, rotated, horizontal_scale and vertical_scale are drawn
     // with the transform style: tests/auto/psdexporter/reactnative_text_transform
-    omitted("text/vertical.psd", "layer 'Vertical': vertical text", 89.5);                 // 91.52
+    // text/vertical is drawn as a column: tests/auto/psdexporter/reactnative_text_vertical
     // The layer name is the three emoji U+1F600 U+1F680 U+2764 (UTF-8)
     omitted("text/emoji.psd", "layer '\xF0\x9F\x98\x80\xF0\x9F\x9A\x80\xE2\x9D\xA4': color emoji glyphs", 34.0);                                        // 36.18
     omitted("text/list_bullet.psd", "layer 'Apples Pears Plums': list marker", 91.0);     // 93.07

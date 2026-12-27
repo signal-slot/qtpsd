@@ -35,6 +35,7 @@
 #include <QtCore/QSet>
 #include <QtGui/QImage>
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <cmath>
 #include <tuple>
@@ -389,6 +390,13 @@ inline void collectAllowed(QPsdExporterTreeItemModel *model, const QModelIndex &
                 allowed = true;
             if (allowed)
                 out->names.insert(Namer::name(item->name(), u"PNG"_s));
+            // The tile of a pattern fill: one file per pattern id
+            // (QPsdExporterLvglPlugin::outputPatternFill)
+            if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+                const QString patternId = shape->vscgPatternId();
+                if (!patternId.isEmpty())
+                    out->names.insert(Namer::name(u"pattern_"_s + patternId, u"PNG"_s, patternId.toUtf8()));
+            }
         }
         collectAllowed(model, index, out);
     }
