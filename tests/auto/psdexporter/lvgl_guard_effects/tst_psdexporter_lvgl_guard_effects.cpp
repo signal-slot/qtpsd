@@ -101,9 +101,9 @@ const Row rows[] = {
     { "effect/scaled.psd", 93.26, true }, // measured 94.76, 2 image files, 0 omissions reported
     { "effect/stroke_center.psd", 97.45, true }, // measured 98.95, 2 image files, 0 omissions reported
     { "effect/stroke_effect.psd", 94.05, true }, // measured 95.55, 2 image files, 0 omissions reported
-    { "effect/stroke_gradient.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/stroke_gradient_smooth.psd", 2.50, true }, // measured 4.00, 1 image files, 0 omissions reported
-    { "effect/stroke_gradient_stripes.psd", 1.75, true }, // measured 3.25, 1 image files, 0 omissions reported
+    { "effect/stroke_gradient.psd", 98.50, true }, // measured 100.00, 2 image files, 1 omission reported (gradient stroke, no longer drawn as a solid black border; it falls off the canvas)
+    { "effect/stroke_gradient_smooth.psd", 98.50, true }, // measured 100.00 (native bg_grad container; was 76.25), 1 image files, 0 omissions reported
+    { "effect/stroke_gradient_stripes.psd", 98.50, true }, // measured 100.00 (native bg_grad container; was 60.87), 1 image files, 0 omissions reported
     { "effect/stroke_inside.psd", 87.40, true }, // measured 88.90, 2 image files, 0 omissions reported
     { "effect/stroke_outside.psd", 89.56, true }, // measured 91.06, 2 image files, 0 omissions reported
     { "effect/stroke_pattern_angle.psd", 8.83, true }, // measured 10.33, 1 image files, 0 omissions reported
