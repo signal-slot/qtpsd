@@ -16,6 +16,7 @@
 #include "policyassert.h"
 
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -61,6 +62,12 @@ void collect(QPsdExporterTreeItemModel *model, const QModelIndex &parent, Allowe
                         out->names.insert(Namer::name(
                                 linked.name, QString::fromLatin1(linked.type.trimmed()), linked.uniqueId));
                 }
+            }
+            // The tile of a pattern fill, saved once per pattern id
+            if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+                const QString patternId = shape->vscgPatternId();
+                if (!patternId.isEmpty())
+                    out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
             }
             // A layer a person marked as image by export hint
             if (hint.type == QPsdExporterTreeItemModel::ExportHint::Merged

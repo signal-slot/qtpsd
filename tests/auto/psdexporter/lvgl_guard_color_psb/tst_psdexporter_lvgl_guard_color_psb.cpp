@@ -5,6 +5,7 @@
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
@@ -163,6 +164,11 @@ void tst_LvglGuardColorPsb::guard()
             anyLayer = true;
             if (item->type() == QPsdAbstractLayerItem::Image)
                 imageLayerNames << item->name();
+            // The tile of a pattern fill (pattern_<id>, saved once per id)
+            if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+                if (!shape->vscgPatternId().isEmpty())
+                    imageLayerNames << u"pattern_"_s + shape->vscgPatternId();
+            }
             if (!item->isVisible())
                 continue; // a hidden layer hides its subtree
             if (item->type() == QPsdAbstractLayerItem::Folder)
