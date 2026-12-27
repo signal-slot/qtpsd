@@ -201,17 +201,11 @@ void tst_LvglGuardColorPsb::guard()
              qPrintable(u"%1 visible layers but only %2 objects: %3"_s.arg(leaves).arg(objectCount).arg(names.join(u", "_s))));
     }
 
-    // Only allowed images: image layers (named after the layer), or the
-    // merged image of a PSD without layers
-    for (const QString &img : std::as_const(s.exportInfo.images)) {
-        const QString base = QFileInfo(img).completeBaseName();
-        bool allowed = !anyLayer && base == u"merged"_s;
-        for (const QString &n : std::as_const(imageLayerNames)) {
-            if (base.startsWith(QFileInfo(FileNames::imageFileName(n, "PNG")).completeBaseName()))
-                allowed = true;
-        }
-        QVERIFY2(allowed, qPrintable(u"image %1 is not an image layer, linked image, pattern, LUT or hint image"_s.arg(img)));
-    }
+    // Only allowed images, by exception (shared rules of lvgl_image_policy)
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, s.exportInfo.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
 
     if (!reason.isEmpty())
         QSKIP(qPrintable(u"score: "_s + reason));

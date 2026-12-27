@@ -188,6 +188,10 @@ void tst_LvglGuardFillsShapes::layers()
     QVERIFY2(objects - 1 >= visible,
              qPrintable(u"%1: %2 visible layers, %3 objects emitted"_s.arg(file).arg(visible).arg(objects - 1)));
 
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, e.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
     QVERIFY2(e.images.size() <= allowedImages,
              qPrintable(u"%1: %2 images written, %3 allowed (%4)"_s.arg(file).arg(e.images.size()).arg(allowedImages)
                             .arg(e.images.join(u", "_s))));

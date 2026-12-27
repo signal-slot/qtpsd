@@ -31,7 +31,10 @@
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QString>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
 #include <QtGui/QImage>
+#include <QtPsdGui/QPsdImageLayerItem>
 
 #include <cmath>
 #include <tuple>
@@ -342,6 +345,78 @@ inline Score score(const QString &psdPath, const QString &workDir, const QString
     s.rendered = true;
     s.score = compareImages(truth, captured);
     return s;
+}
+
+// Image policy (owner, 2026-12-23): the exporter writes an image file only for
+// an allowed exception: an image layer (smart objects included), a linked
+// image, a layer marked as image by export hint, or the merged image of a PSD
+// without layers. Pattern tiles and adjustment LUT/weight images are allowed
+// too, but have no layer to map to and are not written today, so they are not
+// exempted by name. The same rules as tst_psdexporter_lvgl_image_policy.
+namespace Detail {
+struct Namer : QPsdExporterPlugin
+{
+    static QString name(const QString &n, const QString &f, const QByteArray &id = {})
+    {
+        return imageFileName(n, f, id);
+    }
+};
+
+struct AllowedImages
+{
+    QSet<QString> names;
+    bool hasLayers = false;
+};
+
+inline void collectAllowed(QPsdExporterTreeItemModel *model, const QModelIndex &parent, AllowedImages *out)
+{
+    for (int i = 0; i < model->rowCount(parent); ++i) {
+        const QModelIndex index = model->index(i, 0, parent);
+        if (const auto *item = model->layerItem(index)) {
+            out->hasLayers = true;
+            const auto hint = model->layerHint(index);
+            bool allowed = false;
+            if (item->type() == QPsdAbstractLayerItem::Image) {
+                allowed = true;
+                if (const auto *image = dynamic_cast<const QPsdImageLayerItem *>(item)) {
+                    const auto linked = image->linkedFile();
+                    if (!linked.type.isEmpty())
+                        out->names.insert(Namer::name(linked.name, QString::fromLatin1(linked.type.trimmed()),
+                                                      linked.uniqueId));
+                }
+            }
+            if (hint.type == QPsdExporterTreeItemModel::ExportHint::Merged || !hint.imageSource.isEmpty())
+                allowed = true;
+            if (allowed)
+                out->names.insert(Namer::name(item->name(), u"PNG"_s));
+        }
+        collectAllowed(model, index, out);
+    }
+}
+} // namespace Detail
+
+// The files of `images` (Export::images) that map to no allowed layer of psdPath.
+// A file "name.png" may also be written as "name_1.png", "name_2.png", ...
+inline QStringList unallowedImages(const QString &psdPath, const QStringList &images)
+{
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psdPath);
+    Detail::AllowedImages allowed;
+    Detail::collectAllowed(&model, QModelIndex(), &allowed);
+    if (!allowed.hasLayers)
+        allowed.names.insert(u"merged.png"_s);
+
+    static const QRegularExpression suffix(u"_\\d+(\\.[^.]+)$"_s);
+    QStringList violations;
+    for (const QString &image : images) {
+        const QString base = QFileInfo(image).fileName();
+        const QString stripped = QString(base).replace(suffix, u"\\1"_s);
+        if (!allowed.names.contains(base) && !allowed.names.contains(stripped))
+            violations.append(image);
+    }
+    return violations;
 }
 
 } // namespace LvglCapture
