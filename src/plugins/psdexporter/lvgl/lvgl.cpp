@@ -5,6 +5,7 @@
 #include <QtPsdExporter/qpsdimagestore.h>
 
 #include "lvglgradientstops.h"
+#include <QtPsdGui/qpsdgradientsampler.h>
 
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
@@ -41,7 +42,6 @@
 #include <QtPsdCore/qpsdunitfloat.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
-#include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
 
