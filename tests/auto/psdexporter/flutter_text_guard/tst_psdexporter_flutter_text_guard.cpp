@@ -210,8 +210,11 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
         e.rect = text->rect();
         // The Positioned box is laid out with the metrics of the face the
         // host resolved: pin it only with the faces the tolerances were
-        // measured with (a layout check, so with any font engine)
-        auto faces = TextFace::measuredFaces(false);
+        // measured with (a layout check, so with any font engine). The
+        // version is part of the face: another Roboto build has other
+        // vertical metrics and moves the box past the tolerance
+        // (vertical_scale.psd lands 24.03 px above its glyph bounds)
+        auto faces = TextFace::measuredFaces(true);
         for (auto &face : faces)
             face.anyEngine = true;
         // A layer without any visible text (nobreak.psd) is still exported,
@@ -467,7 +470,8 @@ void tst_FlutterTextGuard::structure()
         // (emoji.psd: the line box of the fallback emoji font depends on the
         // fonts installed on the machine, so its vertical position is not pinned)
         // (a face other than the measured one, e.g. Arial for a missing
-        // Roboto on Windows, has another ascent and line gap: not pinned)
+        // Roboto on Windows, or another version of Roboto, has another ascent
+        // and line gap: not pinned)
         if (!e.faceProblem.isEmpty())
             qInfo().noquote() << tag << "position not pinned:" << e.faceProblem;
         QVERIFY2(e.rect.isEmpty() || file.endsWith(u"emoji.psd"_s) || !e.faceProblem.isEmpty()
