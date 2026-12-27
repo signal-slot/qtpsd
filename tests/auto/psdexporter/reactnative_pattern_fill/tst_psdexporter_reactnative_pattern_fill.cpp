@@ -130,11 +130,15 @@ void tst_ReactNativePatternFill::structure()
 
     // Nothing is rasterized from the composite; a pattern tile is allowed
     QDirIterator images(out.filePath(u"assets/images"_s), QDir::Files);
+    int tiles = 0;
     while (images.hasNext()) {
         const QString name = QFileInfo(images.next()).fileName();
         QVERIFY2(!name.contains(u"_baked."_s) && name != u"merged.png"_s,
                  qPrintable(u"composite raster written: "_s + name));
+        if (name.startsWith(u"pattern_"_s))
+            ++tiles;
     }
+    QVERIFY2(tiles > 0, "no pattern tile image");
     // A gradient fill is never drawn as one of its colours
     QVERIFY2(!reported.contains(u"drawn in one colour"_s), qPrintable(reported));
 
