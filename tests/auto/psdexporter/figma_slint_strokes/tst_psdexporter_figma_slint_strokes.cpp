@@ -27,6 +27,7 @@ private slots:
     void outlineFilled_data();
     void outlineFilled();
     void gradientOutline();
+    void strokeOpacityKept();
     void fillAndStrokeUnchanged();
     void noImagesNoReports();
 
@@ -140,9 +141,8 @@ void tst_PsdExporterFigmaSlintStrokes::outlineFilled()
     QFETCH(QString, name);
     const auto *e = pathAt(name);
     QVERIFY2(e, qPrintable(name));
-    // The stroke colour; the check mark's stroke opacity (0.8) is in the
-    // model's brush, but a Path fill is written today without its alpha
-    // (#rrggbb), so #rrggbb and #rrggbbaa are both taken here
+    // The stroke colour; an opaque paint is #rrggbb, one with a stroke
+    // opacity is #rrggbbaa (see strokeOpacityKept)
     const QString fill = e->props.value(u"fill"_s);
     QVERIFY2(fill.size() == 7 || fill.size() == 9, qPrintable(fill));
     QCOMPARE(fill.left(7), strokeColor(m_nodes.value(name)).name());
@@ -158,6 +158,19 @@ void tst_PsdExporterFigmaSlintStrokes::outlineFilled()
     QCOMPARE(e->props.value(u"width"_s), u"%1px"_s.arg(outline.toAlignedRect().width()));
     QCOMPARE(e->props.value(u"height"_s), u"%1px"_s.arg(outline.toAlignedRect().height()));
     QVERIFY(e->childPaths > 4);
+}
+
+// The check mark's stroke opacity (0.8) is the alpha of the Path fill:
+// #3366cc with alpha 0.8 * 255 = 204 = 0xcc
+void tst_PsdExporterFigmaSlintStrokes::strokeOpacityKept()
+{
+    const auto *e = pathAt(u"Stroke Check"_s);
+    QVERIFY(e);
+    QCOMPARE(e->props.value(u"fill"_s), u"#3366cccc"_s);
+    // an opaque paint stays #rrggbb
+    const auto *ring = pathAt(u"Stroke Ring"_s);
+    QVERIFY(ring);
+    QCOMPARE(ring->props.value(u"fill"_s).size(), 7);
 }
 
 // A gradient stroke paint is the gradient fill of the outline

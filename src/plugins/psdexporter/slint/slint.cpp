@@ -1495,7 +1495,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             if (!slintPlainPen(pen)) {
                 element->properties.insert("stroke", "transparent");
             } else {
-                element->properties.insert("stroke", pen.color().name());
+                element->properties.insert("stroke", colorToSlint(pen.color()));
                 // Path caps and joins are native; Slint's defaults (butt,
                 // miter) are left implicit so that such output is unchanged
                 if (pen.capStyle() == Qt::RoundCap)
@@ -1509,7 +1509,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             }
             // A texture brush (diamond gradient) or a pattern fill is left out
             if (shape->brush().style() == Qt::SolidPattern)
-                element->properties.insert("fill", shape->brush().color().name());
+                element->properties.insert("fill", colorToSlint(shape->brush().color()));
             else
                 element->properties.insert("fill", "transparent");
         }
