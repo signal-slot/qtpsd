@@ -26,9 +26,14 @@ using namespace Qt::StringLiterals;
 //   opaque fill, an inside one clipped to the path (ClipPath strokeClip<id>),
 //   a centred one as is; a gradient effect is an SVG LinearGradient, a
 //   pattern effect an SVG Pattern of the pattern tile (stroke="url(#stroke<id>)");
-// - what React Native cannot draw (here: the gradient stroke of a pixel
-//   layer) is left out and reported as "layer '<name>': stroke effect",
-//   never rasterized.
+// - a gradient (linear, radial, reflected) or pattern stroke of a pixel
+//   layer whose pixels fill its rect is an Svg above the Image that strokes
+//   the rect at the middle of the band with the SVG paint (round joins: the
+//   outer corners of Photoshop's distance band);
+// - what React Native cannot draw (another blend mode than Normal, angle and
+//   diamond gradients, several strokes, a gradient stroke around pixels that
+//   do not fill their rect, the stroke of a text layer) is left out and
+//   reported as "layer '<name>': stroke effect", never rasterized.
 //
 // structure() needs no toolchain: it asserts the export (fragments of the
 // components, the exact omission report, no composite raster). render()
@@ -61,6 +66,9 @@ struct StrokeRow {
     // The exact omission report, one "layer '<name>': <attribute>" per line
     QStringList omissions;
     double floor;
+    // The SVG stroke is the band of a pixel layer (an Svg above the Image),
+    // not the outline of a shape with a fill
+    bool pixelSvg = false;
 };
 
 static const QList<StrokeRow> &strokeRows()
@@ -85,9 +93,13 @@ static const QList<StrokeRow> &strokeRows()
         { "bevel/stroke_emboss.psd", // Outside 8 px on a full-canvas layer; measured 100.00
           { u"left: -8, top: -8, width: 216, height: 216, borderWidth: 8, borderColor: '#C89632'"_s },
           false, { u"layer 'StrokeEmboss': bevel and emboss effect"_s }, 98.5 },
-        // A gradient stroke of a pixel layer has no native form: reported.
-        // (Outside 5 px on a full-canvas layer: Photoshop shows none of it.)
-        { "effect/stroke_gradient.psd", {}, false, { u"layer 'GradStroke': stroke effect"_s }, 98.5 }, // 100.00
+        // A gradient stroke of a pixel layer: an Svg grown by the 5 px outside
+        // band stroking the 200x200 rect 2.5 px out. Photoshop's band lies
+        // outside the canvas, so the score does not see it; measured 100.00
+        { "effect/stroke_gradient.psd",
+          { u"<LinearGradient id=\"stroke"_s,
+            u"d=\"M -2.5 -2.5 L 202.5 -2.5 L 202.5 202.5 L -2.5 202.5 L -2.5 -2.5 Z\" fill=\"none\" stroke=\"url(#stroke2)\" strokeWidth={5} strokeLinejoin=\"round\""_s },
+          false, {}, 98.5, true },
         // Shape layers: the SVG stroke of the outline
         { "effect/stroke_gradient_smooth.psd", // Outside 12 px linear gradient, ellipse; measured 100.00
           { u"<LinearGradient id=\"stroke"_s,
@@ -177,7 +189,7 @@ void tst_ReactNativeStrokeEffect::structure()
         QVERIFY2(tsx.contains(fragment), qPrintable(u"missing: "_s + fragment));
 
     const bool svg = tsx.contains(u"stroke=\"url(#stroke"_s);
-    if (svg) {
+    if (svg && !r.pixelSvg) {
         // A shape draws its stroke effect as SVG geometry, never as a border
         QVERIFY(!tsx.contains(u"borderWidth:"_s));
         const qsizetype stroke = tsx.indexOf(u"stroke=\"url(#stroke"_s);

@@ -124,7 +124,8 @@ void tst_ReactNativeEffects::addRows()
 
     // (color_overlay_blendmode, multiple_effects, gradient_overlay_linear and
     // pattern_overlay_angle: drawn natively, in reactnative_overlays)
-    row("effect/stroke_gradient.psd", "effect", 98.0, "layer 'GradStroke': stroke effect"); // 100.00
+    // (a gradient stroke effect of a pixel layer: an SVG stroke around its box)
+    row("effect/stroke_gradient.psd", "", 98.0); // 100.00
     row("bevel/emboss.psd", "effect", 94.0, "layer 'Bevel Layer': bevel and emboss effect"); // 95.93
     row("bevel/stroke_emboss.psd", "effect", 98.0, "layer 'StrokeEmboss': bevel and emboss effect"); // 100.00
     // Disabled effects are not drawn, so nothing is reported
