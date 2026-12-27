@@ -794,6 +794,32 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         last.truncate(j);
     }
 
+    // What the text approximates and React Native cannot draw (reported
+    // only when the layer has the non-default value)
+    {
+        QSet<int> alignments;
+        QSet<qreal> leadings;
+        bool justifyLimits = false;
+        for (const auto &run : runs) {
+            alignments.insert(int(run.alignment & Qt::AlignHorizontal_Mask));
+            leadings.insert(run.lineHeight > 0 ? run.lineHeight : -1);
+            if ((run.alignment & Qt::AlignJustify || run.justifyAll) && !qFuzzyCompare(run.maxWordSpacing, 1.33))
+                justifyLimits = true;
+        }
+        if (alignments.size() > 1)
+            reportOmitted(text, u"mixed paragraph alignment"_s);
+        if (leadings.size() > 1)
+            reportOmitted(text, u"mixed leading"_s);
+        if (!text->fractionalWidths())
+            reportOmitted(text, u"fractional widths"_s);
+        if (text->systemLayout())
+            reportOmitted(text, u"system layout"_s);
+        if (justifyLimits)
+            reportOmitted(text, u"justification spacing"_s);
+        if (!text->textPath().isEmpty())
+            reportOmitted(text, u"type on a path"_s);
+    }
+
     // A warp that moves the baseline along a curve is drawn on that curve
     if (outputWarpedText(textIndex, runs, element, imports))
         return true;
