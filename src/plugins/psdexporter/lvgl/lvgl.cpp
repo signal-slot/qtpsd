@@ -1990,6 +1990,27 @@ static qreal lvglLetterSpace(const QFont &f)
     return 0;
 }
 
+// Faux bold: LVGL has no synthetic emboldening of glyphs, but Photoshop's
+// faux bold also widens each advance, and that part is letter space
+// added to the run's tracking: max(1, round(size / 32)) px. Measured on the
+// Photoshop composite of psd-zoo text/faux_bold (Roboto 30 px) and text/bold
+// (Roboto Bold 36 px): 1 px raises them from 81.20 and 86.55 to 96.06 and
+// 97.15, 2 px gives 85.09 and 92.94. Larger sizes are not in psd-zoo.
+// The thicker strokes are not drawn and stay reported ("faux bold").
+static int lvglFauxBoldSpace(const QPsdTextLayerItem::Run &run)
+{
+    if (!run.fauxBold)
+        return 0;
+    return qMax(1, qRound(run.font.pointSizeF() / 32.0));
+}
+
+// A run's letter space in whole px as the label or span draws it: its
+// tracking and its faux bold
+static int lvglRunLetterSpace(const QPsdTextLayerItem::Run &run)
+{
+    return qRound(lvglLetterSpace(run.font)) + lvglFauxBoldSpace(run);
+}
+
 // Small caps: the lower-case letters of a Small Caps run are drawn as
 // capitals at this ratio of the run's size, the other characters at the full
 // size. TinyTTF reads glyphs by code point only, so a font's own small-cap
@@ -2033,7 +2054,7 @@ static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs)
             continue;
         }
         if (run.font.pointSizeF() != first->font.pointSizeF() || run.color != first->color
-            || qRound(lvglLetterSpace(run.font)) != qRound(lvglLetterSpace(first->font))
+            || lvglRunLetterSpace(run) != lvglRunLetterSpace(*first)
             || run.underline != first->underline || run.strikethrough != first->strikethrough) {
             return true;
         }
@@ -2105,6 +2126,8 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
             omit(u"font style italic"_s);
         if (run.fauxBold)
             omit(u"faux bold"_s);
+        // LVGL's software renderer does not draw skewed layers
+        // (style_transform_skew_x), so the slant is left out
         if (run.fauxItalic)
             omit(u"faux italic"_s);
         // Small caps are spans of capitals at lvglSmallCapsRatio of the size
@@ -2285,8 +2308,8 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
             ls = f.letterSpacing();
         else if (f.letterSpacing() > 0.01)
             ls = (f.letterSpacing() - 100.0) / 100.0 * f.pointSizeF();
-        if (qAbs(ls) > 0.01)
-            element->attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
+        if (qAbs(ls) > 0.01 || firstRun.fauxBold)
+            element->attributes.insert("style_text_letter_space", QString::number(qRound(ls) + lvglFauxBoldSpace(firstRun)));
     }
 
     // Explicit leading, or Photoshop's auto leading (autoLeading × size),
@@ -2479,9 +2502,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         span.attributes.insert("style_text_font", shift != 0 ? shiftedFont(spanFont.value, shift) : spanFont.value);
         shiftUp = qMax(shiftUp, shift);
         shiftDown = qMax(shiftDown, -shift);
-        const qreal ls = lvglLetterSpace(run.font);
-        if (qRound(ls) != 0)
-            span.attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
+        if (const int ls = lvglRunLetterSpace(run); ls != 0)
+            span.attributes.insert("style_text_letter_space", QString::number(ls));
         if (run.underline || run.strikethrough) {
             QStringList decor;
             if (run.underline)
