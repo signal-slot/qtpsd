@@ -29,6 +29,8 @@
 #include <QtPsdCore/qpsdbevleffect.h>
 #include <QtPsdCore/qpsddescriptor.h>
 #include <QtPsdCore/qpsdenum.h>
+#include <QtPsdCore/QPsdEngineDataParser>
+#include <QtCore/QCborArray>
 #include <QtPsdCore/qpsdiglweffect.h>
 #include <QtPsdCore/qpsdoglweffect.h>
 #include <QtPsdCore/qpsdshadoweffect.h>
@@ -866,6 +868,110 @@ qreal runLeading(const QPsdTextLayerItem::Run &run)
     if (run.autoLeading > 0)
         return run.autoLeading * run.font.pointSizeF();
     return 0;
+}
+
+// The character spacing of a text layer a React Native <Text> cannot draw
+// like Photoshop, one entry each (reported, never rasterized). Tracking
+// (letterSpacing), the leading (lineHeight) and one baseline shift for the
+// whole text (the position of the <Text>) are drawn; measured on psd-zoo
+// text/tracking, text/leading and text/baseline_shift against the
+// Photoshop-merged composite.
+//  - "superscript" / "subscript": Photoshop's FontBaseline 1 / 2 draws the
+//    characters smaller and raised or lowered; a nested <Text> span has no
+//    baseline offset, and QPsdTextLayerItem keeps them at full size on the
+//    baseline.
+//  - "manual kerning": a style run's Kerning (the space Photoshop adds at a
+//    character pair) is not read into the runs.
+//  - "kerning mode": AutoKerning false (metrics kerning off); a <Text>
+//    always kerns with the font's metrics.
+//  - "line leading": one lineHeight holds for every line of a <Text>, so
+//    lines whose own leading differs from the layer's largest one advance by
+//    the largest (the first line's leading never moves a line of point text,
+//    but it is part of the largest).
+QStringList reactNativeTextSpacingOmissions(const QPsdTextLayerItem *text)
+{
+    QStringList ret;
+    bool superscript = false, subscript = false, manualKerning = false, kerningOff = false;
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    const QByteArray engineDataData = tysh.textData().data().value("EngineData").toByteArray();
+    if (!engineDataData.isEmpty()) {
+        QPsdEngineDataParser::ParseError error;
+        const auto engineData = QPsdEngineDataParser::parseEngineData(engineDataData, &error);
+        if (!error) {
+            const auto styleSheetSet = engineData.value("DocumentResources"_L1).toMap().value("StyleSheetSet"_L1).toArray();
+            const QCborMap base = styleSheetSet.isEmpty()
+                ? QCborMap() : styleSheetSet.first().toMap().value("StyleSheetData"_L1).toMap();
+            const auto engineDict = engineData.value("EngineDict"_L1).toMap();
+            const QString chars = engineDict.value("Editor"_L1).toMap().value("Text"_L1).toString();
+            const auto styleRun = engineDict.value("StyleRun"_L1).toMap();
+            const auto runArray = styleRun.value("RunArray"_L1).toArray();
+            const auto lengths = styleRun.value("RunLengthArray"_L1).toArray();
+            qint64 pos = 0;
+            for (qsizetype i = 0; i < std::min(runArray.size(), lengths.size()); ++i) {
+                const qint64 length = std::clamp<qint64>(lengths.at(i).toInteger(), 0, std::max<qint64>(0, chars.size() - pos));
+                const QString part = chars.mid(pos, length);
+                pos += length;
+                // Spacing of white space only (a paragraph end) shows nothing
+                if (part.trimmed().isEmpty() || part.trimmed() == QChar(0x03))
+                    continue;
+                QCborMap data = base;
+                const auto own = runArray.at(i).toMap().value("StyleSheet"_L1).toMap().value("StyleSheetData"_L1).toMap();
+                for (auto it = own.cbegin(); it != own.cend(); ++it)
+                    data[it.key()] = it.value();
+                const qint64 fontBaseline = data.value("FontBaseline"_L1).toInteger();
+                superscript = superscript || fontBaseline == 1;
+                subscript = subscript || fontBaseline == 2;
+                manualKerning = manualKerning || qAbs(data.value("Kerning"_L1).toDouble()) > 0.001;
+                kerningOff = kerningOff || data.value("AutoKerning"_L1).isFalse();
+            }
+        }
+    }
+    if (superscript)
+        ret << u"superscript"_s;
+    if (subscript)
+        ret << u"subscript"_s;
+    if (manualKerning)
+        ret << u"manual kerning"_s;
+    if (kerningOff)
+        ret << u"kerning mode"_s;
+
+    // The leading of every line after the first (the runs trimmed as
+    // outputText() trims them); list items and warped or vertical text are
+    // laid out otherwise
+    auto runs = text->runs();
+    while (!runs.isEmpty() && runs.first().text.trimmed().isEmpty())
+        runs.removeFirst();
+    while (!runs.isEmpty() && runs.last().text.trimmed().isEmpty())
+        runs.removeLast();
+    if (runs.isEmpty() || text->isWarped() || text->orientation() == Qt::Vertical)
+        return ret;
+    qreal largest = 0;
+    for (const auto &run : std::as_const(runs)) {
+        if (run.listLevel >= 0)
+            return ret;
+        largest = std::max(largest, runLeading(run));
+    }
+    QList<qreal> lineLeading { 0 };
+    for (const auto &run : std::as_const(runs)) {
+        QString s = run.text;
+        s.replace(u'\r', u'\n');
+        const QStringList pieces = s.split(u'\n');
+        for (qsizetype p = 0; p < pieces.size(); ++p) {
+            if (p > 0)
+                lineLeading.append(0);
+            if (!pieces.at(p).isEmpty())
+                lineLeading.last() = std::max(lineLeading.last(), runLeading(run));
+        }
+    }
+    for (qsizetype l = 1; l < lineLeading.size(); ++l) {
+        // (an empty line takes the leading of the run it is in, which
+        // Photoshop applies too; only lines with text are compared)
+        if (lineLeading.at(l) > 0 && qAbs(lineLeading.at(l) - largest) > 0.01) {
+            ret << u"line leading"_s;
+            break;
+        }
+    }
+    return ret;
 }
 
 // A JSX expression holding text as a JavaScript string literal
@@ -5412,6 +5518,10 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
             continue;
         reportOmitted(item, attribute);
     }
+
+    // Character spacing a <Text> cannot draw (superscript, kerning, ...)
+    for (const QString &attribute : reactNativeTextSpacingOmissions(text))
+        reportOmitted(item, attribute);
 }
 
 bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
