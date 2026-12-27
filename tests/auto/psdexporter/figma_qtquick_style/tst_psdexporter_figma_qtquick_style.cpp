@@ -29,6 +29,7 @@ private slots:
     void initTestCase();
     void imageFillModes_data();
     void imageFillModes();
+    void imageFillReports();
     void unspecifiedFitKeepsPreserveAspectFit();
     void bars();
     void strokeWidthCapJoin();
@@ -145,6 +146,24 @@ void tst_PsdExporterFigmaQtQuickStyle::imageFillModes()
     // sized to the 200x150 frame, the picture (48x32) is not scaled in the file
     QCOMPARE(prop(found, u"width"_s), u"200"_s);
     QCOMPARE(prop(found, u"height"_s), u"150"_s);
+}
+
+// The tile scale and the stretch transform of the style fixture cannot be
+// expressed by Image; each is reported with layer name + attribute, as Slint does
+void tst_PsdExporterFigmaQtQuickStyle::imageFillReports()
+{
+    QFile report(m_out.filePath(u"unsupported_attributes.txt"_s));
+    QVERIFY(report.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(report.readAll());
+    const auto lineFor = [&](const QString &layer) {
+        for (const QString &l : text.split(u'\n'))
+            if (l.contains(layer))
+                return l;
+        return QString();
+    };
+    QVERIFY2(lineFor(u"Style Image Tile image"_s).contains(u"image fill tile scale"_s), qPrintable(text));
+    QVERIFY2(lineFor(u"Style Image Stretch image"_s).contains(u"image fill transform"_s), qPrintable(text));
+    QVERIFY(!text.contains(u"Style Image Fill image"_s));
 }
 
 // An image layer that is not from Figma (no scale mode) keeps today's output

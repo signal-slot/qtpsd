@@ -4608,9 +4608,15 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         break;
     case QPsdImageLayerItem::Stretch:
         element->properties.insert("fillMode", "Image.Stretch");
+        // Image has no fill transform (crop, offset, rotation of the picture)
+        if (image->hasImageTransform() && !image->imageTransform().isIdentity())
+            reportUnsupported(image, u"image fill transform"_s);
         break;
     case QPsdImageLayerItem::Tile:
         element->properties.insert("fillMode", "Image.Tile");
+        // Image.Tile repeats at the picture's own size; no tile scale
+        if (image->tileScale() > 0 && !qFuzzyCompare(image->tileScale(), 1.0))
+            reportUnsupported(image, u"image fill tile scale"_s);
         break;
     case QPsdImageLayerItem::Fit:
     case QPsdImageLayerItem::Unspecified:
