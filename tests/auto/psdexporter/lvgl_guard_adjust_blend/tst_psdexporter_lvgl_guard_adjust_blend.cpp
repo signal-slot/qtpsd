@@ -233,16 +233,11 @@ void tst_LvglGuardAdjustBlend::exports()
     QVERIFY2(objects >= v.leaves,
              qPrintable(u"%1 visible layers but %2 objects emitted"_s.arg(v.leaves).arg(objects)));
 
-    // images/ holds only image-layer PNGs: never more files than image layers
-    // (adjustment LUT/weight images, if ever written, would be extra and are
-    // allowed, so they are counted separately)
-    QStringList lut;
-    for (const QString &image : e.images)
-        if (image.contains(u"lut"_s, Qt::CaseInsensitive) || image.contains(u"weight"_s, Qt::CaseInsensitive))
-            lut.append(image);
-    QVERIFY2(e.images.size() - lut.size() <= v.images.size(),
-             qPrintable(u"%1 files in images/ for %2 image layers: %3"_s
-                        .arg(e.images.size()).arg(v.images.size()).arg(e.images.join(u", "_s))));
+    // images/ holds only allowed images (shared rules of lvgl_image_policy)
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, e.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
 
     // every adjustment layer is reported (LVGL applies none natively)
     for (qsizetype i = 0; i < v.adjustments.size(); ++i) {

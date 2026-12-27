@@ -212,6 +212,10 @@ void tst_LvglGuardDocument::guard()
 
     // Nothing is baked: only image layers, or the merged image of a PSD without layers
     const int allowedImages = layers.leaves == 0 ? 1 : layers.images;
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, e.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
     QVERIFY2(e.images.size() <= allowedImages,
              qPrintable(u"images/: %1 files for %2 image layers: %3"_s.arg(e.images.size()).arg(allowedImages)
                                 .arg(e.images.join(u", "_s))));

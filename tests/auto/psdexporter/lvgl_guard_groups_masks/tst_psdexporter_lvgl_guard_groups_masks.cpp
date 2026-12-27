@@ -196,6 +196,10 @@ void tst_LvglGuardGroupsMasks::capture()
     // images/ holds only the allowed images: image layers, or the merged
     // image of a PSD without layers; nothing is baked
     const int allowed = imageLayers + (noLayers ? 1 : 0);
+    const QStringList unallowed = LvglCapture::unallowedImages(psd, s.exportInfo.images);
+    QVERIFY2(unallowed.isEmpty(),
+             qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
+                        + unallowed.join(u", "_s)));
     if (!report)
         QVERIFY2(s.imageCount <= allowed, qPrintable(u"%1: %2 images, %3 allowed (%4)"_s
                      .arg(file).arg(s.imageCount).arg(allowed).arg(s.exportInfo.images.join(u','))));
