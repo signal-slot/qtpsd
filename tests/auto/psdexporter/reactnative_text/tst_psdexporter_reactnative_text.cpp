@@ -76,8 +76,9 @@ void tst_ReactNativeText::addRows()
     native("small_font", 95.5);              // 97.82
     native("all_caps", 77.5, { u"textTransform: 'uppercase',"_s });  // 79.92
     native("small_caps", 94.0, { u"fontVariant: ['small-caps'],"_s });  // 96.22
-    native("underline", 88.0, { u"textDecorationLine: 'underline',"_s });  // 90.00
-    native("strikethrough", 91.0, { u"textDecorationLine: 'line-through',"_s });  // 93.33
+    // Lines drawn as Rects (tst_psdexporter_reactnative_text_decoration)
+    native("underline", 88.0, { u"<Rect fill=\"#000000\""_s });  // 90.00
+    native("strikethrough", 91.0, { u"<Rect fill=\"#000000\""_s });  // 93.33
     native("baseline_shift", 95.5);          // 97.73
     native("mixed_fonts", 92.5);             // 94.63
     native("mixed_styles", 93.5);            // 95.84
