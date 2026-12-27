@@ -8,6 +8,7 @@
 #include <QtCore/QCborMap>
 #include <QtCore/QDir>
 #include <QtCore/QQueue>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QtMath>
 
 #include <algorithm>
@@ -821,6 +822,46 @@ bool inlinesIntoParent(const QPsdAbstractLayerItem *item, const QPsdQmlExporterP
     }
     return false;
 }
+
+// The folder of the component master named name (componentName(), set by
+// the Figma importer on a COMPONENT), depth first
+QModelIndex componentMaster(const QPsdExporterTreeItemModel *model, const QString &name,
+                            const QModelIndex &parent = {})
+{
+    for (int i = 0; i < model->rowCount(parent); ++i) {
+        const QModelIndex index = model->index(i, 0, parent);
+        const auto *item = model->layerItem(index);
+        if (!item || item->type() != QPsdAbstractLayerItem::Folder)
+            continue;
+        if (item->componentName() == name)
+            return index;
+        const QModelIndex found = componentMaster(model, name, index);
+        if (found.isValid())
+            return found;
+    }
+    return {};
+}
+
+// Whether the master of component name is written as its own name.ui.qml:
+// only then may an instance refer to the type name. Without a Component
+// hint on the master (e.g. an import with no export hints) the type does
+// not exist and the instance draws the content itself.
+bool componentFileWritten(const QPsdExporterTreeItemModel *model, const QString &name)
+{
+    const QModelIndex master = componentMaster(model, name);
+    if (!master.isValid())
+        return false;
+    const auto hint = model->layerHint(master);
+    if (hint.type != QPsdExporterTreeItemModel::ExportHint::Component || hint.componentName != name)
+        return false;
+    for (QModelIndex up = master.parent(); up.isValid(); up = up.parent()) {
+        const auto type = model->layerHint(up).type;
+        if (type == QPsdExporterTreeItemModel::ExportHint::Skip
+            || type == QPsdExporterTreeItemModel::ExportHint::Merged)
+            return false;
+    }
+    return true;
+}
 } // namespace
 
 bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports, QPsdBlend::Mode groupBlendMode) const
@@ -893,6 +934,40 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
         artboard.properties.insert("color", u"\"%1\""_s.arg(folder->artboardBackground().name(QColor::HexArgb)));
         element->children.append(artboard);
     }
+
+    // A Figma INSTANCE that draws exactly its master keeps no children, only
+    // a reference to the master (referencedComponent). When the master is
+    // not written as its own .ui.qml (traverseTree() refers to the type only
+    // then), the instance draws the master's content inline: its background
+    // and its children, placed relative to the master as they are relative
+    // to the instance. The copy gets no export ids (they would repeat the
+    // master's). The instance's own geometry, opacity and clip stay above.
+    QModelIndex contentIndex = folderIndex;
+    if (!item->referencedComponent().isEmpty() && model()->rowCount(folderIndex) == 0) {
+        const QModelIndex master = componentMaster(model(), item->referencedComponent());
+        if (!master.isValid()) {
+            reportUnsupported(item, u"instance content (component %1 is not in the document)"_s
+                                        .arg(item->referencedComponent()));
+        } else {
+            contentIndex = master;
+            const auto *masterFolder = dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(master));
+            if (masterFolder && masterFolder->artboardRect().isValid()
+                && masterFolder->artboardBackground() != Qt::transparent) {
+                Element background;
+                background.type = "Rectangle";
+                outputRect(QRect(QPoint(0, 0), item->rect().size()), &background);
+                background.properties.insert("color", u"\"%1\""_s.arg(masterFolder->artboardBackground().name(QColor::HexArgb)));
+                element->children.append(background);
+            }
+        }
+    }
+    if (contentIndex != folderIndex)
+        ++m_inlinedInstanceDepth;
+    const auto leaveInlinedInstance = qScopeGuard([&] {
+        if (contentIndex != folderIndex)
+            --m_inlinedInstanceDepth;
+    });
+
     // Pattern fill layers are folders with PtFl data but no children
     if (model()->rowCount(folderIndex) == 0) {
     const auto ali = item->record().additionalLayerInformation();
@@ -937,8 +1012,8 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     // Which elements each child row produced (for Auto Layout below)
     struct RowSpan { int row; qsizetype first; qsizetype count; };
     QList<RowSpan> rowSpans;
-    for (int i = model()->rowCount(folderIndex) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model()->index(i, 0, folderIndex);
+    for (int i = model()->rowCount(contentIndex) - 1; i >= 0; i--) {
+        QModelIndex childIndex = model()->index(i, 0, contentIndex);
         const qsizetype before = element->children.size();
         if (!traverseTree(childIndex, element, imports, exports, std::nullopt, nextGroupBlendMode))
             return false;
@@ -1070,7 +1145,7 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
         QList<Element> participants;
         QList<std::optional<QPsdAbstractLayerItem::AutoLayoutChild>> participantLayout;
         QList<Element> retained;
-        const int rowCount = model()->rowCount(folderIndex);
+        const int rowCount = model()->rowCount(contentIndex);
         // The importer marks every child the layout places (autoLayoutChild
         // is set); the frame's synthetic fill layers ("<frame> background")
         // are not, and stay behind the layout at their own geometry.
@@ -1078,7 +1153,7 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
         // Figma children[] order, i.e. the layout order.
         bool anyLaidOut = false;
         for (const auto &span : std::as_const(rowSpans)) {
-            const auto *childItem = model()->layerItem(model()->index(span.row, 0, folderIndex));
+            const auto *childItem = model()->layerItem(model()->index(span.row, 0, contentIndex));
             anyLaidOut = anyLaidOut || (childItem && childItem->autoLayoutChild().set);
         }
         if (anyLaidOut && childSignature(element->children) == traversedChildren) {
@@ -1086,7 +1161,7 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
             for (const auto &span : std::as_const(rowSpans)) {
                 for (; next < span.first; ++next)
                     retained.append(element->children.at(next));
-                const auto *childItem = model()->layerItem(model()->index(span.row, 0, folderIndex));
+                const auto *childItem = model()->layerItem(model()->index(span.row, 0, contentIndex));
                 const bool laidOut = childItem && childItem->autoLayoutChild().set;
                 for (qsizetype k = 0; k < span.count; ++k, ++next) {
                     if (laidOut) {
@@ -1177,7 +1252,7 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                     c.properties.remove(k);
 
                 QPsdAbstractLayerItem::AutoLayoutChild alc;
-                const QModelIndex childIndex = model()->index(rowCount - 1 - idx, 0, folderIndex);
+                const QModelIndex childIndex = model()->index(rowCount - 1 - idx, 0, contentIndex);
                 if (participantLayout.value(idx).has_value()) {
                     alc = *participantLayout.at(idx);
                 } else if (childIndex.isValid()) {
@@ -4684,7 +4759,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(index);
     const auto hint = model()->layerHint(index);;
-    const auto id = toLowerCamelCase(hint.id);
+    // The master content drawn inline in an instance repeats the master's
+    // layers: their ids would clash with the master's own elements
+    const auto id = m_inlinedInstanceDepth > 0 ? QString() : toLowerCamelCase(hint.id);
     auto type = hint.type;
     if (hintOverload.has_value()) {
         type = *hintOverload;
@@ -4698,7 +4775,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
     // Instance reference: the layer points at a component master that has
     // already been (or will be) emitted as its own .ui.qml. Emit a bare
     // reference at the instance's geometry and skip the resolved snapshot.
-    if (item && !item->referencedComponent().isEmpty()) {
+    // When the master is not written as a component file (no Component
+    // hint), the type does not exist: the instance is exported as a folder
+    // below and outputFolder() draws the master's content inline.
+    if (item && !item->referencedComponent().isEmpty()
+        && componentFileWritten(model(), item->referencedComponent())) {
         Element element;
         element.type = item->referencedComponent();
         element.id = id;
@@ -4963,8 +5044,17 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
 
         // Record the id the clipped layers above refer to
         if (isClipBase) {
-            if (!touchWrapped && element.id.isEmpty())
-                element.id = id.isEmpty() ? u"_clipbase_%1"_s.arg(m_clipBaseIds.size()) : id;
+            // (a base inside inlined master content re-registers the
+            // master's index, which does not grow the hash: it takes a
+            // name of its own so that it repeats no other base's id)
+            if (!touchWrapped && element.id.isEmpty()) {
+                if (!id.isEmpty())
+                    element.id = id;
+                else if (m_inlinedInstanceDepth > 0)
+                    element.id = u"_clipbase_i%1"_s.arg(m_maskCounter++);
+                else
+                    element.id = u"_clipbase_%1"_s.arg(m_clipBaseIds.size());
+            }
             m_clipBaseIds.insert(QPersistentModelIndex(sourceIndex), touchWrapped ? id : element.id);
         }
 
