@@ -44,6 +44,8 @@ private slots:
     void justification_data();
     void justification();
     void baselineShiftSpans();
+    void listIndent();
+    void allCapsSpacing();
 
 private:
     static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
@@ -64,10 +66,11 @@ struct Row { const char *file; double floor; double builtinFloor; };
 // - builtinFloor: the host has no file for the font and the text is drawn
 //   with the built-in Montserrat (measured with QTPSD_LVGL_TTF_FONTS=0).
 //   Second value in the comment. These are the floors from before TinyTTF,
-//   raised where keeping the list lines apart raised the score.
+//   raised where keeping the list lines apart, drawing the list indent or
+//   the All Caps capital spacing raised the score.
 // With the font file the glyphs and their place are Photoshop's, but the
 // metric does not always reward that: where an attribute is left out and
-// reported (list marker and its indent, the wider all caps) or
+// reported (the list marker) or
 // where LVGL's whole-pixel advances wrap a paragraph elsewhere, the sharper
 // glyphs overlap the composite less than the wider, blurrier Montserrat did,
 // and floor is below builtinFloor.
@@ -76,7 +79,7 @@ static const Row rows[] = {
     {"text/align_justify.psd", 96.8, 96.5}, // 98.35, 97.46
     {"text/align_left.psd", 89.7, 87.3}, // 91.22, 88.82
     {"text/align_right.psd", 88.5, 89.0}, // 90.08, 90.58
-    {"text/all_caps.psd", 78.9, 82.2}, // 80.48, 83.77
+    {"text/all_caps.psd", 91.0, 82.2}, // 92.54, 83.77 (80.48, 83.77 before the capital spacing was drawn)
     {"text/anti_alias_crisp.psd", 93.7, 77.6}, // 95.21, 79.11
     {"text/anti_alias_none.psd", 98.4, 82.7}, // 99.91, 84.25
     {"text/anti_alias_sharp.psd", 91.5, 78.8}, // 93.06, 80.39
@@ -95,26 +98,26 @@ static const Row rows[] = {
     {"text/justify_all.psd", 97.1, 96.6}, // 98.60, 97.64
     {"text/large_font.psd", 96.7, 55.1}, // 98.24, 56.64
     {"text/leading.psd", 93.3, 90.9}, // 94.81, 92.45
-    {"text/list_alpha_lower.psd", 89.3, 89.9}, // 90.87, 91.47 (Montserrat 89.64 before the list lines were kept apart)
-    {"text/list_alpha_upper.psd", 90.6, 90.6}, // 92.14, 92.17 (Montserrat 89.50 before the list lines were kept apart)
-    {"text/list_bullet.psd", 90.5, 90.3}, // 92.03, 91.81 (Montserrat 89.54 before the list lines were kept apart)
-    {"text/list_bullet_bold_font.psd", 77.6, 82.6}, // 79.15, 84.15 (Montserrat 79.75 before the list lines were kept apart)
+    {"text/list_alpha_lower.psd", 91.8, 92.0}, // 93.32, 93.59 (90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart)
+    {"text/list_alpha_upper.psd", 91.6, 91.9}, // 93.13, 93.44 (92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart)
+    {"text/list_bullet.psd", 92.5, 91.6}, // 94.00, 93.15 (92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart)
+    {"text/list_bullet_bold_font.psd", 94.3, 87.0}, // 95.88, 88.58 (79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart)
     {"text/list_bullet_centered.psd", 88.3, 88.8}, // 89.80, 90.39 (Montserrat 89.10 before the list lines were kept apart)
-    {"text/list_bullet_colored.psd", 88.3, 90.0}, // 89.89, 91.54
-    {"text/list_bullet_paragraph_box.psd", 96.2, 94.2}, // 97.73, 95.69 (Montserrat 95.72 before the list lines were kept apart)
-    {"text/list_bullet_three_tiers.psd", 89.9, 92.3}, // 91.46, 93.89 (Montserrat 93.83 before the list lines were kept apart)
-    {"text/list_bullet_with_effect.psd", 77.7, 77.5}, // 79.28, 79.02 (Montserrat 74.92 before the list lines were kept apart)
-    {"text/list_mixed_with_plain.psd", 92.0, 93.4}, // 93.53, 94.55 (Montserrat 94.90 before the list lines were kept apart)
-    {"text/list_nested.psd", 90.9, 92.9}, // 92.45, 94.40 (Montserrat 93.58 before the list lines were kept apart)
-    {"text/list_numbered.psd", 88.7, 89.3}, // 90.29, 90.83 (Montserrat 89.58 before the list lines were kept apart)
-    {"text/list_numbered_long.psd", 91.2, 90.9}, // 92.72, 92.33 (Montserrat 92.42 before the list lines were kept apart)
-    {"text/list_numbered_mixed_fonts.psd", 84.5, 86.5}, // 86.08, 88.05 (Montserrat 85.01 before the list lines were kept apart)
-    {"text/list_numbered_nested_alpha.psd", 90.2, 92.9}, // 91.76, 93.96 (Montserrat 94.42 before the list lines were kept apart)
-    {"text/list_numbered_paragraph_box.psd", 94.7, 93.6}, // 96.28, 95.10 (Montserrat 94.88 before the list lines were kept apart)
-    {"text/list_numbered_zero_prefix.psd", 90.2, 91.1}, // 91.76, 92.67 (Montserrat 90.93 before the list lines were kept apart)
-    {"text/list_roman_lower.psd", 89.6, 89.9}, // 91.12, 91.45 (Montserrat 89.88 before the list lines were kept apart)
-    {"text/list_roman_upper.psd", 88.8, 89.9}, // 90.31, 91.46 (Montserrat 88.87 before the list lines were kept apart)
-    {"text/list_two_layers.psd", 90.6, 90.7}, // 92.13, 92.20 (Montserrat 91.18 before the list lines were kept apart)
+    {"text/list_bullet_colored.psd", 96.6, 90.1}, // 98.16, 91.67 (89.89, 91.54 before the list indent was drawn)
+    {"text/list_bullet_paragraph_box.psd", 96.3, 94.2}, // 97.82, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart)
+    {"text/list_bullet_three_tiers.psd", 93.3, 93.7}, // 94.82, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart)
+    {"text/list_bullet_with_effect.psd", 86.4, 81.1}, // 87.97, 82.62 (79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart)
+    {"text/list_mixed_with_plain.psd", 95.4, 94.9}, // 96.93, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart)
+    {"text/list_nested.psd", 95.0, 93.1}, // 96.55, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart)
+    {"text/list_numbered.psd", 91.3, 91.7}, // 92.84, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart)
+    {"text/list_numbered_long.psd", 94.1, 94.6}, // 95.67, 96.18 (92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart)
+    {"text/list_numbered_mixed_fonts.psd", 93.3, 88.9}, // 94.80, 90.46 (86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart)
+    {"text/list_numbered_nested_alpha.psd", 94.3, 93.9}, // 95.83, 95.49 (91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart)
+    {"text/list_numbered_paragraph_box.psd", 95.4, 93.6}, // 96.97, 94.35 (96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart)
+    {"text/list_numbered_zero_prefix.psd", 93.7, 92.3}, // 95.23, 93.81 (91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart)
+    {"text/list_roman_lower.psd", 90.9, 91.4}, // 92.44, 92.93 (91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart)
+    {"text/list_roman_upper.psd", 88.9, 90.0}, // 90.49, 91.56 (90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart)
+    {"text/list_two_layers.psd", 93.0, 91.8}, // 94.57, 93.39 (92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart)
     {"text/long_content.psd", 96.9, 97.6}, // 98.43, 98.68
     {"text/mixed_fonts.psd", 92.3, 88.1}, // 93.83, 89.69
     {"text/mixed_styles.psd", 92.3, 90.5}, // 93.82, 92.02
@@ -417,6 +420,106 @@ void tst_LvglGuardText::baselineShiftSpans()
     const QRect shiftedInk = ink(shiftedPng);
     QVERIFY(!plainInk.isEmpty());
     QCOMPARE(shiftedInk, plainInk.translated(0, -6));
+}
+
+// List items are drawn at Photoshop's indent (widest marker of the list plus
+// the list gap) while the marker itself stays left out and reported. A
+// one-level list is one label moved right; a nested list is a plain lv_obj
+// with one label per run of paragraphs at one indent, the nested items
+// further right than the top-level ones.
+void tst_LvglGuardText::listIndent()
+{
+    const QString nested = m_zoo + u"/text/list_numbered_nested_alpha.psd"_s;
+    const QString flat = m_zoo + u"/text/list_numbered.psd"_s;
+    if (!QFileInfo::exists(nested) || !QFileInfo::exists(flat))
+        QSKIP("file is not in this psd-zoo checkout");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const auto code = [](const QString &dir) {
+        QFile c(dir + u"/main_screen.c"_s);
+        return c.open(QIODevice::ReadOnly) ? QString::fromUtf8(c.readAll()) : QString();
+    };
+    static const QRegularExpression pos(uR"re(lv_obj_set_pos\((obj_\d+), (-?\d+), (-?\d+)\);)re"_s);
+    const auto positions = [](const QString &c) {
+        QHash<QString, QPoint> p;
+        auto it = pos.globalMatch(c);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            p.insert(m.captured(1), QPoint(m.captured(2).toInt(), m.captured(3).toInt()));
+        }
+        return p;
+    };
+    const auto labelOf = [](const QString &c, const QString &text) {
+        static const QRegularExpression set(uR"re(lv_label_set_text\((obj_\d+), "([^"]*)"\);)re"_s);
+        auto it = set.globalMatch(c);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            if (m.captured(2) == text)
+                return m.captured(1);
+        }
+        return QString();
+    };
+
+    // One level: the label starts right of the text origin (x 45)
+    {
+        const LvglCapture::Export e = LvglCapture::exportLvgl(flat, tmp.path() + u"/flat"_s);
+        QVERIFY2(e.ok, qPrintable(e.error));
+        const QString c = code(tmp.path() + u"/flat"_s);
+        const QString label = labelOf(c, u"Apples\\nPears\\nPlums"_s);
+        QVERIFY2(!label.isEmpty(), qPrintable(c));
+        QVERIFY2(positions(c).value(label).x() > 45 + 18, qPrintable(c));
+        bool marker = false;
+        for (const auto &u : std::as_const(e.report))
+            marker = marker || u.attribute == "list marker"_L1;
+        QVERIFY(marker);
+    }
+    // Nested: a container with one label per indent, nested items further right
+    {
+        const LvglCapture::Export e = LvglCapture::exportLvgl(nested, tmp.path() + u"/nested"_s);
+        QVERIFY2(e.ok, qPrintable(e.error));
+        const QString c = code(tmp.path() + u"/nested"_s);
+        const auto p = positions(c);
+        const QString plan = labelOf(c, u"Plan"_s);
+        const QString draft = labelOf(c, u"Draft\\nReview"_s);
+        const QString build = labelOf(c, u"Build\\nShip"_s);
+        QVERIFY2(!plan.isEmpty() && !draft.isEmpty() && !build.isEmpty(), qPrintable(c));
+        QVERIFY(c.contains(u"lv_label_create(obj_1)"_s));
+        QCOMPARE(p.value(build).x(), p.value(plan).x());
+        QVERIFY2(p.value(draft).x() > p.value(plan).x(), qPrintable(c));
+        // Lines 1, 2 and 4 of the text: Photoshop's auto leading of 20 px
+        // (24 px) apart
+        QCOMPARE(p.value(draft).y() - p.value(plan).y(), 24);
+        QCOMPARE(p.value(build).y() - p.value(plan).y(), 72);
+        QCOMPARE(c.count(u"lv_obj_set_style_opa("_s), 0);
+        bool marker = false;
+        for (const auto &u : std::as_const(e.report))
+            marker = marker || u.attribute == "list marker"_L1;
+        QVERIFY(marker);
+    }
+}
+
+// All Caps with the font's own file: the capital spacing (OpenType cpsp)
+// Photoshop applies is the label's letter space. With the built-in
+// Montserrat there is none.
+void tst_LvglGuardText::allCapsSpacing()
+{
+    const QString psd = m_zoo + u"/text/all_caps.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, tmp.path() + u"/export"_s);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    QFile c(tmp.path() + u"/export/main_screen.c"_s);
+    QVERIFY(c.open(QIODevice::ReadOnly));
+    const QString code = QString::fromUtf8(c.readAll());
+    QVERIFY(code.contains(u"lv_label_set_text(obj_1, \"ALL CAPS\");"_s));
+    if (!e.fonts.contains(u"fonts/Roboto-Regular.ttf"_s)) {
+        QVERIFY2(!code.contains(u"lv_obj_set_style_text_letter_space("_s), qPrintable(code));
+        QSKIP("the export has no Roboto-Regular.ttf: drawn with Montserrat");
+    }
+    // Roboto's cpsp: about 1.1 px per character at 36 px
+    QVERIFY2(code.contains(u"lv_obj_set_style_text_letter_space(obj_1, 1, 0);"_s), qPrintable(code));
 }
 
 QTEST_MAIN(tst_LvglGuardText)
