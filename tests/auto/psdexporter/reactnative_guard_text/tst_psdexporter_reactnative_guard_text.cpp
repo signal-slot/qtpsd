@@ -73,7 +73,7 @@ static const Row rows[] = {
     {"text/list_bullet_bold_font.psd", 77.9}, // measured 79.94, images 1, omissions 1: layer 'Apples Pears Plums': list marker
     {"text/list_bullet_centered.psd", 89.1}, // measured 91.17, images 1, omissions 1: layer 'One Two Three': list marker
     {"text/list_bullet_colored.psd", 88.7}, // measured 90.77, images 1, omissions 1: layer 'Red Green Blue': list marker
-    {"text/list_bullet_paragraph_box.psd", 95.3}, // measured 97.39, images 1, omissions 1: layer 'A first item long enough to wrap onto a second line A second it': list marker
+    {"text/list_bullet_paragraph_box.psd", 91.9}, // measured 93.99 with native list markers (97.39 when they were omitted; see reactnative_text_style), images 1, omissions 0: none
     {"text/list_bullet_three_tiers.psd", 89.9}, // measured 91.95, images 1, omissions 1: layer 'Food Fruit Apples Pears Bread': list marker
     {"text/list_bullet_with_effect.psd", 78.1}, // measured 80.13, images 1, omissions 1: layer 'Apples Pears Plums': list marker
     {"text/list_mixed_with_plain.psd", 91.8}, // measured 93.85, images 1, omissions 1: layer 'Steps Mix Bake Serve': list marker
