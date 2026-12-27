@@ -162,6 +162,7 @@ private:
     QString outputSvgStroke(const QPsdShapeLayerItem *shape, const QPsdBorder *effect, const QRectF &effectBox,
                             Element *svg, const std::function<QColor(const QColor &)> &color) const;
     void reportUnsupported(const QModelIndex &index) const;
+    void reportAdvancedBlending(const QPsdAbstractLayerItem *item) const;
     // One omitted attribute of item (QPsdExporterPlugin::reportUnsupported())
     void reportOmitted(const QPsdAbstractLayerItem *item, const QString &attribute) const
     {
@@ -3574,6 +3575,39 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     return true;
 }
 
+// Advanced blending options of a layer (Layer Style > Blending Options) that
+// differ from their defaults: knockout (knko 1 shallow, 2 deep), blend-if
+// (the layer record's blending ranges), "blend clipped layers as group"
+// (clbl 0), "blend interior effects as group" (infx 1) and "layer / vector
+// mask hides effects" (lmgm / vmgm 1). React Native draws none of them, so
+// each is reported by name. "Transparency shapes layer" (tsly 0) is not
+// reported here: outputShadows() applies it to the drop shadow knockout.
+void QPsdExporterReactNativePlugin::reportAdvancedBlending(const QPsdAbstractLayerItem *item) const
+{
+    const auto record = item->record();
+    const auto ali = record.additionalLayerInformation();
+    const auto flag = [&ali](const char *key, int fallback) {
+        const auto it = ali.constFind(key);
+        if (it == ali.constEnd())
+            return fallback;
+        if (it->metaType().id() == QMetaType::QByteArray) {
+            const QByteArray bytes = it->toByteArray();
+            return bytes.isEmpty() ? fallback : int(quint8(bytes.at(0)));
+        }
+        return it->canConvert<quint8>() ? int(it->value<quint8>()) : fallback;
+    };
+    if (flag("knko", 0) != 0)
+        reportOmitted(item, u"knockout"_s);
+    if (record.layerBlendingRangesData().hasBlendIf())
+        reportOmitted(item, u"blend-if"_s);
+    if (flag("clbl", 1) == 0)
+        reportOmitted(item, u"blend clipped as group"_s);
+    if (flag("infx", 0) != 0)
+        reportOmitted(item, u"blend interior effects as group"_s);
+    if (flag("lmgm", 0) != 0 || flag("vmgm", 0) != 0)
+        reportOmitted(item, u"layer mask hides effects"_s);
+}
+
 // Report what React Native leaves out of the layer at index (a layer the
 // export shows, hidden ones included: skipped and Merged-hint layers are not reported):
 // what the layer has beyond Normal blending, less what this exporter draws
@@ -3583,6 +3617,10 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     const auto *item = model()->layerItem(index);
     if (!item || model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Merged || isSkipped(model(), index))
         return;
+
+    // Photoshop's advanced blending options: React Native has no element
+    // for any of them, so each non-default one is only reported
+    reportAdvancedBlending(item);
 
     // An adjustment layer changes the pixels below it; React Native has no
     // element for that, so nothing of it is emitted
