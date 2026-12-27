@@ -2040,8 +2040,40 @@ private:
             }
 
             QPsdAbstractLayerItem::PathInfo pathInfo;
-            const qreal w = rect.width();
-            const qreal h = rect.height();
+            qreal w = rect.width();
+            qreal h = rect.height();
+            // A RECTANGLE / ELLIPSE keeps the unrounded size and its fraction
+            // of a pixel, as a PSD vector rect inside its whole-pixel layer
+            // rect: the layer rect is the enclosing whole-pixel box, the
+            // path rect (and path) the exact box inside it. (Rotated nodes
+            // are built from relativeTransform below and left as they are.)
+            QPointF fractionOffset;
+            bool fractionKept = false;
+            QTransform unusedLinear;
+            QSizeF unusedSize;
+            if ((nodeType == "RECTANGLE"_L1 || nodeType == "ELLIPSE"_L1)
+                && !figmaNodeLinearTransform(nodeJson, &unusedLinear, &unusedSize)) {
+                const qreal bw = bbox["width"_L1].toDouble();
+                const qreal bh = bbox["height"_L1].toDouble();
+                // exact origin: the rounded one plus the rounded-away fraction
+                const qreal bx = bbox["x"_L1].toDouble();
+                const qreal by = bbox["y"_L1].toDouble();
+                const qreal ex = rect.x() + (bx - qRound(bx));
+                const qreal ey = rect.y() + (by - qRound(by));
+                const int left = qFloor(ex + 1e-6), top = qFloor(ey + 1e-6);
+                const int right = qCeil(ex + bw - 1e-6), bottom = qCeil(ey + bh - 1e-6);
+                const bool fractional = !qFuzzyIsNull(ex - left) || !qFuzzyIsNull(ey - top)
+                    || !qFuzzyIsNull(bw - qRound(bw)) || !qFuzzyIsNull(bh - qRound(bh));
+                if (fractional && bw > 0 && bh > 0) {
+                    fractionOffset = QPointF(ex - left, ey - top);
+                    rect = QRect(left, top, qMax(1, right - left), qMax(1, bottom - top));
+                    shapeItem->setRect(rect);
+                    node.rect = rect;
+                    w = bw;
+                    h = bh;
+                    fractionKept = true;
+                }
+            }
 
             auto parseGeometry = [&](const QString &key) -> QPainterPath {
                 const auto geometry = nodeJson[key].toArray();
@@ -2221,6 +2253,11 @@ private:
                 }
             }
 
+            if (fractionKept && !rotationApplied && pathInfo.type != QPsdAbstractLayerItem::PathInfo::None) {
+                if (pathInfo.type == QPsdAbstractLayerItem::PathInfo::Path)
+                    pathInfo.path.translate(fractionOffset);
+                pathInfo.rect = QRectF(fractionOffset, QSizeF(w, h));
+            }
             shapeItem->setPathInfo(pathInfo);
 
             if (pathInfo.type == QPsdAbstractLayerItem::PathInfo::None)

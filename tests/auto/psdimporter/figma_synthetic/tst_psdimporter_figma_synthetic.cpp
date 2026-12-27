@@ -224,11 +224,12 @@ void tst_PsdImporterFigmaSynthetic::unrotatedNodesUnchanged()
     auto &model = v.model;
     const auto frame = FigmaSynthetic::findLayer(&model, u"Frame A"_s);
     const QPointF frameOrigin = model.layerItem(frame)->rect().topLeft();
-    // Rects are whole pixels: a fractional Figma box may be off by one
+    // Rects are whole pixels: a fractional Figma box may be off by one, and
+    // a rectangle's rect is the whole-pixel box enclosing its exact box
     auto closeRect = [&](const QString &name, const QRect &rect) {
         const QRectF expected(frameOrigin + v.translation(name), v.size(name));
         return near(rect.topLeft(), expected.topLeft(), 1.01)
-            && qAbs(rect.width() - expected.width()) <= 1 && qAbs(rect.height() - expected.height()) <= 1;
+            && qAbs(rect.width() - expected.width()) < 2 && qAbs(rect.height() - expected.height()) < 2;
     };
 
     const auto label = FigmaSynthetic::findLayer(&model, u"Label"_s, frame);
@@ -249,7 +250,12 @@ void tst_PsdImporterFigmaSynthetic::unrotatedNodesUnchanged()
         QVERIFY(shape);
         QVERIFY2(closeRect(name, shape->rect()), qPrintable(name));
         QCOMPARE(shape->pathInfo().type, QPsdAbstractLayerItem::PathInfo::Rectangle);
-        QCOMPARE(shape->pathInfo().rect, QRectF(QPointF(0, 0), shape->rect().size()));
+        // the path rect keeps the node's exact size inside the whole-pixel layer rect
+        const QRectF pr = shape->pathInfo().rect;
+        QVERIFY2(qAbs(pr.width() - v.size(name).width()) < 1e-6
+                 && qAbs(pr.height() - v.size(name).height()) < 1e-6, qPrintable(name));
+        QVERIFY2(pr.x() >= 0 && pr.y() >= 0 && pr.right() <= shape->rect().width() + 1e-6
+                 && pr.bottom() <= shape->rect().height() + 1e-6, qPrintable(name));
     }
 }
 

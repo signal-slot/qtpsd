@@ -82,10 +82,9 @@ void tst_PsdImporterFigmaStyle::fixtureGroups()
                 .contains("imageTransform"_L1));
 }
 
-// 20 bars of 2.0 x 40 at x = 0.75 + i * 3.5 (fractional). The model rect is a
-// QRect in canvas coordinates, so today the importer rounds the fractions away
-// (QRect cannot hold them); a later item that keeps them changes the expected
-// values here.
+// 20 bars of 2.0 x 40 at x = 0.75 + i * 3.5 (fractional). The layer rect is
+// the whole-pixel box around the bar and pathInfo().rect holds the exact
+// geometry inside it, as a PSD vector rect does.
 void tst_PsdImporterFigmaStyle::fractionalBars()
 {
     const auto origin = json(u"Style Section"_s)["absoluteBoundingBox"_L1].toObject();
@@ -100,11 +99,22 @@ void tst_PsdImporterFigmaStyle::fractionalBars()
         const double x = box["x"_L1].toDouble();
         if (!qFuzzyIsNull(x - std::floor(x)))
             ++fractional;
+        const double y = box["y"_L1].toDouble();
+        const double ox = origin["x"_L1].toDouble();
+        const double oy = origin["y"_L1].toDouble();
+        const auto info = bar->pathInfo();
+        QCOMPARE(info.type, QPsdAbstractLayerItem::PathInfo::Rectangle);
+        // exact geometry: layer origin + path rect origin = the node's own x/y
         const QRect r = bar->rect();
-        QCOMPARE(r.width(), qRound(box["width"_L1].toDouble()));
-        QCOMPARE(r.height(), qRound(box["height"_L1].toDouble()));
-        QCOMPARE(r.x(), qRound(x) - qRound(origin["x"_L1].toDouble()));
-        QCOMPARE(r.y(), qRound(box["y"_L1].toDouble()) - qRound(origin["y"_L1].toDouble()));
+        QVERIFY2(qAbs(r.x() + info.rect.x() - (x - qRound(ox))) < 1e-6, qPrintable(name));
+        QVERIFY2(qAbs(r.y() + info.rect.y() - (y - qRound(oy))) < 1e-6, qPrintable(name));
+        QVERIFY2(qAbs(info.rect.width() - box["width"_L1].toDouble()) < 1e-6, qPrintable(name));
+        QVERIFY2(qAbs(info.rect.height() - box["height"_L1].toDouble()) < 1e-6, qPrintable(name));
+        // the layer rect is the whole-pixel box that contains it
+        QVERIFY2(info.rect.x() >= 0 && info.rect.y() >= 0, qPrintable(name));
+        QVERIFY2(info.rect.right() <= r.width() + 1e-6 && info.rect.bottom() <= r.height() + 1e-6,
+                 qPrintable(name));
+        QVERIFY2(r.width() - info.rect.width() < 1.0 + 1e-6, qPrintable(name));
     }
     QCOMPARE(fractional, 20); // the fixture really has fractional x
 }
