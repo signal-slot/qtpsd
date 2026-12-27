@@ -246,10 +246,11 @@ void tst_PsdExporterLvglInnerEffects::innerEffects_data()
     QTest::newRow("no fill") << u"shape/no_fill.psd"_s << QString() << u"glow"_s << QVariantMap() << u"none"_s
                              << QStringList { u"inner glow effect"_s };
     // Photoshop blends the layer and its inner effects with the layer's
-    // blend mode, LVGL would blend only the layer with it
+    // blend mode, LVGL would blend only the layer with it; the Screen itself
+    // is drawn (appendBlendRecipe)
     QTest::newRow("screen layer") << u"shape/rect_small.psd"_s << QString() << u"shadow"_s
                                   << QVariantMap { { u"layer blend"_s, u"scrn"_s } } << u"none"_s
-                                  << QStringList { u"blend mode Screen"_s, u"inner shadow effect"_s };
+                                  << QStringList { u"inner shadow effect"_s };
 }
 
 void tst_PsdExporterLvglInnerEffects::innerEffects()

@@ -38,7 +38,7 @@ private:
 
 struct Row { const char *file; double floor; };
 
-// Floors are the measured score minus 1.5 (Linux offscreen, LVGL v9.4.0 lvgl_capture);
+// Floors are the measured score minus 1.5 (0.5 for the native group Screen; Linux offscreen, LVGL v9.4.0 lvgl_capture);
 // 0 marks a smoke-only row. The measured value is in the comment.
 static const Row rows[] = {
     {"channel/alpha.psd", 98.5},  // measured 100.00
@@ -55,7 +55,7 @@ static const Row rows[] = {
     {"group/group_closed.psd", 98.5},  // measured 100.00
     {"group/many_groups.psd", 98.5},  // measured 100.00
     {"group/nested_groups.psd", 98.5},  // measured 100.00
-    {"group/nested_groups_blend.psd", 73.25},  // measured 74.75
+    {"group/nested_groups_blend.psd", 99.5},  // measured 100.00 (native group Screen)
     {"group/nesting_5_levels.psd", 98.5},  // measured 100.00
     {"group/opacity.psd", 66.95},  // measured 68.45
     {"group/pass_through_group.psd", 98.5},  // measured 100.00
