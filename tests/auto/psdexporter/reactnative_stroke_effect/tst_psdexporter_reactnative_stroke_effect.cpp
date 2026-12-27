@@ -79,9 +79,9 @@ static const QList<StrokeRow> &strokeRows()
         { "effect/stroke_effect.psd", // Outside 3 px, red; measured 100.00
           { u"left: 47, top: 47, width: 206, height: 106, borderWidth: 3, borderColor: '#FF0000'"_s },
           false, {}, 98.5 },
-        { "effect/multiple_effects.psd", // Outside 2 px, yellow, with a shadow; measured 27.91
+        { "effect/multiple_effects.psd", // Outside 2 px, yellow, with a shadow and a colour overlay; measured 99.30
           { u"left: 48, top: 48, width: 204, height: 104, borderWidth: 2, borderColor: '#FFFF00'"_s },
-          false, { u"layer 'MultiEffect': color overlay effect"_s }, 26.4 },
+          false, {}, 97.8 },
         { "bevel/stroke_emboss.psd", // Outside 8 px on a full-canvas layer; measured 100.00
           { u"left: -8, top: -8, width: 216, height: 216, borderWidth: 8, borderColor: '#C89632'"_s },
           false, { u"layer 'StrokeEmboss': bevel and emboss effect"_s }, 98.5 },
