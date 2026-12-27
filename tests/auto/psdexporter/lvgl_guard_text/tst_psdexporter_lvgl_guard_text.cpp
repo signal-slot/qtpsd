@@ -41,6 +41,9 @@ private slots:
     void coverage();
     void text_data();
     void text();
+    void justification_data();
+    void justification();
+    void baselineShiftSpans();
 
 private:
     static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
@@ -64,7 +67,7 @@ struct Row { const char *file; double floor; double builtinFloor; };
 //   raised where keeping the list lines apart raised the score.
 // With the font file the glyphs and their place are Photoshop's, but the
 // metric does not always reward that: where an attribute is left out and
-// reported (list marker and its indent, small caps, the wider all caps) or
+// reported (list marker and its indent, the wider all caps) or
 // where LVGL's whole-pixel advances wrap a paragraph elsewhere, the sharper
 // glyphs overlap the composite less than the wider, blurrier Montserrat did,
 // and floor is below builtinFloor.
@@ -79,7 +82,7 @@ static const Row rows[] = {
     {"text/anti_alias_sharp.psd", 91.5, 78.8}, // 93.06, 80.39
     {"text/anti_alias_smooth.psd", 96.9, 80.5}, // 98.46, 82.03
     {"text/anti_alias_strong.psd", 95.8, 79.2}, // 97.33, 80.70
-    {"text/baseline_shift.psd", 78.1, 71.0}, // 79.64, 72.59
+    {"text/baseline_shift.psd", 95.4, 75.6}, // 96.97, 77.13 (79.64, 72.59 before the shift was drawn)
     {"text/bold.psd", 85.0, 69.4}, // 86.55, 70.92
     {"text/drop_shadow.psd", 98.4, 97.6}, // 99.97, 99.11
     {"text/emoji.psd", 38.5, 38.9}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
@@ -126,7 +129,7 @@ static const Row rows[] = {
     {"text/rasterized.psd", 98.5, 98.5}, // 100.00, 100.00
     {"text/rotated.psd", 97.0, 84.3}, // 98.59, 85.84
     {"text/single_text_layer.psd", 95.5, 91.9}, // 97.09, 93.47
-    {"text/small_caps.psd", 77.5, 78.9}, // 79.04, 80.42
+    {"text/small_caps.psd", 81.9, 80.2}, // 83.44, 81.71 (79.04, 80.42 before the small caps were drawn)
     {"text/small_font.psd", 95.6, 96.9}, // 97.18, 98.41
     {"text/strikethrough.psd", 96.1, 84.8}, // 97.69, 86.35
     {"text/tracking.psd", 96.2, 75.3}, // 97.79, 76.81
@@ -281,6 +284,135 @@ void tst_LvglGuardText::text()
         QSKIP(qPrintable(u"score part skipped: "_s + skip));
     QVERIFY2(s.rendered, qPrintable(s.log.right(2000)));
     QVERIFY2(s.score >= floor, qPrintable(u"%1: %2 < floor %3"_s.arg(file).arg(s.score).arg(floor)));
+}
+
+// LVGL aligns lines left, right or centered and does not stretch them:
+// Photoshop's paragraph justification (Justify Left / Center / Right / All)
+// is reported for the text layer by name, and plain alignment is not
+void tst_LvglGuardText::justification_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<bool>("justified");
+    QTest::newRow("align_justify") << u"text/align_justify.psd"_s << true;
+    QTest::newRow("justify_all") << u"text/justify_all.psd"_s << true;
+    QTest::newRow("align_left") << u"text/align_left.psd"_s << false;
+    QTest::newRow("align_center") << u"text/align_center.psd"_s << false;
+    QTest::newRow("align_right") << u"text/align_right.psd"_s << false;
+}
+
+void tst_LvglGuardText::justification()
+{
+    QFETCH(QString, file);
+    QFETCH(bool, justified);
+    const QString psd = m_zoo + "/" + file;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+
+    QStringList textLayers;
+    {
+        QPsdGuiLayerTreeItemModel guiModel;
+        QPsdExporterTreeItemModel model;
+        model.setSourceModel(&guiModel);
+        model.load(psd);
+        for (int row = 0; row < model.rowCount({}); ++row) {
+            const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(model.index(row, 0, {})));
+            if (text && !text->runs().isEmpty())
+                textLayers.append(text->name());
+        }
+    }
+    QVERIFY(!textLayers.isEmpty());
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, tmp.path() + u"/export"_s);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    QStringList reported;
+    for (const auto &u : std::as_const(e.report)) {
+        if (u.attribute == "text justification"_L1)
+            reported.append(u.layerName);
+    }
+    if (justified)
+        QCOMPARE(reported, textLayers);
+    else
+        QVERIFY2(reported.isEmpty(), qPrintable(reported.join(u", "_s)));
+}
+
+// psd-zoo has no text whose runs differ in baseline shift, so the span path
+// (a span drawn with a shifted font, outputTextSpans/shiftedFont) is checked
+// on a copy of text/small_caps.psd (an lv_spangroup) whose run is given a
+// baseline shift of 6 pt (the engine data's "/BaselineShift 0.0" of the
+// Small Caps run becomes "6.0"). This checks LVGL's drawing against itself,
+// not against Photoshop: the export keeps its spans, reports no baseline
+// shift, and its glyphs stand 6 px higher than those of the unshifted file,
+// at the same x.
+void tst_LvglGuardText::baselineShiftSpans()
+{
+    const QString psd = m_zoo + u"/text/small_caps.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+
+    QFile in(psd);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray data = in.readAll();
+    // The run's style sheet: the shift right before "/FontCaps 1"
+    const qsizetype caps = data.indexOf("/FontCaps 1");
+    QVERIFY(caps > 0);
+    const QByteArray key = "/BaselineShift 0.0";
+    const qsizetype at = data.lastIndexOf(key, caps);
+    QVERIFY(at > 0 && caps - at < 64);
+    data[at + key.size() - 3] = '6';
+    const QString shiftedPsd = tmp.path() + u"/small_caps_shift.psd"_s;
+    QFile out(shiftedPsd);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QCOMPARE(out.write(data), data.size());
+    out.close();
+
+    const QString plainDir = tmp.path() + u"/plain"_s;
+    const QString shiftedDir = tmp.path() + u"/shifted"_s;
+    const LvglCapture::Export plain = LvglCapture::exportLvgl(psd, plainDir);
+    const LvglCapture::Export shifted = LvglCapture::exportLvgl(shiftedPsd, shiftedDir);
+    QVERIFY2(plain.ok, qPrintable(plain.error));
+    QVERIFY2(shifted.ok, qPrintable(shifted.error));
+    QCOMPARE(shifted.images, plain.images);
+    for (const auto &u : std::as_const(shifted.report))
+        QVERIFY2(u.attribute != "baseline shift"_L1, qPrintable(u.layerName));
+
+    QFile c(shiftedDir + u"/main_screen.c"_s);
+    QVERIFY(c.open(QIODevice::ReadOnly));
+    const QString code = QString::fromUtf8(c.readAll());
+    QCOMPARE(code.count(u"lv_spangroup_create("_s), 1);
+    QVERIFY(code.contains(u"main_screen_shifted_font(&"_s));
+    QVERIFY(code.contains(u"lv_obj_set_style_pad_top(obj_1, 6, 0);"_s));
+    QVERIFY(code.contains(u", 6);"_s));
+
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(u"render part skipped: "_s + skip));
+    const QString plainPng = tmp.path() + u"/plain.png"_s;
+    const QString shiftedPng = tmp.path() + u"/shifted.png"_s;
+    const LvglCapture::Render rp = LvglCapture::render(plainDir, plainPng, m_root);
+    QVERIFY2(rp.ok, qPrintable(rp.log.right(2000)));
+    const LvglCapture::Render rs = LvglCapture::render(shiftedDir, shiftedPng, m_root);
+    QVERIFY2(rs.ok, qPrintable(rs.log.right(2000)));
+    // The box of the dark glyph pixels on the white background
+    const auto ink = [](const QString &png) {
+        const QImage image = QImage(png).convertToFormat(QImage::Format_Grayscale8);
+        QRect box;
+        for (int y = 0; y < image.height(); ++y) {
+            const uchar *line = image.constScanLine(y);
+            for (int x = 0; x < image.width(); ++x) {
+                if (line[x] < 128)
+                    box |= QRect(x, y, 1, 1);
+            }
+        }
+        return box;
+    };
+    const QRect plainInk = ink(plainPng);
+    const QRect shiftedInk = ink(shiftedPng);
+    QVERIFY(!plainInk.isEmpty());
+    QCOMPARE(shiftedInk, plainInk.translated(0, -6));
 }
 
 QTEST_MAIN(tst_LvglGuardText)

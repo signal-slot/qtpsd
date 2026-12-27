@@ -1006,6 +1006,16 @@ private:
         FontMetrics metrics;
     };
     RunFont runFont(const QPsdTextLayerItem::Run &run) const;
+    // A span's font with Photoshop's baseline shift: a wrapper lv_font_t
+    // that draws the glyphs of base (a fontExpression value) shift px higher
+    // (saveSource); the style_text_font value "shifted <variable>"
+    struct ShiftedFont {
+        QString variable;   // C variable of the wrapper's lv_font_t pointer
+        QString base;       // style_text_font value of the font it wraps
+        int shift = 0;      // px, positive = up
+    };
+    mutable QList<ShiftedFont> shiftedFonts;
+    QString shiftedFont(const QString &baseValue, int shift) const;
     QString imageSourcePath(const QString &imageName) const;
     void emitGradient(QTextStream &out, const GradientDef &grad) const;
     void emitElement(QTextStream &out, const Element &element, const QString &parentVar,
@@ -1026,6 +1036,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     exportedMasks.clear();
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
+    shiftedFonts.clear();
 
     ExportData exports;
 
@@ -1950,15 +1961,44 @@ static qreal lvglLetterSpace(const QFont &f)
     return 0;
 }
 
-// Runs that differ in size, color, letter space or decoration need an
-// lv_spangroup (LV_USE_SPAN) with one styled span per run; runs of one style
-// are one lv_label. Runs of white space alone (paragraph ends) do not count.
+// Small caps: the lower-case letters of a Small Caps run are drawn as
+// capitals at this ratio of the run's size, the other characters at the full
+// size. TinyTTF reads glyphs by code point only, so a font's own small-cap
+// glyphs (OpenType smcp) are out of reach and capitals of the same height
+// stand in for them. The ratio is measured on the Photoshop composite of
+// psd-zoo text/small_caps (Roboto 36 px): the small capitals are 20.33 px
+// high (20 full rows and a third), the capitals 25.59 px (OS/2 cap height
+// 1456 of 2048 units), 20.33 / 25.59 = 0.794. (Photoshop's synthetic small
+// caps of fonts without smcp, 70% by default, are not in psd-zoo.)
+static constexpr qreal lvglSmallCapsRatio = 0.794;
+
+// A Small Caps run with lower-case letters: drawn as spans of capitals at
+// two sizes (outputTextSpans)
+static bool lvglSmallCapsDrawn(const QPsdTextLayerItem::Run &run)
+{
+    return run.fontCaps == 1 && std::any_of(run.text.cbegin(), run.text.cend(), [](QChar c) { return c.isLower(); });
+}
+
+// A run's baseline shift in whole px as the label or span draws it
+static int lvglBaselineShift(const QPsdTextLayerItem::Run &run)
+{
+    return qRound(run.baselineShift);
+}
+
+// Runs that differ in size, color, letter space, decoration or baseline
+// shift, and Small Caps runs with lower-case letters, need an lv_spangroup
+// (LV_USE_SPAN) with one styled span per run; runs of one style are one
+// lv_label. Runs of white space alone (paragraph ends) do not count.
 static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs)
 {
     const QPsdTextLayerItem::Run *first = nullptr;
     for (const auto &run : runs) {
         if (run.text.trimmed().isEmpty())
             continue;
+        if (lvglSmallCapsDrawn(run))
+            return true;
+        if (first && lvglBaselineShift(run) != lvglBaselineShift(*first))
+            return true;
         if (!first) {
             first = &run;
             continue;
@@ -2038,12 +2078,26 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
             omit(u"faux bold"_s);
         if (run.fauxItalic)
             omit(u"faux italic"_s);
-        if (run.fontCaps == 1)
-            omit(u"small caps"_s);
+        // Small caps are spans of capitals at lvglSmallCapsRatio of the size
+        // (outputTextSpans), drawn at the nearest whole pixel size
+        if (lvglSmallCapsDrawn(run)) {
+            const qreal small = size * lvglSmallCapsRatio;
+            const int wholeSmall = qRound(small);
+            if (qAbs(small - wholeSmall) > 0.001
+                || (!face.isValid() && (wholeSmall % 2 != 0 || wholeSmall < 8 || wholeSmall > maxMontserratSize)))
+                omit(u"font size %1"_s.arg(small));
+        }
         if (transform.glyphScaleOmitted)
             omit(u"glyph scale"_s);
-        if (qAbs(run.baselineShift) > 0.001)
+        // A shift is the label's offset or the span's shifted font, in whole
+        // pixels and across the line, so not for vertical text
+        if (qAbs(run.baselineShift) > 0.001
+            && (lvglBaselineShift(run) == 0 || text->orientation() == Qt::Vertical))
             omit(u"baseline shift"_s);
+        // LVGL aligns lines left, right or centered; it does not stretch
+        // them to the box (Justify Left/Center/Right/All, drawn left)
+        if ((run.alignment & Qt::AlignHorizontal_Mask) == Qt::AlignJustify || run.justifyAll)
+            omit(u"text justification"_s);
         if (!run.listMarker.isEmpty())
             omit(u"list marker"_s);
         for (const char32_t c : run.text.toUcs4()) {
@@ -2248,6 +2302,17 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
         element->attributes.insert("height", QString::number(lineCount * (metrics.lineHeight + lineSpace) - lineSpace));
     }
 
+    // Baseline shift of the runs (one for all, lvglRunsNeedSpans): the
+    // label is that much higher (a positive shift is up, as in Photoshop).
+    // A transform turns about the unshifted baseline (applyTextTransform),
+    // so the shift turns with the text.
+    const auto shiftedRun = std::find_if(runs.cbegin(), runs.cend(), [](const QPsdTextLayerItem::Run &run) {
+        return !run.text.trimmed().isEmpty();
+    });
+    const int shift = shiftedRun != runs.cend() ? lvglBaselineShift(*shiftedRun) : 0;
+    if (shift != 0 && text->orientation() != Qt::Vertical)
+        element->attributes.insert("y", QString::number(element->attributes.value("y"_L1).toInt() - shift));
+
     return true;
 }
 
@@ -2323,11 +2388,41 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
     // of the spans on it, and its baseline is that font's
     struct Line { int lineHeight = 0; int baselineFromTop = 0; };
     QList<Line> lines(1);
+    // The spans: a run's piece, or for Small Caps (lvglSmallCapsDrawn) its
+    // lower-case letters as capitals at lvglSmallCapsRatio of the size and
+    // the other characters at the full size, as Photoshop synthesizes them
+    struct SpanPiece { QString text; QPsdTextLayerItem::Run run; };
+    QList<SpanPiece> spanPieces;
     for (qsizetype i = 0; i < runs.size(); ++i) {
         const QString &piece = pieces.at(i);
         if (piece.isEmpty())
             continue;
         const auto &run = runs.at(i);
+        if (!lvglSmallCapsDrawn(run)) {
+            spanPieces.append({ piece, run });
+            continue;
+        }
+        QPsdTextLayerItem::Run small = run;
+        small.font.setPointSizeF(run.font.pointSizeF() * lvglSmallCapsRatio);
+        qsizetype start = 0;
+        while (start < piece.size()) {
+            const bool lower = piece.at(start).isLower();
+            qsizetype end = start + 1;
+            while (end < piece.size() && piece.at(end).isLower() == lower)
+                ++end;
+            const QString segment = piece.mid(start, end - start);
+            spanPieces.append({ lower ? segment.toUpper() : segment, lower ? small : run });
+            start = end;
+        }
+    }
+    // Baseline shift: the span's glyphs drawn higher by a shifted font
+    // (shiftedFont); the group gets room for them above and below its lines
+    int shiftUp = 0;
+    int shiftDown = 0;
+    const bool shiftDrawn = text->orientation() != Qt::Vertical;
+    for (const SpanPiece &spanPiece : std::as_const(spanPieces)) {
+        const QString &piece = spanPiece.text;
+        const auto &run = spanPiece.run;
         const RunFont spanFont = runFont(run);
         const auto metrics = spanFont.metrics;
         const QStringList segments = piece.split(u'\n');
@@ -2351,7 +2446,10 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         // the group's
         if (run.color.alpha() < 255)
             span.attributes.insert("style_text_opa", QString::number(qRound(textAlpha * run.color.alpha())));
-        span.attributes.insert("style_text_font", spanFont.value);
+        const int shift = shiftDrawn ? lvglBaselineShift(run) : 0;
+        span.attributes.insert("style_text_font", shift != 0 ? shiftedFont(spanFont.value, shift) : spanFont.value);
+        shiftUp = qMax(shiftUp, shift);
+        shiftDown = qMax(shiftDown, -shift);
         const qreal ls = lvglLetterSpace(run.font);
         if (qRound(ls) != 0)
             span.attributes.insert("style_text_letter_space", QString::number(qRound(ls)));
@@ -2403,6 +2501,21 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
             height += line.lineHeight + lineSpace;
         element->attributes.insert("y", QString::number(qRound(text->textOrigin().y()) - lines.first().baselineFromTop));
         element->attributes.insert("height", QString::number(height - lineSpace));
+    }
+
+    // The group draws its spans inside its box: shifted glyphs get as much
+    // room above and below as they are shifted, the lines stay in place
+    if (shiftUp > 0 || shiftDown > 0) {
+        auto &attrs = element->attributes;
+        attrs.insert("y", QString::number(attrs.value("y"_L1).toInt() - shiftUp));
+        bool fixedHeight = false;
+        const int height = attrs.value("height"_L1).toInt(&fixedHeight);
+        if (fixedHeight)
+            attrs.insert("height", QString::number(height + shiftUp + shiftDown));
+        if (shiftUp > 0)
+            attrs.insert("style_pad_top", QString::number(shiftUp));
+        if (shiftDown > 0)
+            attrs.insert("style_pad_bottom", QString::number(shiftDown));
     }
 }
 
@@ -3671,6 +3784,9 @@ QString QPsdExporterLvglPlugin::fontExpression(const QString &fontValue)
     // "ttf <variable>": a font loaded by TinyTTF (runFont, saveSource)
     if (parts.size() == 2 && parts.at(0) == "ttf"_L1)
         return parts.at(1);
+    // "shifted <variable>": a font with a baseline shift (shiftedFont)
+    if (parts.size() == 2 && parts.at(0) == "shifted"_L1)
+        return parts.at(1);
     int size = 14;
     if (parts.size() == 2)
         size = parts.at(1).toInt();
@@ -3828,6 +3944,29 @@ QPsdExporterLvglPlugin::RunFont QPsdExporterLvglPlugin::runFont(const QPsdTextLa
     return { "ttf "_L1 + variable, face.metrics(size) };
 }
 
+// LVGL lays the spans of a line out on one baseline (lv_span.c) and has no
+// per-span offset. The glyphs stand where the font's glyph descriptor puts
+// them (ofs_y), so a span is shifted by a font that wraps its own: the same
+// glyphs, bitmaps and advances, each one shift px higher (saveSource).
+QString QPsdExporterLvglPlugin::shiftedFont(const QString &baseValue, int shift) const
+{
+    for (const ShiftedFont &font : std::as_const(shiftedFonts)) {
+        if (font.base == baseValue && font.shift == shift)
+            return "shifted "_L1 + font.variable;
+    }
+    QString stem;
+    for (const QChar c : fontExpression(baseValue))
+        stem += (c.unicode() < 128 && c.isLetterOrNumber()) ? c : QChar(u'_');
+    while (stem.startsWith(u'_'))
+        stem.remove(0, 1);
+    QString variable = u"shifted_%1_%2%3"_s.arg(stem, shift < 0 ? "down"_L1 : "up"_L1).arg(qAbs(shift));
+    while (std::any_of(shiftedFonts.cbegin(), shiftedFonts.cend(), [&](const ShiftedFont &font) {
+               return font.variable == variable; }))
+        variable += u'_';
+    shiftedFonts.append({ variable, baseValue, shift });
+    return "shifted "_L1 + variable;
+}
+
 QString QPsdExporterLvglPlugin::imageSourcePath(const QString &imageName) const
 {
     for (const auto &pair : exportedImages) {
@@ -3948,6 +4087,10 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
                 out << ipad << "lv_obj_remove_flag(" << var << ", LV_OBJ_FLAG_SCROLLABLE);\n";
         } else if (key == "style_pad_all"_L1) {
             out << ipad << "lv_obj_set_style_pad_all(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_pad_top"_L1) {
+            out << ipad << "lv_obj_set_style_pad_top(" << var << ", " << value << ", 0);\n";
+        } else if (key == "style_pad_bottom"_L1) {
+            out << ipad << "lv_obj_set_style_pad_bottom(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_opa"_L1) {
             out << ipad << "lv_obj_set_style_opa(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_opa_layered"_L1) {
@@ -4184,6 +4327,35 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
         out << "    return fallback;\n";
         out << "}\n";
     }
+    if (!shiftedFonts.isEmpty()) {
+        // Baseline shift of a span (shiftedFont): the base font's glyphs,
+        // each `shift` px higher (negative: lower)
+        out << "\n/* A font that draws the glyphs of `base` `shift` px above its base line\n";
+        out << " * (Photoshop's baseline shift of a span) */\n";
+        out << "typedef struct {\n";
+        out << "    lv_font_t font;\n";
+        out << "    const lv_font_t * base;\n";
+        out << "    int32_t shift;\n";
+        out << "} " << baseName << "_shifted_font_t;\n\n";
+        out << "static bool " << baseName << "_shifted_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * dsc,\n";
+        out << "                                  uint32_t letter, uint32_t letter_next)\n";
+        out << "{\n";
+        out << "    const " << baseName << "_shifted_font_t * shifted = (const " << baseName << "_shifted_font_t *)font;\n";
+        out << "    if (!shifted->base->get_glyph_dsc(shifted->base, dsc, letter, letter_next))\n";
+        out << "        return false;\n";
+        out << "    dsc->ofs_y = (int16_t)(dsc->ofs_y + shifted->shift);\n";
+        out << "    return true;\n";
+        out << "}\n\n";
+        out << "static const lv_font_t * " << baseName << "_shifted_font(" << baseName
+            << "_shifted_font_t * shifted, const lv_font_t * base, int32_t shift)\n";
+        out << "{\n";
+        out << "    shifted->font = *base;\n";
+        out << "    shifted->font.get_glyph_dsc = " << baseName << "_shifted_glyph_dsc;\n";
+        out << "    shifted->base = base;\n";
+        out << "    shifted->shift = shift;\n";
+        out << "    return &shifted->font;\n";
+        out << "}\n";
+    }
     if (usesVector) {
         out << "\n#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS\n";
         out << "/* Frees the draw buffer of a vector-drawn shape's canvas with the canvas */\n";
@@ -4205,6 +4377,15 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
             << fontExpression(u"montserrat %1"_s.arg(font.size)) << ");\n";
     }
     if (!exportedFonts.isEmpty())
+        out << "\n";
+    for (const ShiftedFont &font : std::as_const(shiftedFonts)) {
+        out << "    static " << baseName << "_shifted_font_t " << font.variable << "_dsc;\n";
+        out << "    static const lv_font_t * " << font.variable << ";\n";
+        out << "    if (" << font.variable << " == NULL)\n";
+        out << "        " << font.variable << " = " << baseName << "_shifted_font(&" << font.variable << "_dsc, "
+            << fontExpression(font.base) << ", " << font.shift << ");\n";
+    }
+    if (!shiftedFonts.isEmpty())
         out << "\n";
 
     for (const auto &grad : std::as_const(exportedGradients))

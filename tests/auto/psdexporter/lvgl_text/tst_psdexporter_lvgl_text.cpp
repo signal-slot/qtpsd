@@ -4,11 +4,12 @@
 // LVGL text is always a native lv_label, never an image of the text layer
 // (owner, 2026-12-23: what LVGL cannot express stays unsupported). What
 // lv_label cannot draw with the built-in Montserrat (another font, bold,
-// italic, faux styles, small caps, baseline shift, emoji,
-// anti-aliasing None or Strong, layer effects) is left out of the label and
-// reported as "layer name + attribute" (QPsdExporterPlugin::reportUnsupported).
-// Underline, strikethrough and tracking are native label styles; glyph
-// scale and the rotation of point text are label transforms.
+// italic, faux styles, emoji, anti-aliasing None or Strong, layer effects)
+// is left out of the label and reported as "layer name + attribute"
+// (QPsdExporterPlugin::reportUnsupported). Underline, strikethrough and
+// tracking are native label styles; glyph scale and the rotation of point
+// text are label transforms; a baseline shift moves the label; small caps
+// are an lv_spangroup of capitals at two sizes.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
@@ -67,8 +68,9 @@ void tst_PsdExporterLvglText::textIsLabel_data()
                                       << u"lv_obj_set_style_transform_scale_x("_s;
     QTest::newRow("vertical_scale") << u"text/vertical_scale.psd"_s << QStringList { u"font family"_s }
                                     << u"lv_obj_set_style_transform_scale_y("_s;
-    QTest::newRow("small_caps") << u"text/small_caps.psd"_s << QStringList { u"small caps"_s } << QString();
-    QTest::newRow("baseline_shift") << u"text/baseline_shift.psd"_s << QStringList { u"baseline shift"_s } << QString();
+    QTest::newRow("small_caps") << u"text/small_caps.psd"_s << QStringList { u"font family"_s }
+                                << u"lv_spangroup_create("_s;
+    QTest::newRow("baseline_shift") << u"text/baseline_shift.psd"_s << QStringList { u"font family"_s } << QString();
     QTest::newRow("faux_bold") << u"text/faux_bold.psd"_s << QStringList { u"faux bold"_s } << QString();
     QTest::newRow("faux_italic") << u"text/faux_italic.psd"_s << QStringList { u"faux italic"_s } << QString();
     QTest::newRow("emoji") << u"text/emoji.psd"_s << QStringList { u"color emoji glyphs"_s } << QString();
@@ -119,9 +121,10 @@ void tst_PsdExporterLvglText::textIsLabel()
     QVERIFY(f.open(QFile::ReadOnly));
     const QString source = QString::fromUtf8(f.readAll());
 
-    // Every text layer is a label, and no image is generated for it: the
-    // images belong to the other layers (the background)
-    QCOMPARE(source.count("lv_label_create("_L1), textLayers.size());
+    // Every text layer is a label (or a span group), and no image is
+    // generated for it: the images belong to the other layers (the
+    // background)
+    QCOMPARE(source.count("lv_label_create("_L1) + source.count("lv_spangroup_create("_L1), textLayers.size());
     const int imageObjects = source.count("lv_image_create("_L1);
     QVERIFY2(imageObjects <= otherLayers, qPrintable(u"%1 images for %2 other layers"_s.arg(imageObjects).arg(otherLayers)));
     const QDir images(tmp.filePath(u"images"_s));
@@ -139,7 +142,8 @@ void tst_PsdExporterLvglText::textIsLabel()
     }
     // Native label styles are not reported
     for (const auto &u : omitted) {
-        QVERIFY2(u.attribute != "underline"_L1 && u.attribute != "strikethrough"_L1 && u.attribute != "tracking"_L1,
+        QVERIFY2(u.attribute != "underline"_L1 && u.attribute != "strikethrough"_L1 && u.attribute != "tracking"_L1
+                     && u.attribute != "small caps"_L1 && u.attribute != "baseline shift"_L1,
                  qPrintable(u.attribute));
     }
     if (!omitted.isEmpty())
