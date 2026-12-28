@@ -28,9 +28,9 @@ using namespace Qt::StringLiterals;
 //   multiply against the layers below the group, not against an empty
 //   background inside the group.
 // - mask/multiple_masks.psd: the raster layer mask has its own rect inside
-//   the layer and hides everything outside it (default color 0). The mask
-//   source handed to MultiEffect must carry that coverage in its alpha
-//   channel, which is what MultiEffect masks with.
+//   the layer and hides everything outside it (default color 0). It is
+//   opaque on its whole rect, so the export clips the layer to that rect
+//   (clip: true), which must agree with what Photoshop shows.
 class tst_QtQuickGroups : public QObject
 {
     Q_OBJECT
@@ -43,9 +43,6 @@ private:
     QString exportPsd(const QString &name, QTemporaryDir &out);
     static QString readQml(const QString &dir);
     static QString block(const QString &qml, const QString &id);
-    static QHash<QString, QString> properties(const QString &body);
-    static QList<std::pair<QString, QString>> children(const QString &body);
-    static QImage composeMaskSource(const QString &dir, const QString &body, const QSize &size);
     QImage imageData(const QString &name) const;
     static double similarity(const QImage &a, const QImage &b);
     void compareRender(const QString &dir, const QString &name, double minimum);
@@ -105,83 +102,6 @@ QString tst_QtQuickGroups::block(const QString &qml, const QString &id)
         }
     }
     return {};
-}
-
-// The "name: value" lines directly inside a QML object body
-QHash<QString, QString> tst_QtQuickGroups::properties(const QString &body)
-{
-    QHash<QString, QString> result;
-    int depth = 0;
-    const QStringList lines = body.split('\n'_L1);
-    for (const QString &line : lines) {
-        const QString trimmed = line.trimmed();
-        if (depth == 0 && !trimmed.endsWith('{'_L1)) {
-            const qsizetype colon = trimmed.indexOf(": "_L1);
-            if (colon > 0)
-                result.insert(trimmed.left(colon), trimmed.mid(colon + 2));
-        }
-        depth += line.count('{'_L1) - line.count('}'_L1);
-    }
-    return result;
-}
-
-// The objects directly inside a QML object body, as (type, body)
-QList<std::pair<QString, QString>> tst_QtQuickGroups::children(const QString &body)
-{
-    QList<std::pair<QString, QString>> result;
-    int depth = 0;
-    qsizetype open = -1;
-    for (qsizetype i = 0; i < body.size(); ++i) {
-        if (body.at(i) == '{'_L1) {
-            if (depth++ == 0)
-                open = i;
-        } else if (body.at(i) == '}'_L1 && --depth == 0) {
-            const qsizetype lineStart = body.lastIndexOf('\n'_L1, open) + 1;
-            const QString type = body.mid(lineStart, open - lineStart).trimmed();
-            result.append({ type, body.mid(open + 1, i - open - 1) });
-        }
-    }
-    return result;
-}
-
-// What the scene graph draws into the mask source's layer, composed with
-// QPainter: its Images and Rectangles, painted in order, over transparency.
-QImage tst_QtQuickGroups::composeMaskSource(const QString &dir, const QString &body, const QSize &size)
-{
-    QImage result(size, QImage::Format_ARGB32_Premultiplied);
-    result.fill(Qt::transparent);
-    QPainter painter(&result);
-    const auto unquote = [](QString value) {
-        return value.remove('"'_L1);
-    };
-    const auto paint = [&](const QString &type, const QHash<QString, QString> &p) {
-        const QRectF rect(p.value("x"_L1).toDouble(), p.value("y"_L1).toDouble(),
-                          p.value("width"_L1).toDouble(), p.value("height"_L1).toDouble());
-        if (type == "Image"_L1) {
-            const QImage image(dir + '/'_L1 + unquote(p.value("source"_L1)));
-            if (image.isNull())
-                return false;
-            painter.drawImage(rect, image);
-        } else if (type == "Rectangle"_L1) {
-            painter.fillRect(rect, QColor(unquote(p.value("color"_L1))));
-        }
-        return true;
-    };
-    const auto own = properties(body);
-    // The mask source may itself be the Image
-    if (own.contains("source"_L1)) {
-        auto p = own;
-        p.remove("x"_L1);
-        p.remove("y"_L1);
-        if (!paint("Image"_L1, p))
-            return {};
-    }
-    for (const auto &[type, childBody] : children(body)) {
-        if (!paint(type, properties(childBody)))
-            return {};
-    }
-    painter.end();
-    return result.convertToFormat(QImage::Format_ARGB32);
 }
 
 // Photoshop's merged composite, decoded by qtpsd
@@ -334,15 +254,23 @@ void tst_QtQuickGroups::multipleMasks()
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
 
-    const QString maskBody = block(qml, "_rmask_0"_L1);
-    QVERIFY(!maskBody.isEmpty());
-    // MultiEffect stretches its mask source over the masked item, which
-    // covers the layer rect, and masks with the source's alpha channel
-    const QHash<QString, QString> maskProperties = properties(maskBody);
-    QCOMPARE(maskProperties.value("width"_L1).toDouble(), double(layerRect.width()));
-    QCOMPARE(maskProperties.value("height"_L1).toDouble(), double(layerRect.height()));
-    const QImage mask = composeMaskSource(dir, maskBody, layerRect.size());
-    QVERIFY(!mask.isNull());
+    // The mask is opaque on its whole rect (a hard rectangle), so the
+    // layer goes into a clip: true Item at the mask rect, drawn by every
+    // scene graph backend, instead of a MultiEffect mask source
+    QVERIFY2(!qml.contains("MultiEffect"_L1), qPrintable(qml));
+    static const QRegularExpression clipItem(
+        "clip: true\\s+height: ([-\\d.]+)\\s+width: ([-\\d.]+)\\s+x: ([-\\d.]+)\\s+y: ([-\\d.]+)"_L1);
+    const auto clip = clipItem.match(qml);
+    QVERIFY2(clip.hasMatch(), qPrintable(qml));
+    const QRect clipRect(clip.captured(3).toInt(), clip.captured(4).toInt(),
+                         clip.captured(2).toInt(), clip.captured(1).toInt());
+    QCOMPARE(clipRect, layer->layerMaskRect());
+    QImage mask(layerRect.size(), QImage::Format_ARGB32);
+    mask.fill(Qt::transparent);
+    {
+        QPainter p(&mask);
+        p.fillRect(clipRect.translated(-layerRect.topLeft()), Qt::black);
+    }
 
     // Where Photoshop shows the layer's red the mask must be opaque; where
     // it shows the white background the mask must hide the layer.

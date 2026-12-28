@@ -4872,8 +4872,55 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (!generated)
             return false;
 
+        // A hard rectangular layer mask (every mask pixel opaque, nothing
+        // shown outside its rect, full density) is a rectangular clip: the
+        // layer goes into a clip: true Item at the mask rect, which every
+        // scene graph backend draws (the software one and NoGPU run no
+        // MultiEffect). Only for a plain leaf layer: no layer effect,
+        // blend, clipping group, id or anchors that the wrapper would
+        // change; the others take the MultiEffect mask below.
+        bool clippedToMaskRect = false;
+        if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Folder
+            && item->layerMaskDensity() == 255 && item->layerMaskDefaultColor() == 0
+            && !item->rect().isEmpty() && element.layers.isEmpty()
+            && !isClipBase && !isClipped && id.isEmpty()
+            && !element.properties.contains(u"property string blendMode"_s)) {
+            const auto isNumber = [](const QVariant &v) {
+                return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::Int;
+            };
+            const auto blends = [this](QPsdBlend::Mode mode) {
+                return effectMode() != NoGPU && mode != QPsdBlend::Normal && mode != QPsdBlend::PassThrough
+                    && mode != QPsdBlend::Invalid && mode != QPsdBlend::Dissolve;
+            };
+            const QImage hardMask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+            bool opaque = isNumber(element.properties.value(u"x"_s)) && isNumber(element.properties.value(u"y"_s))
+                && !blends(item->record().blendMode()) && !blends(groupBlendMode);
+            for (int y = 0; opaque && y < hardMask.height(); ++y) {
+                const uchar *line = hardMask.constScanLine(y);
+                for (int x = 0; opaque && x < hardMask.width(); ++x)
+                    opaque = line[x] == 255;
+            }
+            if (opaque) {
+                const QRect frame = item->rect();
+                const qint64 maskLeft = qint64(item->layerMaskRect().left()) - frame.left();
+                const qint64 maskTop = qint64(item->layerMaskRect().top()) - frame.top();
+                Element wrapper;
+                wrapper.type = "Item";
+                wrapper.properties.insert("clip", true);
+                wrapper.properties.insert("x", element.properties.value(u"x"_s).toDouble() + maskLeft * horizontalScale);
+                wrapper.properties.insert("y", element.properties.value(u"y"_s).toDouble() + maskTop * verticalScale);
+                wrapper.properties.insert("width", hardMask.width() * horizontalScale);
+                wrapper.properties.insert("height", hardMask.height() * verticalScale);
+                element.properties.insert("x", -maskLeft * horizontalScale);
+                element.properties.insert("y", -maskTop * verticalScale);
+                wrapper.children.append(element);
+                element = wrapper;
+                clippedToMaskRect = true;
+            }
+        }
+
         // Apply raster layer mask via MultiEffect (all layer types)
-        if (!item->layerMask().isNull()) {
+        if (!item->layerMask().isNull() && !clippedToMaskRect) {
             imports->insert("QtQuick.Effects");
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
             // MultiEffect stretches its mask source over the masked item and

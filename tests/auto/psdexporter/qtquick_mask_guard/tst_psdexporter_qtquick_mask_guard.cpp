@@ -70,8 +70,10 @@ struct Row { const char *file; double minimum; };
 // score minus about two points; the other files score 100 and get 98. 0
 // means smoke only.
 //
-// mask/multiple_masks.psd scores 43.13 and vector_mask_density.psd 100 on
-// Linux offscreen; their floors are the measured score minus 1.5, rounded down.
+// mask/multiple_masks.psd scores 100 (its hard rectangular layer mask is a
+// clip: true Item, drawn without MultiEffect) and vector_mask_density.psd
+// 100 on Linux offscreen; their floors are the measured score minus 1.5,
+// rounded down.
 static const Row rows[] = {
     // Clipping groups are masked natively (ShaderEffectSource of the base
     // + MultiEffect mask; no composite image, owner's policy 2026-12-23).
@@ -88,7 +90,7 @@ static const Row rows[] = {
     {"mask/mask_disabled.psd", 98},
     {"mask/mask_inverted.psd", 98},
     {"mask/multiple_layer_masks.psd", 98},
-    {"mask/multiple_masks.psd", 41},
+    {"mask/multiple_masks.psd", 98.5},
     {"mask/vector_mask_combined.psd", 98},
     {"mask/vector_mask_density.psd", 98},
     {"mask/vector_mask_disabled.psd", 98},
