@@ -14,7 +14,7 @@ using namespace Qt::StringLiterals;
 
 // Guard of the React Native exporter's shape geometry and vector masks
 // (outputShape / vectorMaskFill in src/plugins/psdexporter/reactnative/reactnative.cpp):
-//  - rectangles, rounded rectangles and circles are Views at the path rect
+//  - rectangles and rounded rectangles are Views at the path rect
 //    (path.rect is relative to the layer rect, which Photoshop grows by the
 //    antialiased edge), grown by the part of the stroke outside the path,
 //    with borderRadius for circular corners;
@@ -68,12 +68,12 @@ void tst_ReactNativeShapes::addRows()
     // Floors: the scores measured with this exporter minus about half a point
     // (all of these measured 100.00 unless noted)
 
-    // Rectangles and circles: Views at the path rect, not the layer rect
+    // Rectangles: Views at the path rect, not the layer rect; circles: an Svg Path (ellipse)
     row("shape/square.psd", 99.5, { u"left: 25,"_s, u"top: 25,"_s, u"width: 150,"_s, u"height: 150,"_s });
     row("shape/rect_small.psd", 99.5, { u"left: 80,"_s, u"width: 40,"_s, u"height: 40,"_s });
     row("shape/rect_full.psd", 99.5, {});
-    row("shape/circle.psd", 99.5, { u"left: 10,"_s, u"width: 180,"_s, u"borderRadius: 90,"_s });
-    row("shape/ellipse.psd", 99.5, { u"borderRadius:"_s });
+    row("shape/circle.psd", 99.5, { u"<Path"_s, u" C "_s });
+    row("shape/ellipse.psd", 99.5, { u"<Path"_s, u" C "_s });
     // Centred 3 px strokes: the box is the path rect grown by half the width
     row("shape/vector_stroke.psd", 99.5, { u"left: 28.5,"_s, u"width: 143,"_s, u"borderWidth: 3,"_s });
     row("shape/no_fill.psd", 99.5, { u"left: 28.5,"_s, u"width: 143,"_s, u"borderWidth: 3,"_s });

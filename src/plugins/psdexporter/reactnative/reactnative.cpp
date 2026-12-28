@@ -3568,6 +3568,16 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
         && !hasCircularCorners(path)) {
         path.type = QPsdAbstractLayerItem::PathInfo::Path;
     }
+    // A circle is an ellipse, which a View's borderRadius draws with a
+    // coarser edge than its antialiased path: draw it as an SVG ellipse path
+    if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
+        && path.rect.width() > 0 && qAbs(path.rect.width() - path.rect.height()) < 0.5
+        && path.radius >= path.rect.width() / 2 - 0.01) {
+        QPainterPath ellipse;
+        ellipse.addEllipse(path.rect);
+        path.type = QPsdAbstractLayerItem::PathInfo::Path;
+        path.path = ellipse;
+    }
     // A raster layer mask is an SVG mask of the whole shape (outputLayerMask())
     const bool layerMasked = !shape->layerMask().isNull();
     // A View border has neither dashes nor round or bevel joins, and the
