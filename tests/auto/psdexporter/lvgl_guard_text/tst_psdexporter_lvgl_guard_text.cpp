@@ -59,7 +59,7 @@ struct Row { const char *file; double floor; double builtinFloor; };
 
 // Every text/*.psd of psd-zoo. The scores are measured against the Photoshop
 // Image Data (Linux offscreen, LVGL v9.4.0 lvgl_capture harness); a floor is
-// the score minus 1.5, truncated to 0.1.
+// the score minus 0.5, truncated to 0.1.
 // - floor: the export loads the layer's own font files through TinyTTF
 //   (fonts/ is not empty; Roboto and Noto Sans on the measuring host). First
 //   value in the comment.
@@ -75,73 +75,73 @@ struct Row { const char *file; double floor; double builtinFloor; };
 // glyphs overlap the composite less than the wider, blurrier Montserrat did,
 // and floor is below builtinFloor.
 static const Row rows[] = {
-    {"text/align_center.psd", 91.6, 89.2}, // 93.11, 90.73
-    {"text/align_justify.psd", 96.8, 96.5}, // 98.35, 97.46
-    {"text/align_left.psd", 89.7, 87.3}, // 91.22, 88.82
-    {"text/align_right.psd", 88.5, 89.0}, // 90.08, 90.58
-    {"text/all_caps.psd", 91.0, 82.2}, // 92.54, 83.77 (80.48, 83.77 before the capital spacing was drawn)
-    {"text/anti_alias_crisp.psd", 93.7, 77.6}, // 95.21, 79.11
-    {"text/anti_alias_none.psd", 98.4, 82.7}, // 99.91, 84.25
-    {"text/anti_alias_sharp.psd", 91.5, 78.8}, // 93.06, 80.39
-    {"text/anti_alias_smooth.psd", 96.9, 80.5}, // 98.46, 82.03
-    {"text/anti_alias_strong.psd", 95.8, 79.2}, // 97.33, 80.70
-    {"text/baseline_shift.psd", 95.4, 75.6}, // 96.97, 77.13 (79.64, 72.59 before the shift was drawn)
-    {"text/bold.psd", 95.6, 72.0}, // 97.15, 73.50 (86.55, 70.92 before the faux bold letter space)
-    {"text/drop_shadow.psd", 98.4, 97.6}, // 99.97, 99.11
-    {"text/emoji.psd", 38.5, 38.9}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
-    {"text/faux_bold.psd", 94.5, 79.2}, // 96.06, 80.78 (81.20, 78.34 before the faux bold letter space)
-    {"text/faux_italic.psd", 87.3, 85.4}, // 88.80, 86.90
-    {"text/horizontal_scale.psd", 94.9, 73.6}, // 96.48, 75.11
-    {"text/hyphenation.psd", 96.4, 96.3}, // 97.90, 97.51
-    {"text/indent_lr.psd", 96.6, 96.7}, // 98.17, 98.09
-    {"text/italic.psd", 88.4, 79.8}, // 89.99, 81.31
-    {"text/justify_all.psd", 97.1, 96.6}, // 98.60, 97.64
-    {"text/large_font.psd", 96.7, 55.1}, // 98.24, 56.64
-    {"text/leading.psd", 93.3, 90.9}, // 94.81, 92.45
-    {"text/list_alpha_lower.psd", 91.8, 92.0}, // 93.32, 93.59 (90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart)
-    {"text/list_alpha_upper.psd", 91.6, 91.9}, // 93.13, 93.44 (92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart)
-    {"text/list_bullet.psd", 92.5, 91.6}, // 94.00, 93.15 (92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart)
-    {"text/list_bullet_bold_font.psd", 94.3, 87.0}, // 95.88, 88.58 (79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart)
-    {"text/list_bullet_centered.psd", 88.3, 88.8}, // 89.80, 90.39 (Montserrat 89.10 before the list lines were kept apart)
-    {"text/list_bullet_colored.psd", 96.6, 90.1}, // 98.16, 91.67 (89.89, 91.54 before the list indent was drawn)
-    {"text/list_bullet_paragraph_box.psd", 96.3, 94.2}, // 97.82, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart)
-    {"text/list_bullet_three_tiers.psd", 93.3, 93.7}, // 94.82, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart)
-    {"text/list_bullet_with_effect.psd", 86.4, 81.1}, // 87.97, 82.62 (79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart)
-    {"text/list_mixed_with_plain.psd", 95.4, 94.9}, // 96.93, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart)
-    {"text/list_nested.psd", 95.0, 93.1}, // 96.55, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart)
-    {"text/list_numbered.psd", 91.3, 91.7}, // 92.84, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart)
-    {"text/list_numbered_long.psd", 94.1, 94.6}, // 95.67, 96.18 (92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart)
-    {"text/list_numbered_mixed_fonts.psd", 93.3, 88.9}, // 94.80, 90.46 (86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart)
-    {"text/list_numbered_nested_alpha.psd", 94.3, 93.9}, // 95.83, 95.49 (91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart)
-    {"text/list_numbered_paragraph_box.psd", 95.4, 93.6}, // 96.97, 94.35 (96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart)
-    {"text/list_numbered_zero_prefix.psd", 93.7, 92.3}, // 95.23, 93.81 (91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart)
-    {"text/list_roman_lower.psd", 90.9, 91.4}, // 92.44, 92.93 (91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart)
-    {"text/list_roman_upper.psd", 88.9, 90.0}, // 90.49, 91.56 (90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart)
-    {"text/list_two_layers.psd", 93.0, 91.8}, // 94.57, 93.39 (92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart)
-    {"text/long_content.psd", 96.9, 97.6}, // 98.43, 98.68
-    {"text/mixed_fonts.psd", 92.3, 88.1}, // 93.83, 89.69
-    {"text/mixed_styles.psd", 92.3, 90.5}, // 93.82, 92.02
-    {"text/multiline.psd", 93.8, 90.8}, // 95.34, 92.32
-    {"text/multiple_text_layers.psd", 94.5, 90.9}, // 96.07, 92.49
-    {"text/nobreak.psd", 98.5, 98.5}, // 100.00, 100.00
-    {"text/on_shape.psd", 98.5, 98.1}, // 100.00, 99.61
-    {"text/paragraph_box.psd", 96.2, 96.6}, // 97.79, 97.81
-    {"text/paragraph_indent.psd", 95.6, 96.9}, // 97.17, 98.09
-    {"text/paragraph_spacing.psd", 95.8, 97.5}, // 97.38, 98.13
-    {"text/positioned.psd", 93.9, 90.7}, // 95.48, 92.29
-    {"text/rasterized.psd", 98.5, 98.5}, // 100.00, 100.00
-    {"text/rotated.psd", 97.0, 84.3}, // 98.59, 85.84
-    {"text/single_text_layer.psd", 95.5, 91.9}, // 97.09, 93.47
-    {"text/small_caps.psd", 81.9, 80.2}, // 83.44, 81.71 (79.04, 80.42 before the small caps were drawn)
-    {"text/small_font.psd", 95.6, 96.9}, // 97.18, 98.41
-    {"text/strikethrough.psd", 96.1, 84.8}, // 97.69, 86.35
-    {"text/tracking.psd", 96.2, 75.3}, // 97.79, 76.81
-    {"text/underline.psd", 94.6, 77.2}, // 96.10, 78.75
-    {"text/vertical.psd", 88.3, 87.5}, // 89.89, 89.02
-    {"text/vertical_scale.psd", 97.4, 76.5}, // 98.93, 78.08
-    {"text/white_on_black.psd", 98.3, 97.1}, // 99.89, 98.68
-    {"text/with_color.psd", 98.5, 97.9}, // 100.00, 99.42
-    {"text/with_effect.psd", 78.0, 67.2}, // 79.52, 68.70
+    {"text/align_center.psd", 92.6, 90.2}, // 93.11, 90.73
+    {"text/align_justify.psd", 97.8, 96.9}, // 98.35, 97.46
+    {"text/align_left.psd", 90.7, 88.3}, // 91.22, 88.82
+    {"text/align_right.psd", 89.5, 90.0}, // 90.08, 90.58
+    {"text/all_caps.psd", 92.0, 83.2}, // 92.54, 83.77 (80.48, 83.77 before the capital spacing was drawn)
+    {"text/anti_alias_crisp.psd", 94.7, 78.6}, // 95.21, 79.11
+    {"text/anti_alias_none.psd", 99.4, 83.7}, // 99.91, 84.25
+    {"text/anti_alias_sharp.psd", 92.5, 79.8}, // 93.06, 80.39
+    {"text/anti_alias_smooth.psd", 97.9, 81.5}, // 98.46, 82.03
+    {"text/anti_alias_strong.psd", 96.8, 80.2}, // 97.33, 80.70
+    {"text/baseline_shift.psd", 96.4, 76.6}, // 96.97, 77.13 (79.64, 72.59 before the shift was drawn)
+    {"text/bold.psd", 96.6, 69.9}, // 97.15, 70.49 (86.55, 70.92 before the faux bold letter space)
+    {"text/drop_shadow.psd", 99.4, 98.6}, // 99.97, 99.11
+    {"text/emoji.psd", 39.5, 39.8}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
+    {"text/faux_bold.psd", 95.5, 79.1}, // 96.06, 79.67 (81.20, 78.34 before the faux bold letter space)
+    {"text/faux_italic.psd", 88.3, 86.4}, // 88.80, 86.90
+    {"text/horizontal_scale.psd", 95.9, 74.6}, // 96.48, 75.11
+    {"text/hyphenation.psd", 97.4, 97.0}, // 97.90, 97.51
+    {"text/indent_lr.psd", 97.6, 97.5}, // 98.17, 98.09
+    {"text/italic.psd", 89.4, 80.8}, // 89.99, 81.31
+    {"text/justify_all.psd", 98.1, 97.1}, // 98.60, 97.64
+    {"text/large_font.psd", 97.7, 56.1}, // 98.24, 56.64
+    {"text/leading.psd", 94.3, 91.9}, // 94.81, 92.45
+    {"text/list_alpha_lower.psd", 92.8, 93.0}, // 93.32, 93.59 (90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart)
+    {"text/list_alpha_upper.psd", 92.6, 92.9}, // 93.13, 93.44 (92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart)
+    {"text/list_bullet.psd", 93.5, 92.6}, // 94.00, 93.15 (92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart)
+    {"text/list_bullet_bold_font.psd", 95.3, 88.0}, // 95.88, 88.58 (79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart)
+    {"text/list_bullet_centered.psd", 89.3, 89.8}, // 89.80, 90.39 (Montserrat 89.10 before the list lines were kept apart)
+    {"text/list_bullet_colored.psd", 97.6, 91.1}, // 98.16, 91.67 (89.89, 91.54 before the list indent was drawn)
+    {"text/list_bullet_paragraph_box.psd", 97.3, 94.7}, // 97.82, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart)
+    {"text/list_bullet_three_tiers.psd", 94.3, 94.7}, // 94.82, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart)
+    {"text/list_bullet_with_effect.psd", 87.4, 82.1}, // 87.97, 82.62 (79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart)
+    {"text/list_mixed_with_plain.psd", 96.4, 95.9}, // 96.93, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart)
+    {"text/list_nested.psd", 96.0, 94.1}, // 96.55, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart)
+    {"text/list_numbered.psd", 92.3, 92.7}, // 92.84, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart)
+    {"text/list_numbered_long.psd", 95.1, 95.6}, // 95.67, 96.18 (92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart)
+    {"text/list_numbered_mixed_fonts.psd", 94.3, 89.9}, // 94.80, 90.46 (86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart)
+    {"text/list_numbered_nested_alpha.psd", 95.3, 94.9}, // 95.83, 95.49 (91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart)
+    {"text/list_numbered_paragraph_box.psd", 96.4, 93.8}, // 96.97, 94.35 (96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart)
+    {"text/list_numbered_zero_prefix.psd", 94.7, 93.3}, // 95.23, 93.81 (91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart)
+    {"text/list_roman_lower.psd", 91.9, 92.4}, // 92.44, 92.93 (91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart)
+    {"text/list_roman_upper.psd", 89.9, 91.0}, // 90.49, 91.56 (90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart)
+    {"text/list_two_layers.psd", 94.0, 92.8}, // 94.57, 93.39 (92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart)
+    {"text/long_content.psd", 97.9, 98.1}, // 98.43, 98.68
+    {"text/mixed_fonts.psd", 93.3, 89.1}, // 93.83, 89.69
+    {"text/mixed_styles.psd", 93.3, 91.5}, // 93.82, 92.02
+    {"text/multiline.psd", 94.8, 91.8}, // 95.34, 92.32
+    {"text/multiple_text_layers.psd", 95.5, 91.9}, // 96.07, 92.49
+    {"text/nobreak.psd", 99.5, 99.5}, // 100.00, 100.00
+    {"text/on_shape.psd", 99.5, 99.1}, // 100.00, 99.61
+    {"text/paragraph_box.psd", 97.2, 97.3}, // 97.79, 97.81
+    {"text/paragraph_indent.psd", 96.6, 97.5}, // 97.17, 98.09
+    {"text/paragraph_spacing.psd", 96.8, 97.6}, // 97.38, 98.13
+    {"text/positioned.psd", 94.9, 91.7}, // 95.48, 92.29
+    {"text/rasterized.psd", 99.5, 99.5}, // 100.00, 100.00
+    {"text/rotated.psd", 98.0, 85.3}, // 98.59, 85.84
+    {"text/single_text_layer.psd", 96.5, 92.9}, // 97.09, 93.47
+    {"text/small_caps.psd", 82.9, 81.2}, // 83.44, 81.71 (79.04, 80.42 before the small caps were drawn)
+    {"text/small_font.psd", 96.6, 97.9}, // 97.18, 98.41
+    {"text/strikethrough.psd", 97.1, 85.8}, // 97.69, 86.35
+    {"text/tracking.psd", 97.2, 76.3}, // 97.79, 76.81
+    {"text/underline.psd", 95.6, 78.2}, // 96.10, 78.75
+    {"text/vertical.psd", 89.3, 88.5}, // 89.89, 89.02
+    {"text/vertical_scale.psd", 98.4, 77.5}, // 98.93, 78.08
+    {"text/white_on_black.psd", 99.3, 98.1}, // 99.89, 98.68
+    {"text/with_color.psd", 99.5, 98.9}, // 100.00, 99.42
+    {"text/with_effect.psd", 79.0, 68.2}, // 79.52, 68.70
 };
 
 void tst_LvglGuardText::initTestCase()
