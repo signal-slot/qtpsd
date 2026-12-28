@@ -32,6 +32,7 @@ private slots:
     void gradientOutline();
     void fillAndStrokeUnchanged();
     void noImages();
+    void noOpacityReport();
     void lineWidthProbe_data();
     void lineWidthProbe();
 
@@ -202,6 +203,19 @@ void tst_PsdExporterFigmaQtQuickStrokes::fillAndStrokeUnchanged()
              u"\"%1\""_s.arg(stroke(m_nodes.value(u"Stroke Filled Badge"_s)).name(QColor::HexArgb)));
     QVERIFY(prop(path, u"strokeWidth"_s) != u"0"_s);
     QVERIFY(prop(path, u"strokeWidth"_s) != u"-1"_s);
+}
+
+// The stroke opacity of "Stroke Check" (0.8) is emitted in the colour alpha, so
+// no unsupported-attribute report may claim it is omitted
+void tst_PsdExporterFigmaQtQuickStrokes::noOpacityReport()
+{
+    QFile report(m_out.filePath(u"unsupported_attributes.txt"_s));
+    const QString text = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()) : QString();
+    for (const QString &line : text.split(u'\n'))
+        QVERIFY2(!(line.contains(u"Stroke Check"_s) && line.contains(u"opacity"_s, Qt::CaseInsensitive)),
+                 qPrintable(line));
+    QVERIFY2(!text.contains(u"stroke opacity"_s, Qt::CaseInsensitive), qPrintable(text));
+    QVERIFY2(!text.contains(u"border opacity"_s, Qt::CaseInsensitive), qPrintable(text));
 }
 
 void tst_PsdExporterFigmaQtQuickStrokes::noImages()
