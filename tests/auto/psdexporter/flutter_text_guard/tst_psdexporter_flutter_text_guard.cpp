@@ -7,6 +7,7 @@
 #include <QtPsdGui/QPsdAbstractLayerItem>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdTextLayerItem>
+#include <QtPsdGui/qpsdfontfeatures.h>
 #include <QtPsdGui/qpsdguiglobal.h>
 
 #include <QtCore/QDir>
@@ -224,7 +225,11 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
             if (e.faceProblem.isEmpty())
                 e.faceProblem = TextFace::runMismatch(run, faces);
             QString runText = run.text;
-            if (run.fontCaps == 2)
+            // Small Caps of a font without smcp (Roboto missing on Windows)
+            // is synthesised: capitals, the lowercase ones at the reduced size
+            const bool syntheticSmallCaps = run.fontCaps == 1
+                && !QtPsdGui::fontFeatureSubstitutesGlyphs(run.font, run.text, "smcp");
+            if (run.fontCaps == 2 || syntheticSmallCaps)
                 runText = runText.toUpper();
             runText.remove(QRegularExpression(u"\\s"_s));
             if (runText.isEmpty() && !(e.text.isEmpty() && &run == &runs.last() && e.sizes.isEmpty()))
@@ -246,6 +251,8 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
                 e.firstAlignment = align;
             }
             e.sizes.insert(size);
+            if (syntheticSmallCaps && run.text != run.text.toUpper())
+                e.sizes.insert(QString::number(run.font.pointSizeF() * 0.8, 'f', 2));
             e.colors.insert(color);
             e.alignments.insert(align);
         }
