@@ -24,6 +24,8 @@
 
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/qpsddescriptor.h>
+#include <QtPsdCore/qpsdenum.h>
+#include <QtPsdCore/qpsdunitfloat.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -61,6 +63,10 @@ public:
         QVariantHash properties;
         QList<Element> children;
         QVariant noNamedParam = QVariant(QMetaType(QMetaType::Void));
+        // The layer raster with what is drawn into it natively (inner glow,
+        // satin): wrapLayerImage() and findLayerImage() take it as a whole,
+        // like a plain Image.asset
+        bool layerImage = false;
     };
 
 private:
@@ -118,7 +124,11 @@ private:
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
     void outputGradientStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports, ExportData *exports) const;
-    bool outputImage(const QModelIndex &imageIndex, Element *element) const;
+    bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    // Satin and inner glow of a raster layer, drawn natively over the
+    // layer's image asset (masks of the content alpha, blurred, coloured
+    // and blended inside the content); what Flutter cannot draw is reported
+    void outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // Color overlay and drop shadow of a raster layer, drawn natively over
     // the layer's image asset
     void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
@@ -156,6 +166,9 @@ private:
     // BlendMode has no counterpart for, -1 otherwise
     static int shaderBlendMode(QPsdBlend::Mode mode);
     mutable bool m_needsBlendWidget = false;
+    // PsdLayerEffect: a saveLayer with blend mode, opacity, colour filter and
+    // image filter in its Paint (outputInnerEffects())
+    mutable bool m_needsLayerEffectWidget = false;
     // Clipping groups: the last base layer emitted and the base whose clipped
     // layers the trailing PsdClipGroup of the parent holds
     mutable bool m_needsClipWidget = false;
@@ -501,6 +514,61 @@ class _PsdNativeBlendRender extends RenderProxyBox {
         .saveLayer(offset & size, Paint()
           ..blendMode = _blendMode
           ..color = Color.fromRGBO(0, 0, 0, _opacity));
+    context.paintChild(child!, offset);
+    context.canvas.restore();
+  }
+}
+)";
+    }
+
+    if (m_needsLayerEffectWidget) {
+        out << R"(
+// Paints its child in a layer of its own, composited against the backdrop
+// with the Paint's blend mode, opacity, colour filter and image filter. All
+// of them act in the one saveLayer, so the child must paint on the canvas
+// (no ColorFiltered, ImageFiltered or Opacity inside: their compositing
+// layers would escape the saveLayer)
+class PsdLayerEffect extends SingleChildRenderObjectWidget {
+  const PsdLayerEffect({super.key, this.blendMode = BlendMode.srcOver, this.opacity = 1.0,
+      this.colorFilter, this.imageFilter, super.child});
+
+  final BlendMode blendMode;
+  final double opacity;
+  final ColorFilter? colorFilter;
+  final ui.ImageFilter? imageFilter;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _PsdLayerEffectRender(blendMode, opacity, colorFilter, imageFilter);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdLayerEffectRender renderObject) {
+    renderObject
+      ..blendMode = blendMode
+      ..opacity = opacity
+      ..colorFilter = colorFilter
+      ..imageFilter = imageFilter;
+  }
+}
+
+class _PsdLayerEffectRender extends RenderProxyBox {
+  _PsdLayerEffectRender(this.blendMode, this.opacity, this.colorFilter, this.imageFilter);
+
+  BlendMode blendMode;
+  double opacity;
+  ColorFilter? colorFilter;
+  ui.ImageFilter? imageFilter;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    final paint = Paint()
+      ..blendMode = blendMode
+      ..color = Color.fromRGBO(0, 0, 0, opacity);
+    if (colorFilter != null) paint.colorFilter = colorFilter;
+    if (imageFilter != null) paint.imageFilter = imageFilter;
+    context.canvas.saveLayer(offset & size, paint);
     context.paintChild(child!, offset);
     context.canvas.restore();
   }
@@ -2235,11 +2303,17 @@ void QPsdExporterFlutterPlugin::outputGradientStroke(const QPsdShapeLayerItem *s
     *element = stack;
 }
 
-bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
+bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
-    QString name = saveLayerImage(image);
+    // Satin and inner glow are drawn by outputInnerEffects(), which reports
+    // what it leaves out of them; the image a Native Button names
+    // (isMergedSourceLayer()) has them baked by its export hint
+    const bool innerEffects = image && (!image->satin().isEmpty() || !image->innerGlow().isEmpty())
+        && !isMergedSourceLayer(image);
+    QString name = saveLayerImage(image, innerEffects ? LayerImageEffects::OmitInnerEffectsDrawnNatively
+                                                      : LayerImageEffects::OmitEffects);
     // A layer without pixels has no asset; Image.asset("assets/images/")
     // would paint Flutter's error placeholder
     if (name.isEmpty())
@@ -2250,6 +2324,8 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     outputRectProp(image->rect(), element);
     element->properties.insert("fit", "BoxFit.contain");
     // The stroke layer effect is drawn by outputStrokeEffect()
+    if (innerEffects)
+        outputInnerEffects(image, element, imports);
 
     return true;
 }
@@ -2261,7 +2337,7 @@ using FlutterElement = QPsdExporterFlutterPlugin::Element;
 // wrap(it); returns false when there is none
 bool wrapLayerImage(FlutterElement *element, const std::function<FlutterElement(const FlutterElement &)> &wrap)
 {
-    if (element->type == "Image.asset"_L1) {
+    if (element->type == "Image.asset"_L1 || element->layerImage) {
         *element = wrap(*element);
         return true;
     }
@@ -2381,6 +2457,277 @@ void QPsdExporterFlutterPlugin::outputPatternOverlay(const QPsdAbstractLayerItem
         isolated.properties.insert("child"_L1, QVariant::fromValue(stack));
         return isolated;
     });
+}
+
+namespace {
+// The enabled IrGl / ChFX descriptor of the layer (lmfx, else lfx2), empty
+// when there is none
+QHash<QByteArray, QVariant> innerEffectDescriptor(const QPsdAbstractLayerItem *item, const QByteArray &key)
+{
+    const auto info = item->record().additionalLayerInformation();
+    for (const char *block : { "lmfx", "lfx2" }) {
+        if (!info.contains(block) || !info.value(block).canConvert<QPsdDescriptor>())
+            continue;
+        const auto fx = info.value(block).value<QPsdDescriptor>().data();
+        const QVariant v = fx.value(key);
+        if (v.canConvert<QPsdDescriptor>())
+            return v.value<QPsdDescriptor>().data();
+    }
+    return {};
+}
+
+qreal innerEffectNumber(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue = 0)
+{
+    const auto it = data.constFind(key);
+    if (it == data.constEnd())
+        return defaultValue;
+    if (it->metaType() == QMetaType::fromType<QPsdUnitFloat>())
+        return it->value<QPsdUnitFloat>().value();
+    bool ok = false;
+    const qreal v = it->toDouble(&ok);
+    return ok && std::isfinite(v) ? v : defaultValue;
+}
+
+// A contour (TrnS) other than the linear default
+bool innerEffectCurvedContour(const QVariant &contour)
+{
+    if (!contour.canConvert<QPsdDescriptor>())
+        return false;
+    const auto points = contour.value<QPsdDescriptor>().data().value("Crv ").toList();
+    for (const auto &point : points) {
+        const auto p = point.value<QPsdDescriptor>().data();
+        if (qAbs(innerEffectNumber(p, "Hrzn") - innerEffectNumber(p, "Vrtc")) > 0.5)
+            return true;
+    }
+    return false;
+}
+
+FlutterElement flutterPositioned(qreal left, qreal top, qreal width, qreal height, const FlutterElement &child)
+{
+    FlutterElement e;
+    e.type = "Positioned"_L1;
+    e.properties.insert("left"_L1, left);
+    e.properties.insert("top"_L1, top);
+    e.properties.insert("width"_L1, width);
+    e.properties.insert("height"_L1, height);
+    e.properties.insert("child"_L1, QVariant::fromValue(child));
+    return e;
+}
+
+FlutterElement flutterSizedBox(qreal width, qreal height)
+{
+    FlutterElement e;
+    e.type = "SizedBox"_L1;
+    e.properties.insert("width"_L1, width);
+    e.properties.insert("height"_L1, height);
+    return e;
+}
+
+// A PsdLayerEffect around child: its filters, blend mode and opacity are
+// set by the caller
+FlutterElement flutterLayerEffect(const FlutterElement &child)
+{
+    FlutterElement e;
+    e.type = "PsdLayerEffect"_L1;
+    e.properties.insert("child"_L1, QVariant::fromValue(child));
+    return e;
+}
+
+FlutterElement flutterBlend(const QString &mode, const FlutterElement &child, qreal opacity = 1.0)
+{
+    FlutterElement e = flutterLayerEffect(child);
+    if (mode != "BlendMode.srcOver"_L1)
+        e.properties.insert("blendMode"_L1, mode);
+    if (opacity < 1.0)
+        e.properties.insert("opacity"_L1, opacity);
+    return e;
+}
+
+FlutterElement flutterPositionedFill(const FlutterElement &child)
+{
+    FlutterElement e;
+    e.type = "Positioned.fill"_L1;
+    e.properties.insert("child"_L1, QVariant::fromValue(child));
+    return e;
+}
+
+FlutterElement flutterStack(const QList<FlutterElement> &children, bool clipNone = false)
+{
+    FlutterElement e;
+    e.type = "Stack"_L1;
+    if (clipNone)
+        e.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    e.children = children;
+    return e;
+}
+} // namespace
+
+// Satin and inner glow, after QPsdView (QtPsdGui::applyInnerEffects()): a
+// mask of the layer's alpha, filled with the effect colour at the effect
+// opacity and blended with the effect's mode onto the layer's own pixels,
+// inside their alpha. The masks are widgets over the image asset, in a box
+// padded by how far the blur and the offset reach; every filter and blend is
+// a PsdLayerEffect (one saveLayer whose Paint carries it), since the
+// compositing layers of ColorFiltered and ImageFiltered would escape an
+// enclosing saveLayer:
+//  satin               blur(alpha moved +d xor alpha moved -d), inverted
+//                      when "Invert" is on
+//  inner glow, edge    blur(1 - alpha), stretched by the range and the choke
+//  inner glow, center  blur(alpha)
+// Satin is drawn first and the inner glow above it, as QPsdView does.
+// What the widgets cannot draw (contour, noise, jitter, a gradient glow, the
+// precise technique, a blend mode without a Flutter BlendMode) is left out
+// and reported.
+void QPsdExporterFlutterPlugin::outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+{
+    const QRect rect = item->rect();
+    const QCborMap satin = item->satin();
+    const QCborMap glow = item->innerGlow();
+    if (rect.isEmpty() || element->type != "Image.asset"_L1) {
+        if (!satin.isEmpty())
+            reportUnsupported(item, u"satin effect"_s);
+        if (!glow.isEmpty())
+            reportUnsupported(item, u"inner glow effect"_s);
+        return;
+    }
+    m_needsLayerEffectWidget = true;
+    imports->insert("package:flutter/rendering.dart"_L1);
+    imports->insert("dart:ui as ui"_L1);
+
+    const Element raw = *element;  // the alpha source of every mask
+    const qreal w = rect.width() * horizontalScale;
+    const qreal h = rect.height() * verticalScale;
+
+    // One effect over content: mask (laid out in the padded box) coloured
+    // and blended in an isolated layer, the content's alpha put back
+    const auto apply = [&](const Element &content, const Element &mask, qreal pad,
+                           const QString &name, const QCborMap &effect, QPsdBlend::Mode defaultMode) {
+        const qreal pw = w + 2 * pad;
+        const qreal ph = h + 2 * pad;
+        QColor color(effect.value("color"_L1).toString());
+        if (!color.isValid())
+            color = Qt::black;
+        const qreal opacity = std::clamp(effect.value("opacity"_L1).toDouble(1.0), 0.0, 1.0);
+        QPsdBlend::Mode mode = QPsdBlend::from(effect.value("mode"_L1).toString().toLatin1());
+        if (mode == QPsdBlend::Invalid)
+            mode = defaultMode;
+        QString blend = mode == QPsdBlend::Normal ? QString() : flutterBlendMode(mode);
+        if (blend.isEmpty() && mode != QPsdBlend::Normal)
+            reportUnsupported(item, u"%1 effect blend mode %2"_s.arg(name, flutterBlendName(mode)));  // drawn as normal
+
+        Element colored = flutterLayerEffect(mask);
+        colored.properties.insert("colorFilter"_L1,
+                                  u"ColorFilter.mode(%1, BlendMode.srcIn)"_s.arg(colorValue(color)));
+
+        // Normal: srcATop keeps the effect inside the content's alpha.
+        // Other modes blend onto the content and also paint where it is
+        // transparent; dstIn puts its alpha back.
+        QList<Element> layers = {
+            flutterSizedBox(pw, ph),
+            flutterPositioned(pad, pad, w, h, content),
+            flutterPositionedFill(flutterBlend(blend.isEmpty() ? u"BlendMode.srcATop"_s : blend, colored, opacity)),
+        };
+        if (!blend.isEmpty())
+            layers.append(flutterPositioned(pad, pad, w, h, flutterBlend(u"BlendMode.dstIn"_s, raw)));
+        // In a layer of its own, so the backdrop stays out of the blend
+        const Element isolated = flutterBlend(u"BlendMode.srcOver"_s, flutterStack(layers));
+
+        Element box = flutterSizedBox(w, h);
+        box.properties.insert("child"_L1, QVariant::fromValue(
+            flutterStack({ flutterPositioned(-pad, -pad, pw, ph, isolated) }, true)));
+        box.layerImage = true;
+        return box;
+    };
+    const auto blurred = [&](const Element &child, qreal sigma) {
+        if (sigma <= 0)
+            return child;
+        Element filtered = flutterLayerEffect(child);
+        filtered.properties.insert("imageFilter"_L1,
+                                   u"ui.ImageFilter.blur(sigmaX: %1, sigmaY: %1, tileMode: TileMode.decal)"_s.arg(dartDouble(sigma)));
+        return filtered;
+    };
+    const auto white = [&](qreal pw, qreal ph) {
+        Element e = flutterSizedBox(pw, ph);
+        e.type = "Container"_L1;
+        e.properties.insert("color"_L1, "Colors.white"_L1);
+        return e;
+    };
+
+    Element content = raw;
+    if (!satin.isEmpty()) {
+        const auto data = innerEffectDescriptor(item, "ChFX");
+        if (innerEffectCurvedContour(data.value("MpgS")))
+            reportUnsupported(item, u"satin effect contour"_s);
+        const qreal size = std::clamp(satin.value("size"_L1).toDouble(), 0.0, 250.0) * unitScale;
+        const qreal distance = std::clamp(satin.value("distance"_L1).toDouble(), 0.0, 250.0) * unitScale;
+        const qreal angle = qDegreesToRadians(satin.value("angle"_L1).toDouble());
+        // QPsdView's two box blurs of radius size / 2, as one Gaussian
+        const qreal r = std::round(size / 2);
+        const qreal sigma = r >= 1 ? std::sqrt(2 * r * (r + 1) / 3) : 0;
+        const qreal pad = std::ceil(3 * sigma + distance + 2);
+        const qreal pw = w + 2 * pad;
+        const qreal ph = h + 2 * pad;
+        const qreal dx = std::cos(angle) * distance;
+        const qreal dy = -std::sin(angle) * distance;
+        // Where only one of the two moved copies covers
+        Element band = flutterStack({
+            flutterSizedBox(pw, ph),
+            flutterPositioned(pad + dx, pad + dy, w, h, raw),
+            flutterPositioned(pad - dx, pad - dy, w, h, flutterBlend(u"BlendMode.xor"_s, raw)),
+        });
+        Element mask = blurred(band, sigma);
+        if (satin.value("invert"_L1).toBool()) {
+            mask = flutterStack({ white(pw, ph),
+                                  flutterPositionedFill(flutterBlend(u"BlendMode.dstOut"_s, mask)) });
+        }
+        content = apply(content, mask, pad, u"satin"_s, satin, QPsdBlend::Multiply);
+    }
+    if (!glow.isEmpty()) {
+        const auto data = innerEffectDescriptor(item, "IrGl");
+        if (innerEffectCurvedContour(data.value("TrnS")))
+            reportUnsupported(item, u"inner glow effect contour"_s);
+        if (data.contains("Grad") && !data.contains("Clr "))
+            reportUnsupported(item, u"inner glow effect gradient"_s);
+        if (innerEffectNumber(data, "Nose") > 0)
+            reportUnsupported(item, u"inner glow effect noise"_s);
+        if (innerEffectNumber(data, "ShdN") > 0)
+            reportUnsupported(item, u"inner glow effect jitter"_s);
+        if (data.value("GlwT").value<QPsdEnum>().value() == "PrBL")
+            reportUnsupported(item, u"inner glow effect technique precise"_s);
+        // Only Photoshop's default range is calibrated (psd-zoo effect/inner_glow)
+        if (qAbs(innerEffectNumber(data, "Inpr", 50) - 50) > 0.5)
+            reportUnsupported(item, u"inner glow effect range"_s);
+        const qreal size = std::clamp(glow.value("size"_L1).toDouble(), 0.0, 250.0) * unitScale;
+        const qreal choke = std::clamp(glow.value("choke"_L1).toDouble() / 100, 0.0, 0.99);
+        const bool center = glow.value("center"_L1).toBool();
+        // Center: QPsdView's triangle blur of half-width size (sigma =
+        // size / sqrt(6)); edge: the blurred outside, which the range of 50 %
+        // stretches to full strength at the edge. Edge sigma and stretch are
+        // fitted to Photoshop's composite of psd-zoo effect/inner_glow.
+        const qreal sigma = size * (center ? 0.41 : 0.45);
+        const qreal pad = std::ceil(3 * sigma + 2);
+        const qreal pw = w + 2 * pad;
+        const qreal ph = h + 2 * pad;
+        Element mask;
+        if (center) {
+            mask = blurred(flutterStack({ flutterSizedBox(pw, ph), flutterPositioned(pad, pad, w, h, raw) }), sigma);
+        } else {
+            mask = blurred(flutterStack({ white(pw, ph),
+                                          flutterPositioned(pad, pad, w, h, flutterBlend(u"BlendMode.dstOut"_s, raw)) }),
+                           sigma);
+            // The range (50 %) doubles the blurred mask, the choke stretches it further
+            const qreal k = 2 / (1 - choke);
+            if (qAbs(k - 1) > 1e-3) {
+                Element stretched = flutterLayerEffect(mask);
+                stretched.properties.insert("colorFilter"_L1,
+                    u"const ColorFilter.matrix(<double>[1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, %1, 0])"_s
+                        .arg(dartDouble(k)));
+                mask = stretched;
+            }
+        }
+        content = apply(content, mask, pad, u"inner glow"_s, glow, QPsdBlend::Screen);
+    }
+    *element = content;
 }
 
 void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports, ExportData *exports) const
@@ -2963,9 +3310,10 @@ QList<const FlutterEffect *> enabledFlutterEffects(const QPsdAbstractLayerItem *
 } // namespace
 
 // What no output function of this exporter draws, reported with the layer
-// name; the element itself stays. Image layers: satin, inner glow and the
-// gradient overlay are painted into the layer image by saveLayerImage, and
-// the layer mask is applied to its pixels, so they are not reported here.
+// name; the element itself stays. Image layers: satin and inner glow are
+// drawn by outputInnerEffects() and the gradient overlay is reported by
+// saveLayerImage, and the layer mask is applied to its pixels, so they are
+// not reported here.
 // Shape layers: the geometry is the vector mask, and their fill carries the
 // gradient overlay and the colour overlay.
 void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
@@ -3062,7 +3410,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputImage(index, &element))
+            if (!outputImage(index, &element, imports))
                 return true;
             outputPatternOverlay(item, &element, imports);
             outputRasterEffects(item, &element, imports);
@@ -3462,7 +3810,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputImage(index, &component))
+            if (!outputImage(index, &component, &i))
                 return true;
             outputStrokeEffect(item, &component, &i, &x);
             existsPositioned = outputPositioned(index, &positionedElement);
@@ -3575,6 +3923,7 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     container.type = "Stack";
 
     m_needsBlendWidget = false;
+    m_needsLayerEffectWidget = false;
     m_needsClipWidget = false;
     m_clipLastLayer = QPersistentModelIndex();
     m_clipGroupBase = QPersistentModelIndex();

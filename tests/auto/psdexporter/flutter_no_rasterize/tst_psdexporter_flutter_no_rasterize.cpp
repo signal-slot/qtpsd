@@ -122,9 +122,10 @@ void tst_PsdExporterFlutterNoRasterize::keepsElementsAndReports_data()
     QTest::newRow("gradient fill") << u"shape/gradient_fill.psd"_s << QStringList();
     QTest::newRow("no fill") << u"shape/no_fill.psd"_s << QStringList();
     // Layer effects
-    QTest::newRow("satin") << u"effect/satin.psd"_s << QStringList{ u"Satin|satin effect"_s };
-    QTest::newRow("inner glow") << u"effect/inner_glow.psd"_s
-                                << QStringList{ u"Inner Glow Layer|inner glow effect"_s };
+    // Satin and inner glow are drawn natively over the unbaked layer asset
+    // (flutter_inner_effects): nothing to report
+    QTest::newRow("satin") << u"effect/satin.psd"_s << QStringList();
+    QTest::newRow("inner glow") << u"effect/inner_glow.psd"_s << QStringList();
     QTest::newRow("pattern overlay") << u"effect/pattern_overlay_angle.psd"_s
                                      << QStringList{ u"Rectangle 1|pattern overlay effect"_s };
     QTest::newRow("color overlay") << u"effect/color_overlay.psd"_s << QStringList();
