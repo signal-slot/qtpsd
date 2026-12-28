@@ -610,6 +610,9 @@ bool QPsdExporterSlintPlugin::exportTo(const QPsdExporterTreeItemModel *model, c
     window.type = "Window";
     outputRect(QRect { QPoint { 0, 0 }, canvasSize() }, &window);
     window.properties.insert("title", "\"\""_L1);
+    // The Figma page colour (never set for PSD models) as the window background
+    if (const QColor canvas = model->canvasColor(); canvas.isValid() && canvas.alpha() > 0)
+        window.properties.insert("background"_L1, colorToSlint(canvas));
 
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
