@@ -181,7 +181,7 @@ void tst_PsdExporterExportHintImage::exporters()
     QTest::newRow("React Native")
         << "ReactNative"_ba << QByteArray()
         << uR"(<TouchableOpacity[^>]*>\s*<Image[^>]*require\('\.\./assets/images/gradient_fill_1\.png'\))"_s
-        << uR"(backgroundColor:\s*'#C83C28',\s*borderRadius:\s*40)"_s
+        << uR"(<Path\b[^>]*fill="#C83C28")"_s
         << QString() << QString();
     // swiftui.cpp traverseTree(), Native Button: an empty Button, indexMergeMap
     // is never read; the imageSource layer is skipped as a merged source.
