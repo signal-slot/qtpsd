@@ -20,11 +20,11 @@
 #include <cmath>
 #include <tuple>
 
-// Pattern fills on vector shape layers in the QtQuick export. Qt Quick has no
-// tiled, rotated image fill for a path, so under the no-rasterization policy
-// (owner, 2026-12-23) the pattern of psd-zoo/shape/pattern_fill_angle.psd is
-// left out and reported: the shape stays a native item without a fill and no
-// image stands in for it. The Photoshop-authored file is exported, rendered
+// Pattern fills on vector shape layers in the QtQuick export. The pattern of
+// psd-zoo/shape/pattern_fill_angle.psd is tiled natively: the shape stays a
+// native item, the pattern tile fills its path through a ShapePath fill item
+// (see tests/auto/psdexporter/qtquick_pattern_path) and no image of the layer
+// stands in for it (no-rasterization policy, owner, 2026-12-23). The Photoshop-authored file is exported, rendered
 // offscreen and compared with the Photoshop-merged Image Data (decoded by
 // qtpsd); the floor only guards against regressions of what is still drawn.
 
@@ -262,18 +262,16 @@ void tst_QtQuickShapePattern::patternShape()
     QDir().mkpath(dir);
     QVERIFY(exporter->exportTo(&model, dir, config));
 
-    // The circle is kept as a native item, the pattern is reported, and the
-    // only image is the background layer's own
+    // The circle is kept as a native item, the pattern is not reported, and
+    // the images are the background layer's own and the pattern tile
     QFile qmlFile(dir + "/MainWindow.ui.qml");
     QVERIFY(qmlFile.open(QIODevice::ReadOnly));
     const QString qml = QString::fromUtf8(qmlFile.readAll());
     QVERIFY2(qml.contains(u"radius: "_s), qPrintable(qml));
-    QCOMPARE(qml.count(u"Image {"_s), 1);
-    QCOMPARE(QDir(dir + "/images").entryList(QDir::Files).size(), 1);
-    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected = {
-        { shape->name(), u"pattern fill"_s },
-    };
-    QCOMPARE(exporter->unsupportedAttributes(), expected);
+    QCOMPARE(qml.count(u"Image {"_s), 2);
+    QCOMPARE(QDir(dir + "/images").entryList(QDir::Files).size(), 2);
+    QVERIFY(qml.contains(u"fillItem: _pattern_fill_"_s));
+    QCOMPARE(exporter->unsupportedAttributes(), QList<QPsdExporterPlugin::UnsupportedAttribute>());
 
     QQuickView view;
     view.setSource(QUrl::fromLocalFile(dir + "/MainWindow.ui.qml"));
