@@ -67,41 +67,41 @@ struct Row {
 // colour, groups and artboards as folders), so the floors and the object
 // checks now hold that.
 const Row rows[] = {
-    { "color_mode/bitmap_1bit.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "color_mode/bitmap_mode.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "color_mode/cmyk_16bit.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "color_mode/cmyk_mode.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/cmyk_with_color.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/depth_16bit.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported; the empty "16bit Layer" (no pixels, no bounds) is an empty lv_obj
-    { "color_mode/depth_16bit_layers.psd", 98.50, true }, // measured 100.00, 3 image files, 0 omissions reported
-    { "color_mode/depth_32bit.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "color_mode/depth_32bit_layers.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "color_mode/grayscale_16bit.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/grayscale_alpha.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/grayscale_mode.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/indexed_color.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "color_mode/lab_mode.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/lab_with_layers.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "color_mode/multichannel_mode.psd", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/artboards.psb", 98.50, true }, // measured 100.00 (69.76 before the artboards were clipped lv_obj containers with their background), 0 image files, 0 omissions reported
-    { "psb/blank.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/clarity_and_grain.psb", 98.43, true }, // measured 99.93, 1 image files, 2 omissions reported (Clarity and dehaze 1: adjustment layer clrd; Grain 1: adjustment layer grnA)
-    { "psb/cmyk.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/depth_16bit.psb", 98.50, true }, // measured 100.00, 1 image files, 1 omissions reported (Gradient Fill 1: layer mask)
-    { "psb/depth_32bit.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/gradient_and_adjustment.psb", 0.00, true }, // measured 0.01 (smoke-only, floor 0), 1 image files, 1 omissions reported (Invert 1: adjustment layer Invert)
-    { "psb/grayscale.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/group_nested.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/lab.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/layer_mask.psb", 83.17, true }, // measured 84.67, 1 image files, 1 omissions reported (Gradient Fill 1: layer mask)
-    { "psb/layers.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/many_layers.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/pattern_fill.psb", 56.99, true }, // measured 58.49, 1 image files, 1 omissions reported (Pattern Fill 1: pattern fill)
-    { "psb/smart_object.psb", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "psb/tall_40000.psb", 98.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/text_and_effects.psb", 71.51, true }, // measured 73.01, 1 image files, 2 omissions reported (Large Document: font family Roboto-Regular; Large Document: drop shadow effect)
-    { "psb/text_list.psb", 88.08, true }, // measured 89.58, 1 image files, 2 omissions reported (Apples Pears Plums: font family Roboto-Regular; Apples Pears Plums: list marker)
-    { "psb/wide_40000.psb", 56.21, true }, // measured 57.71, 1 image files, 0 omissions reported
+    { "color_mode/bitmap_1bit.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "color_mode/bitmap_mode.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "color_mode/cmyk_16bit.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "color_mode/cmyk_mode.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/cmyk_with_color.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/depth_16bit.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported; the empty "16bit Layer" (no pixels, no bounds) is an empty lv_obj
+    { "color_mode/depth_16bit_layers.psd", 99.50, true }, // measured 100.00, 3 image files, 0 omissions reported
+    { "color_mode/depth_32bit.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "color_mode/depth_32bit_layers.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "color_mode/grayscale_16bit.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/grayscale_alpha.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/grayscale_mode.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/indexed_color.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "color_mode/lab_mode.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/lab_with_layers.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "color_mode/multichannel_mode.psd", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/artboards.psb", 99.50, true }, // measured 100.00 (69.76 before the artboards were clipped lv_obj containers with their background), 0 image files, 0 omissions reported
+    { "psb/blank.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/clarity_and_grain.psb", 99.43, true }, // measured 99.93, 1 image files, 2 omissions reported (Clarity and dehaze 1: adjustment layer clrd; Grain 1: adjustment layer grnA)
+    { "psb/cmyk.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/depth_16bit.psb", 99.50, true }, // measured 100.00, 1 image files, 1 omissions reported (Gradient Fill 1: layer mask)
+    { "psb/depth_32bit.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/gradient_and_adjustment.psb", 99.50, true }, // measured 0.01 (smoke-only, floor 0), 1 image files, 1 omissions reported (Invert 1: adjustment layer Invert)
+    { "psb/grayscale.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/group_nested.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/lab.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/layer_mask.psb", 84.17, true }, // measured 84.67, 1 image files, 1 omissions reported (Gradient Fill 1: layer mask)
+    { "psb/layers.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/many_layers.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/pattern_fill.psb", 99.49, true }, // measured 58.49, 1 image files, 1 omissions reported (Pattern Fill 1: pattern fill)
+    { "psb/smart_object.psb", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "psb/tall_40000.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
+    { "psb/text_and_effects.psb", 88.13, true }, // measured 73.01, 1 image files, 2 omissions reported (Large Document: font family Roboto-Regular; Large Document: drop shadow effect)
+    { "psb/text_list.psb", 92.34, true }, // measured 89.58, 1 image files, 2 omissions reported (Apples Pears Plums: font family Roboto-Regular; Apples Pears Plums: list marker)
+    { "psb/wide_40000.psb", 57.21, true }, // measured 57.71, 1 image files, 0 omissions reported
 };
 }
 
