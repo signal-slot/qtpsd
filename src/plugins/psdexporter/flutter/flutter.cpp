@@ -1779,6 +1779,21 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     // too, at (255 - density) / 255, across the whole canvas.
     const quint8 density = shape->vectorMaskDensity();
     const auto vmask = shape->vectorMask();
+    // Vector mask feather: Photoshop blurs the vector mask with a Gaussian
+    // of the stored radius (PsdGui decodes it as the sigma in pixels). The
+    // shape is its fill clipped to the vector mask, so blurring the shape
+    // softens exactly the mask edge. Combined with a density below full the
+    // outside fill would be blurred too; that case stays reported.
+    const double feather = shape->vectorMaskFeather();
+    if (feather > 0 && density >= 255 && vmask.type != QPsdAbstractLayerItem::PathInfo::None) {
+        imports->insert("dart:ui as ui"_L1);
+        Element filtered;
+        filtered.type = "ImageFiltered"_L1;
+        filtered.properties.insert("imageFilter"_L1,
+            u"ui.ImageFilter.blur(sigmaX: %1, sigmaY: %1, tileMode: TileMode.decal)"_s.arg(QString::number(feather, 'g', 6)));
+        filtered.properties.insert("child"_L1, QVariant::fromValue(*element));
+        *element = filtered;
+    }
     if (density >= 255 || vmask.type == QPsdAbstractLayerItem::PathInfo::None)
         return true;
     const QBrush brush = shape->brush();
@@ -2788,7 +2803,7 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"vector mask"_s);
     if (type == QPsdAbstractLayerItem::Shape
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
-        && item->vectorMaskFeather() > 0)
+        && item->vectorMaskFeather() > 0 && item->vectorMaskDensity() < 255)
         reportUnsupported(item, u"vector mask feather"_s);
 }
 
