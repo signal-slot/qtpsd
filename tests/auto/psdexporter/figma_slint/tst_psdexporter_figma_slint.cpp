@@ -3,6 +3,7 @@
 
 #include "figmasynthetic.h"
 
+#include <QDirIterator>
 #include <QtTest/QtTest>
 #include <QRegularExpression>
 #include <QtCore/QJsonArray>
@@ -28,6 +29,8 @@ private slots:
     void initTestCase();
     void exportWithoutHints_data() { sizeRows(); }
     void exportWithoutHints();
+    void noImagesForNativeLayers_data() { sizeRows(); }
+    void noImagesForNativeLayers();
     void exportWithFolderIds_data() { sizeRows(); }
     void exportWithFolderIds();
     void positionsWithoutHints_data() { sizeRows(); }
@@ -2103,6 +2106,51 @@ void tst_PsdExporterFigmaSlint::rectangleAlpha()
         }
     }
     QVERIFY2(ex.images.isEmpty(), qPrintable(ex.images.join(u", "_s)));
+}
+
+namespace {
+// Every image file an export wrote (relative paths, sorted), found by suffix
+// anywhere under the output directory.
+QStringList writtenImages(const QString &dir)
+{
+    QStringList files;
+    const QStringList filters { u"*.png"_s, u"*.jpg"_s, u"*.jpeg"_s, u"*.webp"_s, u"*.bmp"_s, u"*.gif"_s, u"*.svg"_s };
+    QDirIterator it(dir, filters, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        files.append(QDir(dir).relativeFilePath(it.next()));
+    files.sort();
+    return files;
+}
+} // namespace
+
+// Rotated, arc and clip layers are native elements; the export must not write
+// an image file for any of them. The whole set of image files written is
+// compared with the list of genuine image layers (the picture of the Badge
+// image fill), and no file may carry the name of a rotated, arc or
+// rounded-clip layer (the Badge clip is covered by the set comparison, its
+// file being named after the image fill).
+void tst_PsdExporterFigmaSlint::noImagesForNativeLayers()
+{
+    QFETCH(int, size);
+    const QString json = jsonFor(size);
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
+    const QStringList native { u"Bar"_s, u"Tilt Up"_s, u"Tilt Down"_s, u"Tilt Point"_s, u"Arc"_s,
+                               u"Sector"_s, u"Frame A"_s, u"Frame B"_s, u"Card"_s };
+    for (const QString &name : native + QStringList { u"Badge"_s })
+        QVERIFY2(FigmaSynthetic::findLayer(&model, name).isValid(), qPrintable(name));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    const QStringList images = writtenImages(out.path());
+    QCOMPARE(images, QStringList { u"images/badge_image.png"_s });
+    for (const QString &img : images) {
+        const QString base = QFileInfo(img).completeBaseName().toLower().remove(u' ').remove(u'_').remove(u'-');
+        for (const QString &name : native) {
+            const QString n = name.toLower().remove(u' ');
+            QVERIFY2(!base.contains(n), qPrintable(u"%1 is an image of layer %2"_s.arg(img, name)));
+        }
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)
