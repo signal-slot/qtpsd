@@ -21,6 +21,8 @@
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
+#include <QtGui/QImage>
+#include <QtGui/QTextLayout>
 
 #include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
@@ -223,6 +225,9 @@ private:
         QPsdExporterPlugin::reportUnsupported(item, attribute);
     }
     QString outputPathData(const QPainterPath &path) const;
+    // Underline and strikethrough of flat text as react-native-svg Rects at
+    // Photoshop's position and thickness, in element->above
+    void outputTextDecorations(const QList<QPsdTextLayerItem::Run> &runs, bool wrap, qreal lineHeight, qreal baseline, Element *element, ImportData *imports) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
@@ -1153,7 +1158,215 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     }
     // A drop shadow (or outer glow) of the glyphs; nested spans inherit it
     outputShadows(text, ShadowTarget::Text, element);
+    // Vertical text turns the whole <Text> afterwards: its textDecorationLine
+    // turns with the glyphs, so it is kept there
+    if (!verticalTextLine)
+        outputTextDecorations(runs, text->textType() == QPsdTextLayerItem::TextType::ParagraphText && frame.isValid(),
+                              lineHeightOut, qRound(baseline * verticalScale), element, imports);
     return true;
+}
+
+namespace {
+
+// Photoshop's decoration thickness: the font's underline thickness (post
+// table) or strikeout size (OS/2 table), in the units per em of its head
+// table (QRawFont reports a bitmap font's strike size instead); a twentieth
+// of the size without one, or when it is no plausible line thickness
+qreal decorationThickness(const QFont &font, qreal pixelSize, bool strikethrough)
+{
+    const QRawFont raw = QRawFont::fromFont(font);
+    if (raw.isValid()) {
+        const QByteArray table = raw.fontTable(strikethrough ? "OS/2" : "post");
+        const qsizetype at = strikethrough ? 26 : 10;
+        const QByteArray head = raw.fontTable("head");
+        if (table.size() >= at + 2 && head.size() >= 20) {
+            const auto *t = reinterpret_cast<const uchar *>(table.constData());
+            const auto *h = reinterpret_cast<const uchar *>(head.constData());
+            const qint16 thickness = qint16((t[at] << 8) | t[at + 1]);
+            const quint16 unitsPerEm = quint16((h[18] << 8) | h[19]);
+            if (thickness > 0 && unitsPerEm > 0 && thickness * 8 < unitsPerEm)
+                return thickness * pixelSize / unitsPerEm;
+        }
+    }
+    return pixelSize / 20.0;
+}
+
+} // namespace
+
+// React Native's textDecorationLine draws the lines where the font's metrics
+// put them; Photoshop does not. psd-zoo text/underline (Roboto 36 px) and
+// text/strikethrough (Roboto 30 px) are the only psd-zoo files with either;
+// in their Photoshop-merged composites, baseline at y = 100:
+//  - the underline covers row 105 partly and row 106 fully: the bar from
+//    5.25 to 7.00 px below the baseline, centred 0.17 of the size below it,
+//    as thick as the font's underline thickness (post: 100/2048 em, 1.76 px);
+//  - the strikethrough covers rows 84 and 85 equally: centred 15.0 px, half
+//    the size, above the baseline, about the font's strikeout size thick
+//    (OS/2: 102/2048 em, 1.49 px);
+//  - both span the run's advance (151 / 179 px).
+// (The layers' own pixels give the same figures; see appendDecorations() in
+// src/psdwidget/qpsdtextitem.cpp. With one size of one face each, "0.17 and
+// 0.5 of the size" cannot be told apart from rules on the font's stored
+// positions; the size ratios are used.)
+// Each line of each decorated run is a react-native-svg Rect on a QTextLayout
+// of the runs set like the <Text> (fonts, sizes, letter spacing, alignment,
+// line breaks and line height). A Rect keeps its fractional edges, where a
+// View's box snaps to whole pixels: a 1.49 px bar covers two rows partly as
+// in Photoshop's composite instead of making two black rows.
+void QPsdExporterReactNativePlugin::outputTextDecorations(const QList<QPsdTextLayerItem::Run> &runs, bool wrap,
+                                                          qreal lineHeight, qreal baseline, Element *element,
+                                                          ImportData *imports) const
+{
+    if (std::none_of(runs.cbegin(), runs.cend(), [](const auto &r) { return r.underline || r.strikethrough; }))
+        return;
+    const auto isDecoration = [](const StyleProperty &s) { return s.name == "textDecorationLine"_L1; };
+    element->styles.removeIf(isDecoration);
+    for (auto &span : element->children)
+        span.styles.removeIf(isDecoration);
+
+    const auto styleValue = [](const QList<StyleProperty> &styles, QLatin1StringView name) -> QVariant {
+        for (const auto &s : styles) {
+            if (s.name == name)
+                return s.value;
+        }
+        return {};
+    };
+    const qreal textLeft = styleValue(element->styles, "left"_L1).toReal();
+    const qreal textTop = styleValue(element->styles, "top"_L1).toReal();
+    const qreal textWidth = styleValue(element->styles, "width"_L1).toReal();
+
+    // The text in output pixels: point sizes on a 72 dpi device are pixels
+    QImage device(1, 1, QImage::Format_ARGB32);
+    device.setDotsPerMeterX(2835);
+    device.setDotsPerMeterY(2835);
+    QString all;
+    QList<QTextLayout::FormatRange> formats;
+    qreal natural = 0;
+    for (const auto &run : runs) {
+        QString t = run.text;
+        t.replace(u'\n', QChar::LineSeparator).replace(u'\r', QChar::LineSeparator);
+        if (run.fontCaps == 2)
+            t = t.toUpper();
+        const QList<StyleProperty> styles = textRunStyles(run);
+        const qreal px = styleValue(styles, "fontSize"_L1).toReal();
+        QFont f = run.font;
+        f.setPointSizeF(qMax(0.01, px));
+        f.setLetterSpacing(QFont::AbsoluteSpacing, styleValue(styles, "letterSpacing"_L1).toReal());
+        if (run.fontCaps == 1)
+            f.setCapitalization(QFont::SmallCaps);
+        const auto [a, d] = lineAscentDescent(run.font, px);
+        natural = std::max(natural, a + d);
+        QTextLayout::FormatRange range;
+        range.start = all.size();
+        range.length = t.size();
+        range.format.setFont(f, QTextCharFormat::FontPropertiesAll);
+        formats.append(range);
+        all += t;
+    }
+    const qreal lineStep = lineHeight > 0 ? lineHeight : natural;
+
+    QTextLayout layout(all, QFont(), &device);
+    layout.setFormats(formats);
+    QTextOption option;
+    const Qt::Alignment align = runs.first().alignment & Qt::AlignHorizontal_Mask;
+    option.setAlignment(align & Qt::AlignHCenter ? Qt::AlignHCenter
+                        : align & (Qt::AlignRight | Qt::AlignTrailing) ? Qt::AlignRight
+                        : align & Qt::AlignJustify ? Qt::AlignJustify
+                        : Qt::AlignLeft);
+    option.setWrapMode(wrap ? QTextOption::WordWrap : QTextOption::NoWrap);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
+        line.setLineWidth(textWidth);
+    layout.endLayout();
+
+    // Copied from the <Text> so that the lines look like its glyphs
+    QList<StyleProperty> shared;
+    for (const auto &s : std::as_const(element->styles)) {
+        if (s.name == "opacity"_L1 || s.name == "mixBlendMode"_L1)
+            shared.append(s);
+    }
+    const QString shadowColor = styleValue(element->styles, "textShadowColor"_L1).toString();
+    if (!shadowColor.isEmpty()) {
+        static const QRegularExpression offsetRe(u"width: ([-0-9.e]+), height: ([-0-9.e]+)"_s);
+        const auto m = offsetRe.match(styleValue(element->styles, "textShadowOffset"_L1).toString());
+        shared.append({"boxShadow"_L1, u"[{ offsetX: %1, offsetY: %2, blurRadius: %3, spreadDistance: 0, color: %4 }]"_s
+                                          .arg(m.hasMatch() ? m.captured(1) : u"0"_s, m.hasMatch() ? m.captured(2) : u"0"_s)
+                                          .arg(styleValue(element->styles, "textShadowRadius"_L1).toReal())
+                                          .arg(shadowColor)});
+    }
+    // A transform of the <Text> (about its transformOrigin) turns its lines
+    // the same way
+    const QString transform = styleValue(element->styles, "transform"_L1).toString();
+    static const QRegularExpression originRe(u"([-0-9.e]+)px ([-0-9.e]+)px"_s);
+    const auto origin = originRe.match(styleValue(element->styles, "transformOrigin"_L1).toString());
+
+    const auto num = [](qreal v) { return qRound(v * 100) / 100.0; };
+    qsizetype offset = 0;
+    for (const auto &run : runs) {
+        const qsizetype start = offset;
+        const qsizetype end = offset + run.text.size();
+        offset = end;
+        if (!run.underline && !run.strikethrough)
+            continue;
+        const qreal px = styleValue(textRunStyles(run), "fontSize"_L1).toReal();
+        for (int i = 0; i < layout.lineCount(); ++i) {
+            const QTextLine line = layout.lineAt(i);
+            // The trailing spaces of a line are not drawn
+            qsizetype lineEnd = line.textStart() + line.textLength();
+            while (lineEnd > line.textStart() && (all.at(lineEnd - 1).isSpace()))
+                --lineEnd;
+            const qsizetype s = std::max<qsizetype>(start, line.textStart());
+            const qsizetype e = std::min(end, lineEnd);
+            if (e <= s)
+                continue;
+            const qreal x0 = line.cursorToX(int(s));
+            const qreal x1 = line.cursorToX(int(e));
+            const qreal lineBaseline = baseline + i * lineStep;
+            QList<std::pair<qreal, qreal>> bars; // centre, thickness
+            if (run.underline)
+                bars.append({ lineBaseline + px * 0.17, decorationThickness(run.font, px, false) });
+            if (run.strikethrough)
+                bars.append({ lineBaseline - px / 2.0, decorationThickness(run.font, px, true) });
+            for (const auto &[centre, thickness] : std::as_const(bars)) {
+                // The Svg on whole pixels around the line, the Rect at its
+                // exact place in it
+                const qreal x = textLeft + std::min(x0, x1);
+                const qreal y = centre - thickness / 2.0;
+                const int left = qFloor(x);
+                const int top = qFloor(y);
+                const int right = qCeil(x + qAbs(x1 - x0));
+                const int bottom = qCeil(y + thickness);
+                Element rect;
+                rect.type = "Rect"_L1;
+                rect.props.insert("x"_L1, num(x - left));
+                rect.props.insert("y"_L1, num(y - top));
+                rect.props.insert("width"_L1, num(qAbs(x1 - x0)));
+                rect.props.insert("height"_L1, num(thickness));
+                rect.props.insert("fill"_L1, run.color.name(QColor::HexRgb).toUpper());
+                if (run.color.alpha() != 255)
+                    rect.props.insert("fillOpacity"_L1, num(run.color.alphaF()));
+                Element deco;
+                deco.type = "Svg"_L1;
+                deco.props.insert("width"_L1, right - left);
+                deco.props.insert("height"_L1, bottom - top);
+                deco.styles.append({"position"_L1, "'absolute'"_L1});
+                deco.styles.append({"left"_L1, left});
+                deco.styles.append({"top"_L1, top});
+                deco.styles.append(shared);
+                deco.children.append(rect);
+                if (!transform.isEmpty() && origin.hasMatch()) {
+                    deco.styles.append({"transform"_L1, transform});
+                    deco.styles.append({"transformOrigin"_L1, u"'%1px %2px'"_s
+                                            .arg(num(textLeft + origin.captured(1).toDouble() - left))
+                                            .arg(num(textTop + origin.captured(2).toDouble() - top))});
+                }
+                needsSvg = true;
+                imports->insert("react-native-svg"_L1);
+                element->above.append(deco);
+            }
+        }
+    }
 }
 
 QString QPsdExporterReactNativePlugin::outputPathData(const QPainterPath &path) const
@@ -5311,7 +5524,7 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
                     case QPsdAbstractLayerItem::Text: {
                         Element textElem;
                         outputText(mergedIndex, &textElem, imports);
-                        element.children.append(textElem);
+                        appendElement(&element, textElem);
                         break;
                     }
                     case QPsdAbstractLayerItem::Image:
