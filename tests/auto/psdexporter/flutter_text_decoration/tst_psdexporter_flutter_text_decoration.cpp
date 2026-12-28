@@ -275,8 +275,8 @@ void tst_FlutterTextDecoration::lines()
         // starts 0.15 em below the baseline
         ascentRatio = (top - 0.15 * size) / size;
     } else {
-        // centred 15 px above the baseline at 36 px
-        ascentRatio = (top + height / 2 + 15.0 / 36 * size) / size;
+        // centred 0.5 em above the baseline
+        ascentRatio = (top + height / 2 + 0.5 * size) / size;
     }
     QVERIFY2(ascentRatio > 0.7 && ascentRatio < 1.3, qPrintable(QString::number(ascentRatio)));
     QVERIFY(code.contains("color: " + boxes.first().captured(3)));
