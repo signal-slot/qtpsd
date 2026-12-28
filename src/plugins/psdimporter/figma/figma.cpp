@@ -1140,6 +1140,14 @@ public:
         return figmaId;
     }
 
+    // Report a layer whose picture is missing (shared by the offline JSON,
+    // .fig and REST paths). kind: "image fill" or "node image".
+    void warnMissingImage(const QString &figmaId, const char *kind, const QString &what) const
+    {
+        qWarning().noquote() << "Figma layer" << u"\"%1\""_s.arg(imageLayerName(figmaId))
+                             << "(" << figmaId << "):" << kind << "missing:" << what;
+    }
+
     void setNodeImage(const QString &figmaId, const QImage &image)
     {
         quintptr id = findByFigmaId(figmaId);
@@ -3475,9 +3483,7 @@ public:
                 if (img.isNull()) {
                     // The layer stays (rect, no pixels); say what is absent
                     for (const auto &figmaId : it.value())
-                        qWarning().noquote() << "Figma layer" << u"\"%1\""_s.arg(figmaModel.imageLayerName(figmaId))
-                                             << "(" << figmaId << "): image fill missing:"
-                                             << it.key() + u".png"_s;
+                        figmaModel.warnMissingImage(figmaId, "image fill", it.key() + u".png"_s);
                     continue;
                 }
                 for (const auto &figmaId : it.value())
@@ -3489,9 +3495,7 @@ public:
                 if (!img.isNull())
                     figmaModel.setNodeImage(figmaId, img);
                 else
-                    qWarning().noquote() << "Figma layer" << u"\"%1\""_s.arg(figmaModel.imageLayerName(figmaId))
-                                         << "(" << figmaId << "): node image missing:"
-                                         << sanitizeImageName(figmaId) + u".png"_s;
+                    figmaModel.warnMissingImage(figmaId, "node image", sanitizeImageName(figmaId) + u".png"_s);
             }
 
             auto *widgetModel = buildQPsdModel(&figmaModel, model);
@@ -3531,7 +3535,11 @@ public:
             for (auto it = fillRefs.cbegin(); it != fillRefs.cend(); ++it) {
                 const QString &imageRef = it.key();
                 const QImage img = embeddedImages.value(imageRef);
-                if (img.isNull()) continue;
+                if (img.isNull()) {
+                    for (const auto &figmaId : it.value())
+                        figmaModel.warnMissingImage(figmaId, "image fill", imageRef);
+                    continue;
+                }
                 for (const auto &figmaId : it.value())
                     figmaModel.setNodeImage(figmaId, img);
             }
@@ -3547,10 +3555,15 @@ public:
                         if (!imageRef.isEmpty()) break;
                     }
                 }
-                if (imageRef.isEmpty()) continue;
+                if (imageRef.isEmpty()) {
+                    figmaModel.warnMissingImage(figmaId, "node image", u"(no image fill)"_s);
+                    continue;
+                }
                 const QImage img = embeddedImages.value(imageRef);
                 if (!img.isNull())
                     figmaModel.setNodeImage(figmaId, img);
+                else
+                    figmaModel.warnMissingImage(figmaId, "node image", imageRef);
             }
 
             auto *widgetModel = buildQPsdModel(&figmaModel, model);
@@ -3718,6 +3731,8 @@ public:
                         }
                     }
                     // Failed to download — still advance progress for all nodes
+                    for (const auto &fid : fillRefs[imageRef])
+                        figmaModel.warnMissingImage(fid, "image fill", imageRef);
                     downloaded += fillRefs[imageRef].size();
                     reportProgress(downloaded, totalImages);
                 }
@@ -3757,8 +3772,11 @@ public:
                             if (!img.isNull()) {
                                 figmaModel.setNodeImage(nid, img);
                                 cache.saveNodeImage(nid, imageScale, img);
+                                reportProgress(++downloaded, totalImages);
+                                continue;
                             }
                         }
+                        figmaModel.warnMissingImage(nid, "node image", sanitizeImageName(nid) + u".png"_s);
                         reportProgress(++downloaded, totalImages);
                     }
                 }

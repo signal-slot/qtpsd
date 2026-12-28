@@ -42,6 +42,7 @@ private slots:
     void arcData();
     void arcDataFallback_data() { sizeRows(); }
     void arcDataFallback();
+    void missingImageIsReportedByName();
 
 private:
     // The fixture imported at one frame size, with its JSON node table
@@ -618,6 +619,37 @@ void tst_PsdImporterFigmaSynthetic::arcDataFallback()
     QPsdExporterTreeItemModel model;
     QVERIFY(FigmaSynthetic::importDocument(&model, path, m_images.path()));
     checkArcs(v, model);
+}
+
+static QStringList *g_warnings = nullptr;
+static void collectWarnings(QtMsgType type, const QMessageLogContext &, const QString &msg)
+{
+    if (type == QtWarningMsg && g_warnings)
+        g_warnings->append(msg);
+}
+
+// A missing picture is reported with the layer name through the importer's
+// shared warnMissingImage() helper. The .fig and REST paths call the same
+// helper but cannot run offline (a .fig archive needs a kiwi encoder; REST
+// needs Figma credentials), so the offline path exercises the shared code.
+void tst_PsdImporterFigmaSynthetic::missingImageIsReportedByName()
+{
+    QTemporaryDir empty;
+    QVERIFY(empty.isValid());
+    QStringList warnings;
+    g_warnings = &warnings;
+    const auto old = qInstallMessageHandler(collectWarnings);
+    QPsdExporterTreeItemModel model;
+    const bool ok = FigmaSynthetic::importDocument(&model, m_json, empty.path());
+    qInstallMessageHandler(old);
+    g_warnings = nullptr;
+    QVERIFY(ok);
+    const QRegularExpression re(uR"(^Figma layer ".+" \( \S+ \): image fill missing: img1\.png$)"_s);
+    int n = 0;
+    for (const auto &w : std::as_const(warnings))
+        if (re.match(w).hasMatch())
+            ++n;
+    QVERIFY2(n > 0, qPrintable(warnings.join(u'\n')));
 }
 
 QTEST_MAIN(tst_PsdImporterFigmaSynthetic)
