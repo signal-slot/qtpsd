@@ -163,6 +163,15 @@ protected:
     void applyCameraRawAdjustment(const QPsdAbstractLayerItem *item, const QVariantMap &data, Element *parent, const QPsdAbstractLayerItem *clipBase) const;
     mutable bool m_needsCameraRawShader = false;
 
+    // Inner Glow (IrGl) drawn natively: two ShaderEffect passes running
+    // innerglow.frag.qsb as the first layer.effect of the layer's element.
+    // drawsInnerGlowNatively() tells whether applyInnerGlow() draws the
+    // layer's inner glow (then it is not reported as left out).
+    bool drawsInnerGlowNatively(const QPsdAbstractLayerItem *item) const;
+    void applyInnerGlow(const QPsdAbstractLayerItem *item, Element *element) const;
+    mutable bool m_needsInnerGlowShader = false;
+    mutable int m_innerGlowCounter = 0;
+
     // ---------- Shared mutable state ---------------------------------------
 
     mutable int m_blendCounter = 0;
