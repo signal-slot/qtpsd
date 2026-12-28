@@ -48,7 +48,9 @@ QT_BEGIN_NAMESPACE
 
 // What LVGL draws natively: blend modes Multiply, Additive (Linear Dodge),
 // Subtractive and Difference, on layers and groups (a group with a blend
-// mode is rendered into a layer of its own). LVGL has no adjustment layers
+// mode is rendered into a layer of its own), and Screen, Linear Burn and
+// Hard Light as passes of those (appendBlendRecipe; some other modes are
+// drawn as the nearest such form and still reported). LVGL has no adjustment layers
 // (per-channel ones are drawn as blend-mode overlays, outputAdjustment),
 // no clipping masks, no masks on labels or groups and of the layer effects
 // only a stroke, a color overlay and, on box-shaped shapes, one drop shadow
@@ -851,8 +853,19 @@ private:
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ExportData *exports) const;
     void outputGroup(const QModelIndex &folderIndex, const QPsdExporterTreeItemModel::ExportHint &hint,
                      Element *element, ExportData *exports, QRect *groupRect = nullptr) const;
-    // The LVGL blend mode emitted for the layer or group at index
-    QString nativeBlendMode(const QModelIndex &index) const;
+    // The LVGL blend mode emitted for the layer or group at index: its
+    // native form (lvglBlendForm), None where the blend changes nothing
+    struct BlendForm;
+    BlendForm nativeBlendMode(const QModelIndex &index) const;
+    // Appends element, the finished layer or group at index, to parent
+    // drawn with the multi-pass form of its blend mode. False, leaving
+    // parent untouched, when that form does not apply to the element.
+    bool appendBlendRecipe(const QModelIndex &index, const Element &element, Element *parent) const;
+    // "blend mode <mode>" ("group blend mode <mode>") of item
+    void reportBlendOmission(const QPsdAbstractLayerItem *item, QPsdBlend::Mode mode) const;
+    // The blend mode of item, whose multi-pass form was not drawn; one only
+    // drawn as the nearest native form is already reported (reportOmissions)
+    void reportBlendRecipeOmission(const QPsdAbstractLayerItem *item, const BlendForm &form) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
     // Text whose runs differ in size, color, letter space or decoration:
     // an lv_spangroup with one span (child "lv_span") per run
@@ -954,19 +967,52 @@ private:
     // One plain lv_obj fill child at q in the parent's box
     static Element fillChild(const QRect &q, int inset);
 
-    // Photoshop blend modes LVGL can express natively
-    static QString lvglBlendMode(QPsdBlend::Mode mode) {
+    // How LVGL draws a Photoshop blend mode. LVGL 9.4 blends with Normal,
+    // Additive, Subtractive, Multiply and Difference; a Difference with
+    // white inverts (1 - x), which gives the other forms as passes over the
+    // layer's box (appendBlendRecipe).
+    struct BlendForm {
+        enum Recipe {
+            None,        // no native form: drawn as Normal and reported
+            Single,      // one LVGL blend mode on the layer itself (mode)
+            Screen,      // F1: 1 - (1 - b)(1 - s): inverted backdrop multiplied by the inverted layer, inverted back
+            LinearBurn,  // F2: b - (1 - s): the inverted layer subtracted
+            HardLight,   // F3: b * min(2s, 1), then 1 - (1 - b)(1 - max(2s - 1, 0)), each a multiply between inversions
+            LinearLight, // F4: b - (1 - s) + s: the inverted layer subtracted, the layer added
+            Divide,      // F5: b + (1 - s): the inverted layer added
+        } recipe = None;
+        QString mode;       // the LVGL blend mode of Single
+        // false: the nearest native form, drawn and still reported as the
+        // blend mode (it differs from Photoshop for some backdrops)
+        bool exact = false;
+    };
+    static BlendForm lvglBlendForm(QPsdBlend::Mode mode) {
         switch (mode) {
-        case QPsdBlend::Mode::Multiply: return "LV_BLEND_MODE_MULTIPLY"_L1;
-        case QPsdBlend::Mode::LinearDodge: return "LV_BLEND_MODE_ADDITIVE"_L1;
-        case QPsdBlend::Mode::Subtract: return "LV_BLEND_MODE_SUBTRACTIVE"_L1;
-        case QPsdBlend::Mode::Difference: return "LV_BLEND_MODE_DIFFERENCE"_L1;
-        default: return QString();
+        case QPsdBlend::Mode::Multiply: return { BlendForm::Single, "LV_BLEND_MODE_MULTIPLY"_L1, true };
+        case QPsdBlend::Mode::LinearDodge: return { BlendForm::Single, "LV_BLEND_MODE_ADDITIVE"_L1, true };
+        case QPsdBlend::Mode::Subtract: return { BlendForm::Single, "LV_BLEND_MODE_SUBTRACTIVE"_L1, true };
+        case QPsdBlend::Mode::Difference: return { BlendForm::Single, "LV_BLEND_MODE_DIFFERENCE"_L1, true };
+        // b + s - 2bs; equal to |b - s| where b or s is 0 or 1
+        case QPsdBlend::Mode::Exclusion: return { BlendForm::Single, "LV_BLEND_MODE_DIFFERENCE"_L1, false };
+        // b / (1 - s); its linear sibling b + s
+        case QPsdBlend::Mode::ColorDodge: return { BlendForm::Single, "LV_BLEND_MODE_ADDITIVE"_L1, false };
+        case QPsdBlend::Mode::Screen: return { BlendForm::Screen, {}, true };
+        // max(b, s); Screen lightens likewise
+        case QPsdBlend::Mode::Lighten: return { BlendForm::Screen, {}, false };
+        case QPsdBlend::Mode::LinearBurn: return { BlendForm::LinearBurn, {}, true };
+        case QPsdBlend::Mode::HardLight: return { BlendForm::HardLight, {}, true };
+        // the darken / lighten branches of Hard Light's multiply / screen
+        case QPsdBlend::Mode::PinLight: return { BlendForm::HardLight, {}, false };
+        // b + 2s - 1, clamped once by Photoshop but after each pass by LVGL
+        case QPsdBlend::Mode::LinearLight: return { BlendForm::LinearLight, {}, false };
+        // the burn / dodge branches of Linear Light's linear ones
+        case QPsdBlend::Mode::VividLight: return { BlendForm::LinearLight, {}, false };
+        // Linear Light thresholded; never further off than Normal
+        case QPsdBlend::Mode::HardMix: return { BlendForm::LinearLight, {}, false };
+        // b / s = Color Dodge with 1 - s; its linear sibling b + (1 - s)
+        case QPsdBlend::Mode::Divide: return { BlendForm::Divide, {}, false };
+        default: return {};
         }
-    }
-    static QList<QPsdBlend::Mode> nativeBlendModes() {
-        return { QPsdBlend::Mode::Multiply, QPsdBlend::Mode::LinearDodge,
-                 QPsdBlend::Mode::Subtract, QPsdBlend::Mode::Difference };
     }
 
     bool saveHeader(const QString &baseName, const ExportData &exports) const;
@@ -1387,8 +1433,8 @@ void QPsdExporterLvglPlugin::outputGroup(const QModelIndex &folderIndex,
     outputFolder(folderIndex, element, exports);
 }
 
-// The native LVGL blend mode of the layer or group at index, empty when it
-// has none or when the blend changes nothing in Photoshop. Photoshop blends
+// The native LVGL form of the blend mode of the layer or group at index,
+// None when it has none or when the blend changes nothing in Photoshop. Photoshop blends
 // a layer with what lies beneath it inside its nearest isolated group (any
 // group but a Pass Through one) and shows the layer unchanged where that is
 // transparent. A layer with nothing visible beneath it in such a group is
@@ -1396,18 +1442,19 @@ void QPsdExporterLvglPlugin::outputGroup(const QModelIndex &folderIndex,
 // alpha of what is beneath, would blend it with whatever lies outside the
 // group instead (Multiply against a transparent group layer even gives
 // black).
-QString QPsdExporterLvglPlugin::nativeBlendMode(const QModelIndex &index) const
+QPsdExporterLvglPlugin::BlendForm QPsdExporterLvglPlugin::nativeBlendMode(const QModelIndex &index) const
 {
     const auto *item = model()->layerItem(index);
     if (!item)
         return {};
-    const QString lvBlend = lvglBlendMode(item->type() == QPsdAbstractLayerItem::Folder
-                                              ? lvglGroupBlendMode(item) : item->record().blendMode());
-    if (lvBlend.isEmpty())
+    const BlendForm lvBlend = lvglBlendForm(item->type() == QPsdAbstractLayerItem::Folder
+                                                ? lvglGroupBlendMode(item) : item->record().blendMode());
+    if (lvBlend.recipe == BlendForm::None)
         return {};
     QModelIndex current = index;
     while (true) {
-        for (int row = 0; row < current.row(); ++row) {
+        // Rows are ordered top to bottom: the layers beneath follow
+        for (int row = current.row() + 1; row < model()->rowCount(current.parent()); ++row) {
             const auto *below = model()->layerItem(model()->index(row, 0, current.parent()));
             if (below && below->isVisible() && below->type() != QPsdAbstractLayerItem::Adjustment)
                 return lvBlend;
@@ -1420,6 +1467,194 @@ QString QPsdExporterLvglPlugin::nativeBlendMode(const QModelIndex &index) const
             return {}; // nothing beneath inside an isolated group
         current = parent;
     }
+}
+
+// The multi-pass blend forms, drawn over the layer's box B with plain LVGL
+// objects (x, y, width and height of element, in parent's coordinates):
+//  - W: a white rect at B with LV_BLEND_MODE_DIFFERENCE, 1 - x of what is
+//    beneath;
+//  - INV: the layer inverted, 1 - s. An image without children as an image
+//    recoloured white with the image over it in DIFFERENCE, which keeps the
+//    image's alpha; anything else (a group, a shape, a label) as the element
+//    with a white rect in DIFFERENCE over its box, which turns transparent
+//    pixels white, the identity of MULTIPLY only;
+//  - a container with a blend mode is composed as a layer of its own; the
+//    layer opacity is its style_opa_layered (style_opa would scale each
+//    child's draw instead of the composed result), the inverting rects stay
+//    opaque.
+// F1 Screen: W, INV in MULTIPLY at opacity o, W: 1 - (1 - b)(1 - o s), the
+//    Screen of b and s at o.
+// F2 Linear Burn: INV in SUBTRACTIVE at o: b - o (1 - s).
+// F3 Hard Light: a MULTIPLY container at o with the element and the element
+//    in ADDITIVE (b * min(2s, 1)), W, a MULTIPLY container at o with INV and
+//    INV in ADDITIVE, W. Per channel one of the two is the identity.
+// F4 Linear Light: F2, then the element in ADDITIVE at o: b + o (2s - 1).
+// F5 Divide: INV in ADDITIVE at o.
+// The forms of F2, F4 and F5 add or subtract INV, so they need the image
+// form of INV. Nothing is drawn into an image: the image layer's own PNG is
+// all they show.
+bool QPsdExporterLvglPlugin::appendBlendRecipe(const QModelIndex &index, const Element &element, Element *parent) const
+{
+    const auto *item = model()->layerItem(index);
+    const BlendForm form = nativeBlendMode(index);
+    if (!item || form.recipe == BlendForm::None || form.recipe == BlendForm::Single)
+        return false;
+    // One object at its box: an id, a touch area or a hidden flag would be
+    // repeated over the passes, a shadow or a transform drawn outside the
+    // box would be cut off by the containers
+    const auto &attrs = element.attributes;
+    if (!element.id.isEmpty() || attrs.value("hidden") == "true"_L1)
+        return false;
+    if (!attrs.contains("x"_L1) || !attrs.contains("y"_L1)
+        || attrs.value("width").toInt() <= 0 || attrs.value("height").toInt() <= 0)
+        return false;
+    for (auto it = attrs.constBegin(); it != attrs.constEnd(); ++it) {
+        if (it.key().startsWith("style_shadow"_L1) || it.key().startsWith("style_transform"_L1)
+            || it.key().startsWith("image_rotation"_L1) || it.key().startsWith("image_scale"_L1)
+            || it.key().startsWith("style_outline"_L1))
+            return false;
+    }
+    // Clipping groups keep their native clip container (traverseChildren)
+    if (item->record().clipping() == QPsdLayerRecord::NonBase)
+        return false;
+    if (index.row() > 0) {
+        const auto *above = model()->layerItem(model()->index(index.row() - 1, 0, index.parent()));
+        if (above && above->record().clipping() == QPsdLayerRecord::NonBase)
+            return false;
+    }
+    // The layer's own alpha has to be kept where INV is added or subtracted
+    const bool imageInverse = element.type == "lv_image"_L1 && element.children.isEmpty();
+    if (!imageInverse && form.recipe != BlendForm::Screen && form.recipe != BlendForm::HardLight)
+        return false;
+
+    const QString x = attrs.value("x");
+    const QString y = attrs.value("y");
+    const QString w = attrs.value("width");
+    const QString h = attrs.value("height");
+    const auto opac = displayOpacity(item);
+    const int opa = opac ? qRound(*opac * 255) : 255;
+
+    // The element at (0, 0) of a container, drawn Normal and opaque
+    Element content = element;
+    for (const char *key : { "style_opa", "style_opa_layered", "blend_mode", "hidden" })
+        content.attributes.remove(QLatin1StringView(key));
+    content.attributes.insert("x", "0");
+    content.attributes.insert("y", "0");
+
+    const auto box = [&](const QString &px, const QString &py) {
+        Element e;
+        e.type = "lv_obj";
+        e.attributes.insert("x", px);
+        e.attributes.insert("y", py);
+        e.attributes.insert("width", w);
+        e.attributes.insert("height", h);
+        e.attributes.insert("style_border_width", "0");
+        e.attributes.insert("style_radius", "0");
+        e.attributes.insert("style_pad_all", "0");
+        e.attributes.insert("scrollbar_mode", "off");
+        return e;
+    };
+    // A white rect inverting what is beneath it
+    const auto invert = [&](const QString &px, const QString &py) {
+        Element e = box(px, py);
+        e.attributes.insert("style_bg_color", "0xffffff");
+        e.attributes.insert("style_bg_opa", "255");
+        e.attributes.insert("blend_mode", "LV_BLEND_MODE_DIFFERENCE");
+        return e;
+    };
+    // A transparent container; mode and opacity make it a layer of its own
+    const auto container = [&](const QString &px, const QString &py, const QString &mode, int o) {
+        Element e = box(px, py);
+        e.attributes.insert("style_bg_opa", "0");
+        if (!mode.isEmpty())
+            e.attributes.insert("blend_mode", mode);
+        if (o < 255)
+            e.attributes.insert("style_opa_layered", QString::number(o));
+        return e;
+    };
+    // INV in a container at (px, py)
+    const auto inverse = [&](const QString &px, const QString &py, const QString &mode, int o) {
+        Element e = container(px, py, mode, o);
+        if (imageInverse) {
+            Element white = content;
+            white.attributes.insert("style_image_recolor", "0xffffff");
+            white.attributes.insert("style_image_recolor_opa", "255");
+            e.children.append(white);
+            Element difference = content;
+            difference.attributes.insert("blend_mode", "LV_BLEND_MODE_DIFFERENCE");
+            e.children.append(difference);
+        } else {
+            e.children.append(content);
+            e.children.append(invert(u"0"_s, u"0"_s));
+        }
+        return e;
+    };
+    // The element itself in mode at (px, py) and opacity o
+    const auto blended = [&](const QString &px, const QString &py, const QString &mode, int o) {
+        if (imageInverse) {
+            Element e = content;
+            e.attributes.insert("x", px);
+            e.attributes.insert("y", py);
+            e.attributes.insert("blend_mode", mode);
+            if (o < 255)
+                e.attributes.insert("style_opa", QString::number(o));
+            return e;
+        }
+        Element e = container(px, py, mode, o);
+        e.children.append(content);
+        return e;
+    };
+
+    const QString multiply = u"LV_BLEND_MODE_MULTIPLY"_s;
+    const QString additive = u"LV_BLEND_MODE_ADDITIVE"_s;
+    const QString subtractive = u"LV_BLEND_MODE_SUBTRACTIVE"_s;
+    switch (form.recipe) {
+    case BlendForm::Screen:
+        parent->children.append(invert(x, y));
+        parent->children.append(inverse(x, y, multiply, opa));
+        parent->children.append(invert(x, y));
+        break;
+    case BlendForm::LinearBurn:
+        parent->children.append(inverse(x, y, subtractive, opa));
+        break;
+    case BlendForm::HardLight: {
+        Element darken = container(x, y, multiply, opa);
+        darken.children.append(content);
+        darken.children.append(blended(u"0"_s, u"0"_s, additive, 255));
+        parent->children.append(darken);
+        parent->children.append(invert(x, y));
+        Element lighten = container(x, y, multiply, opa);
+        lighten.children.append(inverse(u"0"_s, u"0"_s, {}, 255));
+        lighten.children.append(inverse(u"0"_s, u"0"_s, additive, 255));
+        parent->children.append(lighten);
+        parent->children.append(invert(x, y));
+        break; }
+    case BlendForm::LinearLight:
+        parent->children.append(inverse(x, y, subtractive, opa));
+        parent->children.append(blended(x, y, additive, opa));
+        break;
+    case BlendForm::Divide:
+        parent->children.append(inverse(x, y, additive, opa));
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
+void QPsdExporterLvglPlugin::reportBlendOmission(const QPsdAbstractLayerItem *item, QPsdBlend::Mode mode) const
+{
+    reportUnsupported(item, (item->type() == QPsdAbstractLayerItem::Folder ? u"group blend mode %1"_s
+                                                                           : u"blend mode %1"_s)
+                                .arg(lvglBlendName(mode)));
+}
+
+void QPsdExporterLvglPlugin::reportBlendRecipeOmission(const QPsdAbstractLayerItem *item, const BlendForm &form) const
+{
+    if (!form.exact)
+        return;
+    reportBlendOmission(item, item->type() == QPsdAbstractLayerItem::Folder ? lvglGroupBlendMode(item)
+                                                                            : item->record().blendMode());
 }
 
 bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *parent, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
@@ -1463,7 +1698,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             // its visibility, an id or a native blend mode (applied to the
             // composed group) has to reach the generated code
             if (!id.isEmpty() || displayOpacity(item).has_value() || !hint.visible || !item->isVisible()
-                || !nativeBlendMode(index).isEmpty()) {
+                || nativeBlendMode(index).recipe != BlendForm::None) {
                 outputGroup(index, hint, &element, exports, &groupRect);
             } else {
                 outputFolder(index, parent, exports);
@@ -1500,9 +1735,14 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
 
-        const QString lvBlend = nativeBlendMode(index);
-        if (!lvBlend.isEmpty())
-            element.attributes.insert("blend_mode", lvBlend);
+        const BlendForm lvBlend = nativeBlendMode(index);
+        if (lvBlend.recipe == BlendForm::Single)
+            element.attributes.insert("blend_mode", lvBlend.mode);
+        else if (lvBlend.recipe != BlendForm::None) {
+            if (appendBlendRecipe(index, element, parent))
+                break;
+            reportBlendRecipeOmission(item, lvBlend);
+        }
 
         if (!id.isEmpty()) {
             if (hint.interactive) {
@@ -1621,8 +1861,10 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
 
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
-        if (const QString lvBlend = nativeBlendMode(index); !lvBlend.isEmpty())
-            element.attributes.insert("blend_mode", lvBlend);
+        if (const BlendForm lvBlend = nativeBlendMode(index); lvBlend.recipe == BlendForm::Single)
+            element.attributes.insert("blend_mode", lvBlend.mode);
+        else if (lvBlend.recipe != BlendForm::None)
+            reportBlendRecipeOmission(item, lvBlend); // the passes would repeat the component
         if (!id.isEmpty() && hint.properties.contains("visible"))
             exports->append({id, "bool"});
         parent->children.append(element);
@@ -1654,12 +1896,12 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         return;
     }
 
-    const auto blendMode = item->record().blendMode();
-    if (!lvglIsPlainBlend(blendMode) && lvglBlendMode(blendMode).isEmpty()) {
-        reportUnsupported(item, (type == QPsdAbstractLayerItem::Folder ? u"group blend mode %1"_s
-                                                                       : u"blend mode %1"_s)
-                                    .arg(lvglBlendName(blendMode)));
-    }
+    // A blend mode without a native form, or one drawn as the nearest native
+    // form; the exact multi-pass forms are reported where they cannot be
+    // drawn (reportBlendRecipeOmission)
+    const auto blendMode = type == QPsdAbstractLayerItem::Folder ? lvglGroupBlendMode(item) : item->record().blendMode();
+    if (!lvglIsPlainBlend(blendMode) && !lvglBlendForm(blendMode).exact)
+        reportBlendOmission(item, blendMode);
 
     // A clipped layer needs a base layer below it in the same group; over a
     // box-shaped base it is clipped natively (traverseChildren)
