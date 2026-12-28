@@ -121,7 +121,7 @@ static const Row rows[] = {
     {"psb/grayscale.psb", 98.5},
     {"psb/group_nested.psb", 98.5},
     {"psb/lab.psb", 98.5},
-    {"psb/layer_mask.psb", 83.4},
+    {"psb/layer_mask.psb", 98.5},
     {"psb/layers.psb", 98.5},
     {"psb/many_layers.psb", 98.5},
     {"psb/pattern_fill.psb", 56.9},

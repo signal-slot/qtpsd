@@ -28,9 +28,9 @@ using namespace Qt::StringLiterals;
 // decodes from them.
 //
 // - mask/multiple_masks: a red rectangle shape (its vector mask) with a user
-//   layer mask that keeps only the canvas centre. Flutter has no native
-//   raster mask; per the no-rasterization policy (owner, 2026-12-23) the
-//   shape stays native and unmasked and 'layer mask' is reported.
+//   layer mask that keeps only the canvas centre. The shape stays native;
+//   the mask, the file's own pixel data, is an alpha asset composited over
+//   it with BlendMode.dstIn (see also flutter_layer_mask).
 // - mask/vector_mask_density: a blue rectangle shape whose vector mask has
 //   density 128, so Photoshop shows the fill outside the rectangle too, at
 //   (255 - 128) / 255 over the whole canvas.
@@ -232,9 +232,9 @@ bool tst_FlutterShapeMasks::exportPsd(const QString &file, Export *out)
     return !out->merged.isNull();
 }
 
-// The user layer mask of a shape layer cannot be expressed natively: the
-// shape stays a native decoration, the mask is left out and reported, and
-// the shape is not drawn from its (masked) layer raster.
+// The user layer mask of a shape layer is applied natively: the shape stays
+// a native decoration, is not drawn from its (masked) layer raster, and the
+// mask is the only image the layer uses
 void tst_FlutterShapeMasks::layerMask()
 {
     Export e;
@@ -256,17 +256,15 @@ void tst_FlutterShapeMasks::layerMask()
     // Kept: a native decoration in the shape's red ...
     QVERIFY2(block.contains("BoxDecoration(") || block.contains("ShapeDecoration("), qPrintable(block));
     QVERIFY2(block.contains("Color.fromARGB(255, 255, 0, 0)"), qPrintable(block));
-    // ... not drawn from an image
-    QVERIFY2(!block.contains("Image.asset("), qPrintable(block));
+    // ... masked natively, the mask being the only image of the layer
+    QVERIFY2(block.contains("PsdMaskGroup(") && block.contains("PsdMaskApply("), qPrintable(block));
+    QCOMPARE(block.count("Image.asset("), 1);
     const QStringList assets = QDir(e.dir + "/assets/images"_L1).entryList(QDir::Files);
-    QCOMPARE(assets.size(), 1); // the background image layer only
-    QVERIFY2(e.blocks.at(0).contains(u"assets/images/"_s + assets.first()), qPrintable(e.blocks.at(0)));
+    QCOMPARE(assets.size(), 2); // the background image layer and the mask
+    QVERIFY2(e.blocks.at(0).contains(u"assets/images/"_s), qPrintable(e.blocks.at(0)));
 
-    // Reported with the layer name
-    QVERIFY(e.reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ shape->name(), u"layer mask"_s }));
-    QFile report(e.dir + u'/' + QPsdExporterPlugin::unsupportedReportFileName());
-    QVERIFY(report.open(QIODevice::ReadOnly));
-    QVERIFY(QString::fromUtf8(report.readAll()).split(u'\n').contains(shape->name() + "\tlayer mask"_L1));
+    // Applied, so not reported
+    QVERIFY(!e.reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ shape->name(), u"layer mask"_s }));
 }
 
 // Vector mask density 128: the fill also covers the canvas outside the
@@ -353,10 +351,10 @@ void tst_FlutterShapeMasks::capture_data()
     QTest::addColumn<double>("floor");          // whole canvas, %
     QTest::addColumn<double>("edgeFloor");      // 4-pixel band around the mask edge, %
     // Floors: measured with the Flutter SDK minus 2 points. multiple_masks
-    // measured whole 59.39, edge 48.08 on 2026-12-24 with the layer mask
-    // left out (no-rasterization policy, owner 2026-12-23); the lower score
-    // is the correct outcome. vector_mask_density measured 100 / 100.
-    QTest::newRow("multiple_masks") << u"mask/multiple_masks"_s << 57.0 << 46.0;
+    // measured whole 100, edge 100 on 2026-12-28 with the layer mask applied
+    // natively (59.39 / 48.08 while it was left out). vector_mask_density
+    // measured 100 / 100.
+    QTest::newRow("multiple_masks") << u"mask/multiple_masks"_s << 98.0 << 98.0;
     QTest::newRow("vector_mask_density") << u"mask/vector_mask_density"_s << 98.0 << 98.0;
 }
 
