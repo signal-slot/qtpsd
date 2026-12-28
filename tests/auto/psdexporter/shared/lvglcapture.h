@@ -35,6 +35,7 @@
 #include <QtCore/QSet>
 #include <QtGui/QImage>
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <cmath>
 #include <tuple>
@@ -350,9 +351,10 @@ inline Score score(const QString &psdPath, const QString &workDir, const QString
 // Image policy (owner, 2026-12-23): the exporter writes an image file only for
 // an allowed exception: an image layer (smart objects included), a linked
 // image, a layer marked as image by export hint, or the merged image of a PSD
-// without layers. Pattern tiles and adjustment LUT/weight images are allowed
-// too, but have no layer to map to and are not written today, so they are not
-// exempted by name. The same rules as tst_psdexporter_lvgl_image_policy.
+// without layers. Pattern tiles are allowed as pattern_<id> of a shape layer
+// that uses the pattern. Adjustment LUT/weight images are allowed too, but
+// have no layer to map to and are not written today, so they are not exempted
+// by name. The same rules as tst_psdexporter_lvgl_image_policy.
 namespace Detail {
 struct Namer : QPsdExporterPlugin
 {
@@ -389,6 +391,12 @@ inline void collectAllowed(QPsdExporterTreeItemModel *model, const QModelIndex &
                 allowed = true;
             if (allowed)
                 out->names.insert(Namer::name(item->name(), u"PNG"_s));
+            // The tile of a pattern fill (pattern_<id>, saved once per id)
+            if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+                const QString id = shape->vscgPatternId();
+                if (!id.isEmpty())
+                    out->names.insert(Namer::name(u"pattern_"_s + id, u"PNG"_s, id.toUtf8()));
+            }
         }
         collectAllowed(model, index, out);
     }
