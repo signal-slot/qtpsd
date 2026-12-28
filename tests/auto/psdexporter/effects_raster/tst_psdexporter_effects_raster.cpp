@@ -21,14 +21,15 @@ using namespace Qt::StringLiterals;
 // Exports psd-zoo files whose look depends on satin or inner glow with the
 // QtQuick and Flutter exporters, composites the written layer images at the
 // positions the generated code places them, and scores the result against
-// the Photoshop-merged Image Data stored in the same file. Neither target
-// has a native satin (QtQuick draws inner glow natively with a ShaderEffect,
-// which this composite of the written images does not include; Flutter has
-// no native inner glow). By the owner's no-rasterization policy
+// the Photoshop-merged Image Data stored in the same file. Flutter has no
+// native satin or inner glow; QtQuick draws both natively with ShaderEffects
+// over the layer image (satin.frag, innerglow.frag), which this composite of
+// the written images does not include. By the owner's no-rasterization policy
 // of 2026-12-23 (docs/export_policy.md) QPsdExporterPlugin::saveLayerImage()
 // must not bake them into the layer images: the layer is still written as an
-// image with its own pixels, and the export reports the omitted effect. The
-// score is only logged; its drop is the correct result of the policy.
+// image with its own pixels, and the export reports the omitted effect unless
+// the exporter draws it natively. The score is only logged; its drop is the
+// correct result of the policy.
 //
 // Ground truth is only the Photoshop-merged Image Data inside the psd-zoo
 // files.
@@ -339,8 +340,9 @@ void tst_PsdExporterEffectsRaster::effects_data()
         QTest::addRow("%s Flutter", psd) << QString::fromLatin1(psd) << u"Flutter"_s
                                          << u"main_window.dart"_s << attribute << false;
     };
-    row("effect/satin.psd", u"satin effect"_s);
-    // tests/auto/psdexporter/qtquick_inner_glow covers the QtQuick shader
+    // tests/auto/psdexporter/qtquick_satin and qtquick_inner_glow cover the
+    // QtQuick shaders
+    row("effect/satin.psd", u"satin effect"_s, true);
     row("effect/inner_glow_center.psd", u"inner glow effect"_s, true);
 }
 
