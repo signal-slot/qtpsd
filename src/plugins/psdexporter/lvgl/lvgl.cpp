@@ -912,6 +912,9 @@ private:
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
+    // A rectangular layer mask or a hard vector mask of the layer at index
+    // as a clipping parent of element (see the definition)
+    void outputNativeMasks(const QModelIndex &index, Element *element) const;
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
@@ -919,6 +922,8 @@ private:
         bool colorOverlay = false; // the Normal color overlay as recolor or text color
         bool stroke = false;       // the stroke effect as a border, outline or bg_grad container (wrapBorder, outputStrokeEffect)
         bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
+        bool layerMask = false;    // outputNativeMasks clipped to the layer mask
+        bool vectorMask = false;   // outputNativeMasks clipped to the vector mask
         bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it
         bool dropShadow = false;   // the drop shadow as the lv_obj box shadow (outputBoxShadow)
         bool outerGlow = false;    // the outer glow as the lv_obj box shadow (outputBoxShadow)
@@ -1761,6 +1766,11 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             break;
         }
 
+        // The touch area of an interactive layer takes its place, which a
+        // clipping parent would move
+        if (item->type() != QPsdAbstractLayerItem::Folder && !(hint.interactive && !id.isEmpty()))
+            outputNativeMasks(index, &element);
+
         // What LVGL cannot draw of the layer is left out and reported; an
         // adjustment layer has no output at all
         if (item->type() != QPsdAbstractLayerItem::Folder)
@@ -1891,6 +1901,9 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         }
 
         if (item->type() != QPsdAbstractLayerItem::Folder)
+            outputNativeMasks(index, &element);
+
+        if (item->type() != QPsdAbstractLayerItem::Folder)
             reportOmissions(index);
 
         if (element.type.isEmpty())
@@ -1912,6 +1925,65 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
     }
     return true;
 }
+
+namespace {
+
+void lvglAppendVectorPath(QStringList *lines, const QString &pts, const QPainterPath &path);
+
+// A layer mask in the form LVGL can clip to
+struct LvglMaskBox {
+    enum Kind {
+        RevealsAll, // hides nothing: no mask to draw
+        Box,        // shows box (canvas coordinates, empty: nothing) and hides the rest
+        Other,      // soft, partial density or any other shape: no native form
+    } kind = Other;
+    QRect box;
+};
+
+// The layer mask of item as LVGL's clip box: a mask of fully shown and
+// fully hidden pixels whose shown pixels are one rectangle (or none) on a
+// hidden default, or a mask that shows every pixel. A mask with any other
+// value, a hole in a shown default, or a density below full (the hidden
+// part stays partly visible) has no native form.
+LvglMaskBox lvglLayerMaskBox(const QPsdAbstractLayerItem *item)
+{
+    LvglMaskBox result;
+    const QImage mask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+    if (mask.isNull())
+        return result;
+    const QRect maskRect = item->layerMaskRect();
+    const quint8 defaultColor = item->layerMaskDefaultColor();
+    if (defaultColor != 0 && defaultColor != 255)
+        return result;
+    QRect shown;
+    qint64 shownCount = 0;
+    for (int y = 0; y < mask.height(); ++y) {
+        const uchar *line = mask.constScanLine(y);
+        for (int x = 0; x < mask.width(); ++x) {
+            if (line[x] == 255) {
+                shown |= QRect(x, y, 1, 1);
+                ++shownCount;
+            } else if (line[x] != 0) {
+                return result;
+            }
+        }
+    }
+    if (defaultColor == 255) {
+        // Shown around the mask: only a mask without hidden pixels
+        if (shownCount == qint64(mask.width()) * mask.height())
+            result.kind = LvglMaskBox::RevealsAll;
+        return result;
+    }
+    if (shownCount != qint64(shown.width()) * shown.height())
+        return result; // the shown pixels are not one rectangle
+    if (item->layerMaskDensity() < 255)
+        return result;
+    result.kind = LvglMaskBox::Box;
+    result.box = shown.isEmpty() ? QRect(maskRect.topLeft(), QSize(0, 0)) : shown.translated(maskRect.topLeft());
+    return result;
+}
+
+} // namespace
 
 // Reports what LVGL cannot draw of the layer at index and the exporter has
 // therefore left out: blend modes other than the four native ones,
@@ -1948,14 +2020,18 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"clipping mask"_s);
     }
 
-    // Layer masks are applied to the images of image and shape layers;
-    // labels and groups have none
-    if (!item->layerMask().isNull()
-        && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder)) {
+    // Layer masks are applied to the images of image layers; a shape or a
+    // label is clipped to a rectangular one (outputNativeMasks); a mask
+    // that hides nothing changes nothing
+    if (!item->layerMask().isNull() && !drawn.layerMask
+        && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder
+            || type == QPsdAbstractLayerItem::Shape)
+        && lvglLayerMaskBox(item).kind != LvglMaskBox::RevealsAll) {
         reportUnsupported(item, u"layer mask"_s);
     }
-    // A shape's vector mask is its geometry
-    if (type != QPsdAbstractLayerItem::Shape && !drawn.softVectorMask
+    // A shape's vector mask is its geometry; another layer is clipped to a
+    // hard one (outputNativeMasks)
+    if (type != QPsdAbstractLayerItem::Shape && !drawn.softVectorMask && !drawn.vectorMask
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
         reportUnsupported(item, u"vector mask"_s);
     }
@@ -2257,6 +2333,152 @@ bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Elem
         return false;
     }
     return true;
+}
+
+// LVGL clips children to their parent's box, rounded by style_radius when
+// style_clip_corner is set, and masks a parent's layer with the A8 image of
+// style_bitmap_mask_src. A mask the layer's own output does not carry
+// becomes such a clipping parent around element, a plain lv_obj that takes
+// over its id (and, as element, its visibility and blend mode):
+// - a layer mask of a shape or a label whose shown pixels are one rectangle
+//   (lvglLayerMaskBox): the parent's box is that rectangle; an image layer
+//   has its layer mask in its pixels, a shape's vector mask is its geometry
+// - a hard vector mask (full density, no feather) of an image layer or a
+//   label: a rectangle is the parent's box, a rounded rectangle or a circle
+//   its box with style_radius and style_clip_corner, any other path is drawn
+//   at run time with lv_draw_vector into an A8 buffer (LV_USE_VECTOR_GRAPHIC)
+//   that masks the parent at the path's bounds. Without vector drawing the
+//   parent clips to those bounds.
+// No mask is written as an image. Photoshop draws layer effects around the
+// masked pixels, which a clipping parent would cut: a layer with effects or
+// a blur keeps its masks reported (reportOmissions), and so do soft vector
+// masks and raster masks of any other shape.
+void QPsdExporterLvglPlugin::outputNativeMasks(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item || element->type.isEmpty())
+        return;
+    const auto type = item->type();
+    if (type != QPsdAbstractLayerItem::Shape && type != QPsdAbstractLayerItem::Text
+        && type != QPsdAbstractLayerItem::Image)
+        return;
+    if (!lvglLayerEffects(item).isEmpty() || item->layerBlur() > 0)
+        return;
+
+    // element inside a plain lv_obj at box (canvas coordinates)
+    const auto clip = [&](const QRect &box, int radius) -> Element & {
+        Element parent;
+        parent.type = "lv_obj";
+        parent.id = element->id;
+        element->id.clear();
+        outputRect(box, &parent);
+        parent.attributes.insert("style_bg_opa", "0");
+        parent.attributes.insert("style_border_width", "0");
+        parent.attributes.insert("style_pad_all", "0");
+        parent.attributes.insert("style_radius", QString::number(radius));
+        if (radius > 0)
+            parent.attributes.insert("style_clip_corner", "true");
+        parent.attributes.insert("scrollbar_mode", "off");
+        if (element->attributes.contains("x") && element->attributes.contains("y")) {
+            element->attributes.insert("x", QString::number(element->attributes.value("x").toInt() - box.x()));
+            element->attributes.insert("y", QString::number(element->attributes.value("y").toInt() - box.y()));
+        }
+        parent.children.append(*element);
+        *element = parent;
+        return *element;
+    };
+    // Photoshop's vector coordinates as whole pixels
+    const auto pixels = [](const QRectF &r) {
+        return QRect(QPoint(qRound(r.left()), qRound(r.top())), QPoint(qRound(r.right()) - 1, qRound(r.bottom()) - 1));
+    };
+
+    // The vector mask, relative to the layer rect
+    const auto vm = item->vectorMask();
+    if (type != QPsdAbstractLayerItem::Shape && vm.type != QPsdAbstractLayerItem::PathInfo::None
+        && item->vectorMaskDensity() >= 255 && item->vectorMaskFeather() <= 0) {
+        const QPoint origin = item->rect().topLeft();
+        switch (vm.type) {
+        case QPsdAbstractLayerItem::PathInfo::Rectangle:
+            if (!vm.rect.isEmpty()) {
+                clip(pixels(vm.rect).translated(origin), 0);
+                drawn.vectorMask = true;
+            }
+            break;
+        case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+            if (!vm.rect.isEmpty()) {
+                clip(pixels(vm.rect).translated(origin), qMax(0, qRound(vm.radius)));
+                drawn.vectorMask = true;
+            }
+            break;
+        case QPsdAbstractLayerItem::PathInfo::Path: {
+            const QRect bounds = vm.path.boundingRect().toAlignedRect();
+            if (vm.path.isEmpty() || bounds.isEmpty())
+                break;
+            Element &parent = clip(bounds.translated(origin), 0);
+            usesVector = true;
+            const QPainterPath local = vm.path.translated(-bounds.topLeft());
+            const int w = bounds.width();
+            const int h = bounds.height();
+            QStringList &out = parent.vector;
+            out << u"lv_draw_buf_t * buf = lv_draw_buf_create(%1, %2, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);"_s.arg(w).arg(h);
+            out << u"lv_draw_buf_t * mask = lv_draw_buf_create(%1, %2, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);"_s.arg(w).arg(h);
+            out << u"if (buf != NULL && mask != NULL) {"_s;
+            QStringList body;
+            // The path's coverage, drawn on a canvas that is removed again
+            body << u"lv_obj_t * canvas = lv_canvas_create($obj);"_s;
+            body << u"lv_canvas_set_draw_buf(canvas, buf);"_s;
+            body << u"lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_TRANSP);"_s;
+            body << u"lv_layer_t layer;"_s;
+            body << u"lv_canvas_init_layer(canvas, &layer);"_s;
+            body << u"lv_draw_vector_dsc_t * dsc = lv_draw_vector_dsc_create(&layer);"_s;
+            body << u"lv_vector_path_t * path = lv_vector_path_create(LV_VECTOR_PATH_QUALITY_HIGH);"_s;
+            lvglAppendVectorPath(&body, u"pts"_s, local);
+            body << u"lv_draw_vector_dsc_set_fill_color(dsc, lv_color_white());"_s;
+            body << u"lv_draw_vector_dsc_set_fill_opa(dsc, LV_OPA_COVER);"_s;
+            if (vm.path.fillRule() == Qt::OddEvenFill)
+                body << u"lv_draw_vector_dsc_set_fill_rule(dsc, LV_VECTOR_FILL_EVENODD);"_s;
+            body << u"lv_draw_vector_dsc_add_path(dsc, path);"_s;
+            body << u"lv_draw_vector(dsc);"_s;
+            body << u"lv_vector_path_delete(path);"_s;
+            body << u"lv_draw_vector_dsc_delete(dsc);"_s;
+            body << u"lv_canvas_finish_layer(canvas, &layer);"_s;
+            // Its alpha is the A8 mask
+            body << u"for (int32_t y = 0; y < %1; y++) {"_s.arg(h);
+            body << u"    const uint8_t * src = buf->data + y * buf->header.stride;"_s;
+            body << u"    uint8_t * dst = mask->data + y * mask->header.stride;"_s;
+            body << u"    for (int32_t x = 0; x < %1; x++)"_s.arg(w);
+            body << u"        dst[x] = src[4 * x + 3];"_s;
+            body << u"}"_s;
+            body << u"lv_obj_delete(canvas);"_s;
+            body << u"lv_draw_buf_destroy(buf);"_s;
+            body << u"lv_obj_set_style_bitmap_mask_src($obj, mask, 0);"_s;
+            body << u"lv_obj_add_event_cb($obj, qpsd_canvas_delete_cb, LV_EVENT_DELETE, mask);"_s;
+            for (const QString &line : std::as_const(body))
+                out << u"    "_s + line;
+            out << u"} else {"_s;
+            out << u"    if (buf != NULL)"_s;
+            out << u"        lv_draw_buf_destroy(buf);"_s;
+            out << u"    if (mask != NULL)"_s;
+            out << u"        lv_draw_buf_destroy(mask);"_s;
+            out << u"}"_s;
+            drawn.vectorMask = true;
+            break; }
+        default:
+            break;
+        }
+    }
+
+    // The layer mask, in canvas coordinates
+    if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Text)
+        && !item->layerMask().isNull()) {
+        const LvglMaskBox mask = lvglLayerMaskBox(item);
+        if (mask.kind == LvglMaskBox::RevealsAll) {
+            drawn.layerMask = true;
+        } else if (mask.kind == LvglMaskBox::Box) {
+            clip(mask.box, 0);
+            drawn.layerMask = true;
+        }
+    }
 }
 
 // Photoshop's tracking of a run as LVGL letter space, in px
@@ -3057,7 +3279,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
 // - a stroke painted with a gradient, a diamond gradient or a pattern
 //   (LVGL borders are one solid color)
 // - a diamond gradient fill (a texture brush), a hatch fill or a pattern fill
-// - a layer mask (an lv_obj has no raster mask)
+// - a layer mask other than a rectangle (outputNativeMasks clips to one;
+//   an lv_obj has no raster mask)
 // A non-square ellipse and any other custom vector path are drawn with LVGL's
 // vector drawing (outputVectorPath): an lv_canvas at the layer's bounds whose
 // generated code draws the path, which needs LV_USE_VECTOR_GRAPHIC. Only an
@@ -3127,8 +3350,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         && !shape->vscgPatternId().isEmpty())
         reportUnsupported(shape, u"pattern fill"_s);
 
-    if (!shape->layerMask().isNull())
-        reportUnsupported(shape, u"layer mask"_s);
+    // A layer mask is clipped to or reported after the shape is drawn
+    // (outputNativeMasks, reportOmissions)
 
     const QGradient *overlay = gradientOverlay(shape, gradient, hasFill, hasPen);
 
@@ -5003,7 +5226,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         }
     }
 
-    if (isVector) {
+    // The draw lines of a vector path, or of a vector mask (outputNativeMasks)
+    if (!element.vector.isEmpty()) {
         out << "#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS\n";
         out << ipad << "{\n";
         for (QString line : element.vector)
