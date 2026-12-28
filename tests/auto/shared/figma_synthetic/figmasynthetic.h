@@ -13,6 +13,7 @@
 #include <QtPsdImporter/QPsdImporterPlugin>
 
 #include <QtCore/QDir>
+#include <QtCore/QDirIterator>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -222,6 +223,19 @@ inline bool exportWith(const QByteArray &key, const QPsdExporterTreeItemModel *m
         return false;
     QDir().mkpath(outDir);
     return exporter->exportTo(model, outDir, {});
+}
+
+// Every image file an export wrote (relative paths, sorted), found by suffix
+// anywhere under the output directory.
+inline QStringList writtenImages(const QString &dir)
+{
+    QStringList files;
+    const QStringList filters { u"*.png"_s, u"*.jpg"_s, u"*.jpeg"_s, u"*.webp"_s, u"*.bmp"_s, u"*.gif"_s, u"*.svg"_s };
+    QDirIterator it(dir, filters, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        files.append(QDir(dir).relativeFilePath(it.next()));
+    files.sort();
+    return files;
 }
 
 } // namespace FigmaSynthetic
