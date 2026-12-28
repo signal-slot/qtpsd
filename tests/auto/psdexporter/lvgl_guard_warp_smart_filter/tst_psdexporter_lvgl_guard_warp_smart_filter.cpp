@@ -26,7 +26,7 @@ using namespace Qt::StringLiterals;
 // The score part needs a tools/lvgl_capture build (QTPSD_LVGL_CAPTURE,
 // LVGL_CAPTURE_ENV, $CONNECTED_DEPS_DIR/lvgl_capture_build) and skips without
 // one. QTPSD_LVGL_REPORT=1 prints the scores. Floors are the measured score
-// minus 1.5 (Linux offscreen, LVGL v9.4.0), 0 for smoke-only rows.
+// minus 0.5 (Linux offscreen, LVGL v9.4.0), 0 for smoke-only rows.
 class tst_LvglGuardWarpSmartFilter : public QObject
 {
     Q_OBJECT
@@ -85,7 +85,7 @@ QStringList zooFiles(const QString &zoo)
     return files;
 }
 
-// Measured on Linux offscreen, LVGL v9.4.0 lvgl_capture; floor = measured - 1.5
+// Measured on Linux offscreen, LVGL v9.4.0 lvgl_capture; floor = measured - 0.5
 // (0 for smoke-only rows). The measured value follows each row.
 // ttfFloor (text_warp rows): the floor when the export loads the text's own
 // font file through TinyTTF (fonts/ is not empty; Roboto on the measuring
@@ -94,41 +94,41 @@ QStringList zooFiles(const QString &zoo)
 // composite more or less than the Montserrat ones did.
 struct Row { const char *file; double floor; double ttfFloor = -1; };
 const Row rows[] = {
-    { "filter/add_noise.psd", 98.5 }, // measured 100.00
-    { "filter/emboss.psd", 98.5 }, // measured 100.00
-    { "filter/gaussian_blur.psd", 98.5 }, // measured 100.00
-    { "filter/median.psd", 98.5 }, // measured 100.00
-    { "filter/motion_blur.psd", 98.5 }, // measured 100.00
-    { "filter/radial_blur.psd", 98.5 }, // measured 100.00
-    { "filter/spherize.psd", 98.5 }, // measured 100.00
-    { "filter/twirl.psd", 98.5 }, // measured 100.00
-    { "filter/unsharp_mask.psd", 98.5 }, // measured 100.00
-    { "smart/filter_blur.psd", 98.5 }, // measured 100.00
-    { "smart/filter_gaussian_20.psd", 98.5 }, // measured 100.00
-    { "smart/filter_motion_blur.psd", 98.5 }, // measured 100.00
-    { "smart/filter_multiple.psd", 98.5 }, // measured 100.00
-    { "smart/filter_noise.psd", 98.5 }, // measured 100.00
-    { "smart/filter_sharpen.psd", 98.5 }, // measured 100.00
-    { "smart/filter_stack.psd", 98.5 }, // measured 100.00
-    { "smart/object_embedded.psd", 98.5 }, // measured 100.00
-    { "smart/object_linked.psd", 98.5 }, // measured 100.00
-    { "text_warp/arc.psd", 64.3, 64.6 }, // measured 65.87; 66.12 with the font file
-    { "text_warp/arclower.psd", 56.6, 63.2 }, // measured 58.10; 64.70 with the font file
-    { "text_warp/arcupper.psd", 54.1, 57.8 }, // measured 55.60; 59.31 with the font file
-    { "text_warp/bulge.psd", 54.3, 67.1 }, // measured 55.84; 68.62 with the font file
-    { "text_warp/fish.psd", 65.5, 81.7 }, // measured 67.09; 83.25 with the font file
-    { "text_warp/fisheye.psd", 67.9, 69.5 }, // measured 69.45; 71.01 with the font file
-    { "text_warp/flag.psd", 62.8, 75.9 }, // measured 64.34; 77.48 with the font file
-    { "text_warp/hdistort.psd", 69.4, 61.8 }, // measured 70.92; 63.39 with the font file
-    { "text_warp/inflate.psd", 67.4, 62.9 }, // measured 68.95; 64.45 with the font file
-    { "text_warp/negative.psd", 55.2, 47.4 }, // measured 56.70; 48.92 with the font file
-    { "text_warp/rise.psd", 60.6, 58.0 }, // measured 62.17; 59.57 with the font file
-    { "text_warp/shelllower.psd", 57.1, 60.2 }, // measured 58.68; 61.77 with the font file
-    { "text_warp/shellupper.psd", 53.5, 56.8 }, // measured 55.02; 58.34 with the font file
-    { "text_warp/squeeze.psd", 72.7, 69.1 }, // measured 74.28; 70.65 with the font file
-    { "text_warp/twist.psd", 71.4, 71.1 }, // measured 72.90; 72.62 with the font file
-    { "text_warp/vdistort.psd", 79.6, 66.6 }, // measured 81.17; 68.12 with the font file
-    { "text_warp/wave.psd", 77.5, 90.2 }, // measured 79.06; 91.71 with the font file
+    { "filter/add_noise.psd", 99.5 }, // measured 100.00
+    { "filter/emboss.psd", 99.5 }, // measured 100.00
+    { "filter/gaussian_blur.psd", 99.5 }, // measured 100.00
+    { "filter/median.psd", 99.5 }, // measured 100.00
+    { "filter/motion_blur.psd", 99.5 }, // measured 100.00
+    { "filter/radial_blur.psd", 99.5 }, // measured 100.00
+    { "filter/spherize.psd", 99.5 }, // measured 100.00
+    { "filter/twirl.psd", 99.5 }, // measured 100.00
+    { "filter/unsharp_mask.psd", 99.5 }, // measured 100.00
+    { "smart/filter_blur.psd", 99.5 }, // measured 100.00
+    { "smart/filter_gaussian_20.psd", 99.5 }, // measured 100.00
+    { "smart/filter_motion_blur.psd", 99.5 }, // measured 100.00
+    { "smart/filter_multiple.psd", 99.5 }, // measured 100.00
+    { "smart/filter_noise.psd", 99.5 }, // measured 100.00
+    { "smart/filter_sharpen.psd", 99.5 }, // measured 100.00
+    { "smart/filter_stack.psd", 99.5 }, // measured 100.00
+    { "smart/object_embedded.psd", 99.5 }, // measured 100.00
+    { "smart/object_linked.psd", 99.5 }, // measured 100.00
+    { "text_warp/arc.psd", 65.3, 65.6 }, // measured 65.87; 66.12 with the font file
+    { "text_warp/arclower.psd", 57.6, 64.2 }, // measured 58.10; 64.70 with the font file
+    { "text_warp/arcupper.psd", 55.1, 58.8 }, // measured 55.60; 59.31 with the font file
+    { "text_warp/bulge.psd", 55.3, 68.1 }, // measured 55.84; 68.62 with the font file
+    { "text_warp/fish.psd", 66.5, 82.7 }, // measured 67.09; 83.25 with the font file
+    { "text_warp/fisheye.psd", 68.9, 70.5 }, // measured 69.45; 71.01 with the font file
+    { "text_warp/flag.psd", 63.8, 76.9 }, // measured 64.34; 77.48 with the font file
+    { "text_warp/hdistort.psd", 70.4, 62.8 }, // measured 70.92; 63.39 with the font file
+    { "text_warp/inflate.psd", 68.4, 63.9 }, // measured 68.95; 64.45 with the font file
+    { "text_warp/negative.psd", 56.2, 48.4 }, // measured 56.70; 48.92 with the font file
+    { "text_warp/rise.psd", 61.6, 59.0 }, // measured 62.17; 59.57 with the font file
+    { "text_warp/shelllower.psd", 58.1, 61.2 }, // measured 58.68; 61.77 with the font file
+    { "text_warp/shellupper.psd", 54.5, 57.8 }, // measured 55.02; 58.34 with the font file
+    { "text_warp/squeeze.psd", 73.7, 70.1 }, // measured 74.28; 70.65 with the font file
+    { "text_warp/twist.psd", 72.4, 72.1 }, // measured 72.90; 72.62 with the font file
+    { "text_warp/vdistort.psd", 80.6, 67.6 }, // measured 81.17; 68.12 with the font file
+    { "text_warp/wave.psd", 78.5, 91.2 }, // measured 79.06; 91.71 with the font file
 };
 
 } // namespace
