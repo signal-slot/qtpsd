@@ -1343,17 +1343,93 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     // List items: their markers and indents. A list layer becomes a column
     // of <Text>s that keep their textDecorationLine; the decoration Rects
     // follow the single <Text> of the other layers
-    if (std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listLevel >= 0; }))
-        outputListItems(text, runs, element);
     // Vertical text turns the whole <Text> afterwards: its textDecorationLine
     // turns with the glyphs, so it is kept there
-    else if (!verticalTextLine)
+    const bool decorationRects = !verticalTextLine
+        && std::any_of(runs.cbegin(), runs.cend(), [](const auto &r) { return r.underline || r.strikethrough; });
+    if (decorationRects) {
         outputTextDecorations(runs, text->textType() == QPsdTextLayerItem::TextType::ParagraphText && frame.isValid(),
                               lineHeightOut, qRound(baseline * verticalScale), element, imports);
+    }
+    if (std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listLevel >= 0; })) {
+        outputListItems(text, runs, element);
+        // The paragraphs' runs are set anew: the decoration Rects draw
+        // their lines
+        if (decorationRects) {
+            const std::function<void(Element &)> strip = [&](Element &e) {
+                e.styles.removeIf([](const StyleProperty &s) { return s.name == "textDecorationLine"_L1; });
+                for (auto &child : e.children)
+                    strip(child);
+            };
+            strip(*element);
+        }
+    }
     return true;
 }
 
 namespace {
+// The marker font of a list item run, at the whole pixel size the marker is
+// drawn at (as the Flutter exporter)
+QFont listMarkerPixelFont(const QPsdTextLayerItem::Run &run)
+{
+    QFont font = run.listMarkerFont;
+    font.setPixelSize(std::max(1, qRound(run.listMarkerFont.pointSizeF())));
+    return font;
+}
+
+// Width of the marker of a list item run. Photoshop draws bullets about as
+// wide as "\u2022" whatever the glyph (QPsdTextLayerItem::Run::listBullet).
+qreal listMarkerAdvance(const QPsdTextLayerItem::Run &run)
+{
+    const QFontMetricsF fm(listMarkerPixelFont(run));
+    const qreal advance = fm.horizontalAdvance(run.listMarker);
+    if (run.listBullet) {
+        const qreal bullet = fm.horizontalAdvance(QChar(0x2022));
+        if (advance > bullet && bullet > 0)
+            return bullet;
+    }
+    return advance;
+}
+
+// Where the marker and the text of the items of each list of a text layer
+// start, as offsets from the paragraph start, in Photoshop's way (the same
+// model as the Flutter exporter's): the item text starts at the widest
+// marker of the list plus the list gap; the marker of a top-level list sits
+// at the paragraph start. A nested list's marker sits where the enclosing
+// list's text starts for bullets, one gap further than the enclosing marker
+// for numbered lists. Keyed by listId.
+struct ListGeometry
+{
+    qreal widest = 0;
+    qreal markerX = 0;
+    qreal textX = 0;
+    bool bullet = false;
+    bool placed = false;
+};
+
+QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &runs)
+{
+    QHash<int, ListGeometry> geometries;
+    for (const auto &run : runs) {
+        if (run.listId < 0)
+            continue;
+        auto &g = geometries[run.listId];
+        g.bullet = run.listBullet;
+        if (!run.listMarker.isEmpty())
+            g.widest = std::max(g.widest, listMarkerAdvance(run));
+    }
+    for (const auto &run : runs) {
+        if (run.listId < 0 || geometries[run.listId].placed)
+            continue;
+        auto &g = geometries[run.listId];
+        const auto parent = geometries.constFind(run.listParentId);
+        if (parent != geometries.constEnd() && parent->placed)
+            g.markerX = parent->markerX + run.listGap + (parent->bullet ? parent->widest : 0);
+        g.textX = g.markerX + g.widest + run.listGap;
+        g.placed = true;
+    }
+    return geometries;
+}
 
 // Photoshop's decoration thickness: the font's underline thickness (post
 // table) or strikeout size (OS/2 table), in the units per em of its head
@@ -1462,9 +1538,38 @@ void QPsdExporterReactNativePlugin::outputTextDecorations(const QList<QPsdTextLa
                         : Qt::AlignLeft);
     option.setWrapMode(wrap ? QTextOption::WordWrap : QTextOption::NoWrap);
     layout.setTextOption(option);
+    // A list item's text starts at its indent (outputListItems()): its lines
+    // are set from there, in the width left of the row
+    QList<std::pair<qsizetype, qreal>> indents; // paragraph start, indent
+    if (std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listLevel >= 0; })) {
+        const auto geometries = listGeometries(runs);
+        const auto indentOf = [&](const QPsdTextLayerItem::Run &run) {
+            const Qt::Alignment hAlign = run.alignment & Qt::AlignHorizontal_Mask;
+            if (run.listLevel < 0 || run.listId < 0 || (hAlign & (Qt::AlignHCenter | Qt::AlignRight | Qt::AlignTrailing)))
+                return 0.0;
+            return geometries.value(run.listId).textX * horizontalScale;
+        };
+        qsizetype at = 0;
+        bool paragraphStart = true;
+        for (const auto &run : runs) {
+            for (qsizetype i = 0; i < run.text.size(); ++i) {
+                if (paragraphStart)
+                    indents.append({ at + i, indentOf(run) });
+                paragraphStart = run.text.at(i) == u'\n' || run.text.at(i) == u'\r';
+            }
+            at += run.text.size();
+        }
+    }
     layout.beginLayout();
-    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
-        line.setLineWidth(textWidth);
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        qreal indent = 0;
+        for (const auto &[paragraph, x] : std::as_const(indents)) {
+            if (paragraph <= line.textStart())
+                indent = x;
+        }
+        line.setLineWidth(std::max(0.0, textWidth - indent));
+        line.setPosition(QPointF(indent, 0));
+    }
     layout.endLayout();
 
     // Copied from the <Text> so that the lines look like its glyphs
@@ -1555,71 +1660,6 @@ void QPsdExporterReactNativePlugin::outputTextDecorations(const QList<QPsdTextLa
         }
     }
 }
-
-namespace {
-// The marker font of a list item run, at the whole pixel size the marker is
-// drawn at (as the Flutter exporter)
-QFont listMarkerPixelFont(const QPsdTextLayerItem::Run &run)
-{
-    QFont font = run.listMarkerFont;
-    font.setPixelSize(std::max(1, qRound(run.listMarkerFont.pointSizeF())));
-    return font;
-}
-
-// Width of the marker of a list item run. Photoshop draws bullets about as
-// wide as "\u2022" whatever the glyph (QPsdTextLayerItem::Run::listBullet).
-qreal listMarkerAdvance(const QPsdTextLayerItem::Run &run)
-{
-    const QFontMetricsF fm(listMarkerPixelFont(run));
-    const qreal advance = fm.horizontalAdvance(run.listMarker);
-    if (run.listBullet) {
-        const qreal bullet = fm.horizontalAdvance(QChar(0x2022));
-        if (advance > bullet && bullet > 0)
-            return bullet;
-    }
-    return advance;
-}
-
-// Where the marker and the text of the items of each list of a text layer
-// start, as offsets from the paragraph start, in Photoshop's way (the same
-// model as the Flutter exporter's): the item text starts at the widest
-// marker of the list plus the list gap; the marker of a top-level list sits
-// at the paragraph start. A nested list's marker sits where the enclosing
-// list's text starts for bullets, one gap further than the enclosing marker
-// for numbered lists. Keyed by listId.
-struct ListGeometry
-{
-    qreal widest = 0;
-    qreal markerX = 0;
-    qreal textX = 0;
-    bool bullet = false;
-    bool placed = false;
-};
-
-QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &runs)
-{
-    QHash<int, ListGeometry> geometries;
-    for (const auto &run : runs) {
-        if (run.listId < 0)
-            continue;
-        auto &g = geometries[run.listId];
-        g.bullet = run.listBullet;
-        if (!run.listMarker.isEmpty())
-            g.widest = std::max(g.widest, listMarkerAdvance(run));
-    }
-    for (const auto &run : runs) {
-        if (run.listId < 0 || geometries[run.listId].placed)
-            continue;
-        auto &g = geometries[run.listId];
-        const auto parent = geometries.constFind(run.listParentId);
-        if (parent != geometries.constEnd() && parent->placed)
-            g.markerX = parent->markerX + run.listGap + (parent->bullet ? parent->widest : 0);
-        g.textX = g.markerX + g.widest + run.listGap;
-        g.placed = true;
-    }
-    return geometries;
-}
-} // namespace
 
 void QPsdExporterReactNativePlugin::outputListItems(const QPsdTextLayerItem *text,
                                                     const QList<QPsdTextLayerItem::Run> &runs,
