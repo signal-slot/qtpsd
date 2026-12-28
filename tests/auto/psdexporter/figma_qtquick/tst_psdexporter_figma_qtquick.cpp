@@ -64,6 +64,9 @@ private slots:
     void arcRing();
     void frameStroke_data();
     void frameStroke();
+    void canvasColor_data() { addSizeRows(); }
+    void canvasColor();
+    void noCanvasColor();
 
 private:
     struct Node {
@@ -1023,6 +1026,70 @@ void tst_PsdExporterFigmaQtQuick::noImagesForNativeLayers()
             QVERIFY2(!base.contains(n), qPrintable(u"%1 is an image of layer %2"_s.arg(img, name)));
         }
     }
+}
+
+// The Figma page colour is the root's background, emitted natively as a
+// Rectangle (the root is an Item). The view colour is set to a different
+// colour here, so a page pixel outside every top-level node can only get the
+// page colour from the exported QML.
+void tst_PsdExporterFigmaQtQuick::canvasColor()
+{
+    QFETCH(int, size);
+    selectSize(size);
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QCOMPARE(model.canvasColor().name(), m_pageColor.name());
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("QtQuick", &model, out.path()));
+    QFile file(out.filePath(u"MainWindow.ui.qml"_s));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString qml = QString::fromUtf8(file.readAll());
+    QVERIFY2(qml.contains(u"color: \"%1\""_s.arg(model.canvasColor().name(QColor::HexArgb))),
+             qPrintable(qml.left(600)));
+
+    QQuickView view;
+    view.setSource(QUrl::fromLocalFile(out.filePath(u"MainWindow.ui.qml"_s)));
+    QCOMPARE(view.status(), QQuickView::Ready);
+    view.setColor(Qt::magenta);
+    view.resize(m_canvas);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    const QImage image = view.grabWindow().convertToFormat(QImage::Format_ARGB32);
+    QVERIFY(!image.isNull());
+    // Right of the Chip component: the Section ends above it and no other
+    // top-level node is there.
+    Node chip; // the top-level one: instances of it sit elsewhere
+    for (const Node &n : m_nodesByName.value(u"Chip"_s)) {
+        if (n.parent.isEmpty())
+            chip = n;
+    }
+    QVERIFY(!chip.box.isEmpty());
+    const Node section = m_nodes.value(u"Section 1"_s);
+    QVERIFY(section.box.bottom() < chip.box.top());
+    const QPointF p(chip.box.right() + chip.box.width() * 0.1, chip.box.center().y());
+    const QColor c = pixel(image, p);
+    QVERIFY2(near(c, m_pageColor, 3), qPrintable(u"page pixel %1 is %2, expected %3"_s.arg(
+        QString::number(p.x()) + u","_s + QString::number(p.y()), describe(c), describe(m_pageColor))));
+}
+
+// Without a canvas colour (a PSD model never has one) no colour is emitted.
+void tst_PsdExporterFigmaQtQuick::noCanvasColor()
+{
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    model.setCanvasColor(QColor());
+    QVERIFY(!model.canvasColor().isValid());
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("QtQuick", &model, out.path()));
+    QFile file(out.filePath(u"MainWindow.ui.qml"_s));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString qml = QString::fromUtf8(file.readAll());
+    QVERIFY(!qml.contains(u"#fff5f5f5"_s));
+    QVERIFY(!qml.contains(u"#fff4f4f4"_s));
+    const QString head = qml.left(qml.indexOf(u"Item {"_s) + 400);
+    QVERIFY2(!head.contains(u"anchors.fill: parent"_s), qPrintable(head));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaQtQuick)

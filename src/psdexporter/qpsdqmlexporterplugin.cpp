@@ -186,6 +186,18 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     window.properties.insert("width", canvasSize().width() * horizontalScale);
     window.properties.insert("height", canvasSize().height() * verticalScale);
 
+    // The page background colour of a Figma document (only the Figma importer
+    // sets it). The root is an Item, so a Rectangle filling it comes first.
+    // The colour is read at export time, before the layers, to stay below them.
+    const QColor canvasColor = model->canvasColor();
+    if (canvasColor.isValid() && canvasColor.alpha() > 0) {
+        Element background;
+        background.type = "Rectangle";
+        background.properties.insert("anchors.fill", "parent");
+        background.properties.insert("color", u"\"%1\""_s.arg(canvasColor.name(QColor::HexArgb)));
+        window.children.append(background);
+    }
+
     // The merged image from the Image Data section (pre-composited by
     // Photoshop). Used only for a PSD without layers: the merged image is then
     // the document itself, not a rasterized stand-in for layers.
