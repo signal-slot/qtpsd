@@ -2524,13 +2524,19 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
         tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
                       QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
         QList<Element> gradients;
-        if (!svgGeometricGradientPaint(shape->fillGradient(), tile, exportScale, color, &paint, &gradients, opaque))
+        if (!svgGeometricGradientPaint(shape->fillGradient(), tile, exportScale, color, &paint, &gradients, opaque)) {
+            // (an empty LUT or a zero extent)
+            reportOmitted(shape, shape->fillGradient().type == "Dmnd" ? u"diamond gradient fill"_s
+                                                                      : u"angle gradient fill"_s);
             return u"none"_s;
+        }
         svgDefs(svg).children.append(gradients);
     } else if (kind == ShapeFill::Gradient) {
         const QGradient *g = shape->brush().gradient();
-        if (!g || !svgGradientPaint(g, exportScale, color, &paint))
+        if (!g || !svgGradientPaint(g, exportScale, color, &paint)) {
+            reportOmitted(shape, u"gradient fill"_s);
             return u"none"_s;
+        }
         *opaque = std::all_of(g->stops().cbegin(), g->stops().cend(), [&](const QGradientStop &stop) {
             return color(stop.second).alpha() == 255;
         });
@@ -2568,6 +2574,7 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
         paint.children.append(image);
         *opaque = !tile.hasAlphaChannel();
     } else {
+        reportOmitted(shape, u"gradient fill"_s);
         return u"none"_s;
     }
 
@@ -3071,7 +3078,9 @@ QPsdExporterReactNativePlugin::BoxShadows QPsdExporterReactNativePlugin::outputS
         const QString name = shadowName(s);
         // With "Transparency Shapes Layer" off the effect shape is the whole
         // canvas, so the layer knocks its drop shadow out everywhere:
-        // Photoshop draws nothing (psd-zoo layer/transparency_shapes_layer)
+        // Photoshop draws nothing (psd-zoo layer/transparency_shapes_layer).
+        // Intentional: not drawn and not reported, as nothing of it is left
+        // out (reactnative_report_fallbacks pins this)
         if (s.kind == LayerShadow::Drop && s.knockout && !item->transparencyShapesLayer())
             continue;
         if (target == ShadowTarget::None) {
@@ -3423,12 +3432,16 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdAbstractLayerIt
         QList<Element> gradients;
         bool opaque = false;
         if (!svgGeometricGradientPaint(strokeAngleGradient(static_cast<const QConicalGradient *>(g)), tile, exportScale,
-                                       color, &paint, &gradients, &opaque))
+                                       color, &paint, &gradients, &opaque)) {
+            reportOmitted(shape, effect ? u"stroke effect"_s : u"gradient stroke"_s);
             return u"none"_s;
+        }
         svgDefs(svg).children.append(gradients);
     } else if (g) {
-        if (!svgGradientPaint(g, exportScale, color, &paint))
+        if (!svgGradientPaint(g, exportScale, color, &paint)) {
+            reportOmitted(shape, effect ? u"stroke effect"_s : u"gradient stroke"_s);
             return u"none"_s;
+        }
     } else if (!patternId.isEmpty()) {
         // A tile of the pattern image anchored on the document origin,
         // scaled, rotated by the angle and shifted by the phase, as
@@ -3436,8 +3449,10 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdAbstractLayerIt
         const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
         const QString name = tile.isNull() ? QString()
             : imageStore.save(imageFileName(u"pattern_%1"_s.arg(patternId), "PNG"_L1), tile, "PNG");
-        if (name.isEmpty())
+        if (name.isEmpty()) {
+            reportOmitted(shape, effect ? u"stroke effect"_s : u"pattern stroke"_s);
             return u"none"_s;
+        }
         const qreal scale = patternScale > 0 ? patternScale : 1;
         const int width = qMax(1, qRound(tile.width() * scale));
         const int height = qMax(1, qRound(tile.height() * scale));
@@ -3458,6 +3473,7 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdAbstractLayerIt
         image.props.insert("href"_L1, imagePath(name));
         paint.children.append(image);
     } else {
+        reportOmitted(shape, effect ? u"stroke effect"_s : u"stroke"_s);
         return u"none"_s;
     }
     svgDefs(svg).children.append(paint);
@@ -4330,6 +4346,12 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
                 element->children.append(pathElement);
             element->children.append(overlaysInside);
             break;
+        }
+
+        // The mask above is the fill's: the stroke is drawn unmasked
+        if (maskedFill) {
+            reportOmitted(shape, shape->vectorMaskFeather() > 0 ? u"stroke vector mask feather"_s
+                                                                : u"stroke vector mask density"_s);
         }
 
         // Stroke. An SVG stroke is centred on the path, so an inside or
@@ -5449,6 +5471,16 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
     if (item->type() != QPsdAbstractLayerItem::Shape && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
         reportOmitted(item, u"vector mask"_s);
 
+    // lmfx / lfx2 that is no descriptor: the effects cannot be read
+    {
+        const auto info = item->record().additionalLayerInformation();
+        for (const char *key : { "lmfx", "lfx2" }) {
+            if (info.contains(key) && !info.value(key).canConvert<QPsdDescriptor>()) {
+                reportOmitted(item, u"layer effects"_s);
+                break;
+            }
+        }
+    }
     const LayerEffects effects = enabledLayerEffects(item);
     // Overlays drawn by outputShapeOverlays() and outputImageOverlays()
     const LayerEffects overlays = LayerEffects(QFlag(overlaysDrawnBits(item)));
