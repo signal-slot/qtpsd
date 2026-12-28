@@ -2047,8 +2047,29 @@ bool QPsdExporterSlintPlugin::saveTo(const QString &baseName, Element *element, 
         out << "import {" << i.value().values().join(", ") << "} from \"" << i.key() << "\";\n";
     }
 
-    if (element->type.isEmpty())
-        element->type = u"export component %1"_s.arg(baseName);
+    if (element->type.isEmpty()) {
+        // A component without a base type only has the layout properties.
+        // border-radius, clip, background etc. are properties of Rectangle:
+        // a root that carries them must inherit Rectangle (slint-viewer
+        // rejects them otherwise: "Unknown property border-radius").
+        static const QSet<QString> rootProperties = {
+            u"x"_s, u"y"_s, u"width"_s, u"height"_s,
+            u"min-width"_s, u"min-height"_s, u"max-width"_s, u"max-height"_s,
+            u"preferred-width"_s, u"preferred-height"_s,
+            u"opacity"_s, u"visible"_s,
+        };
+        bool needsRectangle = false;
+        for (auto it = element->properties.cbegin(); it != element->properties.cend(); ++it) {
+            if (!rootProperties.contains(it.key())) {
+                needsRectangle = true;
+                break;
+            }
+        }
+        if (needsRectangle)
+            element->type = u"export component %1 inherits Rectangle"_s.arg(baseName);
+        else
+            element->type = u"export component %1"_s.arg(baseName);
+    }
     else
         element->type = u"export component %1 inherits %2"_s.arg(baseName, element->type);
 
