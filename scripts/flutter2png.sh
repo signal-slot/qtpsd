@@ -199,7 +199,7 @@ for i in "${!inputs[@]}"; do
   # Exports with adjustment layers or non-native blend modes ship fragment
   # shaders that must be declared in the pubspec so impellerc compiles them
   # into the bundle. Every export ships the same shader sources.
-  for shader in psd_adjustment.frag psd_blend.frag; do
+  for shader in psd_adjustment.frag psd_blend.frag psd_camera_raw.frag; do
     if [[ -f "${lib_dir}/shaders/${shader}" && ! -f "${work_dir}/shaders/${shader}" ]]; then
       mkdir -p "${work_dir}/shaders"
       cp "${lib_dir}/shaders/${shader}" "${work_dir}/shaders/"
