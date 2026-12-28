@@ -4846,6 +4846,179 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
     return true;
 }
 
+// The enabled gradient overlays (GrFl) of a layer's effects, in the order
+// Photoshop stores them; empty when the effects are switched off.
+static QList<QHash<QByteArray, QVariant>> quickGradientOverlays(const QPsdAbstractLayerItem *item)
+{
+    QList<QHash<QByteArray, QVariant>> ret;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    if (info.contains("lmfx"))
+        key = "lmfx";
+    else if (info.contains("lfx2"))
+        key = "lfx2";
+    if (key.isEmpty() || !info.value(key).canConvert<QPsdDescriptor>())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    QVariantList entries;
+    if (fx.contains("gradientFillMulti"))
+        entries = fx.value("gradientFillMulti").toList();
+    else if (fx.contains("GrFl"))
+        entries.append(fx.value("GrFl"));
+    for (const auto &entry : std::as_const(entries)) {
+        if (!entry.canConvert<QPsdDescriptor>())
+            continue;
+        const auto data = entry.value<QPsdDescriptor>().data();
+        if (data.value("enab", false).toBool())
+            ret.append(data);
+    }
+    return ret;
+}
+
+// The gradient overlay of a raster layer, drawn natively over the layer's
+// own pixels: an Item filling the layer holds a Shape painted with the
+// effect's gradient (geometry of QPsdAbstractLayerItem::gradientOverlayImage():
+// angle, scale, offset and alignment; colour and opacity stops, reverse
+// included, from QPsdAbstractLayerItem::gradient()) at the effect's opacity,
+// and is masked by the layer's alpha (a hidden copy of the layer image as
+// the mask source). Nothing is painted into the layer image.
+// Left out and reported: the blend mode when it is not Normal, every overlay
+// after the first, and a diamond overlay (no Qt Quick gradient has its
+// shape; saveLayerImage() reports it as "gradient overlay effect").
+// MultiEffect turns the mask alpha a into smoothstep(0, 1, a): only
+// anti-aliased edges of the layer differ from a linear mask.
+void QPsdQmlExporterPlugin::outputRasterGradientOverlay(const QPsdAbstractLayerItem *item, const QString &source,
+                                                        Element *element, ImportData *imports) const
+{
+    if (effectMode() == NoGPU || !item->hasGradientOverlay() || !item->gradient())
+        return;
+    const auto overlays = quickGradientOverlays(item);
+    if (overlays.isEmpty())
+        return;
+    const auto data = overlays.first();
+    const QByteArray type = data.value("Type").value<QPsdEnum>().value();
+    if (type == "Dmnd")
+        return;
+    if (overlays.size() > 1)
+        reportUnsupported(item, u"multiple gradient overlays"_s);
+    if (item->gradientOverlayBlendMode() != QPsdBlend::Normal)
+        reportUnsupported(item, u"gradient overlay blend mode"_s);
+
+    const QSizeF size(item->rect().width() * horizontalScale, item->rect().height() * verticalScale);
+    if (size.isEmpty())
+        return;
+
+    // The reference box: the layer, or the canvas when not aligned with it
+    QRectF box(QPointF(0, 0), size);
+    if (!data.value("Algn", true).toBool() && !canvasSize().isEmpty()) {
+        box = QRectF(-item->rect().x() * horizontalScale, -item->rect().y() * verticalScale,
+                     canvasSize().width() * horizontalScale, canvasSize().height() * verticalScale);
+    }
+    const auto ofst = data.value("Ofst").value<QPsdDescriptor>().data();
+    const QPointF center = box.center()
+        + QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() / 100.0 * box.width(),
+                  ofst.value("Vrtc").value<QPsdUnitFloat>().value() / 100.0 * box.height());
+    const qreal angleDegrees = data.contains("Angl") ? data.value("Angl").value<QPsdUnitFloat>().value() : 90.0;
+    const qreal scalePercent = data.value("Scl ").value<QPsdUnitFloat>().value();
+    const qreal scale = scalePercent > 0 ? scalePercent / 100.0 : 1.0;
+    const qreal angle = qDegreesToRadians(angleDegrees);
+    // The gradient direction in y-down coordinates and the extent of the
+    // reference box along it
+    const QPointF dir(std::cos(angle), -std::sin(angle));
+    const qreal length = std::max<qreal>(1e-6, (std::abs(box.width() * dir.x()) + std::abs(box.height() * dir.y())) * scale);
+
+    const QGradient *g = item->gradient();
+    Element gradient;
+    switch (g->type()) {
+    case QGradient::LinearGradient: {
+        // Linear, and Reflected with its stops mirrored around the middle
+        const QPointF start = center - dir * length / 2;
+        const QPointF end = center + dir * length / 2;
+        gradient.type = "fillGradient: LinearGradient";
+        gradient.properties.insert("x1", start.x());
+        gradient.properties.insert("y1", start.y());
+        gradient.properties.insert("x2", end.x());
+        gradient.properties.insert("y2", end.y());
+        break; }
+    case QGradient::RadialGradient:
+        gradient.type = "fillGradient: RadialGradient";
+        gradient.properties.insert("centerX", center.x());
+        gradient.properties.insert("centerY", center.y());
+        gradient.properties.insert("centerRadius", length / 2);
+        gradient.properties.insert("focalX", center.x());
+        gradient.properties.insert("focalY", center.y());
+        gradient.properties.insert("focalRadius", 0);
+        break;
+    case QGradient::ConicalGradient:
+        // Its stops are already flipped to Qt's counter-clockwise sweep
+        gradient.type = "fillGradient: ConicalGradient";
+        gradient.properties.insert("centerX", center.x());
+        gradient.properties.insert("centerY", center.y());
+        gradient.properties.insert("angle", static_cast<const QConicalGradient *>(g)->angle());
+        break;
+    default:
+        return;
+    }
+    for (const auto &stop : g->stops()) {
+        Element stopElement;
+        stopElement.type = "GradientStop";
+        stopElement.properties.insert("position", stop.first);
+        stopElement.properties.insert("color", u"\"%1\""_s.arg(stop.second.name(QColor::HexArgb)));
+        gradient.children.append(stopElement);
+    }
+
+    imports->insert("QtQuick.Shapes");
+    Element shapePath;
+    shapePath.type = "ShapePath";
+    shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+    shapePath.properties.insert("strokeWidth", 0);
+    shapePath.children.append(gradient);
+    QPainterPath rectPath;
+    rectPath.addRect(QRectF(0, 0, item->rect().width(), item->rect().height()));
+    if (!outputPath(rectPath, &shapePath))
+        return;
+    Element shape;
+    shape.type = "Shape";
+    shape.properties.insert("anchors.fill", "parent");
+    shape.children.append(shapePath);
+
+    // The mask: the layer image again, hidden (an Image is a texture
+    // provider of its own; the layer Image itself may be a layer whose
+    // texture holds this overlay)
+    const QString maskId = u"_gomask_%1"_s.arg(m_maskCounter++);
+    Element mask;
+    mask.type = "Image";
+    mask.id = maskId;
+    mask.properties.insert("anchors.fill", "parent");
+    mask.properties.insert("source", u"\"images/%1\""_s.arg(source));
+    mask.properties.insert("visible", false);
+
+    Element overlay;
+    overlay.type = "Item";
+    overlay.properties.insert("anchors.fill", "parent");
+    if (item->gradientOpacity() < 1.0)
+        overlay.properties.insert("opacity", item->gradientOpacity());
+    overlay.children.append(mask);
+    overlay.children.append(shape);
+    Element effect;
+    if (effectMode() == Qt5Effects) {
+        imports->insert("Qt5Compat.GraphicalEffects as GE");
+        effect.type = "GE.OpacityMask";
+    } else {
+        imports->insert("QtQuick.Effects");
+        effect.type = "MultiEffect";
+        effect.properties.insert("maskEnabled", true);
+        // Soft mask: alpha a maps to smoothstep(0, 1, a), not to a step at 0
+        effect.properties.insert("maskThresholdMin", 0.5);
+        effect.properties.insert("maskSpreadAtMin", 1.0);
+    }
+    effect.properties.insert("maskSource", maskId);
+    overlay.layers.append(effect);
+    element->children.append(overlay);
+}
+
 bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
     const QPsdImageLayerItem *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
@@ -4890,6 +5063,8 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         element->properties.insert("fillMode", "Image.PreserveAspectFit");
         break;
     }
+
+    outputRasterGradientOverlay(image, name, element, imports);
 
     // A solid stroke is a native Rectangle border
     const auto *border = image->border();
