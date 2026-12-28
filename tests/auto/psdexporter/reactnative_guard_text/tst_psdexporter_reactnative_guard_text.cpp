@@ -45,7 +45,12 @@ struct Row { const char *file; double floor; };
 // of a row: measured score, image files, omissions reported.
 static const Row rows[] = {
     {"text/align_center.psd", 95.0}, // measured 97.06, images 1, omissions 0: none
-    {"text/align_justify.psd", 95.2}, // measured 97.25, images 1, omissions 1: layer 'Justify': justified last line
+    // align_justify and justify_all are set line by line with Photoshop's
+    // justified spacing (reactnative_text_paragraph): their glyphs lie within
+    // half a pixel of the Image Data (were up to 3.75 px off, the last line of
+    // justify_all unstretched), yet the metric scores the anti-aliased stems
+    // half a pixel away lower than whole-pixel ones (were 97.25 and 97.50).
+    {"text/align_justify.psd", 92.4}, // measured 94.48, images 1, omissions 0: none
     {"text/align_left.psd", 91.6}, // measured 93.63, images 1, omissions 0: none
     {"text/align_right.psd", 90.8}, // measured 92.88, images 1, omissions 0: none
     {"text/all_caps.psd", 77.9}, // measured 79.92, images 1, omissions 0: none
@@ -64,7 +69,7 @@ static const Row rows[] = {
     {"text/hyphenation.psd", 94.8}, // measured 96.80, images 1, omissions 0: none
     {"text/indent_lr.psd", 93.5}, // measured 95.52, images 1, omissions 0: none
     {"text/italic.psd", 76.5}, // measured 78.54, images 1, omissions 1: layer 'Italic': faux italic
-    {"text/justify_all.psd", 95.5}, // measured 97.50, images 1, omissions 1: layer 'This text is fully justified including the last line of each pa': justified last line
+    {"text/justify_all.psd", 92.3}, // measured 94.37, images 1, omissions 0: none (see align_justify)
     {"text/large_font.psd", 94.3}, // measured 96.38, images 1, omissions 0: none
     {"text/leading.psd", 92.2}, // measured 94.26, images 1, omissions 0: none
     {"text/list_alpha_lower.psd", 89.9}, // measured 91.93, images 1, omissions 1: layer 'Apples Pears Plums': list marker
