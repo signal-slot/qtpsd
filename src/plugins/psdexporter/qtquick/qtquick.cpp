@@ -36,7 +36,7 @@ signals:
     void effectModeChanged(EffectMode effectMode);
 
 protected:
-    // Copy the bundled blend / adjustment / Camera Raw / inner glow shaders into the output directory
+    // Copy the bundled blend / adjustment / Camera Raw / inner glow / satin shaders into the output directory
     // when the traversal emitted ShaderEffect items that reference them.
     void onAfterExport(const ExportConfig & /*config*/) const override {
         if (m_needsBlendShader) {
@@ -74,6 +74,15 @@ protected:
                     output.write(shader.readAll());
             }
             m_needsInnerGlowShader = false;
+        }
+        if (m_needsSatinShader) {
+            QFile shader(":/qtquick/satin.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("satin.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsSatinShader = false;
         }
     }
 

@@ -179,6 +179,7 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_blendCounter = 0;
     m_maskCounter = 0;
     m_adjustmentCounter = 0;
+    m_satinCounter = 0;
     m_clipBaseIds.clear();
     m_needsBlendShader = false;
     m_needsAdjustmentShader = false;
@@ -551,6 +552,11 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         // Inner glow, drawn over the layer content (and its colour overlay)
         // before masks and the drop shadow
         applyInnerGlow(item, element);
+
+        // Satin sits above the colour overlay and under the masks and the
+        // drop shadow, as in Photoshop's layer style stack
+        if (drawsSatin(item))
+            element->layers.append(satinEffect(item));
 
         // Shape layers: vmsk defines both pathInfo() and vectorMask() from the same data,
         // so the Shape element already clips to the path — skip the redundant mask.
@@ -1979,6 +1985,192 @@ void QPsdQmlExporterPlugin::applyCameraRawAdjustment(const QPsdAbstractLayerItem
     result.properties.insert("visible", u"GraphicsInfo.api !== GraphicsInfo.Software"_s);
     parent->children.append(result);
     m_needsCameraRawShader = true;
+}
+
+namespace {
+// The ChFX (satin) descriptor of the layer's lmfx / lfx2 effects, empty
+// without one. QPsdAbstractLayerItem::satin() decodes what QPsdView draws;
+// the contour is only in the descriptor.
+QHash<QByteArray, QVariant> satinDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto ali = item->record().additionalLayerInformation();
+    for (const char *key : { "lmfx", "lfx2" }) {
+        if (!ali.contains(key) || !ali.value(key).canConvert<QPsdDescriptor>())
+            continue;
+        const auto fx = ali.value(key).value<QPsdDescriptor>().data();
+        const QVariant chfx = fx.value("ChFX");
+        if (chfx.canConvert<QPsdDescriptor>())
+            return chfx.value<QPsdDescriptor>().data();
+        return {};
+    }
+    return {};
+}
+
+// True when the satin's contour (MpgS) maps the field to itself: Photoshop's
+// "Linear" contour, the curve (0, 0) - (255, 255). No contour is linear too.
+bool satinContourIsLinear(const QHash<QByteArray, QVariant> &satin)
+{
+    const QVariant mpgs = satin.value("MpgS");
+    if (!mpgs.canConvert<QPsdDescriptor>())
+        return true;
+    const auto curve = mpgs.value<QPsdDescriptor>().data().value("Crv ").toList();
+    if (curve.isEmpty())
+        return true;
+    for (const QVariant &point : curve) {
+        if (!point.canConvert<QPsdDescriptor>())
+            return false;
+        const auto p = point.value<QPsdDescriptor>().data();
+        if (!qFuzzyCompare(1.0 + p.value("Hrzn").toDouble(), 1.0 + p.value("Vrtc").toDouble()))
+            return false;
+    }
+    return true;
+}
+
+// The blend mode numbering of satin.frag (the one of blend.frag), -1 = Normal
+int satinShaderBlendMode(QPsdBlend::Mode mode)
+{
+    using M = QPsdBlend::Mode;
+    switch (mode) {
+    case M::Multiply:     return 0;
+    case M::Screen:       return 1;
+    case M::Overlay:      return 2;
+    case M::Darken:       return 3;
+    case M::Lighten:      return 4;
+    case M::ColorDodge:   return 5;
+    case M::ColorBurn:    return 6;
+    case M::HardLight:    return 7;
+    case M::SoftLight:    return 8;
+    case M::Difference:   return 9;
+    case M::Exclusion:    return 10;
+    case M::LinearBurn:   return 11;
+    case M::LinearDodge:  return 12;
+    case M::VividLight:   return 13;
+    case M::LinearLight:  return 14;
+    case M::PinLight:     return 15;
+    case M::HardMix:      return 16;
+    case M::Subtract:     return 17;
+    case M::Divide:       return 18;
+    case M::DarkerColor:  return 19;
+    case M::LighterColor: return 20;
+    case M::Hue:          return 21;
+    case M::Saturation:   return 22;
+    case M::Color:        return 23;
+    case M::Luminosity:   return 24;
+    default:              return -1;
+    }
+}
+} // namespace
+
+// Satin is drawn on the layers whose item carries its own layer.effect chain
+// (image and shape layers) whenever the effect mode can run shaders. Text
+// and group layers keep reporting it (reportUnsupportedEffects()).
+bool QPsdQmlExporterPlugin::drawsSatin(const QPsdAbstractLayerItem *item) const
+{
+    if (!item || effectMode() == NoGPU || item->satin().isEmpty())
+        return false;
+    // The image a Native Button's export hint names keeps its effects
+    // baked (saveLayerImage()); drawing the satin again would double it
+    if (isMergedSourceLayer(item))
+        return false;
+    return item->type() == QPsdAbstractLayerItem::Image
+        || item->type() == QPsdAbstractLayerItem::Shape;
+}
+
+// Satin (ChFX) as QPsdView draws it (QtPsdGui::satinField / applyInnerEffects
+// in src/psdgui/qpsdeffectraster.cpp): the layer alpha shifted by +/- the
+// light offset (cos a * d, -sin a * d, rounded to whole pixels), differenced,
+// blurred twice by a box of radius round(size / 2) (horizontal then
+// vertical), optionally inverted, coloured, clipped to the layer alpha and
+// blended over the layer with the effect's blend mode and opacity. The
+// element is a layer.effect: an Item whose 'source' is the layer texture,
+// holding four ShaderEffect passes of satin.frag.qsb; the first three render
+// into float ShaderEffectSource textures, the last one is the visible
+// result. Nothing is baked. The contour and a Dissolve blend mode are not
+// drawn and are reported.
+QPsdQmlExporterPlugin::Element QPsdQmlExporterPlugin::satinEffect(const QPsdAbstractLayerItem *item) const
+{
+    const QCborMap satin = item->satin();
+    const QString root = u"_satin_%1"_s.arg(m_satinCounter++);
+
+    // The descriptor values come from the file: clamp them to Photoshop's
+    // ranges (distance 1-250 px, size 0-250 px, opacity 0-100 %)
+    const auto bounded = [](qreal v, qreal lo, qreal hi, qreal fallback) {
+        return qIsFinite(v) ? qBound(lo, v, hi) : fallback;
+    };
+    const qreal angle = bounded(satin.value("angle"_L1).toDouble(), -360.0, 360.0, 19.0);
+    const qreal distance = bounded(satin.value("distance"_L1).toDouble(), 0.0, 250.0, 11.0);
+    const qreal size = bounded(satin.value("size"_L1).toDouble(), 0.0, 250.0, 14.0);
+    const qreal opacity = bounded(satin.value("opacity"_L1).toDouble(1.0), 0.0, 1.0, 1.0);
+    const bool invert = satin.value("invert"_L1).toBool();
+    QColor color(satin.value("color"_L1).toString());
+    if (!color.isValid())
+        color = Qt::black;
+    const QPsdBlend::Mode mode = QPsdBlend::from(satin.value("mode"_L1).toString().toLatin1());
+
+    const qreal rad = qDegreesToRadians(angle);
+    const int dx = qRound(qCos(rad) * distance);
+    const int dy = -qRound(qSin(rad) * distance);
+    const int radius = qMax(1, qRound(size / 2.0));
+
+    if (mode == QPsdBlend::Mode::Dissolve)
+        reportUnsupported(item, u"satin blend mode Dissolve"_s);
+    if (!satinContourIsLinear(satinDescriptor(item)))
+        reportUnsupported(item, u"satin contour"_s);
+
+    Element effect;
+    effect.type = "Item";
+    effect.id = root;
+    effect.properties.insert("property var source", u"null"_s);
+    // Not uniforms: the decoded satin parameters, for readers of the QML
+    effect.properties.insert("property real satinAngle", angle);
+    effect.properties.insert("property real satinDistance", distance);
+    effect.properties.insert("property real satinSize", size);
+
+    const QString none = u"ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }"_s;
+    // Offsets of one layer pixel in texture coordinates (the effect item has
+    // the size of the layer item)
+    const QString unitX = u"%1 / width"_s.arg(horizontalScale);
+    const QString unitY = u"%1 / height"_s.arg(verticalScale);
+    QString field = none;
+    for (int pass = 0; pass < 4; ++pass) {
+        const bool horizontal = pass % 2 == 0;
+        Element shader;
+        shader.type = "ShaderEffect";
+        shader.id = u"%1_p%2"_s.arg(root).arg(pass);
+        shader.properties.insert("anchors.fill", "parent");
+        shader.properties.insert("fragmentShader", u"\"satin.frag.qsb\""_s);
+        shader.properties.insert("property var source", u"%1.source"_s.arg(root));
+        shader.properties.insert("property var field", field);
+        shader.properties.insert("property int satinPass", pass);
+        shader.properties.insert("property int blendMode", satinShaderBlendMode(mode));
+        shader.properties.insert("property int radius", radius);
+        shader.properties.insert("property real invert", invert ? 1.0 : 0.0);
+        shader.properties.insert("property real satinOpacity", opacity);
+        shader.properties.insert("property vector2d offset",
+                                 u"Qt.vector2d(%1 * %2, %3 * %4)"_s.arg(dx).arg(unitX).arg(dy).arg(unitY));
+        shader.properties.insert("property vector2d dir", horizontal
+                                     ? u"Qt.vector2d(%1, 0)"_s.arg(unitX)
+                                     : u"Qt.vector2d(0, %1)"_s.arg(unitY));
+        shader.properties.insert("property color satinColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
+        if (pass < 3) {
+            shader.properties.insert("blending", false);
+            Element texture;
+            texture.type = "ShaderEffectSource";
+            texture.id = shader.id + "_tex"_L1;
+            texture.properties.insert("anchors.fill", "parent");
+            texture.properties.insert("sourceItem", shader.id);
+            texture.properties.insert("hideSource", true);
+            texture.properties.insert("visible", false);
+            texture.properties.insert("format", u"ShaderEffectSource.RGBA16F"_s);
+            effect.children.append(shader);
+            effect.children.append(texture);
+            field = texture.id;
+        } else {
+            effect.children.append(shader);
+        }
+    }
+    m_needsSatinShader = true;
+    return effect;
 }
 
 namespace {
@@ -3414,8 +3606,9 @@ void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *sha
 // are left out of the export, never painted into an image (see
 // docs/export_policy.md). Natively drawn: color overlay (Normal) and drop
 // shadow as MultiEffect / Qt5Compat effects outside NoGPU, the top-most
-// solid stroke of an image layer as a Rectangle border, and a gradient
-// overlay of a shape layer as its fill gradient.
+// solid stroke of an image layer as a Rectangle border, a gradient
+// overlay of a shape layer as its fill gradient, and satin on image and
+// shape layers as satin.frag passes (drawsSatin()).
 void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const
 {
     if (!item)
@@ -3467,9 +3660,10 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     }
 
     // Image layers still get these through saveLayerImage(); the inner glow
-    // is drawn by applyInnerGlow() outside NoGPU
+    // is drawn by applyInnerGlow() outside NoGPU, and a drawn satin
+    // (drawsSatin()) is not reported
     if (!isImage) {
-        if (!item->satin().isEmpty())
+        if (!item->satin().isEmpty() && !drawsSatin(item))
             reportUnsupported(item, u"satin effect"_s);
         if (!item->innerGlow().isEmpty() && !drawsInnerGlowNatively(item))
             reportUnsupported(item, u"inner glow effect"_s);
@@ -5023,10 +5217,22 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
 {
     const QPsdImageLayerItem *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
-    QString name = saveLayerImage(image, drawsInnerGlowNatively(image)
-        ? LayerImageEffects::OmitEffectsCallerReportsInnerGlow : LayerImageEffects::OmitEffects);
+    // A satin drawn by the layer's satin.frag passes is not reported by
+    // saveLayerImage(); OmitInnerEffectsDrawnNatively then leaves the inner
+    // glow to this function, which reports it below unless applyInnerGlow()
+    // draws it. Without a drawn satin, OmitEffectsCallerReportsInnerGlow
+    // leaves a natively drawn inner glow unreported.
+    const bool satinDrawn = drawsSatin(image);
+    const bool innerGlowDrawn = drawsInnerGlowNatively(image);
+    QString name = saveLayerImage(image, satinDrawn
+                                             ? LayerImageEffects::OmitInnerEffectsDrawnNatively
+                                         : innerGlowDrawn
+                                             ? LayerImageEffects::OmitEffectsCallerReportsInnerGlow
+                                             : LayerImageEffects::OmitEffects);
     if (name.isEmpty())
         return true;  // Skip image layers with no image data
+    if (satinDrawn && !innerGlowDrawn && !image->innerGlow().isEmpty())
+        reportUnsupported(image, u"inner glow effect"_s);
 
     // The layer image is exported as it is: effects Qt Quick items do not
     // draw (inner shadow, outer glow, gradient and pattern strokes, ...) and
@@ -5102,7 +5308,8 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // color overlay colors the layer pixels only, not the stroke.
         const auto isColorOverlay = [](const Element &layer) {
             return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay"
-                || isInnerGlowEffect(layer);
+                || isInnerGlowEffect(layer)
+                || layer.id.startsWith("_satin_"_L1); // satin, as the overlay, is on the pixels
         };
         element->properties.remove("opacity");
         element->layers.removeIf([&](const Element &layer) { return !isColorOverlay(layer); });

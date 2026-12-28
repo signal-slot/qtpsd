@@ -157,6 +157,14 @@ protected:
     // re-wrapped into a different container.
     static void stripLayerEffects(Element &element);
 
+    // Satin layer effect (ChFX): drawn natively as a layer.effect chain of
+    // four ShaderEffect passes running satin.frag.qsb (see satinEffect() in
+    // the .cpp) on image and shape layers outside NoGPU; reported otherwise.
+    bool drawsSatin(const QPsdAbstractLayerItem *item) const;
+    Element satinEffect(const QPsdAbstractLayerItem *item) const;
+    mutable bool m_needsSatinShader = false;
+    mutable int m_satinCounter = 0;
+
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 
     // Camera Raw filter adjustment (clrd: Clarity and Dehaze), a chain of
