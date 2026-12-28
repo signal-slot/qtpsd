@@ -223,6 +223,13 @@ private:
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
+
+    // Arithmetic blend modes (Linear Dodge, Subtract, Divide, Linear Light,
+    // Hard Mix) drawn with react-native-svg filters (outputArithmeticBlend())
+    mutable QSet<const QPsdAbstractLayerItem *> blendedByFilter;
+    bool isArithmeticBlendCandidate(const QModelIndex &index) const;
+    std::optional<bool> outputArithmeticBlend(const QModelIndex &index, Element *element, qsizetype firstChild,
+                                              ImportData *imports, ExportData *exports) const;
 };
 
 QString QPsdExporterReactNativePlugin::colorValue(const QColor &color)
@@ -4246,6 +4253,11 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
                     return false;
                 continue;
             }
+            if (const auto drawn = outputArithmeticBlend(childIndex, element, firstChild, imports, exports)) {
+                if (!*drawn)
+                    return false;
+                continue;
+            }
             if (!traverseTree(childIndex, element, imports, exports, std::nullopt))
                 return false;
             continue;
@@ -4879,6 +4891,359 @@ void QPsdExporterReactNativePlugin::reportAdvancedBlending(const QPsdAbstractLay
         reportOmitted(item, u"layer mask hides effects"_s);
 }
 
+// ---- Arithmetic blend modes (react-native-svg filters) ----------------------
+// mixBlendMode has no Linear Dodge, Subtract, Divide, Linear Light or Hard
+// Mix. A react-native-svg filter computes them from the layer and its
+// backdrop when both are drawn in one Svg: an image layer whose backdrop in
+// its isolated scope (the document, or a group that is not pass-through) is
+// image layers alone at full opacity (Normal, no effects, no clipping). The
+// backdrop layers stay image layers, drawn as SvgImages of their own PNGs, and
+// the blended layer is an SvgImage with the filter; nothing is rendered into
+// an image. The filter reads the backdrop as
+//  - web: FeImage of each backdrop PNG, merged (Chromium ignores
+//    BackgroundImage);
+//  - iOS and Android: BackgroundImage, what the Svg has drawn so far
+//    (react-native-svg has no FeImage there).
+// With Cs and Cb made opaque (FeColorMatrix alpha = 1), the mode's B(Cb, Cs)
+// is computed per channel, then mixed as Photoshop does with the backdrop
+// alpha ab and source alpha as: ((B in backdrop) over Cs) in SourceGraphic =
+// as * ((1 - ab) Cs + ab B), drawn over the backdrop. Layer opacity is the
+// SvgImage's opacity, applied after the filter.
+//  - Linear Dodge: arithmetic k2 = k3 = 1 (Cs + Cb)
+//  - Subtract: invert(invert(Cb) + Cs) = max(0, Cb - Cs)
+//  - Linear Light: X = max(0, 2Cs - 1), Y = max(0, 1 - 2Cs) (FeColorMatrix),
+//    invert(invert(Cb + X) + Y) = clamp(Cb + 2Cs - 1)
+//  - Hard Mix: arithmetic 255 Cs + 255 Cb - 254 (1 where Cs + Cb >= 1)
+//  - Divide: FeBlend color-dodge of invert(Cs) over Cb (Cb / Cs); web only,
+//    as native FeBlend has normal, multiply, screen, darken and lighten only.
+//    On iOS and Android the layer has no filter (Normal) and "blend mode
+//    Divide on iOS and Android" is reported.
+// Only k2 and k3 are used, but for Hard Mix's k4: react-native-svg on
+// Android applies arithmetic to 0..255 values, so k4 is scaled by 255 there.
+// Linear Dodge, Linear Light and Hard Mix treat fill opacity apart from
+// opacity in Photoshop; with a fill opacity under 100 % they are not drawn
+// this way. Any layer or backdrop outside these cases keeps Normal and its
+// blend mode is reported, as before.
+namespace {
+
+bool isArithmeticBlendMode(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::LinearDodge:
+    case QPsdBlend::Subtract:
+    case QPsdBlend::Divide:
+    case QPsdBlend::LinearLight:
+    case QPsdBlend::HardMix:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// The elements of the arithmetic blends are "Blend:<react-native-svg tag>",
+// printed by renderBlendFilterElement(): a QString prop as an attribute
+// string, a QByteArray prop as the JavaScript expression it holds, a number
+// as a {number}. "Blend:Web" is its children on the web only.
+constexpr auto blendFilterPrefix = "Blend:"_L1;
+constexpr auto blendWebOnly = "Blend:Web"_L1;
+
+bool isBlendFilterElement(const QString &type)
+{
+    return type.startsWith(blendFilterPrefix);
+}
+
+QPsdExporterReactNativePlugin::Element blendNode(const QString &tag, const QVariantHash &props,
+                                                 const QList<QPsdExporterReactNativePlugin::Element> &children = {})
+{
+    QPsdExporterReactNativePlugin::Element e;
+    e.type = blendFilterPrefix + tag;
+    e.props = props;
+    e.children = children;
+    return e;
+}
+
+QString renderBlendFilterElement(const QPsdExporterReactNativePlugin::Element &e, const QString &indent,
+                                 const std::function<QString(QPsdExporterReactNativePlugin::Element *)> &renderChild)
+{
+    QList<QPsdExporterReactNativePlugin::Element> children = e.children;
+    QString childText;
+    for (auto &child : children)
+        childText += renderChild(&child);
+    if (e.type == blendWebOnly)
+        return indent + u"{Platform.OS === 'web' && (<>\n"_s + childText + indent + u"</>)}\n"_s;
+
+    const QString tag = e.type.mid(blendFilterPrefix.size());
+    QString result = indent + u'<' + tag;
+    QStringList names = e.props.keys();
+    names.sort();
+    for (const QString &name : std::as_const(names)) {
+        const QVariant value = e.props.value(name);
+        if (value.typeId() == QMetaType::QString)
+            result += u" %1=\"%2\""_s.arg(name, value.toString());
+        else
+            result += u" %1={%2}"_s.arg(name, value.toString());
+    }
+    if (children.isEmpty())
+        return result + u" />\n"_s;
+    return result + u">\n"_s + childText + indent + u"</"_s + tag + u">\n"_s;
+}
+
+bool usesPlatform(const QPsdExporterReactNativePlugin::Element *e)
+{
+    if (e->type == blendWebOnly)
+        return true;
+    if (isBlendFilterElement(e->type)) {
+        for (const QVariant &value : e->props) {
+            if (value.typeId() == QMetaType::QByteArray && value.toByteArray().contains("Platform."))
+                return true;
+        }
+    }
+    return std::any_of(e->children.cbegin(), e->children.cend(), [](const auto &c) { return usesPlatform(&c); });
+}
+
+void collectBlendFilterImports(const QPsdExporterReactNativePlugin::Element *e, QStringList *imports)
+{
+    if (isBlendFilterElement(e->type) && e->type != blendWebOnly) {
+        const QString tag = e->type.mid(blendFilterPrefix.size());
+        // react-native-svg's Image would clash with React Native's
+        const QString import = tag == "SvgImage"_L1 ? u"Image as SvgImage"_s : tag;
+        if (!imports->contains(import))
+            imports->append(import);
+    }
+    for (const auto &child : e->children)
+        collectBlendFilterImports(&child, imports);
+}
+
+std::optional<double> styleNumber(const QPsdExporterReactNativePlugin::Element &e, QLatin1StringView name)
+{
+    for (const auto &style : e.styles) {
+        if (style.name == name)
+            return style.value.toDouble();
+    }
+    return std::nullopt;
+}
+
+// A FeColorMatrix of the colour channels c -> gain * c + offset, alpha 1
+QPsdExporterReactNativePlugin::Element blendChannelMatrix(const QVariant &in, int gain, int offset, const QString &result)
+{
+    const QString g = QString::number(gain);
+    const QString o = QString::number(offset);
+    const QString values = u"%1 0 0 0 %2 0 %1 0 0 %2 0 0 %1 0 %2 0 0 0 0 1"_s.arg(g, o);
+    return blendNode(u"FeColorMatrix"_s, { { u"in"_s, in }, { u"type"_s, u"matrix"_s },
+                                           { u"values"_s, values }, { u"result"_s, result } });
+}
+
+QPsdExporterReactNativePlugin::Element blendComposite(const QVariant &in, const QVariant &in2, const QString &op,
+                                                      const QString &result, const QVariantHash &k = {})
+{
+    QVariantHash props = k;
+    props.insert(u"in"_s, in);
+    props.insert(u"in2"_s, in2);
+    props.insert(u"operator"_s, op);
+    if (!result.isEmpty())
+        props.insert(u"result"_s, result);
+    return blendNode(u"FeComposite"_s, props);
+}
+
+} // namespace
+
+bool QPsdExporterReactNativePlugin::isArithmeticBlendCandidate(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item || item->type() != QPsdAbstractLayerItem::Image || !isArithmeticBlendMode(item->record().blendMode()))
+        return false;
+    // A layer drawn as itself: no effects (they would be lost), no clipping,
+    // no colour overlay tint, no hint that wraps or moves it
+    const auto plain = [&](const QModelIndex &i, const QPsdAbstractLayerItem *layer) {
+        const auto hint = model()->layerHint(i);
+        return hint.type == QPsdExporterTreeItemModel::ExportHint::Embed && hint.id.isEmpty() && !hint.interactive
+            && !isMergedSource(i) && layer->dropShadow().isEmpty() && layer->effects().isEmpty()
+            && !enabledLayerEffects(layer) && layer->record().clipping() == QPsdLayerRecord::Base
+            && !isClippedToBase(i) && !imageTintColor(layer).isValid();
+    };
+    if (!item->isVisible() || !model()->layerHint(index).visible || !plain(index, item))
+        return false;
+    const auto mode = item->record().blendMode();
+    if ((mode == QPsdBlend::LinearDodge || mode == QPsdBlend::LinearLight || mode == QPsdBlend::HardMix)
+        && item->fillOpacity() < 1.0)
+        return false;
+    // The backdrop is what lies below inside an isolated scope
+    const QModelIndex parent = index.parent();
+    if (parent.isValid()) {
+        const auto *group = model()->layerItem(parent);
+        if (!group || groupBlendMode(group) == QPsdBlend::PassThrough)
+            return false;
+    }
+    for (int row = index.row() + 1; row < model()->rowCount(parent); ++row) {
+        const QModelIndex sibling = model()->index(row, 0, parent);
+        const auto *layer = model()->layerItem(sibling);
+        if (!layer)
+            return false;
+        if (!layer->isVisible() || !model()->layerHint(sibling).visible)
+            continue;
+        if (layer->type() != QPsdAbstractLayerItem::Image || !isPlainBlendMode(layer->record().blendMode())
+            || displayOpacity(layer) || layer->opacity() < 1.0 || layer->fillOpacity() < 1.0
+            || !plain(sibling, layer))
+            return false;
+    }
+    return true;
+}
+
+std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const QModelIndex &index, Element *element, qsizetype firstChild,
+                                                                         ImportData *imports, ExportData *exports) const
+{
+    if (!isArithmeticBlendCandidate(index))
+        return std::nullopt;
+    const auto *item = model()->layerItem(index);
+    const auto mode = item->record().blendMode();
+    blendedByFilter.insert(item);
+    Element holder;
+    if (!traverseTree(index, &holder, imports, exports, std::nullopt))
+        return false;
+    const auto isDrawnImage = [](const Element &e) {
+        return e.type == "Image"_L1 && e.below.isEmpty() && e.above.isEmpty() && !hasStyle(e, "tintColor"_L1)
+            && !hasStyle(e, "borderWidth"_L1) && !hasStyle(e, "display"_L1)
+            && styleNumber(e, "left"_L1) && styleNumber(e, "top"_L1)
+            && styleNumber(e, "width"_L1) && styleNumber(e, "height"_L1);
+    };
+    // The backdrop: the shown elements of this scope so far; hidden ones stay
+    QList<qsizetype> backdrop;
+    bool drawable = holder.children.size() <= 1
+        && std::all_of(holder.children.cbegin(), holder.children.cend(), isDrawnImage);
+    for (qsizetype i = firstChild; drawable && i < element->children.size(); ++i) {
+        const Element &e = element->children.at(i);
+        if (hasStyle(e, "display"_L1))
+            continue;
+        if (!isDrawnImage(e) || hasStyle(e, "opacity"_L1))
+            drawable = false;
+        else
+            backdrop.append(i);
+    }
+    if (!drawable) {
+        element->children.append(holder.children);
+        reportOmitted(item, u"blend mode %1"_s.arg(blendModeName(mode)));
+        return true;
+    }
+    // An empty layer draws nothing; over nothing the layer is itself
+    if (holder.children.isEmpty() || backdrop.isEmpty()) {
+        element->children.append(holder.children);
+        return true;
+    }
+
+    const auto rectOf = [](const Element &e) {
+        return QRectF(*styleNumber(e, "left"_L1), *styleNumber(e, "top"_L1),
+                      *styleNumber(e, "width"_L1), *styleNumber(e, "height"_L1));
+    };
+    const Element &layerImage = holder.children.first();
+    QRectF area = rectOf(layerImage);
+    for (qsizetype i : std::as_const(backdrop))
+        area |= rectOf(element->children.at(i));
+    area = area.toAlignedRect();
+
+    const auto svgImage = [&](const Element &e) {
+        const QRectF r = rectOf(e);
+        return blendNode(u"SvgImage"_s, { { u"x"_s, svgNumber(r.x()) }, { u"y"_s, svgNumber(r.y()) },
+                                          { u"width"_s, svgNumber(r.width()) }, { u"height"_s, svgNumber(r.height()) },
+                                          { u"preserveAspectRatio"_s, u"none"_s },
+                                          { u"href"_s, e.props.value("source"_L1).toString().toUtf8() } });
+    };
+
+    Element svg;
+    svg.type = "Svg"_L1;
+    svg.styles.append({"position"_L1, "'absolute'"_L1});
+    svg.styles.append({"left"_L1, qRound(area.x())});
+    svg.styles.append({"top"_L1, qRound(area.y())});
+    svg.styles.append({"width"_L1, qRound(area.width())});
+    svg.styles.append({"height"_L1, qRound(area.height())});
+    svg.props.insert("width"_L1, qRound(area.width()));
+    svg.props.insert("height"_L1, qRound(area.height()));
+    svg.props.insert("viewBox"_L1, u"%1 %2 %3 %4"_s.arg(qRound(area.x())).arg(qRound(area.y()))
+                                       .arg(qRound(area.width())).arg(qRound(area.height())));
+
+    // The backdrop as the filter reads it
+    QList<Element> webBackdrop;
+    QList<Element> mergeNodes;
+    for (qsizetype n = 0; n < backdrop.size(); ++n) {
+        Element image = svgImage(element->children.at(backdrop.at(n)));
+        image.type = blendFilterPrefix + u"FeImage"_s;
+        image.props.insert(u"result"_s, u"backdrop%1"_s.arg(n));
+        webBackdrop.append(image);
+        mergeNodes.append(blendNode(u"FeMergeNode"_s, { { u"in"_s, u"backdrop%1"_s.arg(n) } }));
+    }
+    webBackdrop.append(blendNode(u"FeMerge"_s, { { u"result"_s, u"backdrop"_s } }, mergeNodes));
+    const QVariant base = QByteArray("Platform.OS === 'web' ? 'backdrop' : 'BackgroundImage'");
+
+    const QString id = svgId(item, "blend"_L1);
+    QList<Element> chain;
+    chain.append(blendNode(u"Web"_s, {}, webBackdrop));
+    chain.append(blendChannelMatrix(u"SourceGraphic"_s, 1, 0, u"source"_s));
+    chain.append(blendChannelMatrix(base, 1, 0, u"base"_s));
+    const QVariantHash add = { { u"k2"_s, 1 }, { u"k3"_s, 1 } };
+    switch (mode) {
+    case QPsdBlend::LinearDodge:
+        chain.append(blendComposite(u"source"_s, u"base"_s, u"arithmetic"_s, u"blended"_s, add));
+        break;
+    case QPsdBlend::Subtract:
+        chain.append(blendChannelMatrix(u"base"_s, -1, 1, u"inverted"_s));
+        chain.append(blendComposite(u"source"_s, u"inverted"_s, u"arithmetic"_s, u"sum"_s, add));
+        chain.append(blendChannelMatrix(u"sum"_s, -1, 1, u"blended"_s));
+        break;
+    case QPsdBlend::LinearLight:
+        chain.append(blendChannelMatrix(u"source"_s, 2, -1, u"lighten"_s));
+        chain.append(blendChannelMatrix(u"source"_s, -2, 1, u"darken"_s));
+        chain.append(blendComposite(u"base"_s, u"lighten"_s, u"arithmetic"_s, u"lightened"_s, add));
+        chain.append(blendChannelMatrix(u"lightened"_s, -1, 1, u"inverted"_s));
+        chain.append(blendComposite(u"inverted"_s, u"darken"_s, u"arithmetic"_s, u"sum"_s, add));
+        chain.append(blendChannelMatrix(u"sum"_s, -1, 1, u"blended"_s));
+        break;
+    case QPsdBlend::HardMix:
+        chain.append(blendComposite(u"source"_s, u"base"_s, u"arithmetic"_s, u"blended"_s,
+                                    { { u"k2"_s, 255 }, { u"k3"_s, 255 },
+                                      { u"k4"_s, QByteArray("Platform.OS === 'android' ? -64770 : -254") } }));
+        break;
+    case QPsdBlend::Divide:
+        chain.append(blendChannelMatrix(u"source"_s, -1, 1, u"inverted"_s));
+        chain.append(blendNode(u"FeBlend"_s, { { u"in"_s, u"inverted"_s }, { u"in2"_s, u"base"_s },
+                                               { u"mode"_s, u"color-dodge"_s }, { u"result"_s, u"blended"_s } }));
+        break;
+    default:
+        Q_UNREACHABLE();
+    }
+    chain.append(blendComposite(u"blended"_s, base, u"in"_s, u"covered"_s));
+    chain.append(blendComposite(u"covered"_s, u"source"_s, u"over"_s, u"mixed"_s));
+    chain.append(blendComposite(u"mixed"_s, u"SourceGraphic"_s, u"in"_s, {}));
+
+    Element defs;
+    defs.type = "Defs"_L1;
+    defs.children.append(blendNode(u"Filter"_s, { { u"id"_s, id }, { u"filterUnits"_s, u"userSpaceOnUse"_s },
+                                                  { u"x"_s, svgNumber(area.x()) }, { u"y"_s, svgNumber(area.y()) },
+                                                  { u"width"_s, svgNumber(area.width()) },
+                                                  { u"height"_s, svgNumber(area.height()) },
+                                                  { u"colorInterpolationFilters"_s, u"sRGB"_s } },
+                                   chain));
+    svg.children.append(defs);
+    for (qsizetype i : std::as_const(backdrop))
+        svg.children.append(svgImage(element->children.at(i)));
+    Element layer = svgImage(layerImage);
+    if (const auto opacity = styleNumber(layerImage, "opacity"_L1))
+        layer.props.insert(u"opacity"_s, svgNumber(*opacity));
+    if (mode == QPsdBlend::Divide) {
+        layer.props.insert(u"filter"_s, (u"Platform.OS === 'web' ? '"_s + svgUrl(id) + u"' : undefined"_s).toUtf8());
+        reportOmitted(item, u"blend mode Divide on iOS and Android"_s);
+    } else {
+        layer.props.insert(u"filter"_s, svgUrl(id));
+    }
+    svg.children.append(layer);
+
+    const qsizetype at = backdrop.first();
+    for (qsizetype n = backdrop.size() - 1; n >= 0; --n)
+        element->children.removeAt(backdrop.at(n));
+    element->children.insert(at, svg);
+    needsSvg = true;
+    imports->insert("react-native-svg"_L1);
+    return true;
+}
+
 // Report what React Native leaves out of the layer at index (a layer the
 // export shows, hidden ones included: skipped and Merged-hint layers are not reported):
 // what the layer has beyond Normal blending, less what this exporter draws
@@ -4912,7 +5277,8 @@ void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index) 
         if (!isPlainBlendMode(blend) && mixBlendModeValue(blend).isEmpty())
             reportOmitted(item, u"group blend mode %1"_s.arg(blendModeName(blend)));
     } else if (const auto blendMode = item->record().blendMode();
-               !isPlainBlendMode(blendMode) && layerMixBlendMode(item).isEmpty()) {
+               !isPlainBlendMode(blendMode) && layerMixBlendMode(item).isEmpty()
+               && !blendedByFilter.contains(item)) {
         // Native modes are emitted by outputBase() and outputText()
         reportOmitted(item, u"blend mode %1"_s.arg(blendModeName(blendMode)));
     }
@@ -5258,6 +5624,8 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
         }
     };
     collectImports(element);
+    if (usesPlatform(element))
+        rnImports.append("Platform"_L1);
     out << "import { " << rnImports.join(", "_L1) << " } from 'react-native';\n";
 
     // SVG imports if needed
@@ -5282,6 +5650,7 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
         };
         collectSvgImports(element);
         collectWarpTextImports(element, &svgNamedImports);
+        collectBlendFilterImports(element, &svgNamedImports);
         if (svgNamedImports.isEmpty()) {
             out << "import Svg from 'react-native-svg';\n";
         } else {
@@ -5486,6 +5855,10 @@ bool QPsdExporterReactNativePlugin::saveTo(const QString &baseName, Element *ele
                 result += indentStr;
             }
             result += "</" + elem->type + ">\n";
+        } else if (isBlendFilterElement(elem->type)) {
+            result += renderBlendFilterElement(*elem, indentStr, [&](Element *child) {
+                return renderElement(child, indent + 1);
+            });
         } else if (elem->type == "TouchableOpacity"_L1) {
             result += indentStr + "<TouchableOpacity";
             if (!elem->styles.isEmpty()) {
@@ -5565,6 +5938,7 @@ bool QPsdExporterReactNativePlugin::exportTo(const QPsdExporterTreeItemModel *mo
     needsSvg = false;
     clippedNatively.clear();
     adjustedNatively.clear();
+    blendedByFilter.clear();
 
     // Create directories
     QDir().mkpath(dir.absoluteFilePath("assets/images"_L1));
