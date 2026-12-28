@@ -77,6 +77,7 @@ private slots:
     void pills_data();
     void pills();
     void rectangleAlpha();
+    void canvasBackground();
 };
 
 void tst_PsdExporterFigmaSlint::initTestCase()
@@ -2151,6 +2152,35 @@ void tst_PsdExporterFigmaSlint::noImagesForNativeLayers()
             QVERIFY2(!base.contains(n), qPrintable(u"%1 is an image of layer %2"_s.arg(img, name)));
         }
     }
+}
+
+// The Figma page colour is the Window's background; a model without one emits none
+void tst_PsdExporterFigmaSlint::canvasBackground()
+{
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    QVERIFY(model.canvasColor().isValid());
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile f(out.filePath("MainWindow.slint"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+    QVERIFY(!els.isEmpty());
+    const QColor want = QColor::fromRgbF(0.96, 0.96, 0.96);
+    QCOMPARE(els.first().raw.value("background"_L1), want.name());
+
+    QPsdExporterTreeItemModel none;
+    QVERIFY(FigmaSynthetic::importDocument(&none, m_json, m_images.path()));
+    none.setCanvasColor(QColor());
+    QTemporaryDir out2;
+    QVERIFY(out2.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &none, out2.path()));
+    QFile f2(out2.filePath("MainWindow.slint"));
+    QVERIFY(f2.open(QIODevice::ReadOnly));
+    const auto els2 = parseSlint(QString::fromUtf8(f2.readAll()));
+    QVERIFY(!els2.isEmpty());
+    QVERIFY(!els2.first().raw.contains("background"_L1));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)
