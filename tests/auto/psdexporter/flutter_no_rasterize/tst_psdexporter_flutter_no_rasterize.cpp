@@ -110,7 +110,7 @@ void tst_PsdExporterFlutterNoRasterize::keepsElementsAndReports_data()
             << u"text/%1.psd"_s.arg(QLatin1StringView(name)) << QStringList();
     // Fills and strokes Flutter cannot paint: the shape stays, the attribute is omitted
     QTest::newRow("gradient stroke") << u"shape/stroke_gradient.psd"_s
-                                     << QStringList{ u"Gradient Stroke|gradient stroke"_s };
+                                     << QStringList();
     QTest::newRow("pattern stroke") << u"shape/stroke_pattern_angle.psd"_s
                                     << QStringList{ u"Ellipse 1|pattern stroke"_s };
     QTest::newRow("pattern fill shape") << u"shape/pattern_fill_angle.psd"_s

@@ -117,6 +117,7 @@ private:
     bool outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const;
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    void outputGradientStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     // Color overlay and drop shadow of a raster layer, drawn natively over
     // the layer's image asset
@@ -2047,13 +2048,15 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     if (shape->pen().style() != Qt::NoPen) {
         if (!shape->strokePatternId().isEmpty())
             unsupportedStrokeAttribute = u"pattern stroke"_s;
-        else if (shape->pen().brush().gradient())
-            unsupportedStrokeAttribute = u"gradient stroke"_s;
         else if (shape->pen().brush().style() == Qt::TexturePattern)
             unsupportedStrokeAttribute = u"diamond gradient stroke"_s;
     }
-    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty();
-    if (unsupportedStroke)
+    // A gradient stroke is drawn by QtPsdStroke over the shape instead of
+    // a Border (see the end of this function)
+    const bool gradientStroke = shape->pen().style() != Qt::NoPen
+        && shape->strokePatternId().isEmpty() && shape->pen().brush().gradient();
+    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty() || gradientStroke;
+    if (!unsupportedStrokeAttribute.isEmpty())
         reportUnsupported(shape, unsupportedStrokeAttribute);
 
     switch (path.type) {
@@ -2158,7 +2161,75 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         *element = containerElement;
     }
 
+    if (gradientStroke)
+        outputGradientStroke(shape, element, imports, exports);
+
     return true;
+}
+
+// The vector stroke (vstk) painted with a gradient: the outline stroked by
+// QtPsdStroke with the Flutter gradient built from the decoded brush (its
+// stops already carry the perceptual interpolation), placed over the shape.
+void QPsdExporterFlutterPlugin::outputGradientStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports, ExportData *exports) const
+{
+    const QPen pen = shape->pen();
+    const QGradient *g = pen.brush().gradient();
+    const QRectF layerRect(QPointF(0, 0), QSizeF(shape->rect().size()));
+    const auto path = shape->pathInfo();
+    QPainterPath outline;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None: outline.addRect(layerRect); break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle: outline.addRect(path.rect); break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: outline.addRoundedRect(path.rect, path.radius, path.radius); break;
+    case QPsdAbstractLayerItem::PathInfo::Path: outline = path.path; break;
+    }
+    if (!g || outline.isEmpty() || layerRect.isEmpty() || g->stops().isEmpty()) {
+        reportUnsupported(shape, u"gradient stroke"_s);
+        return;
+    }
+    if (pen.style() != Qt::SolidLine)
+        reportUnsupported(shape, u"gradient stroke dash"_s);
+
+    Element gradient;
+    QLinearGradient mapped;
+    const QTransform t = pen.brush().transform();
+    if (!t.isIdentity() && g->type() == QGradient::LinearGradient) {
+        const auto *l = static_cast<const QLinearGradient *>(g);
+        mapped = QLinearGradient(t.map(l->start()), t.map(l->finalStop()));
+        mapped.setStops(l->stops());
+        g = &mapped;
+    }
+    outputGradient(g, layerRect, &gradient);
+
+    int position = 2;
+    switch (shape->strokeAlignment()) {
+    case QPsdShapeLayerItem::StrokeOutside: position = 0; break;
+    case QPsdShapeLayerItem::StrokeInside: position = 1; break;
+    default: break;
+    }
+    Element widget;
+    widget.type = "QtPsdStroke"_L1;
+    outputPathProp(outline, &widget, imports, exports);
+    widget.properties.insert("width"_L1, computeStrokeWidth(pen, unitScale));
+    widget.properties.insert("position"_L1, position);
+    widget.properties.insert("gradient"_L1, QVariant::fromValue(gradient));
+    widget.properties.insert("gradientRect"_L1, u"Rect.fromLTWH(0, 0, %1, %2)"_s
+        .arg(layerRect.width() * horizontalScale).arg(layerRect.height() * verticalScale));
+    saveStaticFile("qtpsd_stroke.dart"_L1);
+    imports->insert(u"./qtpsd_stroke.dart"_s);
+
+    Element stroke;
+    stroke.type = "Positioned.fill"_L1;
+    stroke.properties.insert("child"_L1, QVariant::fromValue(widget));
+    Element content;
+    content.type = "Positioned.fill"_L1;
+    content.properties.insert("child"_L1, QVariant::fromValue(*element));
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children.append(content);
+    stack.children.append(stroke);
+    *element = stack;
 }
 
 bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const

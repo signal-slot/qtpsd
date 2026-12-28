@@ -100,8 +100,8 @@ static const Row rows[] = {
     {"shape/rect_small.psd", 98.5},
     {"shape/saved_path.psd", 98.5},
     {"shape/square.psd", 98.5},
-    {"shape/stroke_gradient.psd", 89.38},
-    {"shape/stroke_gradient_perceptual.psd", 72.04}, // gradient stroke is omitted on purpose (reported): never raise this floor
+    {"shape/stroke_gradient.psd", 99.0},
+    {"shape/stroke_gradient_perceptual.psd", 99.0}, // gradient vector stroke drawn natively with QtPsdStroke
     {"shape/stroke_pattern_angle.psd", 87.95},
     {"shape/vector_stroke.psd", 98.5},
 };

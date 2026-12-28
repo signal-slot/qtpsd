@@ -113,10 +113,9 @@ static const Row rows[] = {
     {"shape/rect_small.psd", 98.5},
     {"shape/saved_path.psd", 98.5},
     {"shape/square.psd", 98.5},
-    // Gradient vector strokes are not exported yet (pending item flutter-stroke-gradient);
-    // measured 87.73 and 70.00, raise these floors with that fix.
-    {"shape/stroke_gradient.psd", 86.5},
-    {"shape/stroke_gradient_perceptual.psd", 68.5},
+    // Gradient vector strokes are drawn natively by QtPsdStroke; measured 100.00
+    {"shape/stroke_gradient.psd", 98.5},
+    {"shape/stroke_gradient_perceptual.psd", 98.5},
     {"shape/stroke_pattern_angle.psd", 88.0},  // no-rasterization policy (owner 2026-12-23): the pattern stroke left out and reported; measured 89.45 on 2026-12-24
     {"shape/vector_stroke.psd", 98.5},
 };
