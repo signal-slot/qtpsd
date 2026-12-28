@@ -16,7 +16,8 @@ using namespace Qt::StringLiterals;
 // Exports psd-zoo files through the LVGL plugin into the build tree and
 // checks that nothing is baked (owner, 2026-12-23: what LVGL cannot express
 // stays unsupported): blend modes other than Multiply, Linear Dodge,
-// Subtract and Difference, group blend modes, adjustment layers, clipping
+// Subtract and Difference and the exact multi-pass forms of Screen, Linear
+// Burn and Hard Light, other group blend modes, adjustment layers, clipping
 // to a base whose alpha is not its box and effects LVGL does not draw keep the layer's own native object, are
 // left out and reported as "layer name + attribute". No image is cut from
 // the Photoshop-merged composite (no *_baked.png, no merged.png), an
@@ -198,9 +199,9 @@ void tst_PsdExporterLvglBake::exportBaked_data()
 
     const char *blendModes[] = {
         "color", "colorburn", "colordodge", "darken", "darkercolor", "dissolve", "divide",
-        "exclusion", "hardlight", "hardmix", "hue", "lighten", "lightercolor", "linearburn",
+        "exclusion", "hardmix", "hue", "lighten", "lightercolor",
         "linearlight", "luminosity", "opacity_fill_blend_combined", "overlay", "pinlight",
-        "saturation", "screen", "softlight", "vividlight",
+        "saturation", "softlight", "vividlight",
     };
     for (const char *mode : blendModes) {
         const QString file = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(mode));
@@ -215,7 +216,12 @@ void tst_PsdExporterLvglBake::exportBaked_data()
         const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
         QTest::newRow(qPrintable(file)) << file << u"adjustment layer "_s;
     }
-    QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << u"group blend mode "_s;
+    // Drawn exactly as LVGL blend-mode passes over the layer (appendBlendRecipe)
+    for (const char *mode : { "hardlight", "linearburn", "screen" }) {
+        const QString file = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(mode));
+        QTest::newRow(qPrintable(file)) << file << QString();
+    }
+    QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << QString();
     QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
     QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << QString();
     QTest::newRow("effect/satin") << u"effect/satin.psd"_s << QString();
