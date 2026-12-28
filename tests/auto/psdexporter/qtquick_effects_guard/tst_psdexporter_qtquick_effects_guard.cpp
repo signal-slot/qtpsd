@@ -42,6 +42,12 @@ using namespace Qt::Literals::StringLiterals;
 // saveLayerImage() no longer bakes satin, inner glow and gradient overlay
 // into the layer image either (docs/export_policy.md); those rows, also
 // marked "policy", guard the measured score minus about 2 points.
+// Inner glow is drawn natively by a ShaderEffect (innerglow.frag.qsb),
+// which the software scene graph cannot run: there the layer shows without
+// its glow. The inner_glow rows guard that software score minus 1.5; the
+// shader's own score is measured by scripts/measure_exporter_similarity.sh
+// --exporters qtquick (100.00 for both files on Xvfb + Mesa) and covered
+// structurally by tst_psdexporter_qtquick_inner_glow.
 struct Guard {
     const char *name;
     double minimum; // percent
@@ -59,8 +65,8 @@ static const Guard guards[] = {
     {"global_light", 98.5},
     {"gradient_overlay", 0.0}, // policy: gradient overlay omitted, see below
     {"gradient_overlay2", 0.0}, // policy
-    {"inner_glow", 91.4}, // policy
-    {"inner_glow_center", 13.3}, // policy
+    {"inner_glow", 91.9}, // software: 93.40, see below
+    {"inner_glow_center", 13.8}, // software: 15.30, see below
     {"inner_shadow", 93.2},
     {"knockout_deep", 98.5},
     {"knockout_shallow", 98.5},

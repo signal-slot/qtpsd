@@ -148,6 +148,15 @@ QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
+// The layer.effect applyInnerGlow() adds (the final innerglow.frag pass)
+static bool isInnerGlowEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.type == "ShaderEffect"_L1
+        && layer.properties.value("fragmentShader"_L1).toString() == "\"innerglow.frag.qsb\""_L1;
+}
+
+static const QString innerGlowLayerEnabled = u"GraphicsInfo.api !== GraphicsInfo.Software"_s;
+
 void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
 {
     // Layer effects are stored in element.layers during tree construction,
@@ -174,6 +183,7 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_needsBlendShader = false;
     m_needsAdjustmentShader = false;
     m_usedControls = false;
+    m_innerGlowCounter = 0;
 
     onBeforeExport(config);
 
@@ -525,6 +535,10 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                 }
             }
         }
+
+        // Inner glow, drawn over the layer content (and its colour overlay)
+        // before masks and the drop shadow
+        applyInnerGlow(item, element);
 
         // Shape layers: vmsk defines both pathInfo() and vectorMask() from the same data,
         // so the Shape element already clips to the path — skip the redundant mask.
@@ -895,6 +909,8 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                         reportUnsupported(item, u"drop shadow effect"_s);
                     else if (layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1)
                         reportUnsupported(item, u"color overlay effect"_s);
+                    else if (isInnerGlowEffect(layer))
+                        reportUnsupported(item, u"inner glow effect"_s);
                 }
                 element->layers.clear();
             }
@@ -3151,6 +3167,168 @@ bool hasShadowGlow(const QList<ShadowGlowEffect> &effects, ShadowGlowEffect::Kin
 
 } // namespace
 
+namespace {
+// The enabled IrGl descriptor of the layer's lmfx / lfx2 effects (what
+// QPsdAbstractLayerItem::innerGlow() was decoded from); empty when the layer
+// has none or the effects are switched off
+QHash<QByteArray, QVariant> innerGlowDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto ali = item->record().additionalLayerInformation();
+    for (const char *key : { "lmfx", "lfx2" }) {
+        if (!ali.contains(key) || !ali.value(key).canConvert<QPsdDescriptor>())
+            continue;
+        const auto fx = ali.value(key).value<QPsdDescriptor>().data();
+        if (!fx.value("masterFXSwitch", true).toBool() || !fx.value("IrGl").canConvert<QPsdDescriptor>())
+            return {};
+        const auto glow = fx.value("IrGl").value<QPsdDescriptor>().data();
+        return glow.value("enab", false).toBool() ? glow : QHash<QByteArray, QVariant>();
+    }
+    return {};
+}
+
+// Index of a blend mode in blend.frag / innerglow.frag; -1 for Normal
+int innerGlowBlendIndex(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Multiply:     return 0;
+    case QPsdBlend::Screen:       return 1;
+    case QPsdBlend::Overlay:      return 2;
+    case QPsdBlend::Darken:       return 3;
+    case QPsdBlend::Lighten:      return 4;
+    case QPsdBlend::ColorDodge:   return 5;
+    case QPsdBlend::ColorBurn:    return 6;
+    case QPsdBlend::HardLight:    return 7;
+    case QPsdBlend::SoftLight:    return 8;
+    case QPsdBlend::Difference:   return 9;
+    case QPsdBlend::Exclusion:    return 10;
+    case QPsdBlend::LinearBurn:   return 11;
+    case QPsdBlend::LinearDodge:  return 12;
+    case QPsdBlend::VividLight:   return 13;
+    case QPsdBlend::LinearLight:  return 14;
+    case QPsdBlend::PinLight:     return 15;
+    case QPsdBlend::HardMix:      return 16;
+    case QPsdBlend::Subtract:     return 17;
+    case QPsdBlend::Divide:       return 18;
+    case QPsdBlend::DarkerColor:  return 19;
+    case QPsdBlend::LighterColor: return 20;
+    case QPsdBlend::Hue:          return 21;
+    case QPsdBlend::Saturation:   return 22;
+    case QPsdBlend::Color:        return 23;
+    case QPsdBlend::Luminosity:   return 24;
+    default:                      return -1;
+    }
+}
+} // namespace
+
+bool QPsdQmlExporterPlugin::drawsInnerGlowNatively(const QPsdAbstractLayerItem *item) const
+{
+    return item && effectMode() != NoGPU && !item->innerGlow().isEmpty();
+}
+
+// Inner Glow (IrGl) as two ShaderEffect passes of innerglow.frag.qsb with
+// QPsdView's intensity profiles (QtPsdGui::innerGlowField in
+// src/psdgui/qpsdeffectraster.cpp; the centre-source profile was fitted
+// against the Photoshop composite of psd-zoo effect/inner_glow_center.psd).
+// The final pass is the first layer.effect of the element: it reads the
+// layer texture, blends the glow colour into it with the effect's blend mode
+// at intensity * opacity * layer alpha, and keeps the layer's coverage. A
+// hidden child pass runs the horizontal half of the separable profile into a
+// float ShaderEffectSource. Nothing is baked. Glow parameters without a
+// native counterpart are reported as left out: noise, a contour other than
+// linear, a range other than the one the profile was checked at, jitter,
+// the technique Precise, choke of a centre-source glow and the Dissolve
+// blend mode. The software scene graph runs no
+// ShaderEffect; the layer.effect is disabled there (the layer shows without
+// its glow).
+void QPsdQmlExporterPlugin::applyInnerGlow(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    if (!drawsInnerGlowNatively(item))
+        return;
+    const QCborMap glow = item->innerGlow();
+    const bool center = glow.value("center"_L1).toBool();
+    const qreal size = fxBounded(glow.value("size"_L1).toDouble(), 0.0, 250.0, 0.0);
+    const qreal choke = fxBounded(glow.value("choke"_L1).toDouble() / 100.0, 0.0, 1.0, 0.0);
+    const qreal opacity = fxBounded(glow.value("opacity"_L1).toDouble(1.0), 0.0, 1.0, 1.0);
+    QColor color(glow.value("color"_L1).toString());
+    if (!color.isValid())
+        color = QColor(255, 255, 190);
+    QPsdBlend::Mode mode = QPsdBlend::from(glow.value("mode"_L1).toString().toLatin1());
+    if (mode == QPsdBlend::Dissolve) {
+        reportUnsupported(item, u"inner glow blend mode Dissolve"_s);
+        mode = QPsdBlend::Normal;
+    }
+
+    const auto raw = innerGlowDescriptor(item);
+    if (fxUnitValue(raw, "Nose") > 0.0)
+        reportUnsupported(item, u"inner glow noise"_s);
+    if (fxUnitValue(raw, "ShdN") > 0.0)
+        reportUnsupported(item, u"inner glow jitter"_s);
+    // The profiles reproduce Photoshop at the range of the psd-zoo files
+    // they were checked on: 100 % for the centre source
+    // (inner_glow_center.psd), 50 % for the edge source (inner_glow.psd);
+    // both use the technique Softer
+    const qreal checkedRange = center ? 100.0 : 50.0;
+    if (qAbs(fxUnitValue(raw, "Inpr", checkedRange) - checkedRange) > 0.5)
+        reportUnsupported(item, u"inner glow range"_s);
+    if (raw.value("GlwT").canConvert<QPsdEnum>() && raw.value("GlwT").value<QPsdEnum>().value() == "PrBL")
+        reportUnsupported(item, u"inner glow technique Precise"_s);
+    if (raw.contains("TrnS") && raw.value("TrnS").canConvert<QPsdDescriptor>()) {
+        const auto contour = raw.value("TrnS").value<QPsdDescriptor>().data();
+        const QString name = contour.value("Nm  ").toString();
+        if (!name.isEmpty() && name != "Linear"_L1 && name != "$$$/Contours/Defaults/Linear=Linear"_L1)
+            reportUnsupported(item, u"inner glow contour"_s);
+    }
+    if (center && choke > 0.0)
+        reportUnsupported(item, u"inner glow choke"_s);
+
+    const int n = m_innerGlowCounter++;
+    const auto addUniforms = [&](Element *effect, int pass) {
+        effect->properties.insert("fragmentShader", u"\"innerglow.frag.qsb\""_s);
+        effect->properties.insert("property int igPass", pass);
+        effect->properties.insert("property real center", center ? 1.0 : 0.0);
+        // Distances are in texels of the layer texture, one per item pixel
+        effect->properties.insert("property real size", size * unitScale);
+        effect->properties.insert("property real choke", center ? 0.0 : choke);
+        effect->properties.insert("property real texW", u"width"_s);
+        effect->properties.insert("property real texH", u"height"_s);
+        effect->properties.insert("property color glowColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
+        effect->properties.insert("property real glowOpacity", opacity);
+        effect->properties.insert("property int blendMode", innerGlowBlendIndex(mode));
+    };
+
+    // Horizontal pass, rendered into a float texture of the layer's size
+    Element pass;
+    pass.type = "ShaderEffect";
+    pass.id = u"_ig_%1_h"_s.arg(n);
+    pass.properties.insert("anchors.fill", "parent");
+    pass.properties.insert("blending", false);
+    pass.properties.insert("property var source", u"parent.source"_s);
+    pass.properties.insert("property var image", u"parent.source"_s);
+    addUniforms(&pass, 0);
+    Element texture;
+    texture.type = "ShaderEffectSource";
+    texture.id = pass.id + "_tex"_L1;
+    texture.properties.insert("anchors.fill", "parent");
+    texture.properties.insert("sourceItem", pass.id);
+    texture.properties.insert("hideSource", true);
+    texture.properties.insert("visible", false);
+    texture.properties.insert("format", u"ShaderEffectSource.RGBA32F"_s);
+    texture.properties.insert("textureSize", u"Qt.size(width, height)"_s);
+
+    // Vertical pass and composite: the layer with its glow
+    Element effect;
+    effect.type = "ShaderEffect";
+    effect.properties.insert("property var source", u"null"_s);
+    effect.properties.insert("property var image", texture.id);
+    addUniforms(&effect, 1);
+    effect.children.append(pass);
+    effect.children.append(texture);
+    element->layers.prepend(effect);
+    // No ShaderEffect on the software scene graph: show the layer as is
+    element->properties.insert("layer.enabled", innerGlowLayerEnabled);
+    m_needsInnerGlowShader = true;
+}
+
 // True for a vector shape (with a path) whose own fill is a pattern (PtFl or
 // a vscg pattern). Qt Quick has no tiled, rotated image fill for a path.
 static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
@@ -3276,11 +3454,12 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
             reportUnsupported(item, u"pattern overlay effect"_s);
     }
 
-    // Image layers still get these through saveLayerImage()
+    // Image layers still get these through saveLayerImage(); the inner glow
+    // is drawn by applyInnerGlow() outside NoGPU
     if (!isImage) {
         if (!item->satin().isEmpty())
             reportUnsupported(item, u"satin effect"_s);
-        if (!item->innerGlow().isEmpty())
+        if (!item->innerGlow().isEmpty() && !drawsInnerGlowNatively(item))
             reportUnsupported(item, u"inner glow effect"_s);
     }
 
@@ -4659,7 +4838,8 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
 {
     const QPsdImageLayerItem *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
-    QString name = saveLayerImage(image);
+    QString name = saveLayerImage(image, drawsInnerGlowNatively(image)
+        ? LayerImageEffects::OmitEffectsCallerReportsInnerGlow : LayerImageEffects::OmitEffects);
     if (name.isEmpty())
         return true;  // Skip image layers with no image data
 
@@ -4734,11 +4914,16 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // the image as well would apply a drop shadow or opacity twice. The
         // color overlay colors the layer pixels only, not the stroke.
         const auto isColorOverlay = [](const Element &layer) {
-            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay";
+            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay"
+                || isInnerGlowEffect(layer);
         };
         element->properties.remove("opacity");
         element->layers.removeIf([&](const Element &layer) { return !isColorOverlay(layer); });
         wrapper.layers.removeIf(isColorOverlay);
+        // (the inner glow stays on the image, which sets its own layer.enabled)
+        if (wrapper.layers.isEmpty()
+            && wrapper.properties.value("layer.enabled"_L1).toString() == innerGlowLayerEnabled)
+            wrapper.properties.remove("layer.enabled"_L1);
         wrapper.properties.insert("color", "\"transparent\"");
         wrapper.children.append(*element);
         if (expand > 0) {
@@ -5376,7 +5561,9 @@ bool QPsdQmlExporterPlugin::saveTo(const QString &baseName, Element *element, co
                 }
             }
             layer.type = "layer.effect: " + layer.type;
-            parent->properties.insert("layer.enabled", true);
+            // (a binding set by applyInnerGlow() stays)
+            if (!parent->properties.contains("layer.enabled"_L1))
+                parent->properties.insert("layer.enabled", true);
             apply(&layer);
             parent->children.append(layer);
 
