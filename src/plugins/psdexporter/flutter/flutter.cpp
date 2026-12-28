@@ -1144,14 +1144,15 @@ QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &run
 } // namespace
 
 // Photoshop's underline and strikethrough, as fractions of the font size
-// measured against the Photoshop composite of text/underline.psd and
-// text/strikethrough.psd (Roboto 36 px): the underline starts 0.15 em
-// below the baseline and is 1.6 px thick, the strikethrough is centred
-// 15 px above the baseline and 1.2 px thick.
+// measured against the Photoshop composite of text/underline.psd (Roboto
+// 36 px) and text/strikethrough.psd (Roboto 30 px): the underline starts
+// 0.15 em below the baseline and is 1.6 px thick at 36 px, the
+// strikethrough is centred 0.5 em above the baseline and 0.04 em thick
+// (1.2 px at 30 px).
 static constexpr qreal underlineTopRatio = 0.15;
 static constexpr qreal underlineThicknessRatio = 1.6 / 36;
-static constexpr qreal strikeCentreRatio = 15.0 / 36;
-static constexpr qreal strikeThicknessRatio = 1.2 / 36;
+static constexpr qreal strikeCentreRatio = 0.5;
+static constexpr qreal strikeThicknessRatio = 0.04;
 
 QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::withDecorationLines(const Element &textElement, const QPsdTextLayerItem::Run &run, Qt::Alignment alignment) const
 {
