@@ -22,10 +22,12 @@
 #include <tuple>
 
 // Pattern vector strokes on shape layers in the QtQuick export. ShapePath and
-// Rectangle borders can only stroke with a colour, so under the
-// no-rasterization policy (owner, 2026-12-23) the pattern stroke of
-// psd-zoo/shape/stroke_pattern_angle.psd (vstk with a pattern) is left out and
-// reported; the shape keeps its own fill and no image stands in for the layer.
+// Rectangle borders can only stroke with a colour, so the pattern stroke of
+// psd-zoo/shape/stroke_pattern_angle.psd (vstk with a pattern) is drawn as the
+// stroke outline filled with the tiled pattern tile (ShapePath fillItem, see
+// tests/auto/psdexporter/qtquick_pattern_path); the shape keeps its own fill
+// and no image stands in for the layer (no-rasterization policy, owner,
+// 2026-12-23).
 // The Photoshop-authored file is exported, rendered offscreen and compared
 // with the Photoshop-merged Image Data (decoded by qtpsd); the floor only
 // guards against regressions of what is still drawn.
@@ -252,21 +254,19 @@ void tst_QtQuickStrokePattern::patternStroke()
     QVERIFY(exporter->exportTo(&model, dir, config));
 
     // The shape is a native item with its own fill colour; no image stands in
-    // for the layer (the only one is the background layer's own) and no solid
-    // colour for the pattern stroke
+    // for the layer (the images are the background layer's own and the
+    // pattern tile) and no solid colour for the pattern stroke
     QFile qmlFile(dir + "/MainWindow.ui.qml");
     QVERIFY(qmlFile.open(QIODevice::ReadOnly));
     const QString qml = QString::fromUtf8(qmlFile.readAll());
-    QCOMPARE(qml.count(u"Image {"_s), 1);
-    QCOMPARE(QDir(dir + "/images").entryList(QDir::Files).size(), 1);
+    QCOMPARE(qml.count(u"Image {"_s), 2);
+    QCOMPARE(QDir(dir + "/images").entryList(QDir::Files).size(), 2);
+    QVERIFY(qml.contains(u"fillItem: _pattern_stroke_"_s));
     QVERIFY2(!qml.contains(u"border."_s) && !qml.contains(u"strokeWidth: "_s + QString::number(shape->pen().widthF())),
              qPrintable(qml));
     QVERIFY(shape->brush().style() == Qt::SolidPattern);
     QVERIFY2(qml.contains(shape->brush().color().name(QColor::HexArgb), Qt::CaseInsensitive), qPrintable(qml));
-    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected = {
-        { shape->name(), u"pattern stroke"_s },
-    };
-    QCOMPARE(exporter->unsupportedAttributes(), expected);
+    QCOMPARE(exporter->unsupportedAttributes(), QList<QPsdExporterPlugin::UnsupportedAttribute>());
 
     QQuickView view;
     view.setSource(QUrl::fromLocalFile(dir + "/MainWindow.ui.qml"));

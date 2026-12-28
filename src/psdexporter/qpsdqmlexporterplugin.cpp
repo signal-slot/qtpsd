@@ -3342,7 +3342,7 @@ void QPsdQmlExporterPlugin::applyInnerGlow(const QPsdAbstractLayerItem *item, El
 }
 
 // True for a vector shape (with a path) whose own fill is a pattern (PtFl or
-// a vscg pattern). Qt Quick has no tiled, rotated image fill for a path.
+// a vscg pattern), drawn by outputShape() as a tiled ShapePath fill item.
 static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
@@ -3356,6 +3356,43 @@ static bool hasPatternStroke(const QPsdShapeLayerItem *shape)
 {
     return shape && !shape->strokePatternId().isEmpty()
         && shape->pen().style() != Qt::NoPen;
+}
+
+// Pattern paint on a vector shape that outputShape() draws natively: the
+// pattern tile, tiled by a ShapePath fill item, needs a GPU scene graph, so
+// NoGPU (and Qt for MCUs) still leaves it out, as it does a pattern whose
+// image the file does not carry.
+static bool canTilePattern(const QPsdExporterTreeItemModel *model,
+                           QPsdQmlExporterPlugin::EffectMode mode, const QString &patternId)
+{
+    if (mode == QPsdQmlExporterPlugin::NoGPU || patternId.isEmpty())
+        return false;
+    const auto *gui = model ? model->guiLayerTreeItemModel() : nullptr;
+    return gui && !gui->patternImage(patternId).isNull();
+}
+
+static bool hasShapePath(const QPsdAbstractLayerItem *item)
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    return shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None;
+}
+
+// A Normal pattern overlay (lfx2 patternFill) of a vector shape
+static bool drawsPatternOverlay(const QPsdAbstractLayerItem *item, const QPsdExporterTreeItemModel *model,
+                                QPsdQmlExporterPlugin::EffectMode mode)
+{
+    const QPsdPatternFill *pf = item->patternFill();
+    return pf && hasShapePath(item) && pf->blendMode() == QPsdBlend::Normal
+        && canTilePattern(model, mode, pf->patternID());
+}
+
+// A Normal pattern stroke effect (FrFX) of a vector shape
+static bool drawsPatternBorder(const QPsdAbstractLayerItem *item, const QPsdBorder *border,
+                               const QPsdExporterTreeItemModel *model, QPsdQmlExporterPlugin::EffectMode mode)
+{
+    return border && border->fillType() == QPsdBorder::Pattern && border->patternFill()
+        && hasShapePath(item) && border->blendMode() == QPsdBlend::Normal
+        && canTilePattern(model, mode, border->patternFill()->patternID());
 }
 
 // A fill brush that holds a sampled texture instead of a colour or a
@@ -3400,9 +3437,10 @@ static bool hasBevelEmboss(const QPsdAbstractLayerItem *item)
 
 void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *shape) const
 {
-    if (hasPatternPathFill(shape))
+    // Drawn by outputShape() when the pattern can be tiled natively
+    if (hasPatternPathFill(shape) && !canTilePattern(model(), effectMode(), shape->vscgPatternId()))
         reportUnsupported(shape, u"pattern fill"_s);
-    if (hasPatternStroke(shape))
+    if (hasPatternStroke(shape) && !canTilePattern(model(), effectMode(), shape->strokePatternId()))
         reportUnsupported(shape, u"pattern stroke"_s);
     if (hasDiamondTextureFill(shape) && !effectiveGradient(shape))
         reportUnsupported(shape, u"diamond gradient fill"_s);
@@ -3430,7 +3468,7 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
         const bool nativeBorder = first && isImage && b->fillType() == QPsdBorder::Solid
             && supportsRectangleBorder();
         first = false;
-        if (nativeBorder)
+        if (nativeBorder || drawsPatternBorder(item, b, model(), effectMode()))
             continue;
         switch (b->fillType()) {
         case QPsdBorder::Gradient: reportUnsupported(item, u"gradient stroke effect"_s); break;
@@ -3462,7 +3500,8 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     // draws it as its pattern fill image
     if (!isImage && item->patternFill()) {
         const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
-        if (shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None)
+        if (shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None
+            && !drawsPatternOverlay(item, model(), effectMode()))
             reportUnsupported(item, u"pattern overlay effect"_s);
     }
 
@@ -3667,13 +3706,174 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     // Effects Qt Quick items do not draw (stroke effects, a pattern overlay
     // on a vector shape, ...) are left out and reported
     reportUnsupportedEffects(shape);
-    // So are a pattern fill on a vector shape, a pattern or diamond gradient
-    // stroke and a diamond gradient fill: the shape is emitted without them
+    // So are a diamond gradient stroke and fill, and pattern paint that
+    // cannot be tiled natively: the shape is emitted without them
     reportUnsupportedFills(shape);
     // The shape is emitted without a gradient stroke (see quickStrokePen()),
     // which is then drawn on top of it as a filled outline
     if (!outputShapeItem(shapeIndex, element, imports))
         return false;
+
+    // Pattern paint (pattern fill and pattern vector stroke, pattern overlay
+    // and pattern stroke effects) is tiled natively: only the pattern tile
+    // is exported as an image, a ShaderEffectSource of it wraps with Repeat
+    // and fills a ShapePath of the area the paint covers. The fillTransform
+    // carries the pattern scale, angle and phase and anchors the tiling at
+    // the document origin, as Photoshop (and QPsdView) do. The paint is
+    // appended to the layer's element, whose coordinates are the layer's.
+    const auto outputPatternPaint = [&](const QString &kind, const QString &patternId, qreal scale,
+                                        qreal angle, const QPointF &phase, const QPainterPath &area,
+                                        qreal opacity, bool below) {
+        if (area.isEmpty() || !canTilePattern(model(), effectMode(), patternId))
+            return;
+        const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
+        const QString file = imageStore.save(imageFileName(u"pattern_"_s + patternId, "PNG"_L1), tile, "PNG");
+        if (file.isEmpty())
+            return;
+        imports->insert("QtQuick.Shapes");
+        const QString id = u"_pattern_%1_%2"_s.arg(kind).arg(shape->id());
+
+        Element paint;
+        paint.type = "Shape";
+        outputRect(QRectF(QPointF(0, 0), shape->rect().size()), &paint);
+        // A fill goes under the shape's own items (its stroke)
+        if (below)
+            paint.properties.insert("z", -1);
+        if (opacity < 1.0)
+            paint.properties.insert("opacity", std::max(0.0, opacity));
+
+        Element tileImage;
+        tileImage.type = "Image";
+        tileImage.id = id + "_tile"_L1;
+        tileImage.properties.insert("source", u"\"images/%1\""_s.arg(file));
+        tileImage.properties.insert("visible", false);
+        paint.children.append(tileImage);
+
+        Element source;
+        source.type = "ShaderEffectSource";
+        source.id = id;
+        source.properties.insert("sourceItem", tileImage.id);
+        source.properties.insert("wrapMode", "ShaderEffectSource.Repeat"_L1);
+        source.properties.insert("visible", false);
+        source.properties.insert("width", tile.width());
+        source.properties.insert("height", tile.height());
+        paint.children.append(source);
+
+        // Tile pixels -> layer pixels -> element coordinates
+        QStringList transforms;
+        if (horizontalScale != 1.0 || verticalScale != 1.0)
+            transforms.append(u"PlanarTransform.fromScale(%1, %2)"_s.arg(horizontalScale).arg(verticalScale));
+        const QPointF origin = -QPointF(shape->rect().topLeft());
+        if (!origin.isNull())
+            transforms.append(u"PlanarTransform.fromTranslate(%1, %2)"_s.arg(origin.x()).arg(origin.y()));
+        // Photoshop turns the pattern counterclockwise
+        if (angle != 0)
+            transforms.append(u"PlanarTransform.fromRotate(%1)"_s.arg(-angle));
+        if (!phase.isNull())
+            transforms.append(u"PlanarTransform.fromTranslate(%1, %2)"_s.arg(phase.x()).arg(phase.y()));
+        if (scale > 0 && scale != 1.0)
+            transforms.append(u"PlanarTransform.fromScale(%1, %1)"_s.arg(scale));
+
+        Element shapePath;
+        shapePath.type = "ShapePath";
+        shapePath.properties.insert("strokeWidth", 0);
+        shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+        // A transparent fill colour switches the fill item off, any other
+        // colour is replaced by the fill item: the pattern's mean colour.
+        // The software scene graph has no texture fills and would paint the
+        // colour instead, so there the pattern stays left out.
+        qreal r = 0, g = 0, b = 0, a = 0;
+        const QImage argb = tile.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < argb.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+            for (int x = 0; x < argb.width(); ++x) {
+                const qreal alpha = qAlpha(line[x]);
+                r += qRed(line[x]) * alpha;
+                g += qGreen(line[x]) * alpha;
+                b += qBlue(line[x]) * alpha;
+                a += alpha;
+            }
+        }
+        const QColor mean = a > 0 ? QColor(qRound(r / a), qRound(g / a), qRound(b / a)) : QColor(Qt::black);
+        shapePath.properties.insert("fillColor", u"%1.GraphicsInfo.api === GraphicsInfo.Software ? \"transparent\" : \"%2\""_s
+                                                     .arg(id, mean.name(QColor::HexRgb)));
+        shapePath.properties.insert("fillItem", id);
+        if (!transforms.isEmpty()) {
+            QString transform = transforms.takeFirst();
+            for (const QString &t : std::as_const(transforms))
+                transform += u".times(%1)"_s.arg(t);
+            shapePath.properties.insert("fillTransform", transform);
+        }
+        if (!outputPath(area, &shapePath))
+            return;
+        paint.children.append(shapePath);
+        element->children.append(paint);
+    };
+
+    // The vector path of the shape, in layer coordinates
+    QPainterPath fillArea;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None:
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        fillArea.addRect(path.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        fillArea.addRoundedRect(path.rect, path.radius, path.radius);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Path:
+        fillArea = path.path;
+        break;
+    }
+    const auto borders = shape->borders();
+    const bool drawsBorder = std::any_of(borders.cbegin(), borders.cend(), [&](const QPsdBorder *b) {
+        return drawsPatternBorder(shape, b, model(), effectMode());
+    });
+    const bool drawsOverlay = drawsPatternOverlay(shape, model(), effectMode());
+    const QPainterPath strokeArea = shape->pen().style() != Qt::NoPen
+            && (hasPatternStroke(shape) || drawsOverlay || drawsBorder)
+            ? strokeOutline(shape) : QPainterPath();
+    if (hasPatternPathFill(shape)) {
+        outputPatternPaint(u"fill"_s, shape->vscgPatternId(), shape->vscgPatternScale(),
+                           shape->vscgPatternAngle(), {}, fillArea, 1.0, true);
+    }
+    if (hasPatternStroke(shape)) {
+        // The stroke opacity is kept in the pen colour's alpha
+        outputPatternPaint(u"stroke"_s, shape->strokePatternId(), shape->strokePatternScale(),
+                           shape->strokePatternAngle(), shape->strokePatternPhase(), strokeArea,
+                           shape->pen().color().alphaF(), false);
+    }
+    // The layer's content: its fill and its vector stroke
+    QPainterPath contentArea = fillArea;
+    if (!strokeArea.isEmpty())
+        contentArea = contentArea.united(strokeArea);
+    if (drawsOverlay) {
+        const QPsdPatternFill *pf = shape->patternFill();
+        outputPatternPaint(u"overlay"_s, pf->patternID(), pf->scale() / 100.0, pf->angle(), pf->phase(),
+                           contentArea, pf->opacity(), false);
+    }
+    // Stroke effects around the content, the top-most one last
+    for (qsizetype i = drawsBorder ? borders.size() - 1 : -1; i >= 0; --i) {
+        const QPsdBorder *border = borders.at(i);
+        if (!border || !border->isEnable() || border->size() <= 0
+            || !drawsPatternBorder(shape, border, model(), effectMode()))
+            continue;
+        const qreal size = border->size();
+        QPainterPathStroker stroker;
+        stroker.setJoinStyle(Qt::RoundJoin);
+        stroker.setCapStyle(Qt::RoundCap);
+        stroker.setWidth(border->position() == QPsdBorder::Center ? size : 2.0 * size);
+        const QPainterPath ring = stroker.createStroke(contentArea);
+        QPainterPath area;
+        switch (border->position()) {
+        case QPsdBorder::Outer:  area = ring.subtracted(contentArea); break;
+        case QPsdBorder::Inner:  area = ring.intersected(contentArea); break;
+        case QPsdBorder::Center: area = ring; break;
+        }
+        const QPsdPatternFill *pf = border->patternFill();
+        outputPatternPaint(u"border%1"_s.arg(i), pf->patternID(), pf->scale() / 100.0, pf->angle(),
+                           pf->phase(), area, border->opacity(), false);
+    }
     outputVectorMaskFeather(shape, element, imports);
     outputVectorMaskDensity(shape, element);
     return outputBrushStroke(shape, element, imports);
