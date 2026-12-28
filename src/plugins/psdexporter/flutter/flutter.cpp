@@ -164,6 +164,8 @@ private:
     mutable bool m_needsBlendShaderWidget = false;
     mutable bool m_needsAdjustmentWidget = false;
     mutable bool m_needsMaskWidget = false;
+    // A Camera Raw (clrd) adjustment emitted a PsdCameraRaw widget
+    mutable bool m_needsCameraRawWidget = false;
 };
 
 Q_DECLARE_METATYPE(QPsdExporterFlutterPlugin::Element)
@@ -3084,11 +3086,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (adj && adj->adjustmentKey() == "clrd") {
                 // Camera Raw Clarity/Dehaze are local-contrast filters (a
                 // blurred-neighbourhood unsharp mask and a dark-channel
-                // transmission estimate). Neither is a per-pixel colour
-                // transform, so Flutter's ColorFilter.matrix and the
-                // adjustment shader cannot express them. The layers below
-                // stay unchanged; the omission is reported, and the
-                // adjusted result is never baked into an image.
+                // transmission estimate). The PsdCameraRaw widget samples
+                // the layers below at run time and runs the passes of
+                // shaders/psd_camera_raw.frag over them (QPsdView's model,
+                // as the QtQuick cameraraw.frag chain); nothing is baked.
                 const auto ali = adj->record().additionalLayerInformation();
                 QVariantMap data = ali.value("clrd").toMap();
                 if (data.isEmpty() && ali.value("clrd").canConvert<QPsdDescriptor>()) {
@@ -3096,10 +3097,43 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                     for (auto it = hash.cbegin(); it != hash.cend(); ++it)
                         data.insert(QString::fromLatin1(it.key()), it.value());
                 }
-                if (data.value(u"clarity"_s).toDouble() != 0.0)
-                    reportUnsupported(item, u"Camera Raw Clarity"_s);
-                if (data.value(u"dehaze"_s).toDouble() != 0.0)
-                    reportUnsupported(item, u"Camera Raw Dehaze"_s);
+                const double clarity = qBound(-100.0, data.value(u"clarity"_s).toDouble(), 100.0);
+                const double dehaze = qBound(-100.0, data.value(u"dehaze"_s).toDouble(), 100.0);
+                // Negative clarity has no fitted model (QPsdView leaves it
+                // out too), and the shader has no pass for other settings
+                if (clarity < 0.0)
+                    reportUnsupported(item, u"Camera Raw negative clarity"_s);
+                for (auto it = data.cbegin(); it != data.cend(); ++it) {
+                    if (it.key() != "clarity"_L1 && it.key() != "dehaze"_L1)
+                        reportUnsupported(item, u"Camera Raw %1"_s.arg(it.key()));
+                }
+                if (hiddenAdjustment || parent->children.isEmpty() || (clarity <= 0.0 && dehaze == 0.0))
+                    return true;
+
+                Element cameraRaw;
+                cameraRaw.type = "PsdCameraRaw"_L1;
+                cameraRaw.properties.insert("clarity"_L1, QString::number(qMax(0.0, clarity), 'f', 1));
+                cameraRaw.properties.insert("dehaze"_L1, QString::number(dehaze, 'f', 1));
+                cameraRaw.properties.insert("opacity"_L1, QString::number(adj->opacity(), 'g', 6));
+                const auto *guiModel = model()->guiLayerTreeItemModel();
+                const QModelIndex clipBaseSourceIndex = guiModel->clippingMaskIndex(model()->mapToSource(index));
+                const QPsdAbstractLayerItem *clipBase = clipBaseSourceIndex.isValid()
+                    ? guiModel->layerItem(clipBaseSourceIndex) : nullptr;
+                const QImage weight = QtPsdGui::adjustmentWeightMask(adj, clipBase, canvasSize());
+                if (!weight.isNull()) {
+                    const QString weightName = imageStore.save(
+                        imageFileName(item->name() + "_weight"_L1, "PNG"_L1), weight, "PNG");
+                    if (!weightName.isEmpty())
+                        cameraRaw.properties.insert("weightAsset"_L1, u"\"%1\""_s.arg(imagePath(weightName)));
+                }
+                Element stack;
+                stack.type = "Stack"_L1;
+                stack.children = parent->children;
+                parent->children.clear();
+                cameraRaw.properties.insert("child"_L1, QVariant::fromValue(stack));
+                parent->children.append(cameraRaw);
+                imports->insert(u"./psd_camera_raw.dart"_s);
+                m_needsCameraRawWidget = true;
                 return true;
             }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);
@@ -3547,6 +3581,7 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     m_needsBlendShaderWidget = false;
     m_needsAdjustmentWidget = false;
     m_needsMaskWidget = false;
+    m_needsCameraRawWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
         if (!traverseTree(childIndex, &container, &imports, &exports, std::nullopt))
@@ -3582,6 +3617,18 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
             QFile shaderDst(dir.absoluteFilePath("shaders/psd_blend.frag"_L1));
             if (shaderDst.open(QIODevice::WriteOnly))
                 shaderDst.write(shaderSrc.readAll());
+        }
+    }
+
+    if (m_needsCameraRawWidget) {
+        for (const auto &file : { "psd_camera_raw.dart"_L1, "shaders/psd_camera_raw.frag"_L1 }) {
+            QFile src(":/flutter/"_L1 + QFileInfo(file).fileName());
+            if (!src.open(QIODevice::ReadOnly))
+                continue;
+            dir.mkpath(QFileInfo(dir.absoluteFilePath(file)).absolutePath());
+            QFile dst(dir.absoluteFilePath(file));
+            if (dst.open(QIODevice::WriteOnly))
+                dst.write(src.readAll());
         }
     }
 

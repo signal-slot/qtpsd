@@ -22,4 +22,6 @@ qt_internal_add_resource(QPsdExporterFlutterPlugin "flutter"
         psd_adjustment.frag
         psd_blend.dart
         psd_blend.frag
+        psd_camera_raw.dart
+        psd_camera_raw.frag
 )
