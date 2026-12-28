@@ -995,21 +995,6 @@ void tst_PsdExporterFigmaQtQuick::frameStroke()
              qPrintable(u"outside the outline: %1 of %2 pixels clean"_s.arg(outerClean).arg(outer)));
 }
 
-namespace {
-// Every image file an export wrote (relative paths, sorted), found by suffix
-// anywhere under the output directory.
-QStringList writtenImages(const QString &dir)
-{
-    QStringList files;
-    const QStringList filters { u"*.png"_s, u"*.jpg"_s, u"*.jpeg"_s, u"*.webp"_s, u"*.bmp"_s, u"*.gif"_s, u"*.svg"_s };
-    QDirIterator it(dir, filters, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext())
-        files.append(QDir(dir).relativeFilePath(it.next()));
-    files.sort();
-    return files;
-}
-} // namespace
-
 // Rotated, arc and clip layers are native elements; the export must not write
 // an image file for any of them. The whole set of image files written is
 // compared with the list of genuine image layers (the picture of the Badge
@@ -1029,7 +1014,7 @@ void tst_PsdExporterFigmaQtQuick::noImagesForNativeLayers()
     QTemporaryDir out;
     QVERIFY(out.isValid());
     QVERIFY(FigmaSynthetic::exportWith("QtQuick", &model, out.path()));
-    const QStringList images = writtenImages(out.path());
+    const QStringList images = FigmaSynthetic::writtenImages(out.path());
     QCOMPARE(images, QStringList { u"images/badge_image.png"_s });
     for (const QString &img : images) {
         const QString base = QFileInfo(img).completeBaseName().toLower().remove(u' ').remove(u'_').remove(u'-');
