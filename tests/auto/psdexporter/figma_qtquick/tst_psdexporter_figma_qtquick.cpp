@@ -13,6 +13,7 @@
 #include <QtQuick/QQuickView>
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGRendererInterface>
+#include <QDirIterator>
 #include <QtTest/QtTest>
 
 using namespace Qt::StringLiterals;
@@ -38,6 +39,8 @@ private slots:
     void initTestCase();
     void exportWithoutHints_data() { addSizeRows(); }
     void exportWithoutHints();
+    void noImagesForNativeLayers_data() { addSizeRows(); }
+    void noImagesForNativeLayers();
     void exportWithFolderIds_data() { addSizeRows(); }
     void exportWithFolderIds();
 
@@ -990,6 +993,51 @@ void tst_PsdExporterFigmaQtQuick::frameStroke()
              qPrintable(u"stroke band: %1 of %2 pixels ink"_s.arg(bandInk).arg(band)));
     QVERIFY2(outerClean * 10 >= outer * 7,
              qPrintable(u"outside the outline: %1 of %2 pixels clean"_s.arg(outerClean).arg(outer)));
+}
+
+namespace {
+// Every image file an export wrote (relative paths, sorted), found by suffix
+// anywhere under the output directory.
+QStringList writtenImages(const QString &dir)
+{
+    QStringList files;
+    const QStringList filters { u"*.png"_s, u"*.jpg"_s, u"*.jpeg"_s, u"*.webp"_s, u"*.bmp"_s, u"*.gif"_s, u"*.svg"_s };
+    QDirIterator it(dir, filters, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        files.append(QDir(dir).relativeFilePath(it.next()));
+    files.sort();
+    return files;
+}
+} // namespace
+
+// Rotated, arc and clip layers are native elements; the export must not write
+// an image file for any of them. The whole set of image files written is
+// compared with the list of genuine image layers (the picture of the Badge
+// image fill), and no file may carry the name of a rotated, arc or
+// rounded-clip layer (the Badge clip is covered by the set comparison, its
+// file being named after the image fill).
+void tst_PsdExporterFigmaQtQuick::noImagesForNativeLayers()
+{
+    QFETCH(int, size);
+    selectSize(size);
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, m_json, m_images.path()));
+    const QStringList native { u"Bar"_s, u"Tilt Up"_s, u"Tilt Down"_s, u"Tilt Point"_s, u"Arc"_s,
+                               u"Sector"_s, u"Frame A"_s, u"Frame B"_s, u"Card"_s };
+    for (const QString &name : native + QStringList { u"Badge"_s })
+        QVERIFY2(FigmaSynthetic::findLayer(&model, name).isValid(), qPrintable(name));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("QtQuick", &model, out.path()));
+    const QStringList images = writtenImages(out.path());
+    QCOMPARE(images, QStringList { u"images/badge_image.png"_s });
+    for (const QString &img : images) {
+        const QString base = QFileInfo(img).completeBaseName().toLower().remove(u' ').remove(u'_').remove(u'-');
+        for (const QString &name : native) {
+            const QString n = name.toLower().remove(u' ');
+            QVERIFY2(!base.contains(n), qPrintable(u"%1 is an image of layer %2"_s.arg(img, name)));
+        }
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaQtQuick)
