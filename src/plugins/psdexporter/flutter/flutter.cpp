@@ -27,6 +27,7 @@
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdGui/qpsdfontfeatures.h>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtPsdGui/qpsdadjustments.h>
@@ -988,7 +989,8 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     // Flutter slants the face when the family has no italic
     if (run.font.italic() || run.fauxItalic)
         style.properties.insert("fontStyle", "FontStyle.italic"_L1);
-    if (run.fontCaps == 1)
+    // Fonts without small capitals get them synthesised in outputText()
+    if (run.fontCaps == 1 && QtPsdGui::fontFeatureSubstitutesGlyphs(run.font, run.text, "smcp"))
         style.properties.insert("fontFeatures", "[FontFeature.enable('smcp')]"_L1);
 
     QColor textColor = run.color;
@@ -1230,8 +1232,31 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
     QList<Span> spans;
     for (const auto &run : runs) {
         QString runText = run.text;
-        if (run.fontCaps == 2)
+        if (run.fontCaps == 2) {
             runText = runText.toUpper();
+        } else if (run.fontCaps == 1
+                   && !QtPsdGui::fontFeatureSubstitutesGlyphs(run.font, run.text, "smcp")) {
+            // The font has no small capitals: lowercase letters become
+            // capitals at Photoshop's Small Cap Size (80%)
+            constexpr qreal smallCapScale = 0.8;
+            qsizetype i = 0;
+            while (i < runText.size()) {
+                const bool lower = runText.at(i).isLower();
+                qsizetype j = i + 1;
+                while (j < runText.size() && runText.at(j).isLower() == lower)
+                    j++;
+                Span span { run, runText.mid(i, j - i) };
+                span.run.fontCaps = 0;
+                if (lower) {
+                    span.text = span.text.toUpper();
+                    span.run.font.setPointSizeF(run.font.pointSizeF() * smallCapScale);
+                    span.run.lineHeight *= smallCapScale;
+                }
+                spans.append(span);
+                i = j;
+            }
+            continue;
+        }
         spans.append({ run, runText });
     }
     while (!spans.isEmpty()) {
