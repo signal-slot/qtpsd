@@ -73,6 +73,7 @@ private:
 private slots:
     void pills_data();
     void pills();
+    void rectangleAlpha();
 };
 
 void tst_PsdExporterFigmaSlint::initTestCase()
@@ -2033,6 +2034,75 @@ void tst_PsdExporterFigmaSlint::pills()
     // Nothing rasterized
     QVERIFY2(ex.images.isEmpty(), qPrintable(ex.images.join(u", "_s)));
     QVERIFY2(ex.imageSources.isEmpty(), qPrintable(ex.imageSources.join(u", "_s)));
+}
+
+// alpha.json: a SOLID paint with opacity 0.5 keeps its alpha in the Slint
+// colour of a Rectangle, a rounded Rectangle, an inside stroke (border-color)
+// and a frame fill, while an opaque fill is still written as #rrggbb.
+void tst_PsdExporterFigmaSlint::rectangleAlpha()
+{
+    const QString json = QFINDTESTDATA("../../shared/figma_synthetic/alpha.json");
+    QVERIFY2(!json.isEmpty(), "alpha.json not found");
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
+    QTemporaryDir out;
+    MaskExport ex;
+    QVERIFY(exportMasks(&model, &out, &ex));
+
+    // #rrggbbaa with the given colour and the alpha of a half opaque paint
+    const auto isHalf = [](const QString &value, const QColor &rgb) {
+        if (value.size() != 9 || !value.startsWith(rgb.name()))
+            return false;
+        const int a = value.mid(7).toInt(nullptr, 16);
+        return a == 127 || a == 128;
+    };
+    // Every property of an element named by its Slint size and type
+    const auto elements = [&](const QString &type, double w, double h) {
+        QList<const SlintElement *> found;
+        for (const auto &e : ex.els)
+            if (e.type == type && e.props.value("width"_L1) == w && e.props.value("height"_L1) == h)
+                found.append(&e);
+        return found;
+    };
+
+    const QColor red = QColor::fromRgbF(0.8, 0.2, 0.2);
+    const QColor green = QColor::fromRgbF(0.2, 0.6, 0.2);
+    const QColor blue = QColor::fromRgbF(0.2, 0.4, 0.8);
+
+    // Alpha Rect: plain Rectangle, no radius
+    bool rect = false, rounded = false, opaque = false, border = false, panel = false;
+    for (const auto &e : ex.els) {
+        if (e.type != u"Rectangle"_s)
+            continue;
+        const QString bg = e.raw.value(u"background"_s);
+        if (isHalf(bg, red) && !e.raw.contains(u"border-radius"_s))
+            rect = true;
+        if (isHalf(bg, green) && e.raw.contains(u"border-radius"_s))
+            rounded = true;
+        if (bg == blue.name() && e.props.value("width"_L1) == 100 && e.props.value("height"_L1) == 60)
+            opaque = true;
+        if (isHalf(e.raw.value(u"border-color"_s), blue))
+            border = true;
+        if (isHalf(bg, QColor::fromRgbF(0.1, 0.3, 0.7)))
+            panel = true;
+    }
+    QVERIFY2(rect, "Alpha Rect keeps the alpha of its fill");
+    QVERIFY2(rounded, "Alpha Rounded keeps the alpha of its fill");
+    QVERIFY2(border, "Alpha Border keeps the alpha of its inside stroke");
+    QVERIFY2(opaque, "Opaque Rect stays #rrggbb");
+    // The translucent frame fill is drawn by a Rectangle (the synthetic
+    // background shape) or the artboard background
+    QVERIFY2(panel || !elements(u"Rectangle"_s, 300, 120).isEmpty(), "Alpha Panel fill");
+    QVERIFY2(panel, "Alpha Panel keeps the alpha of its fill");
+
+    // No opaque version of a translucent colour is written for those shapes
+    for (const auto &e : ex.els) {
+        for (const QString &key : { u"background"_s, u"border-color"_s }) {
+            const QString v = e.raw.value(key);
+            QVERIFY2(v != red.name() && v != green.name(), qPrintable(key + u" "_s + v));
+        }
+    }
+    QVERIFY2(ex.images.isEmpty(), qPrintable(ex.images.join(u", "_s)));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlint)

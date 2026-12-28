@@ -721,7 +721,7 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
         artboard.type = "Rectangle"_L1;
         QRect bgRect(QPoint(0, 0), folder->artboardRect().size());
         outputRect(bgRect, &artboard);
-        artboard.properties.insert("background"_L1, folder->artboardBackground().name());
+        artboard.properties.insert("background"_L1, colorToSlint(folder->artboardBackground()));
         element->children.append(artboard);
     }
 
@@ -750,7 +750,7 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
             Element background;
             background.type = "Rectangle"_L1;
             outputRect(QRect(QPoint(0, 0), folderItem->rect().size()), &background);
-            background.properties.insert("background"_L1, masterFolder->artboardBackground().name());
+            background.properties.insert("background"_L1, colorToSlint(masterFolder->artboardBackground()));
             element->children.append(background);
         }
         ExportData copyExports;
@@ -822,7 +822,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                             artboard.type = "Rectangle"_L1;
                             QRect bgRect = computeBaseRect(index);
                             outputRect(bgRect, &artboard);
-                            artboard.properties.insert("background"_L1, f->artboardBackground().name());
+                            artboard.properties.insert("background"_L1, colorToSlint(f->artboardBackground()));
                             parent->children.append(artboard);
                         }
                         for (int i = model()->rowCount(index) - 1; i >= 0; i--) {
@@ -1372,7 +1372,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 const qreal dw = slintStrokeWidth(shape->pen(), unitScale, true);
                 outputRect(adjustRectForStroke(path.rect, shape->strokeAlignment(), dw), &element2);
                 element2.properties.insert("border-width", slintLength(dw));
-                element2.properties.insert("border-color", shape->pen().color().name());
+                element2.properties.insert("border-color", colorToSlint(shape->pen().color()));
             }
         }
         const auto *g = effectiveGradient(shape);
@@ -1424,7 +1424,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             }
         } else {
             if (shape->brush().style() == Qt::SolidPattern)
-                element2.properties.insert("background", shape->brush().color().name());
+                element2.properties.insert("background", colorToSlint(shape->brush().color()));
         }
         if (path.radius > 0) {
             // A radius beyond half the shorter side gives the same stadium
@@ -1625,7 +1625,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 break;
             }
         } else if (shape->brush().style() == Qt::SolidPattern) {
-            element2.properties.insert("background", shape->brush().color().name());
+            element2.properties.insert("background", colorToSlint(shape->brush().color()));
         }
         // No gradient and no solid colour (a pattern fill, a diamond
         // gradient or no fill at all): the rectangle stays without a fill
@@ -1721,7 +1721,7 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
             break;
         }
         wrapper.properties.insert("border-width", slintLength(bw));
-        wrapper.properties.insert("border-color", border->color().name());
+        wrapper.properties.insert("border-color", colorToSlint(border->color()));
         wrapper.properties.insert("background", "transparent");
         wrapper.children.append(*element);
         *element = wrapper;

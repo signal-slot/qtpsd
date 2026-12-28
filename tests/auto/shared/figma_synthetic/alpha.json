@@ -1,0 +1,491 @@
+{
+ "name": "SyntheticAlpha",
+ "lastModified": "2026-01-01T00:00:00Z",
+ "version": "1",
+ "role": "owner",
+ "document": {
+  "id": "0:0",
+  "name": "Document",
+  "type": "DOCUMENT",
+  "children": [
+   {
+    "id": "0:1",
+    "name": "Page 1",
+    "type": "CANVAS",
+    "backgroundColor": {
+     "r": 0.96,
+     "g": 0.96,
+     "b": 0.96,
+     "a": 1
+    },
+    "children": [
+     {
+      "id": "5:1",
+      "name": "Alpha Section",
+      "type": "SECTION",
+      "visible": true,
+      "strokeWeight": 1,
+      "blendMode": "PASS_THROUGH",
+      "constraints": {
+       "vertical": "TOP",
+       "horizontal": "LEFT"
+      },
+      "effects": [],
+      "absoluteBoundingBox": {
+       "x": 100,
+       "y": 100,
+       "width": 700,
+       "height": 400
+      },
+      "absoluteRenderBounds": {
+       "x": 100,
+       "y": 100,
+       "width": 700,
+       "height": 400
+      },
+      "size": {
+       "x": 700,
+       "y": 400
+      },
+      "relativeTransform": [
+       [
+        1,
+        0,
+        100
+       ],
+       [
+        0,
+        1,
+        100
+       ]
+      ],
+      "fills": [
+       {
+        "blendMode": "NORMAL",
+        "type": "SOLID",
+        "color": {
+         "r": 0.96,
+         "g": 0.96,
+         "b": 0.96,
+         "a": 1
+        }
+       }
+      ],
+      "strokes": [],
+      "sectionContentsHidden": false,
+      "children": [
+       {
+        "id": "5:2",
+        "name": "Alpha Frame",
+        "type": "FRAME",
+        "visible": true,
+        "strokeWeight": 1,
+        "strokeAlign": "INSIDE",
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "absoluteBoundingBox": {
+         "x": 140,
+         "y": 140,
+         "width": 500,
+         "height": 150
+        },
+        "absoluteRenderBounds": {
+         "x": 140,
+         "y": 140,
+         "width": 500,
+         "height": 150
+        },
+        "size": {
+         "x": 500,
+         "y": 150
+        },
+        "relativeTransform": [
+         [
+          1,
+          0,
+          40
+         ],
+         [
+          0,
+          1,
+          40
+         ]
+        ],
+        "fills": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 1,
+           "g": 1,
+           "b": 1,
+           "a": 1
+          }
+         }
+        ],
+        "strokes": [],
+        "clipsContent": false,
+        "children": [
+         {
+          "id": "5:3",
+          "name": "Alpha Rect",
+          "type": "RECTANGLE",
+          "visible": true,
+          "strokeWeight": 1,
+          "strokeAlign": "INSIDE",
+          "blendMode": "PASS_THROUGH",
+          "constraints": {
+           "vertical": "TOP",
+           "horizontal": "LEFT"
+          },
+          "effects": [],
+          "absoluteBoundingBox": {
+           "x": 160,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "absoluteRenderBounds": {
+           "x": 160,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "size": {
+           "x": 100,
+           "y": 60
+          },
+          "relativeTransform": [
+           [
+            1,
+            0,
+            20
+           ],
+           [
+            0,
+            1,
+            20
+           ]
+          ],
+          "fills": [
+           {
+            "blendMode": "NORMAL",
+            "type": "SOLID",
+            "color": {
+             "r": 0.8,
+             "g": 0.2,
+             "b": 0.2,
+             "a": 1
+            },
+            "opacity": 0.5
+           }
+          ],
+          "strokes": []
+         },
+         {
+          "id": "5:4",
+          "name": "Alpha Rounded",
+          "type": "RECTANGLE",
+          "visible": true,
+          "strokeWeight": 1,
+          "strokeAlign": "INSIDE",
+          "blendMode": "PASS_THROUGH",
+          "constraints": {
+           "vertical": "TOP",
+           "horizontal": "LEFT"
+          },
+          "effects": [],
+          "absoluteBoundingBox": {
+           "x": 280,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "absoluteRenderBounds": {
+           "x": 280,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "size": {
+           "x": 100,
+           "y": 60
+          },
+          "relativeTransform": [
+           [
+            1,
+            0,
+            140
+           ],
+           [
+            0,
+            1,
+            20
+           ]
+          ],
+          "fills": [
+           {
+            "blendMode": "NORMAL",
+            "type": "SOLID",
+            "color": {
+             "r": 0.2,
+             "g": 0.6,
+             "b": 0.2,
+             "a": 1
+            },
+            "opacity": 0.5
+           }
+          ],
+          "strokes": [],
+          "cornerRadius": 12,
+          "cornerSmoothing": 0
+         },
+         {
+          "id": "5:5",
+          "name": "Alpha Border",
+          "type": "RECTANGLE",
+          "visible": true,
+          "strokeWeight": 6,
+          "strokeAlign": "INSIDE",
+          "blendMode": "PASS_THROUGH",
+          "constraints": {
+           "vertical": "TOP",
+           "horizontal": "LEFT"
+          },
+          "effects": [],
+          "absoluteBoundingBox": {
+           "x": 400,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "absoluteRenderBounds": {
+           "x": 400,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "size": {
+           "x": 100,
+           "y": 60
+          },
+          "relativeTransform": [
+           [
+            1,
+            0,
+            260
+           ],
+           [
+            0,
+            1,
+            20
+           ]
+          ],
+          "fills": [
+           {
+            "blendMode": "NORMAL",
+            "type": "SOLID",
+            "color": {
+             "r": 1,
+             "g": 1,
+             "b": 1,
+             "a": 1
+            }
+           }
+          ],
+          "strokes": [
+           {
+            "blendMode": "NORMAL",
+            "type": "SOLID",
+            "color": {
+             "r": 0.2,
+             "g": 0.4,
+             "b": 0.8,
+             "a": 1
+            },
+            "opacity": 0.5
+           }
+          ]
+         },
+         {
+          "id": "5:6",
+          "name": "Opaque Rect",
+          "type": "RECTANGLE",
+          "visible": true,
+          "strokeWeight": 1,
+          "strokeAlign": "INSIDE",
+          "blendMode": "PASS_THROUGH",
+          "constraints": {
+           "vertical": "TOP",
+           "horizontal": "LEFT"
+          },
+          "effects": [],
+          "absoluteBoundingBox": {
+           "x": 520,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "absoluteRenderBounds": {
+           "x": 520,
+           "y": 160,
+           "width": 100,
+           "height": 60
+          },
+          "size": {
+           "x": 100,
+           "y": 60
+          },
+          "relativeTransform": [
+           [
+            1,
+            0,
+            380
+           ],
+           [
+            0,
+            1,
+            20
+           ]
+          ],
+          "fills": [
+           {
+            "blendMode": "NORMAL",
+            "type": "SOLID",
+            "color": {
+             "r": 0.2,
+             "g": 0.4,
+             "b": 0.8,
+             "a": 1
+            }
+           }
+          ],
+          "strokes": []
+         }
+        ]
+       },
+       {
+        "id": "5:7",
+        "name": "Alpha Panel",
+        "type": "FRAME",
+        "visible": true,
+        "strokeWeight": 1,
+        "strokeAlign": "INSIDE",
+        "blendMode": "PASS_THROUGH",
+        "constraints": {
+         "vertical": "TOP",
+         "horizontal": "LEFT"
+        },
+        "effects": [],
+        "absoluteBoundingBox": {
+         "x": 140,
+         "y": 320,
+         "width": 300,
+         "height": 120
+        },
+        "absoluteRenderBounds": {
+         "x": 140,
+         "y": 320,
+         "width": 300,
+         "height": 120
+        },
+        "size": {
+         "x": 300,
+         "y": 120
+        },
+        "relativeTransform": [
+         [
+          1,
+          0,
+          40
+         ],
+         [
+          0,
+          1,
+          220
+         ]
+        ],
+        "fills": [
+         {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": {
+           "r": 0.1,
+           "g": 0.3,
+           "b": 0.7,
+           "a": 1
+          },
+          "opacity": 0.5
+         }
+        ],
+        "strokes": [],
+        "clipsContent": false,
+        "children": [
+         {
+          "id": "5:8",
+          "name": "Panel Child",
+          "type": "RECTANGLE",
+          "visible": true,
+          "strokeWeight": 1,
+          "strokeAlign": "INSIDE",
+          "blendMode": "PASS_THROUGH",
+          "constraints": {
+           "vertical": "TOP",
+           "horizontal": "LEFT"
+          },
+          "effects": [],
+          "absoluteBoundingBox": {
+           "x": 160,
+           "y": 340,
+           "width": 60,
+           "height": 40
+          },
+          "absoluteRenderBounds": {
+           "x": 160,
+           "y": 340,
+           "width": 60,
+           "height": 40
+          },
+          "size": {
+           "x": 60,
+           "y": 40
+          },
+          "relativeTransform": [
+           [
+            1,
+            0,
+            20
+           ],
+           [
+            0,
+            1,
+            20
+           ]
+          ],
+          "fills": [
+           {
+            "blendMode": "NORMAL",
+            "type": "SOLID",
+            "color": {
+             "r": 0.9,
+             "g": 0.9,
+             "b": 0.1,
+             "a": 1
+            }
+           }
+          ],
+          "strokes": []
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}
