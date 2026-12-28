@@ -47,60 +47,60 @@ struct Row { const char *file; double floor; };
 
 // Floors are the measured score minus 1.5 (LVGL v9.4.0 through scripts/lvgl2png.sh, offscreen); 0 is smoke only.
 static const Row rows[] = {
-    {"fill/gradient_angle.psd", 98.5}, // measured 100.00
-    {"fill/gradient_diamond.psd", 98.5}, // measured 100.00 (four native quadrant gradients)
-    {"fill/gradient_dither.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_all_stacked.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_classic.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_classic_midpoint.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_linear.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_linear_reverse_dither.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_perceptual.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_perceptual_angle.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_perceptual_diamond.psd", 98.5}, // measured 100.00 (four native quadrant gradients)
-    {"fill/gradient_interp_perceptual_radial.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_perceptual_reflected.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_perceptual_scale_offset.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_smooth.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_smooth_transparency.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_stripes.psd", 98.5}, // measured 100.00
-    {"fill/gradient_interp_stripes_five.psd", 98.5}, // measured 100.00 (one solid lv_obj per stripe)
-    {"fill/gradient_interp_stripes_radial.psd", 98.5}, // measured 100.00
-    {"fill/gradient_linear.psd", 98.5}, // measured 100.00
-    {"fill/gradient_opacity_stops.psd", 98.5}, // measured 100.00
-    {"fill/gradient_radial.psd", 98.5}, // measured 100.00
-    {"fill/gradient_reflected.psd", 98.5}, // measured 100.00
-    {"fill/gradient_three_stops.psd", 98.5}, // measured 100.00
-    {"fill/multiple_solid_colors.psd", 98.5}, // measured 100.00
-    {"fill/opacity.psd", 98.5}, // measured 100.00
-    {"fill/opacity_1.psd", 98.5}, // measured 100.00
-    {"fill/pattern.psd", 98.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
-    {"fill/pattern_angle_0.psd", 98.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
-    {"fill/pattern_angle_30.psd", 98.49}, // measured 99.99 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
-    {"fill/pattern_angle_45_scale_50.psd", 98.48}, // measured 99.98 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
-    {"fill/pattern_angle_negative_scale_200.psd", 98.42}, // measured 99.92 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
-    {"fill/solid_color_fill.psd", 98.5}, // measured 100.00
-    {"fill/vs_opacity.psd", 98.5}, // measured 100.00
-    {"shape/circle.psd", 98.5}, // measured 100.00
-    {"shape/ellipse.psd", 98.5}, // measured 100.00
-    {"shape/ellipse_tall.psd", 98.07}, // measured 99.57; vector-drawn ellipse (was 88.00 as a stadium)
-    {"shape/ellipse_wide.psd", 98.17}, // measured 99.67; vector-drawn ellipse (was 88.89 as a stadium)
-    {"shape/gradient_fill.psd", 98.5}, // measured 100.00
-    {"shape/gradient_fill_perceptual.psd", 98.5}, // measured 100.00
-    {"shape/gradient_fill_stripes.psd", 98.5}, // measured 100.00
-    {"shape/multiple_on_layer.psd", 98.5}, // measured 100.00; vector-drawn path (was 3.31 as an empty object)
-    {"shape/multiple_paths.psd", 98.5}, // measured 100.00
-    {"shape/no_fill.psd", 98.5}, // measured 100.00
-    {"shape/path_bezier.psd", 98.5}, // measured 100.00
-    {"shape/pattern_fill_angle.psd", 98.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
-    {"shape/rect_full.psd", 98.5}, // measured 100.00
-    {"shape/rect_small.psd", 98.5}, // measured 100.00
-    {"shape/saved_path.psd", 98.5}, // measured 100.00
-    {"shape/square.psd", 98.5}, // measured 100.00
-    {"shape/stroke_gradient.psd", 89.38}, // measured 90.88; reported omission: Gradient Stroke: gradient stroke
-    {"shape/stroke_gradient_perceptual.psd", 72.04}, // measured 73.54; reported omission: Rectangle 1: gradient stroke
-    {"shape/stroke_pattern_angle.psd", 87.95}, // measured 89.45; reported omission: Ellipse 1: pattern stroke
-    {"shape/vector_stroke.psd", 98.5}, // measured 100.00
+    {"fill/gradient_angle.psd", 99.5}, // measured 100.00
+    {"fill/gradient_diamond.psd", 99.5}, // measured 100.00 (four native quadrant gradients)
+    {"fill/gradient_dither.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_all_stacked.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_classic.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_classic_midpoint.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_linear.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_linear_reverse_dither.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_perceptual.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_perceptual_angle.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_perceptual_diamond.psd", 99.5}, // measured 100.00 (four native quadrant gradients)
+    {"fill/gradient_interp_perceptual_radial.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_perceptual_reflected.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_perceptual_scale_offset.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_smooth.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_smooth_transparency.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_stripes.psd", 99.5}, // measured 100.00
+    {"fill/gradient_interp_stripes_five.psd", 99.5}, // measured 100.00 (one solid lv_obj per stripe)
+    {"fill/gradient_interp_stripes_radial.psd", 99.5}, // measured 100.00
+    {"fill/gradient_linear.psd", 99.5}, // measured 100.00
+    {"fill/gradient_opacity_stops.psd", 99.5}, // measured 100.00
+    {"fill/gradient_radial.psd", 99.5}, // measured 100.00
+    {"fill/gradient_reflected.psd", 99.5}, // measured 100.00
+    {"fill/gradient_three_stops.psd", 99.5}, // measured 100.00
+    {"fill/multiple_solid_colors.psd", 99.5}, // measured 100.00
+    {"fill/opacity.psd", 99.5}, // measured 100.00
+    {"fill/opacity_1.psd", 99.5}, // measured 100.00
+    {"fill/pattern.psd", 99.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_0.psd", 99.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_30.psd", 99.49}, // measured 99.99 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_45_scale_50.psd", 99.48}, // measured 99.98 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/pattern_angle_negative_scale_200.psd", 99.42}, // measured 99.92 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"fill/solid_color_fill.psd", 99.5}, // measured 100.00
+    {"fill/vs_opacity.psd", 99.5}, // measured 100.00
+    {"shape/circle.psd", 99.5}, // measured 100.00
+    {"shape/ellipse.psd", 99.5}, // measured 100.00
+    {"shape/ellipse_tall.psd", 99.07}, // measured 99.57; vector-drawn ellipse (was 88.00 as a stadium)
+    {"shape/ellipse_wide.psd", 99.17}, // measured 99.67; vector-drawn ellipse (was 88.89 as a stadium)
+    {"shape/gradient_fill.psd", 99.5}, // measured 100.00
+    {"shape/gradient_fill_perceptual.psd", 99.5}, // measured 100.00
+    {"shape/gradient_fill_stripes.psd", 99.5}, // measured 100.00
+    {"shape/multiple_on_layer.psd", 99.5}, // measured 100.00; vector-drawn path (was 3.31 as an empty object)
+    {"shape/multiple_paths.psd", 99.5}, // measured 100.00
+    {"shape/no_fill.psd", 99.5}, // measured 100.00
+    {"shape/path_bezier.psd", 99.5}, // measured 100.00
+    {"shape/pattern_fill_angle.psd", 99.5}, // measured 100.00 (tiled bg_image of the pattern tile, rotated and scaled by style transforms)
+    {"shape/rect_full.psd", 99.5}, // measured 100.00
+    {"shape/rect_small.psd", 99.5}, // measured 100.00
+    {"shape/saved_path.psd", 99.5}, // measured 100.00
+    {"shape/square.psd", 99.5}, // measured 100.00
+    {"shape/stroke_gradient.psd", 90.38}, // measured 90.88; reported omission: Gradient Stroke: gradient stroke
+    {"shape/stroke_gradient_perceptual.psd", 73.04}, // measured 73.54; reported omission: Rectangle 1: gradient stroke
+    {"shape/stroke_pattern_angle.psd", 88.95}, // measured 89.45; reported omission: Ellipse 1: pattern stroke
+    {"shape/vector_stroke.psd", 99.5}, // measured 100.00
 };
 
 void tst_LvglGuardFillsShapes::initTestCase()
