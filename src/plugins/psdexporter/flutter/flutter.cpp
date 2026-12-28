@@ -136,6 +136,11 @@ private:
     // Layer mask and vector mask density of a shape layer, applied to the
     // element outputShape() produced
     bool outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    // Raster (user) layer mask of a shape, text or group layer: the mask
+    // channel of the file as an alpha image asset, composited over the
+    // element with BlendMode.dstIn (PsdMaskGroup / PsdMaskApply). positioned
+    // is the Positioned the element goes in, or null when it has none.
+    void outputLayerMask(const QModelIndex &index, Element *element, const Element *positioned, ImportData *imports) const;
 
     // Reports the attributes of the layer at index that no output function
     // draws (reportUnsupported); the element itself stays
@@ -157,6 +162,7 @@ private:
     mutable QPersistentModelIndex m_clipGroupBase;
     mutable bool m_needsBlendShaderWidget = false;
     mutable bool m_needsAdjustmentWidget = false;
+    mutable bool m_needsMaskWidget = false;
 };
 
 Q_DECLARE_METATYPE(QPsdExporterFlutterPlugin::Element)
@@ -556,6 +562,71 @@ class _PsdClipLayerRender extends RenderProxyBox {
 )";
     }
 
+    if (m_needsMaskWidget) {
+        out << R"(
+// A layer with a raster layer mask: its content and the PsdMaskApply that
+// carries the mask are painted in an isolated layer, so the mask only cuts
+// this layer and never the backdrop
+class PsdMaskGroup extends SingleChildRenderObjectWidget {
+  const PsdMaskGroup({super.key, super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _PsdMaskGroupRender();
+}
+
+class _PsdMaskGroupRender extends RenderProxyBox {
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    context.canvas.saveLayer(null, Paint());
+    context.paintChild(child!, offset);
+    context.canvas.restore();
+  }
+}
+
+// The layer mask: keeps what is painted before it in the PsdMaskGroup by the
+// alpha of its child (the mask image, laid out on the mask's rect) and by
+// `outside` (the mask's default colour) everywhere else
+class PsdMaskApply extends SingleChildRenderObjectWidget {
+  const PsdMaskApply({super.key, this.outside = 0.0, super.child});
+
+  final double outside;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _PsdMaskApplyRender(outside);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdMaskApplyRender renderObject) {
+    renderObject.outside = outside;
+  }
+}
+
+class _PsdMaskApplyRender extends RenderProxyBox {
+  _PsdMaskApplyRender(this._outside);
+
+  double _outside;
+  set outside(double value) {
+    if (value == _outside) return;
+    _outside = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final canvas = context.canvas;
+    canvas.saveLayer(null, Paint()..blendMode = BlendMode.dstIn);
+    if (_outside > 0) {
+      canvas.drawPaint(Paint()..color = Color.fromRGBO(0, 0, 0, _outside));
+      canvas.drawRect(offset & size, Paint()..blendMode = BlendMode.clear);
+    }
+    if (child != null) context.paintChild(child!, offset);
+    canvas.restore();
+  }
+}
+)";
+    }
     return true;
 }
 
@@ -1769,10 +1840,7 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
         return false;
     const QRect rect = shape->rect();
 
-    // A user (raster) layer mask: Flutter has no vector equivalent. The
-    // shape stays native and unmasked.
-    if (!shape->layerMask().isNull())
-        reportUnsupported(shape, u"layer mask"_s);
+    // A user (raster) layer mask is applied by outputLayerMask
 
     // Vector mask density: a shape is its fill clipped by the vector mask.
     // Below full density Photoshop shows the fill outside the vector mask
@@ -1860,6 +1928,81 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     stack.children.append(inside);
     *element = stack;
     return true;
+}
+
+void QPsdExporterFlutterPlugin::outputLayerMask(const QModelIndex &index, Element *element, const Element *positioned, ImportData *imports) const
+{
+    const auto *item = model()->layerItem(index);
+    // PsdGui leaves a disabled mask (and the rasterized vector mask) null
+    const QImage layerMask = item ? item->layerMask().convertToFormat(QImage::Format_Grayscale8) : QImage();
+    if (layerMask.isNull())
+        return;
+    // The mask rect is in canvas coordinates, and so is the Stack the layer
+    // is placed in, except for compacted or merged trees
+    if (makeCompact || indexMergeMap.key(index).isValid()) {
+        reportUnsupported(item, u"layer mask"_s);
+        return;
+    }
+
+    // Density scales how much the mask hides (as QPsdImageItem does)
+    const int density = item->layerMaskDensity();
+    const auto coverage = [density](int value) {
+        return 255 - density * (255 - value) / 255;
+    };
+    QImage maskAlpha(layerMask.size(), QImage::Format_ARGB32);
+    for (int y = 0; y < maskAlpha.height(); ++y) {
+        const uchar *src = layerMask.constScanLine(y);
+        auto *dst = reinterpret_cast<QRgb *>(maskAlpha.scanLine(y));
+        for (int x = 0; x < maskAlpha.width(); ++x)
+            dst[x] = qRgba(0, 0, 0, coverage(src[x]));
+    }
+    const QString name = imageStore.save(imageFileName(item->name() + "_mask"_L1, "PNG"_L1), maskAlpha, "PNG");
+    if (name.isEmpty()) {
+        reportUnsupported(item, u"layer mask"_s);
+        return;
+    }
+
+    // The element's frame: the Positioned it goes in, or the parent Stack
+    qreal frameLeft = 0;
+    qreal frameTop = 0;
+    if (positioned) {
+        frameLeft = positioned->properties.value("left"_L1).toDouble();
+        frameTop = positioned->properties.value("top"_L1).toDouble();
+    }
+    const QRect maskRect = item->layerMaskRect();
+
+    Element maskImage;
+    maskImage.type = "Image.asset"_L1;
+    maskImage.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+    maskImage.properties.insert("fit"_L1, "BoxFit.fill"_L1);
+
+    Element apply;
+    apply.type = "PsdMaskApply"_L1;
+    apply.properties.insert("outside"_L1, coverage(item->layerMaskDefaultColor()) / 255.0);
+    apply.properties.insert("child"_L1, QVariant::fromValue(maskImage));
+
+    Element maskPositioned;
+    maskPositioned.type = "Positioned"_L1;
+    maskPositioned.properties.insert("left"_L1, maskRect.x() * horizontalScale - frameLeft);
+    maskPositioned.properties.insert("top"_L1, maskRect.y() * verticalScale - frameTop);
+    maskPositioned.properties.insert("width"_L1, maskAlpha.width() * horizontalScale);
+    maskPositioned.properties.insert("height"_L1, maskAlpha.height() * verticalScale);
+    maskPositioned.properties.insert("child"_L1, QVariant::fromValue(apply));
+
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    if (positioned)
+        stack.properties.insert("fit"_L1, "StackFit.expand"_L1);
+    stack.children.append(*element);
+    stack.children.append(maskPositioned);
+
+    Element group;
+    group.type = "PsdMaskGroup"_L1;
+    group.properties.insert("child"_L1, QVariant::fromValue(stack));
+    *element = group;
+    imports->insert("package:flutter/rendering.dart");
+    m_needsMaskWidget = true;
 }
 
 bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const
@@ -2792,11 +2935,8 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
 
-    // A raster mask is applied to the pixels of image layers and reported
-    // for shapes by outputShapeMasks; the others have no place for it
-    if (!item->layerMask().isNull()
-        && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder))
-        reportUnsupported(item, u"layer mask"_s);
+    // A raster mask is applied to the pixels of image layers and drawn
+    // over shape, text and group layers by outputLayerMask
     // A shape's vector mask is its geometry
     if (type != QPsdAbstractLayerItem::Shape
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
@@ -2940,6 +3080,12 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         default:
             break;
         }
+
+        // The raster layer mask cuts the layer's own content (its fill,
+        // pattern, stroke and effects), inside its opacity and blend
+        // wrappers. Image layers carry it in their pixels.
+        if (item->type() != QPsdAbstractLayerItem::Image)
+            outputLayerMask(index, &element, existsPositioned ? &positionedElement : nullptr, imports);
 
         Element *pElement = &element;
 
@@ -3328,6 +3474,7 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     m_clipGroupBase = QPersistentModelIndex();
     m_needsBlendShaderWidget = false;
     m_needsAdjustmentWidget = false;
+    m_needsMaskWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
         if (!traverseTree(childIndex, &container, &imports, &exports, std::nullopt))
