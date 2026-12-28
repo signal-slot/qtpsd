@@ -171,6 +171,10 @@ protected:
     // Clipping base layer (source model index) -> id of its element, for
     // the masks of the layers clipped to it
     mutable QHash<QPersistentModelIndex, QString> m_clipBaseIds;
+    // Inside the master content drawn inline in a component instance
+    // (outputFolder): the content is a second copy of the master's layers,
+    // so their export ids are left out
+    mutable int m_inlinedInstanceDepth = 0;
     mutable bool m_needsBlendShader = false;
     mutable bool m_needsAdjustmentShader = false;
     // True once any saved QML file imports QtQuick.Controls. Lets the Qt for
