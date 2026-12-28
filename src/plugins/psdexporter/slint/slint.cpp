@@ -1941,7 +1941,7 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                 // and joins (stroke-line-cap, stroke-line-join); a
                 // Rectangle's border has mitred corners only. A Path centres
                 // the stroke on the outline; a Rectangle's border and a
-                // Path's stroke take the colour without its alpha
+                // Path's stroke take the colour with its alpha
                 const bool isPath = path.type == QPsdAbstractLayerItem::PathInfo::Path;
                 if (pen.style() != Qt::SolidLine)
                     reportUnsupported(shape, u"stroke dash"_s);
@@ -1957,8 +1957,6 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                     else if (shape->strokeAlignment() == QPsdShapeLayerItem::StrokeOutside)
                         reportUnsupported(shape, u"stroke alignment Outside"_s);
                 }
-                if (pen.color().alpha() < 255)
-                    reportUnsupported(shape, u"stroke opacity"_s);
             }
         }
     }

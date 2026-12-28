@@ -30,6 +30,7 @@ private slots:
     void strokeOpacityKept();
     void fillAndStrokeUnchanged();
     void noImagesNoReports();
+    void borderOpacityNotReported();
 
 private:
     struct Element { QString text; QHash<QString, QString> props; int childPaths = 0; };
@@ -208,6 +209,34 @@ void tst_PsdExporterFigmaSlintStrokes::noImagesNoReports()
     QVERIFY2(images.isEmpty(), qPrintable(images.join(u", "_s)));
     for (const char *name : { "Stroke Check", "Stroke Ring", "Stroke Frame Rotated", "Stroke Gradient" })
         QVERIFY2(!m_reported.contains(QString::fromLatin1(name) + u"\tstroke"_s), qPrintable(m_reported));
+}
+
+// A Rectangle border with a stroke opacity (alpha.json, "Alpha Border", 0.5)
+// writes it in border-color, so no "stroke opacity" omission is reported
+void tst_PsdExporterFigmaSlintStrokes::borderOpacityNotReported()
+{
+    const QString json = QFINDTESTDATA("../../shared/figma_synthetic/alpha.json");
+    QVERIFY2(!json.isEmpty(), "alpha.json not found");
+    QPsdExporterTreeItemModel model;
+    QVERIFY(FigmaSynthetic::importDocument(&model, json, m_images.path()));
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
+    QFile slint(out.filePath(u"MainWindow.slint"_s));
+    QVERIFY(slint.open(QIODevice::ReadOnly));
+    const QString src = QString::fromUtf8(slint.readAll()).replace(u"\r\n"_s, u"\n"_s);
+
+    // #3366cc at half opacity: #rrggbbaa with alpha 0x7f or 0x80
+    static const QRegularExpression border(u"border-color: #3366cc(7f|80);"_s);
+    QVERIFY2(border.match(src).hasMatch(), "border-color keeps the alpha");
+    QVERIFY2(!src.contains(u"border-color: #3366cc;"_s), "no opaque border-color");
+
+    QString reported;
+    QFile report(out.filePath(u"unsupported_attributes.txt"_s));
+    if (report.open(QIODevice::ReadOnly))
+        reported = QString::fromUtf8(report.readAll());
+    QVERIFY2(!reported.contains(u"stroke opacity"_s), qPrintable(reported));
+    QVERIFY2(!reported.contains(u"Alpha Border\t"_s), qPrintable(reported));
 }
 
 QTEST_MAIN(tst_PsdExporterFigmaSlintStrokes)
