@@ -62,8 +62,8 @@ private:
         bool hasLvglSource = false;
         bool hasReactNativeSource = false;
 
-        // 0 = native elements, 1 = individual layers baked from the merged
-        // image, 2 = whole document exported as the merged image
+        // 0 = native elements, 1 = *_baked.* layer images (none expected),
+        // 2 = whole document exported as the merged image
         int slintBakeState = 0;
         int flutterBakeState = 0;
         int lvglBakeState = 0;
@@ -997,7 +997,7 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
            << QString::number(lvAvg, 'f', 2) << "% |"
            << rnCell(u' ' + QString::number(rnAvg, 'f', 2) + u'%') << "\n";
 
-    // Transparency: how many documents rely on the Photoshop-merged raster
+    // Transparency: how many documents hold merged-image or *_baked.* files
     int slPartial = 0, slBaked = 0, flPartial = 0, flBaked = 0, lvPartial = 0, lvBaked = 0, rnPartial = 0, rnBaked = 0;
     for (const auto &result : results) {
         slPartial += result.slintBakeState == 1;
@@ -1013,9 +1013,17 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
            << rnCell(u' ' + QString::number(rnPartial)) << "\n";
     stream << "| Fully baked docs | - | - | " << slBaked << " | " << flBaked << " | " << lvBaked << " |"
            << rnCell(u' ' + QString::number(rnBaked)) << "\n\n";
-    stream << "*baked* cells export the Photoshop-merged raster for the whole document, "
-              "*partial* cells replace only unexpressible layers with their merged region; "
-              "their similarity measures output fidelity, not native feature support. "
+    stream << "Exporters do not rasterize (bake to an image) what a target cannot express "
+              "natively: the element is kept, and the unsupported attribute is left out and "
+              "reported in `unsupported_attributes.txt` (see the [export policy](export_policy.md)). "
+              "Scores are therefore lower than in reports made before this policy, "
+              "and that is correct.\n\n";
+    stream << "*baked* cells hold Photoshop's merged image as the whole document "
+              "(`merged.png`). That is the allowed exception for a PSD without layers; "
+              "the Slint, Flutter and LVGL exporters also write it when no layer produced "
+              "an element. Their similarity does not measure native feature support. "
+              "*partial* cells hold a `*_baked.*` image of single layers: no exporter should "
+              "write one, so a non-zero count reveals a leftover fallback. "
               "QPsdView renders documents with adjustment layers or CMYK color from the "
               "merged composite by design.\n\n";
 
@@ -1303,7 +1311,7 @@ void tst_PsdExporterSimilarity::generateReport()
         result.hasLvglSource = QFileInfo::exists(lvglSourceAbs);
         result.hasReactNativeSource = QFileInfo::exists(reactNativeSourceAbs);
 
-        // Classify how much of the export is baked from the merged image
+        // Classify whether the export holds merged-image or *_baked.* files
         auto bakeState = [&](const QString &exporterDir, const QString &imagesSub) -> int {
             const QString imagesDir = m_outputBaseDir + "/exports/" + m_sourceId + "/"
                 + relNoExt + "/" + exporterDir + "/" + imagesSub;
