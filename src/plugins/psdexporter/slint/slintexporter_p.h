@@ -1,0 +1,177 @@
+// Copyright (C) 2024 Signal Slot Inc.
+// SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+
+#ifndef SLINTEXPORTER_P_H
+#define SLINTEXPORTER_P_H
+
+//
+//  W A R N I N G
+//  -------------
+//
+// This file is not part of the Qt API.  It exists purely as an
+// implementation detail.  This header file may change from version to
+// version without notice, or even be removed.
+//
+// We mean it.
+//
+
+#include <QtPsdExporter/qpsdexporterplugin.h>
+#include <QtPsdExporter/qpsdimagestore.h>
+
+#include <QtGui/QPainterPath>
+#include <QtGui/QPen>
+
+#include <optional>
+
+QT_BEGIN_NAMESPACE
+
+// Whole pixels; left for text metrics (font-size, letter-spacing) and
+// shadow offsets and blur. Geometry and stroke lengths use slintLength().
+#define ARGF(x) arg(qRound(x))
+
+// What Slint draws natively: Normal blending only, no adjustment layers, no
+// clipping masks, no layer masks on vector elements, texts or groups, vector
+// masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
+// effects only a drop shadow on rectangles and texts and the stroke of an
+// image layer. What Slint cannot draw stays unsupported: the layer keeps its
+// native element, only the attribute is left out and reported
+// (reportUnsupported). Nothing is baked from the Photoshop-merged composite.
+
+// The helpers shared by the files of the exporter. A unity build merges these
+// files into one, so every helper has a name of its own in this namespace.
+namespace SlintExport {
+
+// slint.cpp
+QString slintPathNumber(qreal v);
+QString slintLength(qreal v);
+QString colorToSlint(const QColor &color);
+
+// slinttext.cpp
+
+// A rotated text that Slint draws natively with transform-rotation: its
+// transform() is a rotation with at most a uniform scale, and bounds() is the
+// unrotated text box in text space, i.e. transform() maps bounds() onto the
+// layer's rect() (rotated texts of the Figma importer). The text box is
+// bounds() scaled by the uniform scale, its top-left corner lands on
+// transform().map(bounds().topLeft()) and it turns by rotationAngle() about
+// that corner. Rotated PSD texts carry their document-space bounding box in
+// bounds() instead, do not pass the test and keep their output (the text
+// transform is reported as omitted).
+struct SlintTextRotation {
+    QPointF topLeft; // document coordinates
+    QSizeF size;
+    qreal angle = 0; // degrees, clockwise on screen
+};
+
+std::optional<SlintTextRotation> slintTextRotation(const QPsdTextLayerItem *text);
+
+// slintstroke.cpp
+qreal slintStrokeWidth(const QPen &pen, qreal unitScale, bool minimumOne);
+bool slintPlainPen(const QPen &pen);
+
+// slintgradient.cpp
+enum class SlintGradientTarget { Background, PathFill };
+QString slintGradientBrush(const QGradient *gradient, SlintGradientTarget target);
+
+// slinteffects.cpp
+
+// One enabled layer effect of a layer
+enum class SlintEffect {
+    DropShadow, InnerShadow, OuterGlow, InnerGlow, BevelEmboss, Satin,
+    ColorOverlay, GradientOverlay, PatternOverlay, Stroke,
+};
+
+QString slintEffectName(SlintEffect effect);
+QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item);
+
+// slintmask.cpp
+
+// A vector mask Slint clips to natively: a Rectangle with clip: true at the
+// mask's rect, with border-radius or the four border-*-radius properties.
+// rect is relative to the layer's rect().topLeft(), like the mask itself.
+struct SlintClip {
+    QRectF rect;
+    qreal radii[4] = { 0, 0, 0, 0 }; // top-left, top-right, bottom-right, bottom-left
+};
+
+std::optional<SlintClip> slintMaskClip(const QPsdAbstractLayerItem *item);
+bool slintFolderClips(const QPsdAbstractLayerItem *item);
+
+// slintblend.cpp
+QString slintBlendName(QPsdBlend::Mode mode);
+bool slintIsPlainBlend(QPsdBlend::Mode mode);
+QString slintAdjustmentName(const QByteArray &key);
+
+} // namespace SlintExport
+
+class QPsdExporterSlintPlugin : public QPsdExporterPlugin
+{
+    Q_OBJECT
+    Q_PLUGIN_METADATA(IID "org.qt-project.Qt.QPsdExporterFactoryInterface" FILE "slint.json")
+public:
+    int priority() const override { return 10; }
+    QIcon icon() const override {
+        return QIcon(":/slint/slint.png");
+    }
+    QString name() const override {
+        return tr("&Slint");
+    }
+    ExportType exportType() const override { return QPsdExporterPlugin::Directory; }
+
+    bool exportTo(const QPsdExporterTreeItemModel *model, const QString &to, const ExportConfig &config) const override;
+
+private:
+    struct Element {
+        QString type;
+        QString id;
+        QVariantHash properties;
+        QList<Element> children;
+    };
+
+    using ImportData = QHash<QString, QSet<QString>>;
+    struct Export {
+        QString type;
+        QString id;
+        QString name;
+        QVariant value;
+    };
+    using ExportData = QList<Export>;
+    bool traverseTree(const QModelIndex &index, Element *, ImportData *, ExportData *, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> = std::nullopt) const;
+    bool converTo(Element *element, ImportData *imports, const QPsdExporterTreeItemModel::ExportHint &hint) const;
+    bool outputPath(const QPainterPath &path, Element *element) const;
+
+    bool outputRect(const QRectF &rect, Element *element, bool skipEmpty = false) const;
+    bool outputBase(const QModelIndex &index, Element *element, ImportData *imports, QRect rectBounds = {}) const;
+    bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
+    bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
+    // The stroke of a rectangle shape as the border of its Rectangle, and the
+    // stroke of a path shape on its Path (slintstroke.cpp)
+    void outputShapeBorder(const QPsdShapeLayerItem *shape, Element *element) const;
+    void outputPathStroke(const QPsdShapeLayerItem *shape, Element *element) const;
+    // The drop shadow of a rectangle shape (slinteffects.cpp)
+    void outputShapeShadow(const QPsdShapeLayerItem *shape, Element *element) const;
+    bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    void outputClip(const SlintExport::SlintClip &clip, Element *element) const;
+    void wrapInClip(const QModelIndex &index, const SlintExport::SlintClip &clip, Element *element) const;
+    // What the output functions drew of the current layer's attributes,
+    // reset by traverseTree() for every layer it emits
+    struct Drawn {
+        bool dropShadow = false; // a drop shadow on a Rectangle or Text
+        bool stroke = false;     // the stroke effect as a border
+        bool groupClip = false;  // the vector mask drawn as a native clip
+    };
+    mutable Drawn drawn;
+    // Inside the master content of an instance (outputFolder): the content
+    // is a second copy, so its export ids are left out
+    mutable int inlinedInstanceDepth = 0;
+    void reportOmissions(const QModelIndex &index) const;
+    void reportTextOmissions(const QPsdTextLayerItem *text) const;
+    void reportShapeOmissions(const QPsdShapeLayerItem *shape) const;
+
+    bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
+};
+
+QT_END_NAMESPACE
+
+#endif // SLINTEXPORTER_P_H
