@@ -141,7 +141,7 @@ void tst_PsdExporterLvglCanvasFont::canvasFont()
     QVERIFY(QPsdExporterPlugin::plugin("LVGL")->exportTo(&model, dir.absolutePath(), config));
     QFile file(dir.filePath(u"main_screen.c"_s));
     QVERIFY(file.open(QFile::ReadOnly));
-    const QString code = QString::fromUtf8(file.readAll());
+    const QString code = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     // Screen of the document's size
     QVERIFY2(code.contains(u"main_screen_width = %1;"_s.arg(model.size().width())), "screen width");

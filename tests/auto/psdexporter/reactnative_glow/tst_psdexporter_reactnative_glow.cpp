@@ -78,7 +78,7 @@ static QString readComponents(const QString &exportDir)
     while (it.hasNext()) {
         QFile f(it.next());
         if (f.open(QIODevice::ReadOnly | QIODevice::Text))
-            all += QString::fromUtf8(f.readAll());
+            all += QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     }
     return all;
 }
@@ -203,7 +203,7 @@ void tst_ReactNativeGlow::componentGlow()
     QCOMPARE(ReactNativeReport::reported(plugin), QString());
     QFile component(out.filePath(u"components/GlowComponent.tsx"_s));
     QVERIFY2(component.open(QIODevice::ReadOnly | QIODevice::Text), "no component written");
-    const QString tsx = QString::fromUtf8(component.readAll());
+    const QString tsx = QString::fromUtf8(component.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QVERIFY2(tsx.contains(u"<Filter id=\"innerGlow"_s), "the component lost the inner glow");
     QVERIFY2(tsx.contains(u"from 'react-native-svg'"_s), "the component does not import react-native-svg");
     QVERIFY2(tsx.contains(u"<Image"_s), "the component lost the image");

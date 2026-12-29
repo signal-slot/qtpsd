@@ -105,7 +105,7 @@ tst_QtQuickFillsPolicy::Export tst_QtQuickFillsPolicy::exportPsd(const QString &
             // CRLF on Windows; the patterns below expect \n
             QFile file(path);
             if (file.open(QIODevice::ReadOnly | QIODevice::Text))
-                result.qml += QString::fromUtf8(file.readAll());
+                result.qml += QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
         } else if (path.endsWith(".png"_L1)) {
             result.images.append(relative);
         }
@@ -113,7 +113,7 @@ tst_QtQuickFillsPolicy::Export tst_QtQuickFillsPolicy::exportPsd(const QString &
     result.images.sort();
     QFile report(QDir(result.dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     if (report.open(QIODevice::ReadOnly | QIODevice::Text))
-        result.reportFile = QString::fromUtf8(report.readAll());
+        result.reportFile = QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     return result;
 }
 

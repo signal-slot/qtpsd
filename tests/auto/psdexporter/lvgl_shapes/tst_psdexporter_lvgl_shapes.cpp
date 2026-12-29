@@ -92,7 +92,7 @@ QString tst_PsdExporterLvglShapes::exportFile(const QString &rel, const QDir &ou
     QFile f(out.filePath("main_screen.c"));
     if (!f.open(QFile::ReadOnly | QFile::Text))
         return {};
-    return QString::fromUtf8(f.readAll());
+    return QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 void tst_PsdExporterLvglShapes::noFill()
@@ -148,7 +148,7 @@ tst_PsdExporterLvglShapes::ShapeExport tst_PsdExporterLvglShapes::exportShape(co
     e.pngs = QDir(out.filePath("images")).entryList({ "*.png" }, QDir::Files);
     QFile f(out.filePath("main_screen.c"));
     if (f.open(QFile::ReadOnly | QFile::Text))
-        e.code = QString::fromUtf8(f.readAll());
+        e.code = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     return e;
 }
 

@@ -117,7 +117,7 @@ QString tst_QtQuickLayerMasks::readQml(const QString &dir)
     QFile file(dir + "/MainWindow.ui.qml"_L1);
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(file.readAll());
+    return QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 QList<const QPsdAbstractLayerItem *> tst_QtQuickLayerMasks::maskedLayers(const QPsdGuiLayerTreeItemModel &model,
@@ -166,7 +166,7 @@ QImage tst_QtQuickLayerMasks::render(const QString &dir, const QSize &size) cons
         QFile file(qmlPath);
         if (!file.open(QIODevice::ReadWrite))
             return {};
-        QString qml = QString::fromUtf8(file.readAll());
+        QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
         qml.remove(QRegularExpression("layer\\.effect: MultiEffect \\{[^}]*\\}"_L1));
         qml.remove(QRegularExpression("layer\\.enabled: true"_L1));
         file.resize(0);

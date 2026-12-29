@@ -358,7 +358,7 @@ void tst_PsdExporterPolicy::omissionReported()
     // The report file has the exact line
     QFile file(QDir(r.dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.fileName() + u" not written"_s));
-    const QStringList lines = QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts);
+    const QStringList lines = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n', Qt::SkipEmptyParts);
     QVERIFY2(lines.contains(layer + u'\t' + attribute),
              qPrintable(u"no line '"_s + layer + u"\\t"_s + attribute + u"' in:\n"_s + lines.join(u'\n')));
     QVERIFY(PA::isReported(r.unsupported, layer, attribute));

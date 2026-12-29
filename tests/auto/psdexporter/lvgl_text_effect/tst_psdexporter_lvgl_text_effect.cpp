@@ -122,7 +122,7 @@ bool exportLvgl(const QPsdExporterTreeItemModel &model, Export *out)
     QFile file(dir.filePath(u"main_screen.c"_s));
     if (!file.open(QFile::ReadOnly))
         return false;
-    out->code = QString::fromUtf8(file.readAll());
+    out->code = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     out->objs = parseC(out->code);
     return true;
 }
@@ -154,7 +154,7 @@ void checkText(const QPsdExporterTreeItemModel &model, const TextLayer &text, co
     QVERIFY2(found, qPrintable(u"'%1' is not reported for '%2'"_s.arg(effect, text.name)));
     QFile report(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     QVERIFY(report.open(QIODevice::ReadOnly | QIODevice::Text));
-    QVERIFY(QString::fromUtf8(report.readAll()).contains(text.name + u'\t' + effect));
+    QVERIFY(QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).contains(text.name + u'\t' + effect));
 }
 
 } // namespace

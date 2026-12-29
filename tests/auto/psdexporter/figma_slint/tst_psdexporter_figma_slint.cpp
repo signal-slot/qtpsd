@@ -257,7 +257,7 @@ void tst_PsdExporterFigmaSlint::positionsWithoutHints()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const auto src = QString::fromUtf8(f.readAll());
+    const auto src = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     const auto els = parseSlint(src);
 
     // Every size and offset comes from the fixture's node table: frames sit
@@ -330,7 +330,7 @@ void tst_PsdExporterFigmaSlint::instanceContent()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")));
 
     QFile jf(json);
     QVERIFY(jf.open(QIODevice::ReadOnly));
@@ -457,7 +457,7 @@ void tst_PsdExporterFigmaSlint::componentRoot()
 
     QFile f(out.filePath("Badge.slint"));
     QVERIFY2(f.open(QIODevice::ReadOnly), "no Badge.slint");
-    const QString badge = QString::fromUtf8(f.readAll());
+    const QString badge = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     const qsizetype root = badge.indexOf("export component Badge"_L1);
     QVERIFY(root >= 0);
     const QString head = badge.mid(root, badge.indexOf(u'{', root) - root);
@@ -471,7 +471,7 @@ void tst_PsdExporterFigmaSlint::componentRoot()
     // the main window still uses the component
     QFile mf(out.filePath("MainWindow.slint"));
     QVERIFY(mf.open(QIODevice::ReadOnly));
-    QVERIFY(QString::fromUtf8(mf.readAll()).contains("Badge"_L1));
+    QVERIFY(QString::fromUtf8(mf.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).contains("Badge"_L1));
 
     // slint-viewer must accept the component file (--check compiles only)
     const QString viewer = qEnvironmentVariableIsEmpty("QTPSD_SLINT_VIEWER")
@@ -509,7 +509,7 @@ void tst_PsdExporterFigmaSlint::roundedClip()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const auto src = QString::fromUtf8(f.readAll());
+    const auto src = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     const auto els = parseSlint(src);
 
     // sizes and radii come from the document so that no frame size is hardcoded
@@ -702,7 +702,7 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")));
 
     // The texts sit in Frame A's element; positions below are relative to it
     const int up = findText(els, fx.up["characters"_L1].toString());
@@ -764,7 +764,7 @@ void tst_PsdExporterFigmaSlint::rotationArcsStroke()
 
     // The rotation is drawn, so it is not reported as omitted
     QFile report(out.filePath("unsupported_attributes.txt"));
-    const QString reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()) : QString();
+    const QString reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")) : QString();
     for (const auto &node : { fx.up, fx.down, fx.point })
         QVERIFY2(!reported.contains(node["name"_L1].toString() + "\ttext transform"_L1), qPrintable(reported));
 
@@ -902,7 +902,7 @@ void tst_PsdExporterFigmaSlint::rotationArcsPixels()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")));
     QVERIFY(!els.isEmpty());
     const QSize window(els[0].props.value("width"_L1), els[0].props.value("height"_L1));
 
@@ -1106,10 +1106,10 @@ bool exportMasks(const QPsdExporterTreeItemModel *model, QTemporaryDir *out, Mas
     QFile f(out->filePath("MainWindow.slint"));
     if (!f.open(QIODevice::ReadOnly))
         return false;
-    const QString src = QString::fromUtf8(f.readAll());
+    const QString src = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     result->els = parseSlint(src);
     QFile report(out->filePath("unsupported_attributes.txt"));
-    result->reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()) : QString();
+    result->reported = report.open(QIODevice::ReadOnly) ? QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")) : QString();
     result->images = QDir(out->filePath("images")).entryList(QDir::Files);
     static const QRegularExpression source(u"@image-url\\(\"images/([^\"]+)\"\\)"_s);
     for (auto it = source.globalMatch(src); it.hasNext();)
@@ -1844,7 +1844,7 @@ void tst_PsdExporterFigmaSlint::fontWeights()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const QStringList lines = QString::fromUtf8(f.readAll()).split(u'\n');
+    const QStringList lines = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n');
 
     // The properties of the Text element whose text is "42" or ".5", in the
     // order of the document: 500, 600, 400, 700 (and 500 with letter spacing)
@@ -2150,7 +2150,7 @@ void tst_PsdExporterFigmaSlint::canvasBackground()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &model, out.path()));
     QFile f(out.filePath("MainWindow.slint"));
     QVERIFY(f.open(QIODevice::ReadOnly));
-    const auto els = parseSlint(QString::fromUtf8(f.readAll()));
+    const auto els = parseSlint(QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")));
     QVERIFY(!els.isEmpty());
     const QColor want = QColor::fromRgbF(0.96, 0.96, 0.96);
     QCOMPARE(els.first().raw.value("background"_L1), want.name());
@@ -2163,7 +2163,7 @@ void tst_PsdExporterFigmaSlint::canvasBackground()
     QVERIFY(FigmaSynthetic::exportWith("Slint", &none, out2.path()));
     QFile f2(out2.filePath("MainWindow.slint"));
     QVERIFY(f2.open(QIODevice::ReadOnly));
-    const auto els2 = parseSlint(QString::fromUtf8(f2.readAll()));
+    const auto els2 = parseSlint(QString::fromUtf8(f2.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")));
     QVERIFY(!els2.isEmpty());
     QVERIFY(!els2.first().raw.contains("background"_L1));
 }

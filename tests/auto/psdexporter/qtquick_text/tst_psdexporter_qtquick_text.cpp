@@ -249,7 +249,7 @@ void tst_QtQuickText::grayscaleAntialiasing()
     QVERIFY(!dir.isEmpty());
     QFile file(dir + "/MainWindow.ui.qml");
     QVERIFY(file.open(QIODevice::ReadOnly));
-    const QStringList lines = QString::fromUtf8(file.readAll()).split(u'\n');
+    const QStringList lines = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n');
 
     // Properties of each Text, up to its first nested element
     int texts = 0;
