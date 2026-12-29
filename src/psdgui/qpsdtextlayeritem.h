@@ -13,6 +13,7 @@
 #include <QtGui/QTransform>
 
 #include <QtPsdCore/QPsdTextListInfo>
+#include <QtPsdGui/qpsdtextwarp.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -143,6 +144,11 @@ public:
     // raster contains the warped rendering, so consumers should prefer it
     // over re-laying-out the text runs.
     bool isWarped() const;
+
+    // The warp itself: style, bend, distortions and where it moves a point
+    // of the unwarped text (text space, before transform()). A null warp
+    // when isWarped() is false.
+    QPsdTextWarp textWarp() const;
 
     // False when the layer's anti-aliasing method is "None" (AntA Anno):
     // Photoshop draws its glyphs without anti-aliasing. The other methods

@@ -9,6 +9,7 @@ qt_internal_add_module(PsdGui
         qpsdguiglobal.h qpsdguiglobal.cpp
         qpsdabstractlayeritem.h qpsdabstractlayeritem.cpp
         qpsdtextlayeritem.h qpsdtextlayeritem.cpp
+        qpsdtextwarp.h qpsdtextwarp.cpp
         qpsdshapelayeritem.h qpsdshapelayeritem.cpp
         qpsdfolderlayeritem.h qpsdfolderlayeritem.cpp
         qpsdimagelayeritem.h qpsdimagelayeritem.cpp
