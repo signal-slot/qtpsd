@@ -11,8 +11,10 @@
 #include <QtCore/QFile>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QtEndian>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 
@@ -24,8 +26,8 @@ using namespace Qt::StringLiterals;
 // Per file:
 //  - the export succeeds and every visible non-adjustment layer has an object
 //    in main_screen.c;
-//  - the files under images/ are only allowed ones (image layers, the merged
-//    image of a PSD without layers): no image of a shape, text or effect;
+//  - the files under images/ are only allowed ones (image layers, pattern
+//    tiles, the merged image of a PSD without layers): no image of a shape, text or effect;
 //  - the render of main_screen.c (tools/lvgl_capture, scripts/lvgl2png.sh)
 //    scores at least the row's floor against the Photoshop-merged Image Data.
 // The score part skips without an lvgl_capture build (QTPSD_LVGL_CAPTURE,
@@ -40,6 +42,8 @@ private slots:
     void coverage();
     void guard_data();
     void guard();
+    void patternOverlay_data();
+    void patternOverlay();
 
 private:
     QString m_zoo;
@@ -96,7 +100,7 @@ const Row rows[] = {
     { "effect/multiple_styled_layers.psd", 96.30, true }, // measured 96.87, 4 image files, 0 omissions reported
     { "effect/outer_glow.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/outer_glow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/pattern_overlay_angle.psd", 2.30, true }, // measured 2.80, 1 image files, 0 omissions reported
+    { "effect/pattern_overlay_angle.psd", 99.50, true }, // measured 100.00 (native tiled child on the box shape; was 2.80), 2 image files (the background layer, the pattern tile), 0 omissions reported
     { "effect/satin.psd", 12.30, true }, // measured 12.86, 2 image files, 0 omissions reported
     { "effect/scaled.psd", 94.20, true }, // measured 94.76, 2 image files, 0 omissions reported
     { "effect/stroke_center.psd", 98.90, true }, // measured 99.49, 2 image files, 0 omissions reported
@@ -223,6 +227,66 @@ void tst_LvglGuardEffects::guard()
         return;
     }
     QVERIFY2(s.score >= floor, qPrintable(u"%1: %2 < floor %3"_s.arg(file).arg(s.score).arg(floor)));
+}
+
+// What the pattern overlay child is made of, on effect/pattern_overlay_angle.psd
+// with single numbers of its patternFill descriptor changed in place
+void tst_LvglGuardEffects::patternOverlay_data()
+{
+    QTest::addColumn<QByteArray>("key");   // the descriptor value to change, empty for none
+    QTest::addColumn<double>("value");
+    QTest::addColumn<QStringList>("calls"); // styles of the tiled child; none: reported instead
+    QTest::newRow("file") << QByteArray() << 0.0
+                          << QStringList { u"style_transform_rotation(%1, -300,"_s, u"style_bg_opa(%1, 0,"_s };
+    QTest::newRow("opacity 50") << "Opct#Prc"_ba << 50.0 << QStringList { u"style_bg_image_opa(%1, 128,"_s };
+    // scale() is a percentage, LVGL's scale 1/256
+    QTest::newRow("scale 50") << "Scl #Prc"_ba << 50.0
+                              << QStringList { u"style_transform_scale_x(%1, 128,"_s, u"style_transform_scale_y(%1, 128,"_s };
+    QTest::newRow("moved") << "Hrzn"_ba << 7.0 << QStringList();
+}
+
+void tst_LvglGuardEffects::patternOverlay()
+{
+    QFETCH(QByteArray, key);
+    QFETCH(double, value);
+    QFETCH(QStringList, calls);
+    QFile in(m_zoo + u"/effect/pattern_overlay_angle.psd"_s);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray bytes = in.readAll();
+    if (!key.isEmpty()) {
+        const qsizetype effect = bytes.indexOf("patternFillObjc");
+        QVERIFY(effect > 0);
+        // "Opct" "UntF" "#Prc" <double>, "Hrzn" "doub" <double>
+        const QByteArray token = key.size() == 8 ? key.left(4) + "UntF" + key.mid(4) : key + "doub";
+        const qsizetype at = bytes.indexOf(token, effect);
+        QVERIFY(at > 0 && at - effect < 1000);
+        qToBigEndian(value, bytes.data() + at + token.size());
+    }
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString psd = tmp.filePath(u"overlay.psd"_s);
+    QFile out(psd);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(bytes);
+    out.close();
+    const auto e = LvglCapture::exportLvgl(psd, tmp.path() + u"/export"_s);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    QFile c(tmp.path() + u"/export/main_screen.c"_s);
+    QVERIFY(c.open(QIODevice::ReadOnly));
+    const QString code = QString::fromUtf8(c.readAll());
+
+    const bool reported = std::any_of(e.report.cbegin(), e.report.cend(), [](const auto &u) {
+        return u.attribute == u"pattern overlay effect"_s;
+    });
+    QCOMPARE(reported, calls.isEmpty());
+    static const QRegularExpression tiled(u"style_bg_image_tiled\\((\\w+), true"_s);
+    const auto m = tiled.match(code);
+    QCOMPARE(m.hasMatch(), !calls.isEmpty());
+    // The tile is the only image besides the background layer's
+    QCOMPARE(e.images.filter(u"pattern_"_s).size(), calls.isEmpty() ? 0 : 1);
+    QCOMPARE(e.images.size(), calls.isEmpty() ? 1 : 2);
+    for (const QString &call : std::as_const(calls))
+        QVERIFY2(code.contains(call.arg(m.captured(1))), qPrintable(call + u'\n' + code));
 }
 
 QTEST_MAIN(tst_LvglGuardEffects)
