@@ -117,6 +117,7 @@ private:
     bool outputGradient(const QGradient *gradient, const QRectF &rect, Element *element) const;
     bool outputPathProp(const QPainterPath &path, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    void outputGradientStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     // Color overlay and drop shadow of a raster layer, drawn natively over
     // the layer's image asset
@@ -127,6 +128,21 @@ private:
     void outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // The pattern image of the item's Pattern Overlay, null without one
     QImage patternOverlayImage(const QPsdAbstractLayerItem *item) const;
+    // A pattern painted natively by QtPsdPattern (qtpsd_pattern.dart): only
+    // the pattern tile is saved as an asset, and an ImageShader repeats it
+    // with the pattern scale, angle and phase, anchored at the document
+    // origin. outline (layer coordinates) is the area filled, or stroked
+    // when strokeWidth > 0; empty fills the layer box. Nullopt when the
+    // pattern is unknown.
+    std::optional<Element> patternElement(const QPsdAbstractLayerItem *item, const QString &patternId,
+                                          qreal scale, qreal angle, const QPointF &phase,
+                                          const QPainterPath &outline, qreal strokeWidth, int strokePosition,
+                                          qreal opacity, ImportData *imports, ExportData *exports) const;
+    // The pattern fill, pattern stroke and Pattern Overlay of a shape layer,
+    // drawn natively with patternElement() around the element outputShape()
+    // produced
+    void outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
+                             ImportData *imports, ExportData *exports) const;
     // Stroke layer effects (FrFX) drawn natively above the layer element:
     // a Border.all with the stroke's strokeAlign on rectangles and opaque
     // rectangular rasters, a QtPsdPathBorder stroke on other shapes. What
@@ -136,6 +152,11 @@ private:
     // Layer mask and vector mask density of a shape layer, applied to the
     // element outputShape() produced
     bool outputShapeMasks(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const;
+    // Raster (user) layer mask of a shape, text or group layer: the mask
+    // channel of the file as an alpha image asset, composited over the
+    // element with BlendMode.dstIn (PsdMaskGroup / PsdMaskApply). positioned
+    // is the Positioned the element goes in, or null when it has none.
+    void outputLayerMask(const QModelIndex &index, Element *element, const Element *positioned, ImportData *imports) const;
 
     // Reports the attributes of the layer at index that no output function
     // draws (reportUnsupported); the element itself stays
@@ -157,6 +178,9 @@ private:
     mutable QPersistentModelIndex m_clipGroupBase;
     mutable bool m_needsBlendShaderWidget = false;
     mutable bool m_needsAdjustmentWidget = false;
+    mutable bool m_needsMaskWidget = false;
+    // A Camera Raw (clrd) adjustment emitted a PsdCameraRaw widget
+    mutable bool m_needsCameraRawWidget = false;
 };
 
 Q_DECLARE_METATYPE(QPsdExporterFlutterPlugin::Element)
@@ -556,6 +580,71 @@ class _PsdClipLayerRender extends RenderProxyBox {
 )";
     }
 
+    if (m_needsMaskWidget) {
+        out << R"(
+// A layer with a raster layer mask: its content and the PsdMaskApply that
+// carries the mask are painted in an isolated layer, so the mask only cuts
+// this layer and never the backdrop
+class PsdMaskGroup extends SingleChildRenderObjectWidget {
+  const PsdMaskGroup({super.key, super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _PsdMaskGroupRender();
+}
+
+class _PsdMaskGroupRender extends RenderProxyBox {
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    context.canvas.saveLayer(null, Paint());
+    context.paintChild(child!, offset);
+    context.canvas.restore();
+  }
+}
+
+// The layer mask: keeps what is painted before it in the PsdMaskGroup by the
+// alpha of its child (the mask image, laid out on the mask's rect) and by
+// `outside` (the mask's default colour) everywhere else
+class PsdMaskApply extends SingleChildRenderObjectWidget {
+  const PsdMaskApply({super.key, this.outside = 0.0, super.child});
+
+  final double outside;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _PsdMaskApplyRender(outside);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant _PsdMaskApplyRender renderObject) {
+    renderObject.outside = outside;
+  }
+}
+
+class _PsdMaskApplyRender extends RenderProxyBox {
+  _PsdMaskApplyRender(this._outside);
+
+  double _outside;
+  set outside(double value) {
+    if (value == _outside) return;
+    _outside = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final canvas = context.canvas;
+    canvas.saveLayer(null, Paint()..blendMode = BlendMode.dstIn);
+    if (_outside > 0) {
+      canvas.drawPaint(Paint()..color = Color.fromRGBO(0, 0, 0, _outside));
+      canvas.drawRect(offset & size, Paint()..blendMode = BlendMode.clear);
+    }
+    if (child != null) context.paintChild(child!, offset);
+    canvas.restore();
+  }
+}
+)";
+    }
     return true;
 }
 
@@ -642,6 +731,29 @@ qreal halfCapHeight(const QFont &font, qreal pixelSize)
 }
 } // namespace
 
+// Photoshop's Faux Bold also widens every glyph advance by this fraction of
+// the font size (FauxBoldAdvanceFactor in src/psdwidget/qpsdtextitem.cpp,
+// measured from the Photoshop pixels of text/faux_bold.psd)
+static constexpr qreal fauxBoldAdvanceRatio = 0.0267;
+
+// Letter spacing of a run in document pixels: its tracking (snapped to 1/1000
+// em, as Photoshop stores it) plus the wider advances of faux bold
+static qreal runLetterSpacing(const QPsdTextLayerItem::Run &run)
+{
+    const qreal fontSize = run.font.pointSizeF();
+    qreal ls = 0;
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        ls = run.font.letterSpacing();
+        if (fontSize > 0)
+            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
+        if (qAbs(ls) <= 0.01)
+            ls = 0;
+    }
+    if (run.fauxBold && fontSize > 0)
+        ls += fauxBoldAdvanceRatio * fontSize;
+    return ls;
+}
+
 bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &index, Element *element) const
 {
     const auto *item = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
@@ -674,13 +786,9 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
     }
     // SkParagraph puts half of the letter spacing before each glyph, so
     // tracked text starts letterSpacing / 2 to the right of its frame
-    if (const auto runs = item->runs(); !runs.isEmpty()
-        && runs.first().font.letterSpacingType() == QFont::AbsoluteSpacing) {
-        const qreal fontSize = runs.first().font.pointSizeF();
-        qreal ls = runs.first().font.letterSpacing();
-        if (fontSize > 0)
-            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
-        if (qAbs(ls) > 0.01)
+    if (const auto runs = item->runs(); !runs.isEmpty()) {
+        const qreal ls = runLetterSpacing(runs.first());
+        if (ls != 0)
             rect.translate(-ls / 2.0, 0);
     }
     // Vertical text: the box of the column, with the horizontal line
@@ -1045,18 +1153,17 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
         style.properties.insert("decoration", "TextDecoration.lineThrough"_L1);
 
     // Same reading of the font's letter spacing as the Slint exporter
-    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
-        qreal ls = run.font.letterSpacing();
-        // Photoshop's tracking is a whole number of 1/1000 em; QFont keeps
-        // the spacing in 1/64 pixel, so snap to that to get 7.2, not 7.1875
-        if (fontSize > 0)
-            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
-        if (qAbs(ls) > 0.01)
-            style.properties.insert("letterSpacing", ls * fontScaleFactor);
-    } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
+    if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
         const qreal ls = run.font.letterSpacing();
+        qreal spacing = 0;
         if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
-            style.properties.insert("letterSpacing", (ls - 100.0) / 100.0 * fontSize * fontScaleFactor);
+            spacing = (ls - 100.0) / 100.0 * fontSize;
+        if (run.fauxBold)
+            spacing += fauxBoldAdvanceRatio * fontSize;
+        if (spacing != 0)
+            style.properties.insert("letterSpacing", spacing * fontScaleFactor);
+    } else if (const qreal ls = runLetterSpacing(run); ls != 0) {
+        style.properties.insert("letterSpacing", ls * fontScaleFactor);
     }
 
     // Line advance: the leading set in Photoshop, or the paragraph's auto
@@ -1144,14 +1251,15 @@ QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &run
 } // namespace
 
 // Photoshop's underline and strikethrough, as fractions of the font size
-// measured against the Photoshop composite of text/underline.psd and
-// text/strikethrough.psd (Roboto 36 px): the underline starts 0.15 em
-// below the baseline and is 1.6 px thick, the strikethrough is centred
-// 15 px above the baseline and 1.2 px thick.
+// measured against the Photoshop composite of text/underline.psd (Roboto
+// 36 px) and text/strikethrough.psd (Roboto 30 px): the underline starts
+// 0.15 em below the baseline and is 1.6 px thick at 36 px, the
+// strikethrough is centred 0.5 em above the baseline and 0.04 em thick
+// (1.2 px at 30 px).
 static constexpr qreal underlineTopRatio = 0.15;
 static constexpr qreal underlineThicknessRatio = 1.6 / 36;
-static constexpr qreal strikeCentreRatio = 15.0 / 36;
-static constexpr qreal strikeThicknessRatio = 1.2 / 36;
+static constexpr qreal strikeCentreRatio = 0.5;
+static constexpr qreal strikeThicknessRatio = 0.04;
 
 QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::withDecorationLines(const Element &textElement, const QPsdTextLayerItem::Run &run, Qt::Alignment alignment) const
 {
@@ -1769,16 +1877,28 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
         return false;
     const QRect rect = shape->rect();
 
-    // A user (raster) layer mask: Flutter has no vector equivalent. The
-    // shape stays native and unmasked.
-    if (!shape->layerMask().isNull())
-        reportUnsupported(shape, u"layer mask"_s);
+    // A user (raster) layer mask is applied by outputLayerMask
 
     // Vector mask density: a shape is its fill clipped by the vector mask.
     // Below full density Photoshop shows the fill outside the vector mask
     // too, at (255 - density) / 255, across the whole canvas.
     const quint8 density = shape->vectorMaskDensity();
     const auto vmask = shape->vectorMask();
+    // Vector mask feather: Photoshop blurs the vector mask with a Gaussian
+    // of the stored radius (PsdGui decodes it as the sigma in pixels). The
+    // shape is its fill clipped to the vector mask, so blurring the shape
+    // softens exactly the mask edge. Combined with a density below full the
+    // outside fill would be blurred too; that case stays reported.
+    const double feather = shape->vectorMaskFeather();
+    if (feather > 0 && density >= 255 && vmask.type != QPsdAbstractLayerItem::PathInfo::None) {
+        imports->insert("dart:ui as ui"_L1);
+        Element filtered;
+        filtered.type = "ImageFiltered"_L1;
+        filtered.properties.insert("imageFilter"_L1,
+            u"ui.ImageFilter.blur(sigmaX: %1, sigmaY: %1, tileMode: TileMode.decal)"_s.arg(QString::number(feather, 'g', 6)));
+        filtered.properties.insert("child"_L1, QVariant::fromValue(*element));
+        *element = filtered;
+    }
     if (density >= 255 || vmask.type == QPsdAbstractLayerItem::PathInfo::None)
         return true;
     const QBrush brush = shape->brush();
@@ -1847,6 +1967,81 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     return true;
 }
 
+void QPsdExporterFlutterPlugin::outputLayerMask(const QModelIndex &index, Element *element, const Element *positioned, ImportData *imports) const
+{
+    const auto *item = model()->layerItem(index);
+    // PsdGui leaves a disabled mask (and the rasterized vector mask) null
+    const QImage layerMask = item ? item->layerMask().convertToFormat(QImage::Format_Grayscale8) : QImage();
+    if (layerMask.isNull())
+        return;
+    // The mask rect is in canvas coordinates, and so is the Stack the layer
+    // is placed in, except for compacted or merged trees
+    if (makeCompact || indexMergeMap.key(index).isValid()) {
+        reportUnsupported(item, u"layer mask"_s);
+        return;
+    }
+
+    // Density scales how much the mask hides (as QPsdImageItem does)
+    const int density = item->layerMaskDensity();
+    const auto coverage = [density](int value) {
+        return 255 - density * (255 - value) / 255;
+    };
+    QImage maskAlpha(layerMask.size(), QImage::Format_ARGB32);
+    for (int y = 0; y < maskAlpha.height(); ++y) {
+        const uchar *src = layerMask.constScanLine(y);
+        auto *dst = reinterpret_cast<QRgb *>(maskAlpha.scanLine(y));
+        for (int x = 0; x < maskAlpha.width(); ++x)
+            dst[x] = qRgba(0, 0, 0, coverage(src[x]));
+    }
+    const QString name = imageStore.save(imageFileName(item->name() + "_mask"_L1, "PNG"_L1), maskAlpha, "PNG");
+    if (name.isEmpty()) {
+        reportUnsupported(item, u"layer mask"_s);
+        return;
+    }
+
+    // The element's frame: the Positioned it goes in, or the parent Stack
+    qreal frameLeft = 0;
+    qreal frameTop = 0;
+    if (positioned) {
+        frameLeft = positioned->properties.value("left"_L1).toDouble();
+        frameTop = positioned->properties.value("top"_L1).toDouble();
+    }
+    const QRect maskRect = item->layerMaskRect();
+
+    Element maskImage;
+    maskImage.type = "Image.asset"_L1;
+    maskImage.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
+    maskImage.properties.insert("fit"_L1, "BoxFit.fill"_L1);
+
+    Element apply;
+    apply.type = "PsdMaskApply"_L1;
+    apply.properties.insert("outside"_L1, coverage(item->layerMaskDefaultColor()) / 255.0);
+    apply.properties.insert("child"_L1, QVariant::fromValue(maskImage));
+
+    Element maskPositioned;
+    maskPositioned.type = "Positioned"_L1;
+    maskPositioned.properties.insert("left"_L1, maskRect.x() * horizontalScale - frameLeft);
+    maskPositioned.properties.insert("top"_L1, maskRect.y() * verticalScale - frameTop);
+    maskPositioned.properties.insert("width"_L1, maskAlpha.width() * horizontalScale);
+    maskPositioned.properties.insert("height"_L1, maskAlpha.height() * verticalScale);
+    maskPositioned.properties.insert("child"_L1, QVariant::fromValue(apply));
+
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    if (positioned)
+        stack.properties.insert("fit"_L1, "StackFit.expand"_L1);
+    stack.children.append(*element);
+    stack.children.append(maskPositioned);
+
+    Element group;
+    group.type = "PsdMaskGroup"_L1;
+    group.properties.insert("child"_L1, QVariant::fromValue(stack));
+    *element = group;
+    imports->insert("package:flutter/rendering.dart");
+    m_needsMaskWidget = true;
+}
+
 bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, ExportData *exports) const
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
@@ -1858,9 +2053,11 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     // geometry (and whatever else it can draw natively); only the
     // attribute is left out and reported, never drawn from a raster.
     const Qt::BrushStyle brushStyle = shape->brush().style();
+    // A pattern fill is drawn by QtPsdPattern (outputShapePatterns())
+    const bool patternFill = !effectiveGradient(shape) && !shape->vscgPatternId().isEmpty();
     if (!effectiveGradient(shape)) {
-        if (!shape->vscgPatternId().isEmpty()) {
-            reportUnsupported(shape, u"pattern fill"_s);
+        if (patternFill) {
+            // Reported there when the pattern is unknown
         } else if (brushStyle == Qt::TexturePattern) {
             // The sampled brush PsdGui builds for Photoshop's diamond gradient
             reportUnsupported(shape, u"diamond gradient fill"_s);
@@ -1868,10 +2065,8 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             reportUnsupported(shape, u"fill"_s);
         }
     }
-    // A Pattern Overlay is composited over a layer raster only
-    // (outputPatternOverlay); a native shape has none
-    if (!patternOverlayImage(shape).isNull())
-        reportUnsupported(shape, u"pattern overlay effect"_s);
+    // A Pattern Overlay is drawn by QtPsdPattern too
+    // (outputShapePatterns())
 
     Element containerElement;
     if (!id.isEmpty()) {
@@ -1886,16 +2081,21 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     // texture or a pattern cannot be expressed. Keep the shape and omit the
     // stroke; never bake it (and never fall back to a black Border).
     QString unsupportedStrokeAttribute;
+    // A pattern stroke is drawn by QtPsdPattern over the shape
+    // (outputShapePatterns())
+    const bool patternStroke = shape->pen().style() != Qt::NoPen && !shape->strokePatternId().isEmpty();
     if (shape->pen().style() != Qt::NoPen) {
-        if (!shape->strokePatternId().isEmpty())
-            unsupportedStrokeAttribute = u"pattern stroke"_s;
-        else if (shape->pen().brush().gradient())
-            unsupportedStrokeAttribute = u"gradient stroke"_s;
-        else if (shape->pen().brush().style() == Qt::TexturePattern)
+        if (patternStroke) {
+            // Reported there when the pattern is unknown
+        } else if (shape->pen().brush().style() == Qt::TexturePattern)
             unsupportedStrokeAttribute = u"diamond gradient stroke"_s;
     }
-    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty();
-    if (unsupportedStroke)
+    // A gradient stroke is drawn by QtPsdStroke over the shape instead of
+    // a Border (see the end of this function)
+    const bool gradientStroke = shape->pen().style() != Qt::NoPen
+        && shape->strokePatternId().isEmpty() && shape->pen().brush().gradient();
+    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty() || gradientStroke || patternStroke;
+    if (!unsupportedStrokeAttribute.isEmpty())
         reportUnsupported(shape, unsupportedStrokeAttribute);
 
     switch (path.type) {
@@ -2000,7 +2200,76 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         *element = containerElement;
     }
 
+    if (gradientStroke)
+        outputGradientStroke(shape, element, imports, exports);
+    outputShapePatterns(shape, patternFill, patternStroke, element, imports, exports);
+
     return true;
+}
+
+// The vector stroke (vstk) painted with a gradient: the outline stroked by
+// QtPsdStroke with the Flutter gradient built from the decoded brush (its
+// stops already carry the perceptual interpolation), placed over the shape.
+void QPsdExporterFlutterPlugin::outputGradientStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports, ExportData *exports) const
+{
+    const QPen pen = shape->pen();
+    const QGradient *g = pen.brush().gradient();
+    const QRectF layerRect(QPointF(0, 0), QSizeF(shape->rect().size()));
+    const auto path = shape->pathInfo();
+    QPainterPath outline;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None: outline.addRect(layerRect); break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle: outline.addRect(path.rect); break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: outline.addRoundedRect(path.rect, path.radius, path.radius); break;
+    case QPsdAbstractLayerItem::PathInfo::Path: outline = path.path; break;
+    }
+    if (!g || outline.isEmpty() || layerRect.isEmpty() || g->stops().isEmpty()) {
+        reportUnsupported(shape, u"gradient stroke"_s);
+        return;
+    }
+    if (pen.style() != Qt::SolidLine)
+        reportUnsupported(shape, u"gradient stroke dash"_s);
+
+    Element gradient;
+    QLinearGradient mapped;
+    const QTransform t = pen.brush().transform();
+    if (!t.isIdentity() && g->type() == QGradient::LinearGradient) {
+        const auto *l = static_cast<const QLinearGradient *>(g);
+        mapped = QLinearGradient(t.map(l->start()), t.map(l->finalStop()));
+        mapped.setStops(l->stops());
+        g = &mapped;
+    }
+    outputGradient(g, layerRect, &gradient);
+
+    int position = 2;
+    switch (shape->strokeAlignment()) {
+    case QPsdShapeLayerItem::StrokeOutside: position = 0; break;
+    case QPsdShapeLayerItem::StrokeInside: position = 1; break;
+    default: break;
+    }
+    Element widget;
+    widget.type = "QtPsdStroke"_L1;
+    outputPathProp(outline, &widget, imports, exports);
+    widget.properties.insert("width"_L1, computeStrokeWidth(pen, unitScale));
+    widget.properties.insert("position"_L1, position);
+    widget.properties.insert("gradient"_L1, QVariant::fromValue(gradient));
+    widget.properties.insert("gradientRect"_L1, u"Rect.fromLTWH(0, 0, %1, %2)"_s
+        .arg(layerRect.width() * horizontalScale).arg(layerRect.height() * verticalScale));
+    saveStaticFile("qtpsd_stroke.dart"_L1);
+    imports->insert(u"./qtpsd_stroke.dart"_s);
+
+    Element stroke;
+    stroke.type = "Positioned.fill"_L1;
+    stroke.properties.insert("child"_L1, QVariant::fromValue(widget));
+    Element content;
+    content.type = "Positioned.fill"_L1;
+    content.properties.insert("child"_L1, QVariant::fromValue(*element));
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children.append(content);
+    stack.children.append(stroke);
+    *element = stack;
 }
 
 bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
@@ -2072,6 +2341,172 @@ QImage QPsdExporterFlutterPlugin::patternOverlayImage(const QPsdAbstractLayerIte
     if (!fill || !guiModel || fill->opacity() <= 0)
         return {};
     return guiModel->patternImage(fill->patternID());
+}
+
+std::optional<QPsdExporterFlutterPlugin::Element> QPsdExporterFlutterPlugin::patternElement(
+    const QPsdAbstractLayerItem *item, const QString &patternId, qreal scale, qreal angle, const QPointF &phase,
+    const QPainterPath &outline, qreal strokeWidth, int strokePosition, qreal opacity,
+    ImportData *imports, ExportData *exports) const
+{
+    const auto *guiModel = model()->guiLayerTreeItemModel();
+    const QImage tile = guiModel && !patternId.isEmpty() ? guiModel->patternImage(patternId) : QImage();
+    if (tile.isNull())
+        return std::nullopt;
+    // Only the tile: the shader repeats it, nothing is rendered here
+    const QString name = imageStore.save(imageFileName(item->name() + "_pattern"_L1, "PNG"_L1), tile, "PNG");
+    if (name.isEmpty())
+        return std::nullopt;
+
+    // Tile pixels to the widget, as QPsdView paints a pattern: the tile
+    // scaled to the rounded size (QImage::scaled), then
+    // QPsdPatternFill::brushTransform (document origin, angle, phase), then
+    // the export's unit scale
+    qreal sx = 1;
+    qreal sy = 1;
+    if (scale > 0 && scale != 1.0) {
+        sx = qMax(1, qRound(tile.width() * scale)) / qreal(tile.width());
+        sy = qMax(1, qRound(tile.height() * scale)) / qreal(tile.height());
+    }
+    const QTransform m = QTransform::fromScale(sx, sy)
+        * QPsdPatternFill::brushTransform(angle, phase, -QPointF(item->rect().topLeft()))
+        * QTransform::fromScale(horizontalScale, verticalScale);
+    const auto num = [](qreal v) { return QString::number(qFuzzyIsNull(v) ? 0.0 : v, 'g', 10); };
+    // Column-major Matrix4
+    const QStringList matrix = {
+        num(m.m11()), num(m.m12()), u"0"_s, u"0"_s,
+        num(m.m21()), num(m.m22()), u"0"_s, u"0"_s,
+        u"0"_s, u"0"_s, u"1"_s, u"0"_s,
+        num(m.dx()), num(m.dy()), u"0"_s, u"1"_s,
+    };
+
+    Element widget;
+    widget.type = "QtPsdPattern"_L1;
+    widget.properties.insert("asset"_L1, u"\"%1\""_s.arg(imagePath(name)));
+    widget.properties.insert("matrix"_L1, u"const <double>[%1]"_s.arg(matrix.join(", "_L1)));
+    if (!outline.isEmpty())
+        outputPathProp(outline, &widget, imports, exports);
+    if (strokeWidth > 0) {
+        widget.properties.insert("strokeWidth"_L1, strokeWidth);
+        widget.properties.insert("strokePosition"_L1, strokePosition);
+    }
+    if (opacity < 1.0)
+        widget.properties.insert("opacity"_L1, std::clamp(opacity, 0.0, 1.0));
+    // Pixel for pixel when the tile is only moved by whole pixels; sampled
+    // (with mipmaps when it shrinks) otherwise
+    const bool pixelExact = m.type() <= QTransform::TxTranslate
+        && m.dx() == std::round(m.dx()) && m.dy() == std::round(m.dy());
+    widget.properties.insert("filterQuality"_L1, pixelExact ? u"FilterQuality.none"_s
+                             : (sx < 1 || sy < 1) ? u"FilterQuality.medium"_s : u"FilterQuality.low"_s);
+    saveStaticFile("qtpsd_stroke.dart"_L1);
+    saveStaticFile("qtpsd_pattern.dart"_L1);
+    imports->insert(u"./qtpsd_pattern.dart"_s);
+    return widget;
+}
+
+void QPsdExporterFlutterPlugin::outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
+                                                    ImportData *imports, ExportData *exports) const
+{
+    const QPsdPatternFill *overlay = patternOverlayImage(shape).isNull() ? nullptr : shape->patternFill();
+    if (!fill && !stroke && !overlay)
+        return;
+
+    // The shape's outline in layer coordinates; none for a fill layer
+    // without a vector mask (the whole box)
+    const auto path = shape->pathInfo();
+    QPainterPath outline;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None: break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle: outline.addRect(path.rect); break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: outline.addRoundedRect(path.rect, path.radius, path.radius); break;
+    case QPsdAbstractLayerItem::PathInfo::Path: outline = path.path; break;
+    }
+
+    const auto filled = [](const Element &child) {
+        Element positioned;
+        positioned.type = "Positioned.fill"_L1;
+        positioned.properties.insert("child"_L1, QVariant::fromValue(child));
+        return positioned;
+    };
+    QList<Element> layers;
+    if (fill) {
+        // Under the shape element (its Border, shadow and interaction)
+        const auto widget = patternElement(shape, shape->vscgPatternId(), shape->vscgPatternScale(),
+                                           shape->vscgPatternAngle(), QPointF(), outline, 0, 2, 1.0,
+                                           imports, exports);
+        if (widget)
+            layers.append(filled(*widget));
+        else
+            reportUnsupported(shape, u"pattern fill"_s);
+    }
+    layers.append(filled(*element));
+    if (stroke) {
+        const QPen pen = shape->pen();
+        QPainterPath strokeOutline = outline;
+        if (strokeOutline.isEmpty())
+            strokeOutline.addRect(QRectF(QPointF(0, 0), QSizeF(shape->rect().size())));
+        int position = 2;
+        switch (shape->strokeAlignment()) {
+        case QPsdShapeLayerItem::StrokeOutside: position = 0; break;
+        case QPsdShapeLayerItem::StrokeInside: position = 1; break;
+        default: break;
+        }
+        // The stroke opacity is in the pen colour's alpha (as QPsdView
+        // applies it to the pattern)
+        const auto widget = patternElement(shape, shape->strokePatternId(), shape->strokePatternScale(),
+                                           shape->strokePatternAngle(), shape->strokePatternPhase(),
+                                           strokeOutline, computeStrokeWidth(pen, unitScale), position,
+                                           pen.color().alphaF(), imports, exports);
+        if (widget) {
+            if (pen.style() != Qt::SolidLine)
+                reportUnsupported(shape, u"pattern stroke dash"_s);
+            layers.append(filled(*widget));
+        } else {
+            reportUnsupported(shape, u"pattern stroke"_s);
+        }
+    }
+    QString overlayBlend;
+    if (overlay) {
+        // Over the shape (fill and stroke), inside its outline, at the
+        // effect's opacity and blend mode
+        const auto widget = patternElement(shape, overlay->patternID(), overlay->scale() / 100.0,
+                                           overlay->angle(), overlay->phase(), outline, 0, 2, 1.0,
+                                           imports, exports);
+        if (widget) {
+            const QPsdBlend::Mode mode = overlay->blendMode();
+            if (mode != QPsdBlend::Normal && mode != QPsdBlend::Invalid) {
+                overlayBlend = flutterBlendMode(mode);
+                if (overlayBlend.isEmpty())
+                    reportUnsupported(shape, u"pattern overlay effect blend mode %1"_s.arg(flutterBlendName(mode)));  // drawn as normal
+            }
+            Element blend;
+            blend.type = "PsdNativeBlend"_L1;
+            blend.properties.insert("blendMode"_L1, overlayBlend.isEmpty() ? u"BlendMode.srcOver"_s : overlayBlend);
+            blend.properties.insert("opacity"_L1, std::clamp(overlay->opacity(), 0.0, 1.0));
+            blend.properties.insert("child"_L1, QVariant::fromValue(*widget));
+            layers.append(filled(blend));
+            m_needsBlendWidget = true;
+            imports->insert("package:flutter/rendering.dart"_L1);
+        } else {
+            reportUnsupported(shape, u"pattern overlay effect"_s);
+        }
+    }
+    if (layers.size() == 1)
+        return;
+
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children = layers;
+    if (!overlayBlend.isEmpty()) {
+        // In a layer of its own, so the overlay blends with the shape only
+        Element isolated;
+        isolated.type = "PsdNativeBlend"_L1;
+        isolated.properties.insert("blendMode"_L1, "BlendMode.srcOver"_L1);
+        isolated.properties.insert("child"_L1, QVariant::fromValue(stack));
+        *element = isolated;
+    } else {
+        *element = stack;
+    }
 }
 
 void QPsdExporterFlutterPlugin::outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
@@ -2168,10 +2603,7 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
             report(u"diamond gradient stroke effect"_s);
             continue;
         }
-        if (border->fillType() == QPsdBorder::Pattern) {
-            report(u"pattern stroke effect"_s);
-            continue;
-        }
+        // A pattern stroke is drawn by QtPsdPattern (patternElement())
 
         QColor color = border->color();
         color.setAlphaF(color.alphaF() * std::clamp(border->opacity(), 0.0, 1.0));
@@ -2242,7 +2674,32 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
         }
 
         Element stroke;
-        if (border->fillType() == QPsdBorder::Gradient) {
+        if (border->fillType() == QPsdBorder::Pattern) {
+            // The outline stroked by QtPsdStroke with the pattern's
+            // ImageShader, tiled from the document origin
+            QPainterPath patternOutline = outline;
+            if (box) {
+                patternOutline = QPainterPath();
+                if (radius > 0)
+                    patternOutline.addRoundedRect(*box, radius, radius);
+                else
+                    patternOutline.addRect(*box);
+            }
+            const QPsdPatternFill *fill = border->patternFill();
+            const auto widget = fill && !patternOutline.isEmpty()
+                ? patternElement(item, fill->patternID(), fill->scale() / 100.0, fill->angle(), fill->phase(),
+                                 patternOutline, size * unitScale,
+                                 border->position() == QPsdBorder::Outer ? 0
+                                     : border->position() == QPsdBorder::Inner ? 1 : 2,
+                                 border->opacity(), imports, exports)
+                : std::nullopt;
+            if (!widget) {
+                report(u"pattern stroke effect"_s);
+                continue;
+            }
+            stroke.type = "Positioned.fill"_L1;
+            stroke.properties.insert("child"_L1, QVariant::fromValue(*widget));
+        } else if (border->fillType() == QPsdBorder::Gradient) {
             // Drawn by QtPsdStroke: the outline stroked with a Flutter
             // gradient
             QPainterPath gradientOutline = outline;
@@ -2755,7 +3212,8 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
         } else if (key == "FrFX") {
             drawn = type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image;
         } else if (key == "patternFill") {
-            drawn = type == QPsdAbstractLayerItem::Image;       // shapes report it in outputShape
+            // shapes: outputShapePatterns(), which reports an unknown pattern
+            drawn = type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape;
         } else if (key == "GrFl") {
             drawn = type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image;
         } else if (key == "ChFX" || key == "IrGl") {
@@ -2777,18 +3235,15 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
 
-    // A raster mask is applied to the pixels of image layers and reported
-    // for shapes by outputShapeMasks; the others have no place for it
-    if (!item->layerMask().isNull()
-        && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder))
-        reportUnsupported(item, u"layer mask"_s);
+    // A raster mask is applied to the pixels of image layers and drawn
+    // over shape, text and group layers by outputLayerMask
     // A shape's vector mask is its geometry
     if (type != QPsdAbstractLayerItem::Shape
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
         reportUnsupported(item, u"vector mask"_s);
     if (type == QPsdAbstractLayerItem::Shape
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
-        && item->vectorMaskFeather() > 0)
+        && item->vectorMaskFeather() > 0 && item->vectorMaskDensity() < 255)
         reportUnsupported(item, u"vector mask feather"_s);
 }
 
@@ -2857,11 +3312,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (adj && adj->adjustmentKey() == "clrd") {
                 // Camera Raw Clarity/Dehaze are local-contrast filters (a
                 // blurred-neighbourhood unsharp mask and a dark-channel
-                // transmission estimate). Neither is a per-pixel colour
-                // transform, so Flutter's ColorFilter.matrix and the
-                // adjustment shader cannot express them. The layers below
-                // stay unchanged; the omission is reported, and the
-                // adjusted result is never baked into an image.
+                // transmission estimate). The PsdCameraRaw widget samples
+                // the layers below at run time and runs the passes of
+                // shaders/psd_camera_raw.frag over them (QPsdView's model,
+                // as the QtQuick cameraraw.frag chain); nothing is baked.
                 const auto ali = adj->record().additionalLayerInformation();
                 QVariantMap data = ali.value("clrd").toMap();
                 if (data.isEmpty() && ali.value("clrd").canConvert<QPsdDescriptor>()) {
@@ -2869,10 +3323,43 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                     for (auto it = hash.cbegin(); it != hash.cend(); ++it)
                         data.insert(QString::fromLatin1(it.key()), it.value());
                 }
-                if (data.value(u"clarity"_s).toDouble() != 0.0)
-                    reportUnsupported(item, u"Camera Raw Clarity"_s);
-                if (data.value(u"dehaze"_s).toDouble() != 0.0)
-                    reportUnsupported(item, u"Camera Raw Dehaze"_s);
+                const double clarity = qBound(-100.0, data.value(u"clarity"_s).toDouble(), 100.0);
+                const double dehaze = qBound(-100.0, data.value(u"dehaze"_s).toDouble(), 100.0);
+                // Negative clarity has no fitted model (QPsdView leaves it
+                // out too), and the shader has no pass for other settings
+                if (clarity < 0.0)
+                    reportUnsupported(item, u"Camera Raw negative clarity"_s);
+                for (auto it = data.cbegin(); it != data.cend(); ++it) {
+                    if (it.key() != "clarity"_L1 && it.key() != "dehaze"_L1)
+                        reportUnsupported(item, u"Camera Raw %1"_s.arg(it.key()));
+                }
+                if (hiddenAdjustment || parent->children.isEmpty() || (clarity <= 0.0 && dehaze == 0.0))
+                    return true;
+
+                Element cameraRaw;
+                cameraRaw.type = "PsdCameraRaw"_L1;
+                cameraRaw.properties.insert("clarity"_L1, QString::number(qMax(0.0, clarity), 'f', 1));
+                cameraRaw.properties.insert("dehaze"_L1, QString::number(dehaze, 'f', 1));
+                cameraRaw.properties.insert("opacity"_L1, QString::number(adj->opacity(), 'g', 6));
+                const auto *guiModel = model()->guiLayerTreeItemModel();
+                const QModelIndex clipBaseSourceIndex = guiModel->clippingMaskIndex(model()->mapToSource(index));
+                const QPsdAbstractLayerItem *clipBase = clipBaseSourceIndex.isValid()
+                    ? guiModel->layerItem(clipBaseSourceIndex) : nullptr;
+                const QImage weight = QtPsdGui::adjustmentWeightMask(adj, clipBase, canvasSize());
+                if (!weight.isNull()) {
+                    const QString weightName = imageStore.save(
+                        imageFileName(item->name() + "_weight"_L1, "PNG"_L1), weight, "PNG");
+                    if (!weightName.isEmpty())
+                        cameraRaw.properties.insert("weightAsset"_L1, u"\"%1\""_s.arg(imagePath(weightName)));
+                }
+                Element stack;
+                stack.type = "Stack"_L1;
+                stack.children = parent->children;
+                parent->children.clear();
+                cameraRaw.properties.insert("child"_L1, QVariant::fromValue(stack));
+                parent->children.append(cameraRaw);
+                imports->insert(u"./psd_camera_raw.dart"_s);
+                m_needsCameraRawWidget = true;
                 return true;
             }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);
@@ -2925,6 +3412,12 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         default:
             break;
         }
+
+        // The raster layer mask cuts the layer's own content (its fill,
+        // pattern, stroke and effects), inside its opacity and blend
+        // wrappers. Image layers carry it in their pixels.
+        if (item->type() != QPsdAbstractLayerItem::Image)
+            outputLayerMask(index, &element, existsPositioned ? &positionedElement : nullptr, imports);
 
         Element *pElement = &element;
 
@@ -3313,6 +3806,8 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     m_clipGroupBase = QPersistentModelIndex();
     m_needsBlendShaderWidget = false;
     m_needsAdjustmentWidget = false;
+    m_needsMaskWidget = false;
+    m_needsCameraRawWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
         if (!traverseTree(childIndex, &container, &imports, &exports, std::nullopt))
@@ -3348,6 +3843,18 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
             QFile shaderDst(dir.absoluteFilePath("shaders/psd_blend.frag"_L1));
             if (shaderDst.open(QIODevice::WriteOnly))
                 shaderDst.write(shaderSrc.readAll());
+        }
+    }
+
+    if (m_needsCameraRawWidget) {
+        for (const auto &file : { "psd_camera_raw.dart"_L1, "shaders/psd_camera_raw.frag"_L1 }) {
+            QFile src(":/flutter/"_L1 + QFileInfo(file).fileName());
+            if (!src.open(QIODevice::ReadOnly))
+                continue;
+            dir.mkpath(QFileInfo(dir.absoluteFilePath(file)).absolutePath());
+            QFile dst(dir.absoluteFilePath(file));
+            if (dst.open(QIODevice::WriteOnly))
+                dst.write(src.readAll());
         }
     }
 

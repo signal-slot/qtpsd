@@ -22,7 +22,9 @@ using namespace Qt::StringLiterals;
 // QtQuick and Flutter exporters, composites the written layer images at the
 // positions the generated code places them, and scores the result against
 // the Photoshop-merged Image Data stored in the same file. Neither target
-// has a native satin or inner glow. By the owner's no-rasterization policy
+// has a native satin (QtQuick draws inner glow natively with a ShaderEffect,
+// which this composite of the written images does not include; Flutter has
+// no native inner glow). By the owner's no-rasterization policy
 // of 2026-12-23 (docs/export_policy.md) QPsdExporterPlugin::saveLayerImage()
 // must not bake them into the layer images: the layer is still written as an
 // image with its own pixels, and the export reports the omitted effect. The
@@ -327,15 +329,19 @@ void tst_PsdExporterEffectsRaster::effects_data()
     QTest::addColumn<QString>("plugin");
     QTest::addColumn<QString>("mainFile");
     QTest::addColumn<QString>("attribute");
+    QTest::addColumn<bool>("drawnNatively");
 
-    auto row = [](const char *psd, const QString &attribute) {
+    // qtQuickDrawn: QtQuick draws the effect natively (a ShaderEffect over
+    // the unbaked layer image), so it must not be reported there
+    auto row = [](const char *psd, const QString &attribute, bool qtQuickDrawn = false) {
         QTest::addRow("%s QtQuick", psd) << QString::fromLatin1(psd) << u"QtQuick"_s
-                                         << u"MainWindow.ui.qml"_s << attribute;
+                                         << u"MainWindow.ui.qml"_s << attribute << qtQuickDrawn;
         QTest::addRow("%s Flutter", psd) << QString::fromLatin1(psd) << u"Flutter"_s
-                                         << u"main_window.dart"_s << attribute;
+                                         << u"main_window.dart"_s << attribute << false;
     };
     row("effect/satin.psd", u"satin effect"_s);
-    row("effect/inner_glow_center.psd", u"inner glow effect"_s);
+    // tests/auto/psdexporter/qtquick_inner_glow covers the QtQuick shader
+    row("effect/inner_glow_center.psd", u"inner glow effect"_s, true);
 }
 
 void tst_PsdExporterEffectsRaster::effects()
@@ -344,6 +350,7 @@ void tst_PsdExporterEffectsRaster::effects()
     QFETCH(QString, plugin);
     QFETCH(QString, mainFile);
     QFETCH(QString, attribute);
+    QFETCH(bool, drawnNatively);
 
     if (m_zoo.isEmpty())
         QSKIP("psd-zoo submodule is not checked out");
@@ -416,10 +423,16 @@ void tst_PsdExporterEffectsRaster::effects()
     QCOMPARE(written.size(), raw.size());
     QVERIFY2(written == raw, "the effect was baked into the layer image");
 
-    // ... and the omitted effect is reported with the layer's name
+    // ... and the omitted effect is reported with the layer's name (an
+    // effect the target draws natively is not)
     const QPsdExporterPlugin::UnsupportedAttribute omitted { effectLayer->name(), attribute };
-    QVERIFY2(exporter->unsupportedAttributes().contains(omitted),
-             qPrintable(u"'%1' of layer '%2' is not reported"_s.arg(attribute, effectLayer->name())));
+    if (drawnNatively) {
+        QVERIFY2(!exporter->unsupportedAttributes().contains(omitted),
+                 qPrintable(u"'%1' of layer '%2' is drawn but reported"_s.arg(attribute, effectLayer->name())));
+    } else {
+        QVERIFY2(exporter->unsupportedAttributes().contains(omitted),
+                 qPrintable(u"'%1' of layer '%2' is not reported"_s.arg(attribute, effectLayer->name())));
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterEffectsRaster)

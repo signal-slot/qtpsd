@@ -148,6 +148,24 @@ QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
+// The layer.effect of a Normal colour overlay (a MultiEffect colorization of
+// an older export, GE.ColorOverlay or the coloroverlay.frag shader)
+static bool isColorOverlayEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1
+        || (layer.type == "ShaderEffect"_L1
+            && layer.properties.value("fragmentShader"_L1).toString() == "\"coloroverlay.frag.qsb\""_L1);
+}
+
+// The layer.effect applyInnerGlow() adds (the final innerglow.frag pass)
+static bool isInnerGlowEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.type == "ShaderEffect"_L1
+        && layer.properties.value("fragmentShader"_L1).toString() == "\"innerglow.frag.qsb\""_L1;
+}
+
+static const QString innerGlowLayerEnabled = u"GraphicsInfo.api !== GraphicsInfo.Software"_s;
+
 void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
 {
     // Layer effects are stored in element.layers during tree construction,
@@ -174,17 +192,31 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_needsBlendShader = false;
     m_needsAdjustmentShader = false;
     m_usedControls = false;
+    m_innerGlowCounter = 0;
 
     onBeforeExport(config);
 
     ImportData imports;
     imports.insert("QtQuick");
+    m_diamondCounter = 0;
     ExportData exports;
 
     Element window;
     window.type = "Item";
     window.properties.insert("width", canvasSize().width() * horizontalScale);
     window.properties.insert("height", canvasSize().height() * verticalScale);
+
+    // The page background colour of a Figma document (only the Figma importer
+    // sets it). The root is an Item, so a Rectangle filling it comes first.
+    // The colour is read at export time, before the layers, to stay below them.
+    const QColor canvasColor = model->canvasColor();
+    if (canvasColor.isValid() && canvasColor.alpha() > 0) {
+        Element background;
+        background.type = "Rectangle";
+        background.properties.insert("anchors.fill", "parent");
+        background.properties.insert("color", u"\"%1\""_s.arg(canvasColor.name(QColor::HexArgb)));
+        window.children.append(background);
+    }
 
     // The merged image from the Image Data section (pre-composited by
     // Photoshop). Used only for a PSD without layers: the merged image is then
@@ -511,11 +543,15 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                         colorize.properties.insert("color", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
                         colorize.properties.insert("opacity", sofi.opacity());
                     } else {
-                        imports->insert("QtQuick.Effects");
-                        colorize.type = "MultiEffect";
-                        colorize.properties.insert("colorization", 1.0);
-                        colorize.properties.insert("colorizationColor", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
-                        colorize.properties.insert("opacity", sofi.opacity());
+                        // MultiEffect.colorization would multiply the colour by
+                        // the luminance of the pixel; a shader replaces the RGB
+                        // and keeps the layer's alpha
+                        colorize.type = "ShaderEffect";
+                        colorize.properties.insert("fragmentShader", u"\"coloroverlay.frag.qsb\""_s);
+                        colorize.properties.insert("property var source", u"null"_s);
+                        colorize.properties.insert("property color overlayColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
+                        colorize.properties.insert("property real overlayOpacity", sofi.opacity());
+                        m_needsColorOverlayShader = true;
                     }
                     element->layers.append(colorize);
                     break; }
@@ -525,6 +561,10 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                 }
             }
         }
+
+        // Inner glow, drawn over the layer content (and its colour overlay)
+        // before masks and the drop shadow
+        applyInnerGlow(item, element);
 
         // Shape layers: vmsk defines both pathInfo() and vectorMask() from the same data,
         // so the Shape element already clips to the path — skip the redundant mask.
@@ -893,8 +933,10 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                 for (const auto &layer : std::as_const(element->layers)) {
                     if (layer.properties.contains("shadowEnabled"_L1) || layer.type == "GE.DropShadow"_L1)
                         reportUnsupported(item, u"drop shadow effect"_s);
-                    else if (layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1)
+                    else if (isColorOverlayEffect(layer))
                         reportUnsupported(item, u"color overlay effect"_s);
+                    else if (isInnerGlowEffect(layer))
+                        reportUnsupported(item, u"inner glow effect"_s);
                 }
                 element->layers.clear();
             }
@@ -3151,8 +3193,170 @@ bool hasShadowGlow(const QList<ShadowGlowEffect> &effects, ShadowGlowEffect::Kin
 
 } // namespace
 
+namespace {
+// The enabled IrGl descriptor of the layer's lmfx / lfx2 effects (what
+// QPsdAbstractLayerItem::innerGlow() was decoded from); empty when the layer
+// has none or the effects are switched off
+QHash<QByteArray, QVariant> innerGlowDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto ali = item->record().additionalLayerInformation();
+    for (const char *key : { "lmfx", "lfx2" }) {
+        if (!ali.contains(key) || !ali.value(key).canConvert<QPsdDescriptor>())
+            continue;
+        const auto fx = ali.value(key).value<QPsdDescriptor>().data();
+        if (!fx.value("masterFXSwitch", true).toBool() || !fx.value("IrGl").canConvert<QPsdDescriptor>())
+            return {};
+        const auto glow = fx.value("IrGl").value<QPsdDescriptor>().data();
+        return glow.value("enab", false).toBool() ? glow : QHash<QByteArray, QVariant>();
+    }
+    return {};
+}
+
+// Index of a blend mode in blend.frag / innerglow.frag; -1 for Normal
+int innerGlowBlendIndex(QPsdBlend::Mode mode)
+{
+    switch (mode) {
+    case QPsdBlend::Multiply:     return 0;
+    case QPsdBlend::Screen:       return 1;
+    case QPsdBlend::Overlay:      return 2;
+    case QPsdBlend::Darken:       return 3;
+    case QPsdBlend::Lighten:      return 4;
+    case QPsdBlend::ColorDodge:   return 5;
+    case QPsdBlend::ColorBurn:    return 6;
+    case QPsdBlend::HardLight:    return 7;
+    case QPsdBlend::SoftLight:    return 8;
+    case QPsdBlend::Difference:   return 9;
+    case QPsdBlend::Exclusion:    return 10;
+    case QPsdBlend::LinearBurn:   return 11;
+    case QPsdBlend::LinearDodge:  return 12;
+    case QPsdBlend::VividLight:   return 13;
+    case QPsdBlend::LinearLight:  return 14;
+    case QPsdBlend::PinLight:     return 15;
+    case QPsdBlend::HardMix:      return 16;
+    case QPsdBlend::Subtract:     return 17;
+    case QPsdBlend::Divide:       return 18;
+    case QPsdBlend::DarkerColor:  return 19;
+    case QPsdBlend::LighterColor: return 20;
+    case QPsdBlend::Hue:          return 21;
+    case QPsdBlend::Saturation:   return 22;
+    case QPsdBlend::Color:        return 23;
+    case QPsdBlend::Luminosity:   return 24;
+    default:                      return -1;
+    }
+}
+} // namespace
+
+bool QPsdQmlExporterPlugin::drawsInnerGlowNatively(const QPsdAbstractLayerItem *item) const
+{
+    return item && effectMode() != NoGPU && !item->innerGlow().isEmpty();
+}
+
+// Inner Glow (IrGl) as two ShaderEffect passes of innerglow.frag.qsb with
+// QPsdView's intensity profiles (QtPsdGui::innerGlowField in
+// src/psdgui/qpsdeffectraster.cpp; the centre-source profile was fitted
+// against the Photoshop composite of psd-zoo effect/inner_glow_center.psd).
+// The final pass is the first layer.effect of the element: it reads the
+// layer texture, blends the glow colour into it with the effect's blend mode
+// at intensity * opacity * layer alpha, and keeps the layer's coverage. A
+// hidden child pass runs the horizontal half of the separable profile into a
+// float ShaderEffectSource. Nothing is baked. Glow parameters without a
+// native counterpart are reported as left out: noise, a contour other than
+// linear, a range other than the one the profile was checked at, jitter,
+// the technique Precise, choke of a centre-source glow and the Dissolve
+// blend mode. The software scene graph runs no
+// ShaderEffect; the layer.effect is disabled there (the layer shows without
+// its glow).
+void QPsdQmlExporterPlugin::applyInnerGlow(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    if (!drawsInnerGlowNatively(item))
+        return;
+    const QCborMap glow = item->innerGlow();
+    const bool center = glow.value("center"_L1).toBool();
+    const qreal size = fxBounded(glow.value("size"_L1).toDouble(), 0.0, 250.0, 0.0);
+    const qreal choke = fxBounded(glow.value("choke"_L1).toDouble() / 100.0, 0.0, 1.0, 0.0);
+    const qreal opacity = fxBounded(glow.value("opacity"_L1).toDouble(1.0), 0.0, 1.0, 1.0);
+    QColor color(glow.value("color"_L1).toString());
+    if (!color.isValid())
+        color = QColor(255, 255, 190);
+    QPsdBlend::Mode mode = QPsdBlend::from(glow.value("mode"_L1).toString().toLatin1());
+    if (mode == QPsdBlend::Dissolve) {
+        reportUnsupported(item, u"inner glow blend mode Dissolve"_s);
+        mode = QPsdBlend::Normal;
+    }
+
+    const auto raw = innerGlowDescriptor(item);
+    if (fxUnitValue(raw, "Nose") > 0.0)
+        reportUnsupported(item, u"inner glow noise"_s);
+    if (fxUnitValue(raw, "ShdN") > 0.0)
+        reportUnsupported(item, u"inner glow jitter"_s);
+    // The profiles reproduce Photoshop at the range of the psd-zoo files
+    // they were checked on: 100 % for the centre source
+    // (inner_glow_center.psd), 50 % for the edge source (inner_glow.psd);
+    // both use the technique Softer
+    const qreal checkedRange = center ? 100.0 : 50.0;
+    if (qAbs(fxUnitValue(raw, "Inpr", checkedRange) - checkedRange) > 0.5)
+        reportUnsupported(item, u"inner glow range"_s);
+    if (raw.value("GlwT").canConvert<QPsdEnum>() && raw.value("GlwT").value<QPsdEnum>().value() == "PrBL")
+        reportUnsupported(item, u"inner glow technique Precise"_s);
+    if (raw.contains("TrnS") && raw.value("TrnS").canConvert<QPsdDescriptor>()) {
+        const auto contour = raw.value("TrnS").value<QPsdDescriptor>().data();
+        const QString name = contour.value("Nm  ").toString();
+        if (!name.isEmpty() && name != "Linear"_L1 && name != "$$$/Contours/Defaults/Linear=Linear"_L1)
+            reportUnsupported(item, u"inner glow contour"_s);
+    }
+    if (center && choke > 0.0)
+        reportUnsupported(item, u"inner glow choke"_s);
+
+    const int n = m_innerGlowCounter++;
+    const auto addUniforms = [&](Element *effect, int pass) {
+        effect->properties.insert("fragmentShader", u"\"innerglow.frag.qsb\""_s);
+        effect->properties.insert("property int igPass", pass);
+        effect->properties.insert("property real center", center ? 1.0 : 0.0);
+        // Distances are in texels of the layer texture, one per item pixel
+        effect->properties.insert("property real size", size * unitScale);
+        effect->properties.insert("property real choke", center ? 0.0 : choke);
+        effect->properties.insert("property real texW", u"width"_s);
+        effect->properties.insert("property real texH", u"height"_s);
+        effect->properties.insert("property color glowColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
+        effect->properties.insert("property real glowOpacity", opacity);
+        effect->properties.insert("property int blendMode", innerGlowBlendIndex(mode));
+    };
+
+    // Horizontal pass, rendered into a float texture of the layer's size
+    Element pass;
+    pass.type = "ShaderEffect";
+    pass.id = u"_ig_%1_h"_s.arg(n);
+    pass.properties.insert("anchors.fill", "parent");
+    pass.properties.insert("blending", false);
+    pass.properties.insert("property var source", u"parent.source"_s);
+    pass.properties.insert("property var image", u"parent.source"_s);
+    addUniforms(&pass, 0);
+    Element texture;
+    texture.type = "ShaderEffectSource";
+    texture.id = pass.id + "_tex"_L1;
+    texture.properties.insert("anchors.fill", "parent");
+    texture.properties.insert("sourceItem", pass.id);
+    texture.properties.insert("hideSource", true);
+    texture.properties.insert("visible", false);
+    texture.properties.insert("format", u"ShaderEffectSource.RGBA32F"_s);
+    texture.properties.insert("textureSize", u"Qt.size(width, height)"_s);
+
+    // Vertical pass and composite: the layer with its glow
+    Element effect;
+    effect.type = "ShaderEffect";
+    effect.properties.insert("property var source", u"null"_s);
+    effect.properties.insert("property var image", texture.id);
+    addUniforms(&effect, 1);
+    effect.children.append(pass);
+    effect.children.append(texture);
+    element->layers.prepend(effect);
+    // No ShaderEffect on the software scene graph: show the layer as is
+    element->properties.insert("layer.enabled", innerGlowLayerEnabled);
+    m_needsInnerGlowShader = true;
+}
+
 // True for a vector shape (with a path) whose own fill is a pattern (PtFl or
-// a vscg pattern). Qt Quick has no tiled, rotated image fill for a path.
+// a vscg pattern), drawn by outputShape() as a tiled ShapePath fill item.
 static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
 {
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
@@ -3166,6 +3370,43 @@ static bool hasPatternStroke(const QPsdShapeLayerItem *shape)
 {
     return shape && !shape->strokePatternId().isEmpty()
         && shape->pen().style() != Qt::NoPen;
+}
+
+// Pattern paint on a vector shape that outputShape() draws natively: the
+// pattern tile, tiled by a ShapePath fill item, needs a GPU scene graph, so
+// NoGPU (and Qt for MCUs) still leaves it out, as it does a pattern whose
+// image the file does not carry.
+static bool canTilePattern(const QPsdExporterTreeItemModel *model,
+                           QPsdQmlExporterPlugin::EffectMode mode, const QString &patternId)
+{
+    if (mode == QPsdQmlExporterPlugin::NoGPU || patternId.isEmpty())
+        return false;
+    const auto *gui = model ? model->guiLayerTreeItemModel() : nullptr;
+    return gui && !gui->patternImage(patternId).isNull();
+}
+
+static bool hasShapePath(const QPsdAbstractLayerItem *item)
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    return shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None;
+}
+
+// A Normal pattern overlay (lfx2 patternFill) of a vector shape
+static bool drawsPatternOverlay(const QPsdAbstractLayerItem *item, const QPsdExporterTreeItemModel *model,
+                                QPsdQmlExporterPlugin::EffectMode mode)
+{
+    const QPsdPatternFill *pf = item->patternFill();
+    return pf && hasShapePath(item) && pf->blendMode() == QPsdBlend::Normal
+        && canTilePattern(model, mode, pf->patternID());
+}
+
+// A Normal pattern stroke effect (FrFX) of a vector shape
+static bool drawsPatternBorder(const QPsdAbstractLayerItem *item, const QPsdBorder *border,
+                               const QPsdExporterTreeItemModel *model, QPsdQmlExporterPlugin::EffectMode mode)
+{
+    return border && border->fillType() == QPsdBorder::Pattern && border->patternFill()
+        && hasShapePath(item) && border->blendMode() == QPsdBlend::Normal
+        && canTilePattern(model, mode, border->patternFill()->patternID());
 }
 
 // A fill brush that holds a sampled texture instead of a colour or a
@@ -3208,13 +3449,127 @@ static bool hasBevelEmboss(const QPsdAbstractLayerItem *item)
     return false;
 }
 
+// A diamond gradient fill (GdFl Type Dmnd) is drawn by a ShaderEffect of
+// diamond.frag.qsb outside NoGPU (no ShaderEffect there, nor in Qt for MCUs)
+bool QPsdQmlExporterPlugin::drawsDiamondFill(const QPsdShapeLayerItem *shape) const
+{
+    if (!shape || effectMode() == NoGPU || !hasDiamondTextureFill(shape) || effectiveGradient(shape))
+        return false;
+    const auto fill = shape->fillGradient();
+    return fill.type == "Dmnd" && fill.lut.size() >= 2 && fill.extent > 0;
+}
+
+// The ShaderEffect drawing the diamond gradient fill of the shape over an
+// item of docSize document pixels placed at the layer rect. It samples the
+// gradient's ramp (QPsdShapeLayerItem::FillGradient::lut: colour and
+// opacity stops, interpolation method and reverse applied) from a 1-D LUT
+// image; the geometry is the one qtpsd decodes (centre with the offset,
+// angle, extent with the scale), sampled like QPsdView's diamond brush. With
+// clipToSource the effect is a layer.effect and keeps the alpha of the item
+// it is applied to (a white fill-only shape of the layer's path).
+bool QPsdQmlExporterPlugin::diamondFillEffect(const QPsdShapeLayerItem *shape, const QSizeF &docSize,
+                                              bool clipToSource, Element *effect) const
+{
+    const auto fill = shape->fillGradient();
+    QImage lut(int(fill.lut.size()), 1, QImage::Format_ARGB32);
+    for (int i = 0; i < fill.lut.size(); ++i)
+        lut.setPixel(i, 0, fill.lut.at(i));
+    const QString file = imageStore.save(imageFileName(shape->name() + "_diamond_lut"_L1, "PNG"_L1), lut, "PNG");
+    if (file.isEmpty()) {
+        // Not drawn after all: left out and reported
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+        return false;
+    }
+
+    const int n = m_diamondCounter++;
+    effect->type = "ShaderEffect";
+    effect->properties.insert("fragmentShader", u"\"diamond.frag.qsb\""_s);
+    effect->properties.insert("property real docW", docSize.width());
+    effect->properties.insert("property real docH", docSize.height());
+    effect->properties.insert("property real centerX", fill.center.x());
+    effect->properties.insert("property real centerY", fill.center.y());
+    const qreal angle = qDegreesToRadians(fill.angle);
+    effect->properties.insert("property real cosA", std::cos(angle));
+    effect->properties.insert("property real sinA", std::sin(angle));
+    effect->properties.insert("property real extent", fill.extent);
+    effect->properties.insert("property real lutSize", lut.width());
+    effect->properties.insert("property real coverage", clipToSource ? 1.0 : 0.0);
+    bool dither = false;
+    const auto info = shape->record().additionalLayerInformation();
+    if (info.value("GdFl").canConvert<QPsdDescriptor>())
+        dither = info.value("GdFl").value<QPsdDescriptor>().data().value("Dthr").toBool();
+    effect->properties.insert("property real dither", dither ? 1.0 : 0.0);
+
+    Element lutImage;
+    lutImage.type = "Image";
+    lutImage.id = u"_diamond_%1_lut"_s.arg(n);
+    lutImage.properties.insert("source", u"\"images/%1\""_s.arg(file));
+    lutImage.properties.insert("smooth", false);
+    lutImage.properties.insert("visible", false);
+    effect->children.append(lutImage);
+    effect->properties.insert("property var lut", lutImage.id);
+    // Without a layer the 'source' sampler is unused but has to be bound
+    if (!clipToSource)
+        effect->properties.insert("property var source", lutImage.id);
+    m_needsDiamondShader = true;
+    return true;
+}
+
+// The diamond gradient fill of a shape layer with a path: a fill-only Shape
+// of the path, white, under the shape's own items (its stroke), with the
+// diamond ShaderEffect as its layer.effect. The software scene graph runs no
+// ShaderEffect; the Shape is hidden there (the fill is missing, as before).
+void QPsdQmlExporterPlugin::outputDiamondPathFill(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
+{
+    const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    const auto path = shape->pathInfo();
+    if (!drawsDiamondFill(shape) || path.type == QPsdAbstractLayerItem::PathInfo::None)
+        return;
+    QPainterPath area = path.path;
+    if (area.isEmpty()) {
+        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+            area.addRoundedRect(path.rect, path.radius, path.radius);
+        else
+            area.addRect(path.rect);
+    }
+    const QSizeF docSize = shape->rect().size();
+    Element effect;
+    if (!diamondFillEffect(shape, docSize, true, &effect))
+        return;
+    imports->insert("QtQuick.Shapes");
+    Element fillShape;
+    fillShape.type = "Shape";
+    outputRect(QRectF(QPointF(0, 0), docSize), &fillShape);
+    fillShape.properties.insert("z", -1);
+    fillShape.properties.insert("visible", u"GraphicsInfo.api !== GraphicsInfo.Software"_s);
+    Element shapePath;
+    shapePath.type = "ShapePath";
+    shapePath.properties.insert("strokeWidth", -1);
+    shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+    shapePath.properties.insert("fillColor", u"\"white\""_s);
+    if (!outputPath(area, &shapePath)) {
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+        return;
+    }
+    fillShape.children.append(shapePath);
+    fillShape.layers.append(effect);
+    // A feathered vector mask moved the shape's items into a blurred Item
+    // (outputVectorMaskFeather()): the fill goes there too
+    Element *parent = element;
+    if (!element->children.isEmpty() && element->children.last().layers.size() == 1
+        && element->children.last().layers.first().properties.contains("blurEnabled"_L1))
+        parent = &element->children.last();
+    parent->children.append(fillShape);
+}
+
 void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *shape) const
 {
-    if (hasPatternPathFill(shape))
+    // Drawn by outputShape() when the pattern can be tiled natively
+    if (hasPatternPathFill(shape) && !canTilePattern(model(), effectMode(), shape->vscgPatternId()))
         reportUnsupported(shape, u"pattern fill"_s);
-    if (hasPatternStroke(shape))
+    if (hasPatternStroke(shape) && !canTilePattern(model(), effectMode(), shape->strokePatternId()))
         reportUnsupported(shape, u"pattern stroke"_s);
-    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape))
+    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape) && !drawsDiamondFill(shape))
         reportUnsupported(shape, u"diamond gradient fill"_s);
     if (shape->pen().style() != Qt::NoPen && shape->pen().brush().style() == Qt::TexturePattern)
         reportUnsupported(shape, u"diamond gradient stroke"_s);
@@ -3240,7 +3595,7 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
         const bool nativeBorder = first && isImage && b->fillType() == QPsdBorder::Solid
             && supportsRectangleBorder();
         first = false;
-        if (nativeBorder)
+        if (nativeBorder || drawsPatternBorder(item, b, model(), effectMode()))
             continue;
         switch (b->fillType()) {
         case QPsdBorder::Gradient: reportUnsupported(item, u"gradient stroke effect"_s); break;
@@ -3272,15 +3627,17 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     // draws it as its pattern fill image
     if (!isImage && item->patternFill()) {
         const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
-        if (shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None)
+        if (shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None
+            && !drawsPatternOverlay(item, model(), effectMode()))
             reportUnsupported(item, u"pattern overlay effect"_s);
     }
 
-    // Image layers still get these through saveLayerImage()
+    // Image layers still get these through saveLayerImage(); the inner glow
+    // is drawn by applyInnerGlow() outside NoGPU
     if (!isImage) {
         if (!item->satin().isEmpty())
             reportUnsupported(item, u"satin effect"_s);
-        if (!item->innerGlow().isEmpty())
+        if (!item->innerGlow().isEmpty() && !drawsInnerGlowNatively(item))
             reportUnsupported(item, u"inner glow effect"_s);
     }
 
@@ -3476,14 +3833,177 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     // Effects Qt Quick items do not draw (stroke effects, a pattern overlay
     // on a vector shape, ...) are left out and reported
     reportUnsupportedEffects(shape);
-    // So are a pattern fill on a vector shape, a pattern or diamond gradient
-    // stroke and a diamond gradient fill: the shape is emitted without them
+    // So are a diamond gradient stroke and fill, and pattern paint that
+    // cannot be tiled natively: the shape is emitted without them
     reportUnsupportedFills(shape);
     // The shape is emitted without a gradient stroke (see quickStrokePen()),
     // which is then drawn on top of it as a filled outline
     if (!outputShapeItem(shapeIndex, element, imports))
         return false;
+
+    // Pattern paint (pattern fill and pattern vector stroke, pattern overlay
+    // and pattern stroke effects) is tiled natively: only the pattern tile
+    // is exported as an image, a ShaderEffectSource of it wraps with Repeat
+    // and fills a ShapePath of the area the paint covers. The fillTransform
+    // carries the pattern scale, angle and phase and anchors the tiling at
+    // the document origin, as Photoshop (and QPsdView) do. The paint is
+    // appended to the layer's element, whose coordinates are the layer's.
+    const auto outputPatternPaint = [&](const QString &kind, const QString &patternId, qreal scale,
+                                        qreal angle, const QPointF &phase, const QPainterPath &area,
+                                        qreal opacity, bool below) {
+        if (area.isEmpty() || !canTilePattern(model(), effectMode(), patternId))
+            return;
+        const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
+        const QString file = imageStore.save(imageFileName(u"pattern_"_s + patternId, "PNG"_L1), tile, "PNG");
+        if (file.isEmpty())
+            return;
+        imports->insert("QtQuick.Shapes");
+        const QString id = u"_pattern_%1_%2"_s.arg(kind).arg(shape->id());
+
+        Element paint;
+        paint.type = "Shape";
+        outputRect(QRectF(QPointF(0, 0), shape->rect().size()), &paint);
+        // A fill goes under the shape's own items (its stroke)
+        if (below)
+            paint.properties.insert("z", -1);
+        if (opacity < 1.0)
+            paint.properties.insert("opacity", std::max(0.0, opacity));
+
+        Element tileImage;
+        tileImage.type = "Image";
+        tileImage.id = id + "_tile"_L1;
+        tileImage.properties.insert("source", u"\"images/%1\""_s.arg(file));
+        tileImage.properties.insert("visible", false);
+        paint.children.append(tileImage);
+
+        Element source;
+        source.type = "ShaderEffectSource";
+        source.id = id;
+        source.properties.insert("sourceItem", tileImage.id);
+        source.properties.insert("wrapMode", "ShaderEffectSource.Repeat"_L1);
+        source.properties.insert("visible", false);
+        source.properties.insert("width", tile.width());
+        source.properties.insert("height", tile.height());
+        paint.children.append(source);
+
+        // Tile pixels -> layer pixels -> element coordinates
+        QStringList transforms;
+        if (horizontalScale != 1.0 || verticalScale != 1.0)
+            transforms.append(u"PlanarTransform.fromScale(%1, %2)"_s.arg(horizontalScale).arg(verticalScale));
+        const QPointF origin = -QPointF(shape->rect().topLeft());
+        if (!origin.isNull())
+            transforms.append(u"PlanarTransform.fromTranslate(%1, %2)"_s.arg(origin.x()).arg(origin.y()));
+        // Photoshop turns the pattern counterclockwise
+        if (angle != 0)
+            transforms.append(u"PlanarTransform.fromRotate(%1)"_s.arg(-angle));
+        if (!phase.isNull())
+            transforms.append(u"PlanarTransform.fromTranslate(%1, %2)"_s.arg(phase.x()).arg(phase.y()));
+        if (scale > 0 && scale != 1.0)
+            transforms.append(u"PlanarTransform.fromScale(%1, %1)"_s.arg(scale));
+
+        Element shapePath;
+        shapePath.type = "ShapePath";
+        shapePath.properties.insert("strokeWidth", 0);
+        shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+        // A transparent fill colour switches the fill item off, any other
+        // colour is replaced by the fill item: the pattern's mean colour.
+        // The software scene graph has no texture fills and would paint the
+        // colour instead, so there the pattern stays left out.
+        qreal r = 0, g = 0, b = 0, a = 0;
+        const QImage argb = tile.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < argb.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+            for (int x = 0; x < argb.width(); ++x) {
+                const qreal alpha = qAlpha(line[x]);
+                r += qRed(line[x]) * alpha;
+                g += qGreen(line[x]) * alpha;
+                b += qBlue(line[x]) * alpha;
+                a += alpha;
+            }
+        }
+        const QColor mean = a > 0 ? QColor(qRound(r / a), qRound(g / a), qRound(b / a)) : QColor(Qt::black);
+        shapePath.properties.insert("fillColor", u"%1.GraphicsInfo.api === GraphicsInfo.Software ? \"transparent\" : \"%2\""_s
+                                                     .arg(id, mean.name(QColor::HexRgb)));
+        shapePath.properties.insert("fillItem", id);
+        if (!transforms.isEmpty()) {
+            QString transform = transforms.takeFirst();
+            for (const QString &t : std::as_const(transforms))
+                transform += u".times(%1)"_s.arg(t);
+            shapePath.properties.insert("fillTransform", transform);
+        }
+        if (!outputPath(area, &shapePath))
+            return;
+        paint.children.append(shapePath);
+        element->children.append(paint);
+    };
+
+    // The vector path of the shape, in layer coordinates
+    QPainterPath fillArea;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None:
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        fillArea.addRect(path.rect);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        fillArea.addRoundedRect(path.rect, path.radius, path.radius);
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Path:
+        fillArea = path.path;
+        break;
+    }
+    const auto borders = shape->borders();
+    const bool drawsBorder = std::any_of(borders.cbegin(), borders.cend(), [&](const QPsdBorder *b) {
+        return drawsPatternBorder(shape, b, model(), effectMode());
+    });
+    const bool drawsOverlay = drawsPatternOverlay(shape, model(), effectMode());
+    const QPainterPath strokeArea = shape->pen().style() != Qt::NoPen
+            && (hasPatternStroke(shape) || drawsOverlay || drawsBorder)
+            ? strokeOutline(shape) : QPainterPath();
+    if (hasPatternPathFill(shape)) {
+        outputPatternPaint(u"fill"_s, shape->vscgPatternId(), shape->vscgPatternScale(),
+                           shape->vscgPatternAngle(), {}, fillArea, 1.0, true);
+    }
+    if (hasPatternStroke(shape)) {
+        // The stroke opacity is kept in the pen colour's alpha
+        outputPatternPaint(u"stroke"_s, shape->strokePatternId(), shape->strokePatternScale(),
+                           shape->strokePatternAngle(), shape->strokePatternPhase(), strokeArea,
+                           shape->pen().color().alphaF(), false);
+    }
+    // The layer's content: its fill and its vector stroke
+    QPainterPath contentArea = fillArea;
+    if (!strokeArea.isEmpty())
+        contentArea = contentArea.united(strokeArea);
+    if (drawsOverlay) {
+        const QPsdPatternFill *pf = shape->patternFill();
+        outputPatternPaint(u"overlay"_s, pf->patternID(), pf->scale() / 100.0, pf->angle(), pf->phase(),
+                           contentArea, pf->opacity(), false);
+    }
+    // Stroke effects around the content, the top-most one last
+    for (qsizetype i = drawsBorder ? borders.size() - 1 : -1; i >= 0; --i) {
+        const QPsdBorder *border = borders.at(i);
+        if (!border || !border->isEnable() || border->size() <= 0
+            || !drawsPatternBorder(shape, border, model(), effectMode()))
+            continue;
+        const qreal size = border->size();
+        QPainterPathStroker stroker;
+        stroker.setJoinStyle(Qt::RoundJoin);
+        stroker.setCapStyle(Qt::RoundCap);
+        stroker.setWidth(border->position() == QPsdBorder::Center ? size : 2.0 * size);
+        const QPainterPath ring = stroker.createStroke(contentArea);
+        QPainterPath area;
+        switch (border->position()) {
+        case QPsdBorder::Outer:  area = ring.subtracted(contentArea); break;
+        case QPsdBorder::Inner:  area = ring.intersected(contentArea); break;
+        case QPsdBorder::Center: area = ring; break;
+        }
+        const QPsdPatternFill *pf = border->patternFill();
+        outputPatternPaint(u"border%1"_s.arg(i), pf->patternID(), pf->scale() / 100.0, pf->angle(),
+                           pf->phase(), area, border->opacity(), false);
+    }
     outputVectorMaskFeather(shape, element, imports);
+    // A diamond gradient fill of a path is drawn natively under the shape
+    outputDiamondPathFill(shapeIndex, element, imports);
     outputVectorMaskDensity(shape, element);
     return outputBrushStroke(shape, element, imports);
 }
@@ -3818,11 +4338,19 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
             }
         } else if (shape->brush().style() == Qt::TexturePattern) {
             // Sampled fill without a QGradient equivalent (a diamond
-            // gradient): the fill layer stays an empty item, its fill is
-            // left out (reportUnsupportedFills())
+            // gradient): drawn by a ShaderEffect covering the layer
+            // (drawsDiamondFill()); otherwise the fill layer stays an empty
+            // item, its fill is left out (reportUnsupportedFills())
             element->type = "Item";
             if (!outputBase(shapeIndex, element, imports))
                 return false;
+            if (drawsDiamondFill(shape)) {
+                Element effect;
+                if (diamondFillEffect(shape, computeBaseRect(shapeIndex).size(), false, &effect)) {
+                    effect.properties.insert("anchors.fill", "parent");
+                    element->children.append(effect);
+                }
+            }
         } else if (shape->brush() != Qt::NoBrush) {
             element->type = "Rectangle";
             if (!outputBase(shapeIndex, element, imports))
@@ -4655,11 +5183,185 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
     return true;
 }
 
+// The enabled gradient overlays (GrFl) of a layer's effects, in the order
+// Photoshop stores them; empty when the effects are switched off.
+static QList<QHash<QByteArray, QVariant>> quickGradientOverlays(const QPsdAbstractLayerItem *item)
+{
+    QList<QHash<QByteArray, QVariant>> ret;
+    const auto info = item->record().additionalLayerInformation();
+    QByteArray key;
+    if (info.contains("lmfx"))
+        key = "lmfx";
+    else if (info.contains("lfx2"))
+        key = "lfx2";
+    if (key.isEmpty() || !info.value(key).canConvert<QPsdDescriptor>())
+        return ret;
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    QVariantList entries;
+    if (fx.contains("gradientFillMulti"))
+        entries = fx.value("gradientFillMulti").toList();
+    else if (fx.contains("GrFl"))
+        entries.append(fx.value("GrFl"));
+    for (const auto &entry : std::as_const(entries)) {
+        if (!entry.canConvert<QPsdDescriptor>())
+            continue;
+        const auto data = entry.value<QPsdDescriptor>().data();
+        if (data.value("enab", false).toBool())
+            ret.append(data);
+    }
+    return ret;
+}
+
+// The gradient overlay of a raster layer, drawn natively over the layer's
+// own pixels: an Item filling the layer holds a Shape painted with the
+// effect's gradient (geometry of QPsdAbstractLayerItem::gradientOverlayImage():
+// angle, scale, offset and alignment; colour and opacity stops, reverse
+// included, from QPsdAbstractLayerItem::gradient()) at the effect's opacity,
+// and is masked by the layer's alpha (a hidden copy of the layer image as
+// the mask source). Nothing is painted into the layer image.
+// Left out and reported: the blend mode when it is not Normal, every overlay
+// after the first, and a diamond overlay (no Qt Quick gradient has its
+// shape; saveLayerImage() reports it as "gradient overlay effect").
+// MultiEffect turns the mask alpha a into smoothstep(0, 1, a): only
+// anti-aliased edges of the layer differ from a linear mask.
+void QPsdQmlExporterPlugin::outputRasterGradientOverlay(const QPsdAbstractLayerItem *item, const QString &source,
+                                                        Element *element, ImportData *imports) const
+{
+    if (effectMode() == NoGPU || !item->hasGradientOverlay() || !item->gradient())
+        return;
+    const auto overlays = quickGradientOverlays(item);
+    if (overlays.isEmpty())
+        return;
+    const auto data = overlays.first();
+    const QByteArray type = data.value("Type").value<QPsdEnum>().value();
+    if (type == "Dmnd")
+        return;
+    if (overlays.size() > 1)
+        reportUnsupported(item, u"multiple gradient overlays"_s);
+    if (item->gradientOverlayBlendMode() != QPsdBlend::Normal)
+        reportUnsupported(item, u"gradient overlay blend mode"_s);
+
+    const QSizeF size(item->rect().width() * horizontalScale, item->rect().height() * verticalScale);
+    if (size.isEmpty())
+        return;
+
+    // The reference box: the layer, or the canvas when not aligned with it
+    QRectF box(QPointF(0, 0), size);
+    if (!data.value("Algn", true).toBool() && !canvasSize().isEmpty()) {
+        box = QRectF(-item->rect().x() * horizontalScale, -item->rect().y() * verticalScale,
+                     canvasSize().width() * horizontalScale, canvasSize().height() * verticalScale);
+    }
+    const auto ofst = data.value("Ofst").value<QPsdDescriptor>().data();
+    const QPointF center = box.center()
+        + QPointF(ofst.value("Hrzn").value<QPsdUnitFloat>().value() / 100.0 * box.width(),
+                  ofst.value("Vrtc").value<QPsdUnitFloat>().value() / 100.0 * box.height());
+    const qreal angleDegrees = data.contains("Angl") ? data.value("Angl").value<QPsdUnitFloat>().value() : 90.0;
+    const qreal scalePercent = data.value("Scl ").value<QPsdUnitFloat>().value();
+    const qreal scale = scalePercent > 0 ? scalePercent / 100.0 : 1.0;
+    const qreal angle = qDegreesToRadians(angleDegrees);
+    // The gradient direction in y-down coordinates and the extent of the
+    // reference box along it
+    const QPointF dir(std::cos(angle), -std::sin(angle));
+    const qreal length = std::max<qreal>(1e-6, (std::abs(box.width() * dir.x()) + std::abs(box.height() * dir.y())) * scale);
+
+    const QGradient *g = item->gradient();
+    Element gradient;
+    switch (g->type()) {
+    case QGradient::LinearGradient: {
+        // Linear, and Reflected with its stops mirrored around the middle
+        const QPointF start = center - dir * length / 2;
+        const QPointF end = center + dir * length / 2;
+        gradient.type = "fillGradient: LinearGradient";
+        gradient.properties.insert("x1", start.x());
+        gradient.properties.insert("y1", start.y());
+        gradient.properties.insert("x2", end.x());
+        gradient.properties.insert("y2", end.y());
+        break; }
+    case QGradient::RadialGradient:
+        gradient.type = "fillGradient: RadialGradient";
+        gradient.properties.insert("centerX", center.x());
+        gradient.properties.insert("centerY", center.y());
+        gradient.properties.insert("centerRadius", length / 2);
+        gradient.properties.insert("focalX", center.x());
+        gradient.properties.insert("focalY", center.y());
+        gradient.properties.insert("focalRadius", 0);
+        break;
+    case QGradient::ConicalGradient:
+        // Its stops are already flipped to Qt's counter-clockwise sweep
+        gradient.type = "fillGradient: ConicalGradient";
+        gradient.properties.insert("centerX", center.x());
+        gradient.properties.insert("centerY", center.y());
+        gradient.properties.insert("angle", static_cast<const QConicalGradient *>(g)->angle());
+        break;
+    default:
+        return;
+    }
+    for (const auto &stop : g->stops()) {
+        Element stopElement;
+        stopElement.type = "GradientStop";
+        stopElement.properties.insert("position", stop.first);
+        stopElement.properties.insert("color", u"\"%1\""_s.arg(stop.second.name(QColor::HexArgb)));
+        gradient.children.append(stopElement);
+    }
+
+    imports->insert("QtQuick.Shapes");
+    Element shapePath;
+    shapePath.type = "ShapePath";
+    shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+    shapePath.properties.insert("strokeWidth", 0);
+    shapePath.children.append(gradient);
+    QPainterPath rectPath;
+    rectPath.addRect(QRectF(0, 0, item->rect().width(), item->rect().height()));
+    if (!outputPath(rectPath, &shapePath))
+        return;
+    Element shape;
+    shape.type = "Shape";
+    shape.properties.insert("anchors.fill", "parent");
+    shape.children.append(shapePath);
+
+    // The mask: the layer image again, hidden (an Image is a texture
+    // provider of its own; the layer Image itself may be a layer whose
+    // texture holds this overlay)
+    const QString maskId = u"_gomask_%1"_s.arg(m_maskCounter++);
+    Element mask;
+    mask.type = "Image";
+    mask.id = maskId;
+    mask.properties.insert("anchors.fill", "parent");
+    mask.properties.insert("source", u"\"images/%1\""_s.arg(source));
+    mask.properties.insert("visible", false);
+
+    Element overlay;
+    overlay.type = "Item";
+    overlay.properties.insert("anchors.fill", "parent");
+    if (item->gradientOpacity() < 1.0)
+        overlay.properties.insert("opacity", item->gradientOpacity());
+    overlay.children.append(mask);
+    overlay.children.append(shape);
+    Element effect;
+    if (effectMode() == Qt5Effects) {
+        imports->insert("Qt5Compat.GraphicalEffects as GE");
+        effect.type = "GE.OpacityMask";
+    } else {
+        imports->insert("QtQuick.Effects");
+        effect.type = "MultiEffect";
+        effect.properties.insert("maskEnabled", true);
+        // Soft mask: alpha a maps to smoothstep(0, 1, a), not to a step at 0
+        effect.properties.insert("maskThresholdMin", 0.5);
+        effect.properties.insert("maskSpreadAtMin", 1.0);
+    }
+    effect.properties.insert("maskSource", maskId);
+    overlay.layers.append(effect);
+    element->children.append(overlay);
+}
+
 bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
     const QPsdImageLayerItem *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
-    QString name = saveLayerImage(image);
+    QString name = saveLayerImage(image, drawsInnerGlowNatively(image)
+        ? LayerImageEffects::OmitEffectsCallerReportsInnerGlow : LayerImageEffects::OmitEffects);
     if (name.isEmpty())
         return true;  // Skip image layers with no image data
 
@@ -4699,6 +5401,8 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         break;
     }
 
+    outputRasterGradientOverlay(image, name, element, imports);
+
     // A solid stroke is a native Rectangle border
     const auto *border = image->border();
     if (border && border->isEnable() && border->fillType() == QPsdBorder::Solid
@@ -4734,11 +5438,16 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // the image as well would apply a drop shadow or opacity twice. The
         // color overlay colors the layer pixels only, not the stroke.
         const auto isColorOverlay = [](const Element &layer) {
-            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay";
+            return isColorOverlayEffect(layer)
+                || isInnerGlowEffect(layer);
         };
         element->properties.remove("opacity");
         element->layers.removeIf([&](const Element &layer) { return !isColorOverlay(layer); });
         wrapper.layers.removeIf(isColorOverlay);
+        // (the inner glow stays on the image, which sets its own layer.enabled)
+        if (wrapper.layers.isEmpty()
+            && wrapper.properties.value("layer.enabled"_L1).toString() == innerGlowLayerEnabled)
+            wrapper.properties.remove("layer.enabled"_L1);
         wrapper.properties.insert("color", "\"transparent\"");
         wrapper.children.append(*element);
         if (expand > 0) {
@@ -4872,8 +5581,55 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (!generated)
             return false;
 
+        // A hard rectangular layer mask (every mask pixel opaque, nothing
+        // shown outside its rect, full density) is a rectangular clip: the
+        // layer goes into a clip: true Item at the mask rect, which every
+        // scene graph backend draws (the software one and NoGPU run no
+        // MultiEffect). Only for a plain leaf layer: no layer effect,
+        // blend, clipping group, id or anchors that the wrapper would
+        // change; the others take the MultiEffect mask below.
+        bool clippedToMaskRect = false;
+        if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Folder
+            && item->layerMaskDensity() == 255 && item->layerMaskDefaultColor() == 0
+            && !item->rect().isEmpty() && element.layers.isEmpty()
+            && !isClipBase && !isClipped && id.isEmpty()
+            && !element.properties.contains(u"property string blendMode"_s)) {
+            const auto isNumber = [](const QVariant &v) {
+                return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::Int;
+            };
+            const auto blends = [this](QPsdBlend::Mode mode) {
+                return effectMode() != NoGPU && mode != QPsdBlend::Normal && mode != QPsdBlend::PassThrough
+                    && mode != QPsdBlend::Invalid && mode != QPsdBlend::Dissolve;
+            };
+            const QImage hardMask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+            bool opaque = isNumber(element.properties.value(u"x"_s)) && isNumber(element.properties.value(u"y"_s))
+                && !blends(item->record().blendMode()) && !blends(groupBlendMode);
+            for (int y = 0; opaque && y < hardMask.height(); ++y) {
+                const uchar *line = hardMask.constScanLine(y);
+                for (int x = 0; opaque && x < hardMask.width(); ++x)
+                    opaque = line[x] == 255;
+            }
+            if (opaque) {
+                const QRect frame = item->rect();
+                const qint64 maskLeft = qint64(item->layerMaskRect().left()) - frame.left();
+                const qint64 maskTop = qint64(item->layerMaskRect().top()) - frame.top();
+                Element wrapper;
+                wrapper.type = "Item";
+                wrapper.properties.insert("clip", true);
+                wrapper.properties.insert("x", element.properties.value(u"x"_s).toDouble() + maskLeft * horizontalScale);
+                wrapper.properties.insert("y", element.properties.value(u"y"_s).toDouble() + maskTop * verticalScale);
+                wrapper.properties.insert("width", hardMask.width() * horizontalScale);
+                wrapper.properties.insert("height", hardMask.height() * verticalScale);
+                element.properties.insert("x", -maskLeft * horizontalScale);
+                element.properties.insert("y", -maskTop * verticalScale);
+                wrapper.children.append(element);
+                element = wrapper;
+                clippedToMaskRect = true;
+            }
+        }
+
         // Apply raster layer mask via MultiEffect (all layer types)
-        if (!item->layerMask().isNull()) {
+        if (!item->layerMask().isNull() && !clippedToMaskRect) {
             imports->insert("QtQuick.Effects");
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
             // MultiEffect stretches its mask source over the masked item and
@@ -5376,7 +6132,9 @@ bool QPsdQmlExporterPlugin::saveTo(const QString &baseName, Element *element, co
                 }
             }
             layer.type = "layer.effect: " + layer.type;
-            parent->properties.insert("layer.enabled", true);
+            // (a binding set by applyInnerGlow() stays)
+            if (!parent->properties.contains("layer.enabled"_L1))
+                parent->properties.insert("layer.enabled", true);
             apply(&layer);
             parent->children.append(layer);
 

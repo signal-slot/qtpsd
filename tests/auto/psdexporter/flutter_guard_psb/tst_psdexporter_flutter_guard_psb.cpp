@@ -71,7 +71,7 @@ static const Row rows[] = {
     {"psb/layer_mask.psb", 83.5},  // no-rasterization policy (owner 2026-12-23): the shape's layer mask left out and reported; measured 84.92 on 2026-12-24
     {"psb/layers.psb", 98.5},
     {"psb/many_layers.psb", 98.5},
-    {"psb/pattern_fill.psb", 57.0},  // no-rasterization policy (owner 2026-12-23): the pattern fill left out and reported; measured 58.49 on 2026-12-24
+    {"psb/pattern_fill.psb", 98.48},  // the pattern fill drawn natively by QtPsdPattern; measured 99.98 on 2026-12-29
     {"psb/smart_object.psb", 98.5},
     {"psb/tall_40000.psb", 98.5},
     {"psb/text_and_effects.psb", 93.5},

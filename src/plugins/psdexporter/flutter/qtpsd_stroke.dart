@@ -1,7 +1,10 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 // A Photoshop stroke layer effect (FrFX) drawn natively: the layer outline
-// stroked with a colour or a Flutter gradient. position: 0 outside, 1 inside,
+// stroked with a colour, a Flutter gradient or a shader (a pattern's
+// ImageShader, see qtpsd_pattern.dart). position: 0 outside, 1 inside,
 // 2 centre. Put it in a Stack above the layer, filling the layer box; the
 // outside part is painted beyond the box (set clipBehavior: Clip.none).
 class QtPsdStroke extends StatelessWidget {
@@ -13,6 +16,7 @@ class QtPsdStroke extends StatelessWidget {
     this.color,
     this.gradient,
     this.gradientRect,
+    this.shader,
     this.opacity = 1.0,
   });
 
@@ -22,6 +26,7 @@ class QtPsdStroke extends StatelessWidget {
   final Color? color;
   final Gradient? gradient;
   final Rect? gradientRect;
+  final ui.Shader? shader;
   final double opacity;
 
   @override
@@ -46,7 +51,9 @@ class _QtPsdStrokePainter extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..isAntiAlias = true;
-    if (stroke.gradient != null) {
+    if (stroke.shader != null) {
+      paint.shader = stroke.shader;
+    } else if (stroke.gradient != null) {
       paint.shader = stroke.gradient!.createShader(stroke.gradientRect ?? (Offset.zero & size));
     } else {
       paint.color = stroke.color ?? const Color(0xFF000000);

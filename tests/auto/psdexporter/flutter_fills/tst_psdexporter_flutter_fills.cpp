@@ -63,7 +63,7 @@ void tst_FlutterFills::nativeFill_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<QString>("attribute"); // empty: nothing to report
-    QTest::newRow("pattern") << "fill/pattern" << "pattern fill";
+    // fill/pattern is drawn natively from its tile: flutter_pattern_native
     QTest::newRow("no_fill") << "shape/no_fill" << QString();
     QTest::newRow("gradient_diamond") << "fill/gradient_diamond" << "diamond gradient fill";
 }

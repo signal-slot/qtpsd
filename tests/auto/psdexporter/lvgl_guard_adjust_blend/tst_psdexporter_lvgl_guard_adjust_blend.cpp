@@ -48,79 +48,79 @@ private:
 
 namespace {
 
-// Measured score (Linux offscreen, LVGL v9.4.0 lvgl_capture, fresh build) minus 1.5 (minus 0.5 for the native blend recipes);
+// Measured score (Linux offscreen, LVGL v9.4.0 lvgl_capture, fresh build) minus 0.5;
 // 0 for smoke-only rows. Files not listed here are smoke-only.
 const QHash<QString, double> &floors()
 {
     static const QHash<QString, double> f = {
-        { u"adjustment/black_white"_s, 8.3 }, // measured 9.80
-        { u"adjustment/brightness"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/brightness_legacy"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/clarity_clipped"_s, 98.5 }, // measured 100.00
-        { u"adjustment/clarity_dehaze"_s, 98.5 }, // measured 100.00
-        { u"adjustment/clarity_dehaze_both"_s, 96.7 }, // measured 98.25
-        { u"adjustment/clarity_dehaze_max"_s, 38.6 }, // measured 40.15
-        { u"adjustment/clarity_grain_stacked"_s, 97.7 }, // measured 99.21 (native adjustment overlays)
-        { u"adjustment/clarity_negative"_s, 98.5 }, // measured 100.00
-        { u"adjustment/clarity_positive"_s, 98.5 }, // measured 100.00
-        { u"adjustment/clipped"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/color_balance"_s, 98.5 }, // measured 100.00
-        { u"adjustment/color_lookup"_s, 98.5 }, // measured 100.00
-        { u"adjustment/curves"_s, 98.5 }, // measured 100.00
-        { u"adjustment/curves_perchannel"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/dehaze_negative"_s, 97.8 }, // measured 99.34
-        { u"adjustment/dehaze_positive"_s, 90.1 }, // measured 91.64
-        { u"adjustment/disabled"_s, 98.5 }, // measured 100.00
-        { u"adjustment/exposure"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/gradient_map"_s, 84.9 }, // measured 86.45
-        { u"adjustment/gradient_map_custom"_s, 38.7 }, // measured 40.21
+        { u"adjustment/black_white"_s, 9.3 }, // measured 9.80
+        { u"adjustment/brightness"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/brightness_legacy"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/clarity_clipped"_s, 99.5 }, // measured 100.00
+        { u"adjustment/clarity_dehaze"_s, 99.5 }, // measured 100.00
+        { u"adjustment/clarity_dehaze_both"_s, 97.7 }, // measured 98.25
+        { u"adjustment/clarity_dehaze_max"_s, 39.6 }, // measured 40.15
+        { u"adjustment/clarity_grain_stacked"_s, 98.7 }, // measured 99.21 (native adjustment overlays)
+        { u"adjustment/clarity_negative"_s, 99.5 }, // measured 100.00
+        { u"adjustment/clarity_positive"_s, 99.5 }, // measured 100.00
+        { u"adjustment/clipped"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/color_balance"_s, 99.5 }, // measured 100.00
+        { u"adjustment/color_lookup"_s, 99.5 }, // measured 100.00
+        { u"adjustment/curves"_s, 99.5 }, // measured 100.00
+        { u"adjustment/curves_perchannel"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/dehaze_negative"_s, 98.8 }, // measured 99.34
+        { u"adjustment/dehaze_positive"_s, 91.1 }, // measured 91.64
+        { u"adjustment/disabled"_s, 99.5 }, // measured 100.00
+        { u"adjustment/exposure"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/gradient_map"_s, 85.9 }, // measured 86.45
+        { u"adjustment/gradient_map_custom"_s, 39.7 }, // measured 40.21
         { u"adjustment/gradient_map_perceptual"_s, 0.0 }, // smoke only, measured 0.09
-        { u"adjustment/grain"_s, 98.5 }, // measured 100.00
-        { u"adjustment/grain_blend_overlay"_s, 98.5 }, // measured 100.00
-        { u"adjustment/grain_clipped"_s, 98.4 }, // measured 99.98
-        { u"adjustment/grain_coarse"_s, 98.4 }, // measured 99.92
-        { u"adjustment/grain_fine"_s, 98.5 }, // measured 100.00
-        { u"adjustment/grain_hidden"_s, 98.5 }, // measured 100.00
-        { u"adjustment/grain_max"_s, 98.0 }, // measured 99.57
-        { u"adjustment/grain_smooth_large"_s, 98.1 }, // measured 99.63
-        { u"adjustment/hue_saturation"_s, 98.5 }, // measured 100.00
-        { u"adjustment/invert"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/levels"_s, 98.5 }, // measured 100.00
-        { u"adjustment/levels_perchannel"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"adjustment/photo_filter"_s, 98.5 }, // measured 100.00
-        { u"adjustment/posterize"_s, 36.8 }, // measured 38.32
-        { u"adjustment/selective_color"_s, 98.5 }, // measured 100.00
-        { u"adjustment/selective_perchannel"_s, 98.5 }, // measured 100.00
+        { u"adjustment/grain"_s, 99.5 }, // measured 100.00
+        { u"adjustment/grain_blend_overlay"_s, 99.5 }, // measured 100.00
+        { u"adjustment/grain_clipped"_s, 99.4 }, // measured 99.98
+        { u"adjustment/grain_coarse"_s, 99.4 }, // measured 99.92
+        { u"adjustment/grain_fine"_s, 99.5 }, // measured 100.00
+        { u"adjustment/grain_hidden"_s, 99.5 }, // measured 100.00
+        { u"adjustment/grain_max"_s, 99.0 }, // measured 99.57
+        { u"adjustment/grain_smooth_large"_s, 99.1 }, // measured 99.63
+        { u"adjustment/hue_saturation"_s, 99.5 }, // measured 100.00
+        { u"adjustment/invert"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/levels"_s, 99.5 }, // measured 100.00
+        { u"adjustment/levels_perchannel"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"adjustment/photo_filter"_s, 99.5 }, // measured 100.00
+        { u"adjustment/posterize"_s, 37.8 }, // measured 38.32
+        { u"adjustment/selective_color"_s, 99.5 }, // measured 100.00
+        { u"adjustment/selective_perchannel"_s, 99.5 }, // measured 100.00
         { u"adjustment/threshold"_s, 0.0 }, // smoke only, measured 0.00
-        { u"adjustment/vibrance"_s, 98.5 }, // measured 100.00
-        { u"adjustment/with_mask"_s, 98.5 }, // measured 100.00 (native adjustment overlays)
-        { u"blend_mode/blend_interior_effects"_s, 98.4 }, // measured 99.98
+        { u"adjustment/vibrance"_s, 99.5 }, // measured 100.00
+        { u"adjustment/with_mask"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
+        { u"blend_mode/blend_interior_effects"_s, 99.5 }, // measured 100.00
         { u"blend_mode/color"_s, 0.0 }, // smoke only, measured 0.00
         { u"blend_mode/colorburn"_s, 0.0 }, // smoke only, measured 0.00
         { u"blend_mode/colordodge"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/darken"_s, 98.5 }, // measured 100.00
-        { u"blend_mode/darkercolor"_s, 98.5 }, // measured 100.00
-        { u"blend_mode/difference"_s, 98.5 }, // measured 100.00
-        { u"blend_mode/dissolve"_s, 65.0 }, // measured 66.55
+        { u"blend_mode/darken"_s, 99.5 }, // measured 100.00
+        { u"blend_mode/darkercolor"_s, 99.5 }, // measured 100.00
+        { u"blend_mode/difference"_s, 99.5 }, // measured 100.00
+        { u"blend_mode/dissolve"_s, 66.0 }, // measured 66.55
         { u"blend_mode/divide"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/exclusion"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/hardlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/hardmix"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/hue"_s, 0.0 }, // smoke only, measured 0.00
         { u"blend_mode/lighten"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/lightercolor"_s, 13.6 }, // measured 15.15
-        { u"blend_mode/linearburn"_s, 98.5 }, // measured 100.00
-        { u"blend_mode/lineardodge"_s, 98.5 }, // measured 100.00
+        { u"blend_mode/lightercolor"_s, 14.6 }, // measured 15.15
+        { u"blend_mode/linearburn"_s, 99.5 }, // measured 100.00
+        { u"blend_mode/lineardodge"_s, 99.5 }, // measured 100.00
         { u"blend_mode/linearlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/luminosity"_s, 0.0 }, // smoke only, measured 0.00
-        { u"blend_mode/multiply"_s, 98.5 }, // measured 100.00
-        { u"blend_mode/opacity_fill_blend_combined"_s, 0.0 }, // measured 1.58
+        { u"blend_mode/multiply"_s, 99.5 }, // measured 100.00
+        { u"blend_mode/opacity_fill_blend_combined"_s, 1.0 }, // measured 1.58
         { u"blend_mode/overlay"_s, 0.0 }, // smoke only, measured 0.00
         { u"blend_mode/pinlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/saturation"_s, 0.0 }, // smoke only, measured 0.00
         { u"blend_mode/screen"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/softlight"_s, 4.7 }, // measured 6.24
-        { u"blend_mode/subtract"_s, 98.5 }, // measured 100.00
+        { u"blend_mode/softlight"_s, 5.7 }, // measured 6.24
+        { u"blend_mode/subtract"_s, 99.5 }, // measured 100.00
         { u"blend_mode/vividlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
     };
     return f;

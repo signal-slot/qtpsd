@@ -140,7 +140,8 @@ void tst_PsdExporterPolicyReportFormat::report_data()
         }
         // LVGL draws the fixture's right-angle diamond natively: no row
         // React Native draws it as SVG geometry (reactnative_gradients): no row
-        if (e != PA::LVGL && e != PA::ReactNative) {
+        // QtQuick (GPU) draws it with a ShaderEffect (qtquick_gradient_diamond): no row
+        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick) {
             QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
                 << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
                 << QStringList{ u"diamond gradient fill"_s };

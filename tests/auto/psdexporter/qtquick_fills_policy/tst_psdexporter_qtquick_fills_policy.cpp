@@ -160,11 +160,15 @@ void tst_QtQuickFillsPolicy::fills_data()
         QString layer;
         QString attribute;
         QString nativeType;
+        // Drawn natively with a GPU scene graph (QtQuick EffectMaker and
+        // Qt5Effects; tests/auto/psdexporter/qtquick_pattern_path), so only
+        // NoGPU and Qt for MCUs still leave it out
+        bool nativeOnGpu = false;
     };
     const QString gradientShape = QString::fromLatin1(PolicyFixtures::GradientShapeLayerName);
     const QList<Case> cases = {
         // Vector shape (rectangle vector mask) with a diamond gradient fill:
-        // Qt Quick has no diamond gradient
+        // no ShaderEffect in NoGPU and Qt for MCUs, so it is left out there
         { "fixture diamond", u"fixture:diamond"_s, gradientShape, u"diamond gradient fill"_s, {} },
         // The angle gradient is a native ConicalGradient: kept, not reported
         // (Qt for MCUs and NoGPU have no Shapes gradient either, but the
@@ -176,11 +180,11 @@ void tst_QtQuickFillsPolicy::fills_data()
         // Photoshop-authored circle filled with a pattern: the circle stays
         // a rounded Rectangle, the pattern inside it is left out
         { "zoo shape/pattern_fill_angle", u"shape/pattern_fill_angle.psd"_s, {}, u"pattern fill"_s,
-          u"radius: 80\n"_s },
+          u"radius: 80\n"_s, true },
         // Photoshop-authored vector shape with a pattern stroke: the shape
         // keeps its fill, the stroke is left out
         { "zoo shape/stroke_pattern_angle", u"shape/stroke_pattern_angle.psd"_s, {}, u"pattern stroke"_s,
-          {} },
+          {}, true },
     };
     struct Config {
         const char *tag;
@@ -196,6 +200,8 @@ void tst_QtQuickFillsPolicy::fills_data()
     };
     for (const Case &c : cases) {
         for (const Config &config : configs) {
+            if (c.nativeOnGpu && config.effectMode > 0)
+                continue;
             QTest::addRow("%s, %s", c.tag, config.tag)
                 << c.psd << c.layer << c.attribute << c.nativeType << config.key << config.effectMode;
         }
@@ -210,6 +216,12 @@ void tst_QtQuickFillsPolicy::fills()
     QFETCH(QString, nativeType);
     QFETCH(QString, key);
     QFETCH(int, effectMode);
+
+    // With a GPU scene graph (EffectMaker, Qt5Effects) the diamond gradient
+    // fill is drawn natively by a ShaderEffect: checked by
+    // tests/auto/psdexporter/qtquick_gradient_diamond
+    if (attribute == "diamond gradient fill"_L1 && effectMode > 0)
+        QSKIP("Drawn natively with a GPU scene graph (qtquick_gradient_diamond)");
 
     if (psd == "fixture:diamond"_L1) {
         psd = m_diamond;

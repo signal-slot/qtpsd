@@ -103,10 +103,24 @@ protected:
     void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    void outputRasterGradientOverlay(const QPsdAbstractLayerItem *item, const QString &source,
+                                     Element *element, ImportData *imports) const;
     // Reports the fills and vector strokes of a shape layer that Qt Quick
     // items do not draw (pattern fill on a path, pattern or diamond gradient
     // stroke, diamond gradient fill); they are left out
     void reportUnsupportedFills(const QPsdShapeLayerItem *shape) const;
+    // Diamond gradient fill (GdFl Type Dmnd) drawn natively by a ShaderEffect
+    // running diamond.frag.qsb with the gradient's ramp as a 1-D LUT image.
+    // drawsDiamondFill() tells whether it is drawn (then it is not reported
+    // as left out); diamondFillEffect() makes the ShaderEffect, and
+    // outputDiamondPathFill() the fill-only Shape clipped to the layer's path
+    // that carries it as its layer.effect.
+    bool drawsDiamondFill(const QPsdShapeLayerItem *shape) const;
+    bool diamondFillEffect(const QPsdShapeLayerItem *shape, const QSizeF &docSize, bool clipToSource,
+                           Element *effect) const;
+    void outputDiamondPathFill(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    mutable bool m_needsDiamondShader = false;
+    mutable int m_diamondCounter = 0;
     // Reports the layer effects of an image or shape layer that Qt Quick
     // items do not draw in the current effect mode (they are left out)
     void reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const;
@@ -162,6 +176,19 @@ protected:
     // Called by applyAdjustmentLayer() with the decoded descriptor.
     void applyCameraRawAdjustment(const QPsdAbstractLayerItem *item, const QVariantMap &data, Element *parent, const QPsdAbstractLayerItem *clipBase) const;
     mutable bool m_needsCameraRawShader = false;
+
+    // Inner Glow (IrGl) drawn natively: two ShaderEffect passes running
+    // innerglow.frag.qsb as the first layer.effect of the layer's element.
+    // drawsInnerGlowNatively() tells whether applyInnerGlow() draws the
+    // layer's inner glow (then it is not reported as left out).
+    bool drawsInnerGlowNatively(const QPsdAbstractLayerItem *item) const;
+    void applyInnerGlow(const QPsdAbstractLayerItem *item, Element *element) const;
+    // A Normal colour overlay replaces the layer's colour with a ShaderEffect
+    // running coloroverlay.frag.qsb (MultiEffect colorization would tint by luminance)
+    mutable bool m_needsColorOverlayShader = false;
+
+    mutable bool m_needsInnerGlowShader = false;
+    mutable int m_innerGlowCounter = 0;
 
     // ---------- Shared mutable state ---------------------------------------
 
