@@ -151,7 +151,9 @@ QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
-// The layer.effect of a Normal colour overlay (a MultiEffect colorization of
+namespace { int innerGlowBlendIndex(QPsdBlend::Mode mode); }
+
+// The layer.effect of a colour overlay (a MultiEffect colorization of
 // an older export, GE.ColorOverlay or the coloroverlay.frag shader)
 static bool isColorOverlayEffect(const QPsdQmlExporterPlugin::Element &layer)
 {
@@ -537,8 +539,11 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                 const auto sofi = effect.value<QPsdSofiEffect>();
                 QColor color(sofi.nativeColor());
                 // color.setAlphaF(sofi.opacity());
-                switch (sofi.blendMode()) {
-                case QPsdBlend::Mode::Normal: {
+                const int overlayBlend = sofi.blendMode() == QPsdBlend::Mode::Normal
+                    ? -1 : innerGlowBlendIndex(sofi.blendMode());
+                // Normal, or a mode coloroverlay.frag expresses; the rest is reported
+                if (sofi.blendMode() == QPsdBlend::Mode::Normal
+                    || (overlayBlend >= 0 && effectMode() != Qt5Effects)) {
                     // override pixels in the image with the color and opacity
                     Element colorize;
                     if (effectMode() == Qt5Effects) {
@@ -555,13 +560,12 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                         colorize.properties.insert("property var source", u"null"_s);
                         colorize.properties.insert("property color overlayColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
                         colorize.properties.insert("property real overlayOpacity", sofi.opacity());
+                        colorize.properties.insert("property int blendMode", overlayBlend);
                         m_needsColorOverlayShader = true;
                     }
                     element->layers.append(colorize);
-                    break; }
-                default:
+                } else {
                     qWarning() << sofi.blendMode() << "not supported blend mode";
-                    break;
                 }
             }
         }
@@ -3946,7 +3950,9 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
         if (effect.metaType() != QMetaType::fromType<QPsdSofiEffect>())
             continue;
         const auto sofi = effect.value<QPsdSofiEffect>();
-        if (effectMode() == NoGPU || sofi.blendMode() != QPsdBlend::Mode::Normal)
+        const bool blendable = sofi.blendMode() == QPsdBlend::Mode::Normal
+            || (effectMode() != Qt5Effects && innerGlowBlendIndex(sofi.blendMode()) >= 0);
+        if (effectMode() == NoGPU || !blendable)
             reportUnsupported(item, u"color overlay effect"_s);
     }
 
