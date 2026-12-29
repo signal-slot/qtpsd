@@ -11,19 +11,43 @@ class MainWindow extends StatelessWidget {
       child: Stack(
         children: [
           Container(
-            color: Color.fromARGB(255, 255, 255, 255),
-            height: 100,
-            width: 100,
             child: Stack(
+              clipBehavior: Clip.none,
               children: [
                 Positioned(
-                  height: 300,
+                  height: 100,
                   left: 0,
                   top: 0,
-                  width: 700,
-                  child: Container(
-                    decoration: BoxDecoration(
+                  width: 100,
+                  child: ClipRect(
+                    child: Container(
                       color: Color.fromARGB(255, 255, 255, 255),
+                      child: Transform.translate(
+                        offset: Offset(0, 0),
+                        child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          maxHeight: 300,
+                          maxWidth: 700,
+                          minHeight: 300,
+                          minWidth: 700,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                height: 300,
+                                left: 0,
+                                top: 0,
+                                width: 700,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: Color.fromARGB(255, 255, 255, 255),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -31,17 +55,65 @@ class MainWindow extends StatelessWidget {
             ),
           ),
           Container(
-            color: Color.fromARGB(255, 255, 255, 255),
-            height: 200,
-            width: 200,
             child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  height: 200,
+                  left: 150,
+                  top: 0,
+                  width: 200,
+                  child: ClipRect(
+                    child: Container(
+                      color: Color.fromARGB(255, 255, 255, 255),
+                      child: Transform.translate(
+                        offset: Offset(-150, 0),
+                        child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          maxHeight: 300,
+                          maxWidth: 700,
+                          minHeight: 300,
+                          minWidth: 700,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           Container(
-            color: Color.fromARGB(255, 255, 255, 255),
-            height: 300,
-            width: 300,
             child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  height: 300,
+                  left: 400,
+                  top: 0,
+                  width: 300,
+                  child: ClipRect(
+                    child: Container(
+                      color: Color.fromARGB(255, 255, 255, 255),
+                      child: Transform.translate(
+                        offset: Offset(-400, 0),
+                        child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          maxHeight: 300,
+                          maxWidth: 700,
+                          minHeight: 300,
+                          minWidth: 700,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

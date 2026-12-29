@@ -6,6 +6,15 @@ const int32_t main_screen_height = 200;
 
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static lv_grad_dsc_t grad_rectangle_1_0;
+    {
+        static const lv_color_t stops_rectangle_1_0_colors[] = { LV_COLOR_MAKE(0xff, 0x0, 0x0), LV_COLOR_MAKE(0xff, 0x0, 0x0), LV_COLOR_MAKE(0xff, 0x0, 0x0), LV_COLOR_MAKE(0x0, 0x0, 0xff), };
+        static const lv_opa_t stops_rectangle_1_0_opa[] = { 255, 255, 255, 255, };
+        static const uint8_t stops_rectangle_1_0_fracs[] = { 0, 0, 255, 255, };
+        lv_grad_linear_init(&grad_rectangle_1_0, 0, 122, 122, 0, LV_GRAD_EXTEND_PAD);
+        lv_grad_init_stops(&grad_rectangle_1_0, stops_rectangle_1_0_colors, stops_rectangle_1_0_opa, stops_rectangle_1_0_fracs, 4);
+    }
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 200, 200);
@@ -24,9 +33,21 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_1 = lv_obj_create(root);
         lv_obj_set_pos(obj_1, 39, 39);
         lv_obj_set_size(obj_1, 122, 122);
-        lv_obj_set_style_bg_color(obj_1, lv_color_hex(0xf0f0f0), 0);
+        lv_obj_remove_flag(obj_1, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_1, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_grad(obj_1, &grad_rectangle_1_0, 0);
         lv_obj_set_style_bg_opa(obj_1, 255, 0);
         lv_obj_set_style_border_width(obj_1, 0, 0);
+        lv_obj_set_style_pad_all(obj_1, 0, 0);
+        lv_obj_set_style_radius(obj_1, 0, 0);
+        {
+            lv_obj_t * obj_2 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_2, 16, 16);
+            lv_obj_set_size(obj_2, 90, 90);
+            lv_obj_set_style_bg_color(obj_2, lv_color_hex(0xf0f0f0), 0);
+            lv_obj_set_style_bg_opa(obj_2, 255, 0);
+            lv_obj_set_style_border_width(obj_2, 0, 0);
+        }
     }
     return root;
 }

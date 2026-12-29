@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 200;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_40;
+    if (font_roboto_regular_40 == NULL)
+        font_roboto_regular_40 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 40, &lv_font_montserrat_40);
+
     static lv_grad_dsc_t grad_gradient_fill_1_0;
     {
         static const lv_color_t stops_gradient_fill_1_0_colors[] = { LV_COLOR_MAKE(0xff, 0x0, 0x0), LV_COLOR_MAKE(0xf9, 0x19, 0x20), LV_COLOR_MAKE(0xd0, 0x45, 0x62), LV_COLOR_MAKE(0x9c, 0x53, 0x95), LV_COLOR_MAKE(0x6e, 0x50, 0xbb), LV_COLOR_MAKE(0x28, 0x30, 0xed), LV_COLOR_MAKE(0x9, 0x11, 0xfc), LV_COLOR_MAKE(0x0, 0x0, 0xff), };
@@ -27,40 +43,39 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_0 = lv_obj_create(root);
         lv_obj_set_pos(obj_0, 0, 0);
         lv_obj_set_size(obj_0, 300, 200);
+        lv_obj_remove_flag(obj_0, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_0, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_style_bg_color(obj_0, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_bg_opa(obj_0, 255, 0);
-    }
-    {
-        lv_obj_t * obj_1 = lv_obj_create(root);
-        lv_obj_set_pos(obj_1, 0, 0);
-        lv_obj_set_size(obj_1, 300, 200);
-        lv_obj_set_style_bg_color(obj_1, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_bg_opa(obj_1, 255, 0);
-        lv_obj_set_style_border_width(obj_1, 0, 0);
-    }
-    {
-        lv_obj_t * obj_2 = lv_obj_create(root);
-        lv_obj_set_pos(obj_2, 0, 0);
-        lv_obj_set_size(obj_2, 300, 200);
-        lv_obj_set_style_bg_grad(obj_2, &grad_gradient_fill_1_0, 0);
-        lv_obj_set_style_bg_opa(obj_2, 255, 0);
-        lv_obj_set_style_border_width(obj_2, 0, 0);
-    }
-    {
-        lv_obj_t * obj_3 = lv_label_create(root);
-        lv_obj_set_pos(obj_3, 105, 74);
-        lv_obj_set_size(obj_3, LV_SIZE_CONTENT, 44);
-        lv_label_set_long_mode(obj_3, LV_LABEL_LONG_MODE_CLIP);
-        lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(obj_3, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_text_font(obj_3, &lv_font_montserrat_40, 0);
-        lv_label_set_text(obj_3, "Card");
-    }
-    {
-        lv_obj_t * obj_4 = lv_image_create(root);
-        lv_obj_set_pos(obj_4, 0, 0);
-        lv_obj_set_size(obj_4, 300, 200);
-        lv_image_set_src(obj_4, "A:images/grain_1_baked.png");
+        lv_obj_set_style_border_width(obj_0, 0, 0);
+        lv_obj_set_style_pad_all(obj_0, 0, 0);
+        lv_obj_set_style_radius(obj_0, 0, 0);
+        {
+            lv_obj_t * obj_1 = lv_obj_create(obj_0);
+            lv_obj_set_pos(obj_1, 0, 0);
+            lv_obj_set_size(obj_1, 300, 200);
+            lv_obj_set_style_bg_color(obj_1, lv_color_hex(0xffffff), 0);
+            lv_obj_set_style_bg_opa(obj_1, 255, 0);
+            lv_obj_set_style_border_width(obj_1, 0, 0);
+        }
+        {
+            lv_obj_t * obj_2 = lv_obj_create(obj_0);
+            lv_obj_set_pos(obj_2, 0, 0);
+            lv_obj_set_size(obj_2, 300, 200);
+            lv_obj_set_style_bg_grad(obj_2, &grad_gradient_fill_1_0, 0);
+            lv_obj_set_style_bg_opa(obj_2, 255, 0);
+            lv_obj_set_style_border_width(obj_2, 0, 0);
+        }
+        {
+            lv_obj_t * obj_3 = lv_label_create(obj_0);
+            lv_obj_set_pos(obj_3, 105, 74);
+            lv_obj_set_size(obj_3, LV_SIZE_CONTENT, 46);
+            lv_label_set_long_mode(obj_3, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_3, lv_color_hex(0xffffff), 0);
+            lv_obj_set_style_text_font(obj_3, font_roboto_regular_40, 0);
+            lv_label_set_text(obj_3, "Card");
+        }
     }
     return root;
 }

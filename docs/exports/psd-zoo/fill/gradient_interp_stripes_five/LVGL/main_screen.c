@@ -6,15 +6,6 @@ const int32_t main_screen_height = 200;
 
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
-    static lv_grad_dsc_t grad_gradient_fill_1_0;
-    {
-        static const lv_color_t stops_gradient_fill_1_0_colors[] = { LV_COLOR_MAKE(0x78, 0x0, 0xc8), LV_COLOR_MAKE(0x0, 0x78, 0xff), LV_COLOR_MAKE(0x0, 0xb4, 0x0), LV_COLOR_MAKE(0x0, 0xb4, 0x0), LV_COLOR_MAKE(0xff, 0xc8, 0x0), LV_COLOR_MAKE(0xff, 0xc8, 0x0), LV_COLOR_MAKE(0xff, 0x0, 0x0), LV_COLOR_MAKE(0xff, 0x0, 0x0), };
-        static const lv_opa_t stops_gradient_fill_1_0_opa[] = { 255, 255, 255, 255, 255, 255, 255, 255, };
-        static const uint8_t stops_gradient_fill_1_0_fracs[] = { 0, 64, 64, 127, 128, 191, 191, 255, };
-        lv_grad_linear_init(&grad_gradient_fill_1_0, 100, 0, 100, 200, LV_GRAD_EXTEND_PAD);
-        lv_grad_init_stops(&grad_gradient_fill_1_0, stops_gradient_fill_1_0_colors, stops_gradient_fill_1_0_opa, stops_gradient_fill_1_0_fracs, 8);
-    }
-
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 200, 200);
@@ -33,9 +24,65 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_1 = lv_obj_create(root);
         lv_obj_set_pos(obj_1, 0, 0);
         lv_obj_set_size(obj_1, 200, 200);
-        lv_obj_set_style_bg_grad(obj_1, &grad_gradient_fill_1_0, 0);
-        lv_obj_set_style_bg_opa(obj_1, 255, 0);
+        lv_obj_set_scrollbar_mode(obj_1, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_opa(obj_1, 0, 0);
         lv_obj_set_style_border_width(obj_1, 0, 0);
+        lv_obj_set_style_pad_all(obj_1, 0, 0);
+        {
+            lv_obj_t * obj_2 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_2, 0, 0);
+            lv_obj_set_size(obj_2, 200, 1);
+            lv_obj_set_scrollbar_mode(obj_2, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_style_bg_color(obj_2, lv_color_hex(0x7800c8), 0);
+            lv_obj_set_style_bg_opa(obj_2, 255, 0);
+            lv_obj_set_style_border_width(obj_2, 0, 0);
+            lv_obj_set_style_pad_all(obj_2, 0, 0);
+            lv_obj_set_style_radius(obj_2, 0, 0);
+        }
+        {
+            lv_obj_t * obj_3 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_3, 0, 1);
+            lv_obj_set_size(obj_3, 200, 50);
+            lv_obj_set_scrollbar_mode(obj_3, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_style_bg_color(obj_3, lv_color_hex(0x0078ff), 0);
+            lv_obj_set_style_bg_opa(obj_3, 255, 0);
+            lv_obj_set_style_border_width(obj_3, 0, 0);
+            lv_obj_set_style_pad_all(obj_3, 0, 0);
+            lv_obj_set_style_radius(obj_3, 0, 0);
+        }
+        {
+            lv_obj_t * obj_4 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_4, 0, 51);
+            lv_obj_set_size(obj_4, 200, 50);
+            lv_obj_set_scrollbar_mode(obj_4, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_style_bg_color(obj_4, lv_color_hex(0x00b400), 0);
+            lv_obj_set_style_bg_opa(obj_4, 255, 0);
+            lv_obj_set_style_border_width(obj_4, 0, 0);
+            lv_obj_set_style_pad_all(obj_4, 0, 0);
+            lv_obj_set_style_radius(obj_4, 0, 0);
+        }
+        {
+            lv_obj_t * obj_5 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_5, 0, 101);
+            lv_obj_set_size(obj_5, 200, 50);
+            lv_obj_set_scrollbar_mode(obj_5, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_style_bg_color(obj_5, lv_color_hex(0xffc800), 0);
+            lv_obj_set_style_bg_opa(obj_5, 255, 0);
+            lv_obj_set_style_border_width(obj_5, 0, 0);
+            lv_obj_set_style_pad_all(obj_5, 0, 0);
+            lv_obj_set_style_radius(obj_5, 0, 0);
+        }
+        {
+            lv_obj_t * obj_6 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_6, 0, 151);
+            lv_obj_set_size(obj_6, 200, 49);
+            lv_obj_set_scrollbar_mode(obj_6, LV_SCROLLBAR_MODE_OFF);
+            lv_obj_set_style_bg_color(obj_6, lv_color_hex(0xff0000), 0);
+            lv_obj_set_style_bg_opa(obj_6, 255, 0);
+            lv_obj_set_style_border_width(obj_6, 0, 0);
+            lv_obj_set_style_pad_all(obj_6, 0, 0);
+            lv_obj_set_style_radius(obj_6, 0, 0);
+        }
     }
     return root;
 }

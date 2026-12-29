@@ -4,320 +4,885 @@ import QtQuick.Shapes
 Item {
     height: 200
     width: 200
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 200
-        source: "images/background.png"
-        width: 200
-        x: 0
-        y: 0
-    }
-    Shape {
-        height: 200
-        width: 200
-        x: 0
-        y: 0
-        ShapePath {
-            strokeColor: "transparent"
-            strokeWidth: 0
-            fillGradient: RadialGradient {
-                centerRadius: 100
-                centerX: 100
-                centerY: 100
-                focalRadius: 0
-                focalX: 100
-                focalY: 100
-                GradientStop {
-                    color: "#ff282828"
-                    position: 0
-                }
-                GradientStop {
-                    color: "#ff292929"
-                    position: 0.015873
-                }
-                GradientStop {
-                    color: "#ff2b2b2b"
-                    position: 0.031746
-                }
-                GradientStop {
-                    color: "#ff2d2d2d"
-                    position: 0.047619
-                }
-                GradientStop {
-                    color: "#ff2f2f2f"
-                    position: 0.0634921
-                }
-                GradientStop {
-                    color: "#ff313131"
-                    position: 0.0793651
-                }
-                GradientStop {
-                    color: "#ff333333"
-                    position: 0.0952381
-                }
-                GradientStop {
-                    color: "#ff353535"
-                    position: 0.111111
-                }
-                GradientStop {
-                    color: "#ff373737"
-                    position: 0.126984
-                }
-                GradientStop {
-                    color: "#ff3a3a3a"
-                    position: 0.142857
-                }
-                GradientStop {
-                    color: "#ff3c3c3c"
-                    position: 0.15873
-                }
-                GradientStop {
-                    color: "#ff3f3f3f"
-                    position: 0.174603
-                }
-                GradientStop {
-                    color: "#ff424242"
-                    position: 0.190476
-                }
-                GradientStop {
-                    color: "#ff444444"
-                    position: 0.206349
-                }
-                GradientStop {
-                    color: "#ff474747"
-                    position: 0.222222
-                }
-                GradientStop {
-                    color: "#ff4a4a4a"
-                    position: 0.238095
-                }
-                GradientStop {
-                    color: "#ff4d4d4d"
-                    position: 0.253968
-                }
-                GradientStop {
-                    color: "#ff505050"
-                    position: 0.269841
-                }
-                GradientStop {
-                    color: "#ff545454"
-                    position: 0.285714
-                }
-                GradientStop {
-                    color: "#ff575757"
-                    position: 0.301587
-                }
-                GradientStop {
-                    color: "#ff5a5a5a"
-                    position: 0.31746
-                }
-                GradientStop {
-                    color: "#ff5d5d5d"
-                    position: 0.333333
-                }
-                GradientStop {
-                    color: "#ff616161"
-                    position: 0.349206
-                }
-                GradientStop {
-                    color: "#ff646464"
-                    position: 0.365079
-                }
-                GradientStop {
-                    color: "#ff686868"
-                    position: 0.380952
-                }
-                GradientStop {
-                    color: "#ff6b6b6b"
-                    position: 0.396825
-                }
-                GradientStop {
-                    color: "#ff6e6e6e"
-                    position: 0.412698
-                }
-                GradientStop {
-                    color: "#ff727272"
-                    position: 0.428571
-                }
-                GradientStop {
-                    color: "#ff767676"
-                    position: 0.444444
-                }
-                GradientStop {
-                    color: "#ff797979"
-                    position: 0.460317
-                }
-                GradientStop {
-                    color: "#ff7d7d7d"
-                    position: 0.47619
-                }
-                GradientStop {
-                    color: "#ff808080"
-                    position: 0.492063
-                }
-                GradientStop {
-                    color: "#ff848484"
-                    position: 0.507937
-                }
-                GradientStop {
-                    color: "#ff878787"
-                    position: 0.52381
-                }
-                GradientStop {
-                    color: "#ff8b8b8b"
-                    position: 0.539683
-                }
-                GradientStop {
-                    color: "#ff8e8e8e"
-                    position: 0.555556
-                }
-                GradientStop {
-                    color: "#ff929292"
-                    position: 0.571429
-                }
-                GradientStop {
-                    color: "#ff969696"
-                    position: 0.587302
-                }
-                GradientStop {
-                    color: "#ff999999"
-                    position: 0.603175
-                }
-                GradientStop {
-                    color: "#ff9c9c9c"
-                    position: 0.619048
-                }
-                GradientStop {
-                    color: "#ffa0a0a0"
-                    position: 0.634921
-                }
-                GradientStop {
-                    color: "#ffa3a3a3"
-                    position: 0.650794
-                }
-                GradientStop {
-                    color: "#ffa7a7a7"
-                    position: 0.666667
-                }
-                GradientStop {
-                    color: "#ffaaaaaa"
-                    position: 0.68254
-                }
-                GradientStop {
-                    color: "#ffadadad"
-                    position: 0.698413
-                }
-                GradientStop {
-                    color: "#ffb0b0b0"
-                    position: 0.714286
-                }
-                GradientStop {
-                    color: "#ffb4b4b4"
-                    position: 0.730159
-                }
-                GradientStop {
-                    color: "#ffb7b7b7"
-                    position: 0.746032
-                }
-                GradientStop {
-                    color: "#ffbababa"
-                    position: 0.761905
-                }
-                GradientStop {
-                    color: "#ffbdbdbd"
-                    position: 0.777778
-                }
-                GradientStop {
-                    color: "#ffc0c0c0"
-                    position: 0.793651
-                }
-                GradientStop {
-                    color: "#ffc2c2c2"
-                    position: 0.809524
-                }
-                GradientStop {
-                    color: "#ffc5c5c5"
-                    position: 0.825397
-                }
-                GradientStop {
-                    color: "#ffc8c8c8"
-                    position: 0.84127
-                }
-                GradientStop {
-                    color: "#ffcacaca"
-                    position: 0.857143
-                }
-                GradientStop {
-                    color: "#ffcdcdcd"
-                    position: 0.873016
-                }
-                GradientStop {
-                    color: "#ffcfcfcf"
-                    position: 0.888889
-                }
-                GradientStop {
-                    color: "#ffd1d1d1"
-                    position: 0.904762
-                }
-                GradientStop {
-                    color: "#ffd3d3d3"
-                    position: 0.920635
-                }
-                GradientStop {
-                    color: "#ffd5d5d5"
-                    position: 0.936508
-                }
-                GradientStop {
-                    color: "#ffd7d7d7"
-                    position: 0.952381
-                }
-                GradientStop {
-                    color: "#ffd9d9d9"
-                    position: 0.968254
-                }
-                GradientStop {
-                    color: "#ffdbdbdb"
-                    position: 0.984127
-                }
-                GradientStop {
-                    color: "#ffdcdcdc"
-                    position: 1
-                }
-            }
-            PathMove {
-                x: 0
-                y: 0
-            }
-            PathLine {
-                x: 200
-                y: 0
-            }
-            PathLine {
-                x: 200
-                y: 200
-            }
-            PathLine {
-                x: 0
-                y: 200
-            }
-            PathLine {
-                x: 0
-                y: 0
-            }
-        }
-    }
     Item {
-        height: 82
-        width: 82
-        x: 59
-        y: 59
-        Rectangle {
-            color: "#ffc83c28"
-            height: 80
-            radius: 40
-            width: 80
-            x: 1
-            y: 1
+        id: _adj_src_0
+        anchors.fill: parent
+        Image {
+            fillMode: Image.PreserveAspectFit
+            height: 200
+            source: "images/background.png"
+            width: 200
+            x: 0
+            y: 0
         }
+        Shape {
+            height: 200
+            width: 200
+            x: 0
+            y: 0
+            ShapePath {
+                strokeColor: "transparent"
+                strokeWidth: 0
+                fillGradient: RadialGradient {
+                    centerRadius: 100
+                    centerX: 100
+                    centerY: 100
+                    focalRadius: 0
+                    focalX: 100
+                    focalY: 100
+                    GradientStop {
+                        color: "#ff282828"
+                        position: 0
+                    }
+                    GradientStop {
+                        color: "#ff292929"
+                        position: 0.015873
+                    }
+                    GradientStop {
+                        color: "#ff2b2b2b"
+                        position: 0.031746
+                    }
+                    GradientStop {
+                        color: "#ff2d2d2d"
+                        position: 0.047619
+                    }
+                    GradientStop {
+                        color: "#ff2f2f2f"
+                        position: 0.0634921
+                    }
+                    GradientStop {
+                        color: "#ff313131"
+                        position: 0.0793651
+                    }
+                    GradientStop {
+                        color: "#ff333333"
+                        position: 0.0952381
+                    }
+                    GradientStop {
+                        color: "#ff353535"
+                        position: 0.111111
+                    }
+                    GradientStop {
+                        color: "#ff373737"
+                        position: 0.126984
+                    }
+                    GradientStop {
+                        color: "#ff3a3a3a"
+                        position: 0.142857
+                    }
+                    GradientStop {
+                        color: "#ff3c3c3c"
+                        position: 0.15873
+                    }
+                    GradientStop {
+                        color: "#ff3f3f3f"
+                        position: 0.174603
+                    }
+                    GradientStop {
+                        color: "#ff424242"
+                        position: 0.190476
+                    }
+                    GradientStop {
+                        color: "#ff444444"
+                        position: 0.206349
+                    }
+                    GradientStop {
+                        color: "#ff474747"
+                        position: 0.222222
+                    }
+                    GradientStop {
+                        color: "#ff4a4a4a"
+                        position: 0.238095
+                    }
+                    GradientStop {
+                        color: "#ff4d4d4d"
+                        position: 0.253968
+                    }
+                    GradientStop {
+                        color: "#ff505050"
+                        position: 0.269841
+                    }
+                    GradientStop {
+                        color: "#ff545454"
+                        position: 0.285714
+                    }
+                    GradientStop {
+                        color: "#ff575757"
+                        position: 0.301587
+                    }
+                    GradientStop {
+                        color: "#ff5a5a5a"
+                        position: 0.31746
+                    }
+                    GradientStop {
+                        color: "#ff5d5d5d"
+                        position: 0.333333
+                    }
+                    GradientStop {
+                        color: "#ff616161"
+                        position: 0.349206
+                    }
+                    GradientStop {
+                        color: "#ff646464"
+                        position: 0.365079
+                    }
+                    GradientStop {
+                        color: "#ff686868"
+                        position: 0.380952
+                    }
+                    GradientStop {
+                        color: "#ff6b6b6b"
+                        position: 0.396825
+                    }
+                    GradientStop {
+                        color: "#ff6e6e6e"
+                        position: 0.412698
+                    }
+                    GradientStop {
+                        color: "#ff727272"
+                        position: 0.428571
+                    }
+                    GradientStop {
+                        color: "#ff767676"
+                        position: 0.444444
+                    }
+                    GradientStop {
+                        color: "#ff797979"
+                        position: 0.460317
+                    }
+                    GradientStop {
+                        color: "#ff7d7d7d"
+                        position: 0.47619
+                    }
+                    GradientStop {
+                        color: "#ff808080"
+                        position: 0.492063
+                    }
+                    GradientStop {
+                        color: "#ff848484"
+                        position: 0.507937
+                    }
+                    GradientStop {
+                        color: "#ff878787"
+                        position: 0.52381
+                    }
+                    GradientStop {
+                        color: "#ff8b8b8b"
+                        position: 0.539683
+                    }
+                    GradientStop {
+                        color: "#ff8e8e8e"
+                        position: 0.555556
+                    }
+                    GradientStop {
+                        color: "#ff929292"
+                        position: 0.571429
+                    }
+                    GradientStop {
+                        color: "#ff969696"
+                        position: 0.587302
+                    }
+                    GradientStop {
+                        color: "#ff999999"
+                        position: 0.603175
+                    }
+                    GradientStop {
+                        color: "#ff9c9c9c"
+                        position: 0.619048
+                    }
+                    GradientStop {
+                        color: "#ffa0a0a0"
+                        position: 0.634921
+                    }
+                    GradientStop {
+                        color: "#ffa3a3a3"
+                        position: 0.650794
+                    }
+                    GradientStop {
+                        color: "#ffa7a7a7"
+                        position: 0.666667
+                    }
+                    GradientStop {
+                        color: "#ffaaaaaa"
+                        position: 0.68254
+                    }
+                    GradientStop {
+                        color: "#ffadadad"
+                        position: 0.698413
+                    }
+                    GradientStop {
+                        color: "#ffb0b0b0"
+                        position: 0.714286
+                    }
+                    GradientStop {
+                        color: "#ffb4b4b4"
+                        position: 0.730159
+                    }
+                    GradientStop {
+                        color: "#ffb7b7b7"
+                        position: 0.746032
+                    }
+                    GradientStop {
+                        color: "#ffbababa"
+                        position: 0.761905
+                    }
+                    GradientStop {
+                        color: "#ffbdbdbd"
+                        position: 0.777778
+                    }
+                    GradientStop {
+                        color: "#ffc0c0c0"
+                        position: 0.793651
+                    }
+                    GradientStop {
+                        color: "#ffc2c2c2"
+                        position: 0.809524
+                    }
+                    GradientStop {
+                        color: "#ffc5c5c5"
+                        position: 0.825397
+                    }
+                    GradientStop {
+                        color: "#ffc8c8c8"
+                        position: 0.84127
+                    }
+                    GradientStop {
+                        color: "#ffcacaca"
+                        position: 0.857143
+                    }
+                    GradientStop {
+                        color: "#ffcdcdcd"
+                        position: 0.873016
+                    }
+                    GradientStop {
+                        color: "#ffcfcfcf"
+                        position: 0.888889
+                    }
+                    GradientStop {
+                        color: "#ffd1d1d1"
+                        position: 0.904762
+                    }
+                    GradientStop {
+                        color: "#ffd3d3d3"
+                        position: 0.920635
+                    }
+                    GradientStop {
+                        color: "#ffd5d5d5"
+                        position: 0.936508
+                    }
+                    GradientStop {
+                        color: "#ffd7d7d7"
+                        position: 0.952381
+                    }
+                    GradientStop {
+                        color: "#ffd9d9d9"
+                        position: 0.968254
+                    }
+                    GradientStop {
+                        color: "#ffdbdbdb"
+                        position: 0.984127
+                    }
+                    GradientStop {
+                        color: "#ffdcdcdc"
+                        position: 1
+                    }
+                }
+                PathMove {
+                    x: 0
+                    y: 0
+                }
+                PathLine {
+                    x: 200
+                    y: 0
+                }
+                PathLine {
+                    x: 200
+                    y: 200
+                }
+                PathLine {
+                    x: 0
+                    y: 200
+                }
+                PathLine {
+                    x: 0
+                    y: 0
+                }
+            }
+        }
+        Item {
+            height: 82
+            width: 82
+            x: 59
+            y: 59
+            Rectangle {
+                color: "#ffc83c28"
+                height: 80
+                radius: 40
+                width: 80
+                x: 1
+                y: 1
+            }
+        }
+    }
+    ShaderEffectSource {
+        id: _cr_0_src
+        anchors.fill: parent
+        hideSource: GraphicsInfo.api !== GraphicsInfo.Software
+        sourceItem: _adj_src_0
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_dark
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 3
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 1
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_src
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_dark_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_dark
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_reduce0
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 4
+        property real adjWeight: 1
+        property real cell: 8
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 25
+        property real outW: 25
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_dark_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_reduce0_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_reduce0
+        textureSize: Qt.size(25, 25)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_reduce1
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 4
+        property real adjWeight: 1
+        property real cell: 8
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 25
+        property real inW: 25
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 4
+        property real outW: 4
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_reduce0_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_reduce1_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_reduce1
+        textureSize: Qt.size(4, 4)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_reduce2
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 4
+        property real adjWeight: 1
+        property real cell: 8
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 4
+        property real inW: 4
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 1
+        property real outW: 1
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_reduce1_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_reduce2_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_reduce2
+        textureSize: Qt.size(1, 1)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_rimh
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 1
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 1
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 1
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 1
+        property real outH: 200
+        property real outW: 200
+        property real radius: 54
+        property real sigma: 13.4907
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_src
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_rimh_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_rimh
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_rimv
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 1
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 1
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 54
+        property real sigma: 13.4907
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_rimh_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_rimv_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_rimv
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_rim
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 5
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 1
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0.35
+        property real useWeightMask: 0
+        property var aux: _cr_0_rimv_tex
+        property var image: _cr_0_src
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_rim_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_rim
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_trans
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 6
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0.7
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0.707107
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_rim_tex
+        property var light: _cr_0_reduce2_tex
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_trans_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_trans
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_boxh
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 7
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 1
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 20
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_trans_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_boxh_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_boxh
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_boxv
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 7
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 1
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 20
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_boxh_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_boxv_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_boxv
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_coef
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 8
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0.0007
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_boxv_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_coef_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_coef
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_coefh
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 7
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 1
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 20
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_coef_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_coefh_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_coefh
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_coefv
+        anchors.fill: parent
+        blending: false
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 7
+        property real adjWeight: 1
+        property real cell: 1
+        property real dirX: 0
+        property real dirY: 1
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 0
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 20
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var image: _cr_0_coefh_tex
+        property var light: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var source: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+    }
+    ShaderEffectSource {
+        id: _cr_0_coefv_tex
+        anchors.fill: parent
+        format: ShaderEffectSource.RGBA32F
+        hideSource: true
+        sourceItem: _cr_0_coefv
+        textureSize: Qt.size(200, 200)
+        visible: false
+    }
+    ShaderEffect {
+        id: _cr_0_final
+        anchors.fill: parent
+        fragmentShader: "cameraraw.frag.qsb"
+        property int crPass: 9
+        property real adjWeight: 1
+        property real cell: 1
+        property real clarity: 0
+        property real dehaze: 50
+        property real dirX: 0
+        property real dirY: 0
+        property real eps: 0
+        property real expo: 0
+        property real finalMode: 1
+        property real imgPremul: 0
+        property real inH: 200
+        property real inW: 200
+        property real lowH: 0
+        property real lowW: 0
+        property real lumaIn: 0
+        property real outH: 200
+        property real outW: 200
+        property real radius: 0
+        property real sigma: 0
+        property real strength: 0
+        property real useWeightMask: 0
+        property var aux: _cr_0_coefv_tex
+        property var image: _cr_0_rim_tex
+        property var light: _cr_0_reduce2_tex
+        property var source: _cr_0_src
+        property var weightMask: ShaderEffectSource { sourceItem: Rectangle { width: 1; height: 1 } }
+        visible: GraphicsInfo.api !== GraphicsInfo.Software
     }
 }

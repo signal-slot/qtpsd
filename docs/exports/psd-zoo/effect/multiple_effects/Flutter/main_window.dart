@@ -32,34 +32,34 @@ class MainWindow extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                Positioned(
-                  height: 114,
-                  left: -4.5,
-                  top: -2.66987,
-                  width: 214,
-                  child: PsdNativeBlend(
-                    blendMode: BlendMode.multiply,
-                    child: ImageFiltered(
-                      imageFilter: ui.ImageFilter.blur(sigmaX: 1.66667, sigmaY: 1.66667, tileMode: TileMode.decal),
-                      child: Padding(
-                        padding: EdgeInsets.all(7),
-                        child: ColorFiltered(
-                          colorFilter: ColorFilter.mode(Color.fromARGB(191, 0, 0, 0), BlendMode.srcIn),
-                          child: Image.asset(
-                            "assets/images/multi_effect.png", 
-                            fit: BoxFit.contain,
-                            height: 100,
-                            width: 200,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
                 Positioned.fill(
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
+                      Positioned(
+                        height: 114,
+                        left: -4.5,
+                        top: -2.66987,
+                        width: 214,
+                        child: PsdNativeBlend(
+                          blendMode: BlendMode.multiply,
+                          child: ImageFiltered(
+                            imageFilter: ui.ImageFilter.blur(sigmaX: 1.66667, sigmaY: 1.66667, tileMode: TileMode.decal),
+                            child: Padding(
+                              padding: EdgeInsets.all(7),
+                              child: ColorFiltered(
+                                colorFilter: ColorFilter.mode(Color.fromARGB(191, 0, 0, 0), BlendMode.srcIn),
+                                child: Image.asset(
+                                  "assets/images/multi_effect.png", 
+                                  fit: BoxFit.contain,
+                                  height: 100,
+                                  width: 200,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                       Positioned.fill(
                         child: ColorFiltered(
                           colorFilter: ColorFilter.mode(Color.fromARGB(128, 255, 128, 0), BlendMode.srcATop),
@@ -71,21 +71,23 @@ class MainWindow extends StatelessWidget {
                           ),
                         ),
                       ),
-                      Positioned(
-                        bottom: -2,
-                        left: -2,
-                        right: -2,
-                        top: -2,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: Color.fromARGB(255, 255, 255, 0),
-                              width: 2,
-                            ),
-                          ),
-                        ),
-                      ),
                     ],
+                  ),
+                ),
+                Positioned(
+                  height: 100,
+                  left: 0,
+                  top: 0,
+                  width: 200,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(0.001),
+                      border: Border.all(
+                        color: Color.fromARGB(255, 255, 255, 0),
+                        strokeAlign: BorderSide.strokeAlignOutside,
+                        width: 2,
+                      ),
+                    ),
                   ),
                 ),
               ],

@@ -4,8 +4,27 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 200;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_36;
+    if (font_roboto_regular_36 == NULL)
+        font_roboto_regular_36 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 36, &lv_font_montserrat_36);
+    static const lv_font_t * font_roboto_regular_29;
+    if (font_roboto_regular_29 == NULL)
+        font_roboto_regular_29 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 29, &lv_font_montserrat_30);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 200);
@@ -21,10 +40,40 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
-        lv_obj_set_pos(obj_1, 21, 74);
-        lv_obj_set_size(obj_1, 191, 27);
-        lv_image_set_src(obj_1, "A:images/small_caps.png");
+        lv_obj_t * obj_1 = lv_spangroup_create(root);
+        lv_obj_set_pos(obj_1, 20, 67);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 42);
+        lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_font(obj_1, font_roboto_regular_36, 0);
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "S");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_roboto_regular_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "MALL");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_roboto_regular_29);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, " C");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_roboto_regular_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "APS");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_roboto_regular_29);
+        }
+        lv_spangroup_refresh(obj_1);
     }
     return root;
 }

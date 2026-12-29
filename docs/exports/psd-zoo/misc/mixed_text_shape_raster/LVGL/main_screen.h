@@ -4,6 +4,19 @@
 
 #include "lvgl.h"
 
+/* Text is drawn with its own font files, loaded by LVGL's TinyTTF at the
+ * exact pixel size. Needs in lv_conf.h:
+ *   LV_USE_TINY_TTF 1
+ *   LV_TINY_TTF_FILE_SUPPORT 1  (with a file system driver, as for the images)
+ * The files are in fonts/ of this export and are read from MAIN_SCREEN_FONT_DIR:
+ *   Roboto-Bold.ttf
+ * Without TinyTTF, or when a file cannot be read, that text is drawn with the
+ * built-in Montserrat of the nearest size (LV_FONT_MONTSERRAT_<n>); its
+ * position and line pitch stay those computed for the font file. */
+#ifndef MAIN_SCREEN_FONT_DIR
+#define MAIN_SCREEN_FONT_DIR "A:fonts/"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -24,48 +24,18 @@ export component MainWindow inherits Window {
             y: 0px;
         }
     }
-    Path {
-        fill: #ffa000;
+    Rectangle {
         height: 102px;
-        stroke: transparent;
         width: 102px;
         x: 99px;
         y: 49px;
-        MoveTo {
-            x: 51.00;
-            y: 1.00;
-        }
-        CubicTo {
-            control-1-x: 78.61;
-            control-1-y: 1.00;
-            control-2-x: 101.00;
-            control-2-y: 23.39;
-            x: 101.00;
-            y: 51.00;
-        }
-        CubicTo {
-            control-1-x: 101.00;
-            control-1-y: 78.61;
-            control-2-x: 78.61;
-            control-2-y: 101.00;
-            x: 51.00;
-            y: 101.00;
-        }
-        CubicTo {
-            control-1-x: 23.39;
-            control-1-y: 101.00;
-            control-2-x: 1.00;
-            control-2-y: 78.61;
-            x: 1.00;
-            y: 51.00;
-        }
-        CubicTo {
-            control-1-x: 1.00;
-            control-1-y: 23.39;
-            control-2-x: 23.39;
-            control-2-y: 1.00;
-            x: 51.00;
-            y: 1.00;
+        Rectangle {
+            background: #ffa000;
+            border-radius: 50px;
+            height: 100px;
+            width: 100px;
+            x: 1px;
+            y: 1px;
         }
     }
 }

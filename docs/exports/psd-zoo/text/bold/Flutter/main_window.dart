@@ -24,7 +24,7 @@ class MainWindow extends StatelessWidget {
           ),
           Positioned(
             height: 48,
-            left: 50,
+            left: 49.5194,
             top: 66.6016,
             width: 77,
             child: Text(
@@ -41,16 +41,47 @@ class MainWindow extends StatelessWidget {
                 fontVariations: [FontVariation.weight(700)],
                 fontWeight: FontWeight.w700,
                 height: 1.75,
+                letterSpacing: 0.9612,
                 shadows: [
                   Shadow(
                     blurRadius: 0,
                     color: Color.fromARGB(255, 0, 0, 0),
-                    offset: Offset(0.9, 0),
+                    offset: Offset(0.306, 0.306),
                   ),
                   Shadow(
                     blurRadius: 0,
                     color: Color.fromARGB(255, 0, 0, 0),
-                    offset: Offset(-0.9, 0),
+                    offset: Offset(-0.306, 0.306),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(0.306, -0.306),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(-0.306, -0.306),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(0, 0.306),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(0, -0.306),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(0.306, 0),
+                  ),
+                  Shadow(
+                    blurRadius: 0,
+                    color: Color.fromARGB(255, 0, 0, 0),
+                    offset: Offset(-0.306, 0),
                   ),
                 ],
               ),

@@ -29,6 +29,7 @@ Item {
             }
         }
         Row {
+            x: 34
             y: 24
             Text {
                 color: "#ff000000"
@@ -39,9 +40,21 @@ Item {
                 styleColor: "transparent"
                 text: "Mix"
                 y: 21 - baselineOffset
+                Text {
+                    color: "#ff000000"
+                    font.family: "Roboto"
+                    font.pixelSize: 20
+                    renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
+                    text: "1."
+                    x: -34
+                    y: parent.baselineOffset - baselineOffset
+                }
             }
         }
         Row {
+            x: 34
             y: 48
             Text {
                 color: "#ff000000"
@@ -52,9 +65,21 @@ Item {
                 styleColor: "transparent"
                 text: "Bake"
                 y: 21 - baselineOffset
+                Text {
+                    color: "#ff000000"
+                    font.family: "Roboto"
+                    font.pixelSize: 20
+                    renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
+                    text: "2."
+                    x: -34
+                    y: parent.baselineOffset - baselineOffset
+                }
             }
         }
         Row {
+            x: 34
             y: 72
             Text {
                 color: "#ff000000"
@@ -65,6 +90,17 @@ Item {
                 styleColor: "transparent"
                 text: "Serve"
                 y: 21 - baselineOffset
+                Text {
+                    color: "#ff000000"
+                    font.family: "Roboto"
+                    font.pixelSize: 20
+                    renderType: Text.NativeRendering
+                    style: Text.Raised
+                    styleColor: "transparent"
+                    text: "3."
+                    x: -34
+                    y: parent.baselineOffset - baselineOffset
+                }
             }
         }
     }

@@ -39,14 +39,16 @@ class MainWindow extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  bottom: -3,
-                  left: -3,
-                  right: -3,
-                  top: -3,
+                  height: 100,
+                  left: 0,
+                  top: 0,
+                  width: 200,
                   child: Container(
                     decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(0.001),
                       border: Border.all(
                         color: Color.fromARGB(255, 255, 0, 0),
+                        strokeAlign: BorderSide.strokeAlignOutside,
                         width: 3,
                       ),
                     ),

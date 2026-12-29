@@ -17,6 +17,7 @@ Item {
         x: 45
         y: 34
         Row {
+            x: 26
             Text {
                 color: "#ffdc0000"
                 font.family: "Roboto"
@@ -26,9 +27,19 @@ Item {
                 styleColor: "transparent"
                 text: "Red"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ffdc0000"
+                    height: 5.16
+                    radius: 2.58
+                    width: 5.16
+                    x: -24.3847
+                    y: parent.baselineOffset + -11.388
+                }
             }
         }
         Row {
+            x: 26
             y: 28.8
             Text {
                 color: "#ff009600"
@@ -39,9 +50,19 @@ Item {
                 styleColor: "transparent"
                 text: "Green"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff009600"
+                    height: 5.16
+                    radius: 2.58
+                    width: 5.16
+                    x: -24.3847
+                    y: parent.baselineOffset + -11.388
+                }
             }
         }
         Row {
+            x: 26
             y: 57.6
             Text {
                 color: "#ff0000dc"
@@ -52,6 +73,15 @@ Item {
                 styleColor: "transparent"
                 text: "Blue"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff0000dc"
+                    height: 5.16
+                    radius: 2.58
+                    width: 5.16
+                    x: -24.3847
+                    y: parent.baselineOffset + -11.388
+                }
             }
         }
     }

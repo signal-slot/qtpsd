@@ -1,0 +1,2 @@
+Multi Effects	inner shadow effect
+Multi Effects	outer glow effect

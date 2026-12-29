@@ -11,12 +11,32 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.Stretch
+    Item {
         height: 200
-        source: "images/gradient_fill_1.png"
         width: 200
         x: 0
         y: 0
+        ShaderEffect {
+            anchors.fill: parent
+            fragmentShader: "diamond.frag.qsb"
+            property real centerX: 100
+            property real centerY: 100
+            property real cosA: 1
+            property real coverage: 0
+            property real dither: 0
+            property real docH: 200
+            property real docW: 200
+            property real extent: 100
+            property real lutSize: 1024
+            property real sinA: 0
+            property var lut: _diamond_0_lut
+            property var source: _diamond_0_lut
+            Image {
+                id: _diamond_0_lut
+                smooth: false
+                source: "images/gradient_fill_1_diamond_lut.png"
+                visible: false
+            }
+        }
     }
 }

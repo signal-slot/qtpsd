@@ -1,0 +1,1 @@
+StrokeEmboss	bevel and emboss effect

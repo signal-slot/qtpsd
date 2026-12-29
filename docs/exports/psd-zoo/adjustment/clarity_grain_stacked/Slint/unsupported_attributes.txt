@@ -1,0 +1,3 @@
+Clarity and dehaze 1	adjustment layer clrd
+Grain 1	adjustment layer grnA
+Invert 1	adjustment layer Invert

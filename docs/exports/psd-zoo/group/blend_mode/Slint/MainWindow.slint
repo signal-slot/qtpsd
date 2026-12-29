@@ -21,12 +21,13 @@ export component MainWindow inherits Window {
         y: 0px;
     }
     Rectangle {
+        opacity: 0.8;
         x: 0px;
         y: 0px;
         Image {
             height: 200px;
-            image-fit: fill;
-            source: @image-url("images/blend_group_baked.png");
+            image-fit: contain;
+            source: @image-url("images/in_group.png");
             width: 200px;
             x: 0px;
             y: 0px;

@@ -25,6 +25,8 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_pos(obj_1, 50, 50);
         lv_obj_set_size(obj_1, 200, 100);
         lv_image_set_src(obj_1, "A:images/color_overlay_layer.png");
+        lv_obj_set_style_image_recolor(obj_1, lv_color_hex(0xff0080), 0);
+        lv_obj_set_style_image_recolor_opa(obj_1, 255, 0);
     }
     return root;
 }

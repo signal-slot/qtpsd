@@ -17,6 +17,7 @@ Item {
         x: 45
         y: 34
         Row {
+            x: 26
             Text {
                 color: "#ff000000"
                 font.bold: true
@@ -27,9 +28,19 @@ Item {
                 styleColor: "transparent"
                 text: "Apples"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff000000"
+                    height: 5.88
+                    radius: 2.94
+                    width: 5.88
+                    x: -24.7447
+                    y: parent.baselineOffset + -11.748
+                }
             }
         }
         Row {
+            x: 26
             y: 28.8
             Text {
                 color: "#ff000000"
@@ -41,9 +52,19 @@ Item {
                 styleColor: "transparent"
                 text: "Pears"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff000000"
+                    height: 5.88
+                    radius: 2.94
+                    width: 5.88
+                    x: -24.7447
+                    y: parent.baselineOffset + -11.748
+                }
             }
         }
         Row {
+            x: 26
             y: 57.6
             Text {
                 color: "#ff000000"
@@ -55,6 +76,15 @@ Item {
                 styleColor: "transparent"
                 text: "Plums"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff000000"
+                    height: 5.88
+                    radius: 2.94
+                    width: 5.88
+                    x: -24.7447
+                    y: parent.baselineOffset + -11.748
+                }
             }
         }
     }

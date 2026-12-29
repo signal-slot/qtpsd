@@ -11,28 +11,52 @@ class MainWindow extends StatelessWidget {
       child: Stack(
         children: [
           Container(
-            color: Color.fromARGB(255, 255, 255, 255),
-            height: 200,
-            width: 300,
             child: Stack(
+              clipBehavior: Clip.none,
               children: [
                 Positioned(
                   height: 200,
                   left: 0,
                   top: 0,
                   width: 300,
-                  child: Container(
-                    decoration: BoxDecoration(
+                  child: ClipRect(
+                    child: Container(
                       color: Color.fromARGB(255, 255, 255, 255),
+                      child: Transform.translate(
+                        offset: Offset(0, 0),
+                        child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          maxHeight: 200,
+                          maxWidth: 300,
+                          minHeight: 200,
+                          minWidth: 300,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                height: 200,
+                                left: 0,
+                                top: 0,
+                                width: 300,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: Color.fromARGB(255, 255, 255, 255),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                child: Stack(
+                                ),
+                              ),
+                              Container(
+                                child: Stack(
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                Container(
-                  child: Stack(
-                  ),
-                ),
-                Container(
-                  child: Stack(
                   ),
                 ),
               ],

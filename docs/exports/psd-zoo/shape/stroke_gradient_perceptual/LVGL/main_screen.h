@@ -4,6 +4,16 @@
 
 #include "lvgl.h"
 
+/* Shape layers with a custom path or an ellipse are drawn at run time with
+ * lv_draw_vector on an lv_canvas (an ARGB8888 draw buffer of the layer's
+ * size). That needs in lv_conf.h:
+ *   LV_USE_VECTOR_GRAPHIC 1, LV_USE_CANVAS 1, LV_USE_MATRIX 1, LV_USE_FLOAT 1
+ *   and a vector renderer such as LV_USE_THORVG_INTERNAL 1 (C++: link the
+ *   C++ runtime).
+ * Without LV_USE_VECTOR_GRAPHIC and LV_USE_CANVAS these shapes are not drawn:
+ * an empty object stands at the layer's place (for an ellipse, an object
+ * with a radius). */
+
 #ifdef __cplusplus
 extern "C" {
 #endif

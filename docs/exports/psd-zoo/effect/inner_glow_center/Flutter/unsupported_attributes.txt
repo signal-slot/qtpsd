@@ -1,0 +1,1 @@
+Inner Glow Center	inner glow effect range

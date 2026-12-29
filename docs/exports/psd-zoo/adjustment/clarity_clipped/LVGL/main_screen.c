@@ -15,6 +15,62 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_grad_init_stops(&grad_gradient_fill_1_0, stops_gradient_fill_1_0_colors, stops_gradient_fill_1_0_opa, stops_gradient_fill_1_0_fracs, 8);
     }
 
+    static uint8_t adjustment_weight_0_data[80 * 80];
+    static lv_image_dsc_t adjustment_weight_0;
+    if (adjustment_weight_0.data == NULL) {
+        /* runs of { count, value } */
+        static const uint16_t runs[] = {
+            31, 0, 1, 21, 1, 71, 1, 110, 1, 150, 1, 189, 1, 212, 1, 225, 1, 238, 2, 250, 1, 238, 1, 225,
+            1, 212, 1, 189, 1, 150, 1, 110, 1, 71, 1, 21, 58, 0, 1, 10, 1, 78, 1, 144, 1, 210, 18, 255,
+            1, 210, 1, 144, 1, 78, 1, 10, 51, 0, 1, 2, 1, 64, 1, 158, 1, 242, 24, 255, 1, 242, 1, 158,
+            1, 64, 1, 2, 46, 0, 1, 8, 1, 105, 1, 222, 30, 255, 1, 222, 1, 105, 1, 8, 42, 0, 1, 10,
+            1, 114, 1, 230, 34, 255, 1, 230, 1, 114, 1, 10, 39, 0, 1, 78, 1, 224, 38, 255, 1, 223, 1, 77,
+            36, 0, 1, 31, 1, 178, 42, 255, 1, 178, 1, 31, 33, 0, 1, 83, 1, 241, 44, 255, 1, 240, 1, 82,
+            30, 0, 1, 7, 1, 145, 48, 255, 1, 145, 1, 7, 27, 0, 1, 18, 1, 196, 50, 255, 1, 196, 1, 18,
+            25, 0, 1, 29, 1, 213, 52, 255, 1, 213, 1, 28, 23, 0, 1, 39, 1, 227, 54, 255, 1, 226, 1, 39,
+            21, 0, 1, 29, 1, 227, 56, 255, 1, 226, 1, 28, 19, 0, 1, 18, 1, 213, 58, 255, 1, 213, 1, 18,
+            17, 0, 1, 7, 1, 196, 60, 255, 1, 196, 1, 6, 16, 0, 1, 145, 62, 255, 1, 144, 15, 0, 1, 82,
+            64, 255, 1, 81, 13, 0, 1, 31, 1, 240, 64, 255, 1, 240, 1, 31, 12, 0, 1, 178, 66, 255, 1, 177,
+            11, 0, 1, 78, 68, 255, 1, 77, 9, 0, 1, 10, 1, 224, 68, 255, 1, 223, 1, 10, 8, 0, 1, 114,
+            70, 255, 1, 113, 7, 0, 1, 8, 1, 231, 70, 255, 1, 230, 1, 8, 6, 0, 1, 105, 72, 255, 1, 104,
+            5, 0, 1, 2, 1, 222, 72, 255, 1, 222, 1, 2, 4, 0, 1, 64, 74, 255, 1, 63, 4, 0, 1, 158,
+            74, 255, 1, 157, 3, 0, 1, 10, 1, 243, 74, 255, 1, 242, 1, 10, 2, 0, 1, 78, 76, 255, 1, 78,
+            2, 0, 1, 144, 76, 255, 1, 143, 2, 0, 1, 210, 76, 255, 1, 209, 1, 0, 1, 21, 78, 255, 1, 21,
+            1, 71, 78, 255, 1, 70, 1, 110, 78, 255, 1, 109, 1, 150, 78, 255, 1, 149, 1, 189, 78, 255, 1, 188,
+            1, 212, 78, 255, 1, 211, 1, 225, 78, 255, 1, 224, 1, 238, 78, 255, 1, 237, 1, 250, 78, 255, 2, 250,
+            78, 255, 1, 250, 1, 238, 78, 255, 1, 237, 1, 225, 78, 255, 1, 224, 1, 212, 78, 255, 1, 211, 1, 189,
+            78, 255, 1, 188, 1, 150, 78, 255, 1, 149, 1, 110, 78, 255, 1, 109, 1, 71, 78, 255, 1, 70, 1, 21,
+            78, 255, 1, 21, 1, 0, 1, 210, 76, 255, 1, 209, 2, 0, 1, 144, 76, 255, 1, 143, 2, 0, 1, 78,
+            76, 255, 1, 78, 2, 0, 1, 10, 1, 242, 74, 255, 1, 242, 1, 9, 3, 0, 1, 158, 74, 255, 1, 157,
+            4, 0, 1, 64, 74, 255, 1, 63, 4, 0, 1, 2, 1, 222, 72, 255, 1, 222, 1, 2, 5, 0, 1, 105,
+            72, 255, 1, 104, 6, 0, 1, 8, 1, 230, 70, 255, 1, 230, 1, 8, 7, 0, 1, 114, 70, 255, 1, 113,
+            8, 0, 1, 10, 1, 223, 68, 255, 1, 223, 1, 10, 9, 0, 1, 78, 68, 255, 1, 77, 11, 0, 1, 178,
+            66, 255, 1, 177, 12, 0, 1, 31, 1, 240, 64, 255, 1, 240, 1, 31, 13, 0, 1, 82, 64, 255, 1, 81,
+            15, 0, 1, 145, 62, 255, 1, 144, 16, 0, 1, 7, 1, 196, 60, 255, 1, 196, 1, 6, 17, 0, 1, 18,
+            1, 213, 58, 255, 1, 212, 1, 18, 19, 0, 1, 28, 1, 226, 56, 255, 1, 226, 1, 28, 21, 0, 1, 39,
+            1, 226, 54, 255, 1, 226, 1, 39, 23, 0, 1, 28, 1, 213, 52, 255, 1, 212, 1, 28, 25, 0, 1, 18,
+            1, 196, 50, 255, 1, 196, 1, 18, 27, 0, 1, 7, 1, 144, 48, 255, 1, 144, 1, 6, 30, 0, 1, 82,
+            1, 240, 44, 255, 1, 240, 1, 81, 33, 0, 1, 31, 1, 177, 42, 255, 1, 177, 1, 31, 36, 0, 1, 77,
+            1, 223, 38, 255, 1, 223, 1, 77, 39, 0, 1, 10, 1, 113, 1, 230, 34, 255, 1, 230, 1, 113, 1, 10,
+            42, 0, 1, 8, 1, 104, 1, 222, 30, 255, 1, 222, 1, 104, 1, 8, 46, 0, 1, 2, 1, 63, 1, 157,
+            1, 242, 24, 255, 1, 242, 1, 157, 1, 63, 1, 2, 51, 0, 1, 10, 1, 78, 1, 143, 1, 209, 18, 255,
+            1, 209, 1, 143, 1, 78, 1, 10, 58, 0, 1, 21, 1, 70, 1, 109, 1, 149, 1, 188, 1, 211, 1, 224,
+            1, 237, 2, 250, 1, 237, 1, 224, 1, 211, 1, 188, 1, 149, 1, 109, 1, 70, 1, 21, 31, 0,
+        };
+        uint32_t offset = 0;
+        for (uint32_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i += 2) {
+            lv_memset(adjustment_weight_0_data + offset, (uint8_t)runs[i + 1], runs[i]);
+            offset += runs[i];
+        }
+        adjustment_weight_0.header.magic = LV_IMAGE_HEADER_MAGIC;
+        adjustment_weight_0.header.cf = LV_COLOR_FORMAT_L8;
+        adjustment_weight_0.header.w = 80;
+        adjustment_weight_0.header.h = 80;
+        adjustment_weight_0.header.stride = 80;
+        adjustment_weight_0.data_size = sizeof(adjustment_weight_0_data);
+        adjustment_weight_0.data = adjustment_weight_0_data;
+    }
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 200, 200);
@@ -47,10 +103,30 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_radius(obj_2, 40, 0);
     }
     {
-        lv_obj_t * obj_3 = lv_image_create(root);
+        lv_obj_t * obj_3 = lv_obj_create(root);
         lv_obj_set_pos(obj_3, 60, 60);
         lv_obj_set_size(obj_3, 80, 80);
-        lv_image_set_src(obj_3, "A:images/clarity_and_dehaze_1_baked.png");
+        lv_obj_set_style_blend_mode(obj_3, LV_BLEND_MODE_DIFFERENCE, 0);
+        lv_obj_set_scrollbar_mode(obj_3, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_color(obj_3, lv_color_hex(0x6d3f2b), 0);
+        lv_obj_set_style_bg_opa(obj_3, 255, 0);
+        lv_obj_set_style_bitmap_mask_src(obj_3, &adjustment_weight_0, 0);
+        lv_obj_set_style_border_width(obj_3, 0, 0);
+        lv_obj_set_style_pad_all(obj_3, 0, 0);
+        lv_obj_set_style_radius(obj_3, 0, 0);
+    }
+    {
+        lv_obj_t * obj_4 = lv_obj_create(root);
+        lv_obj_set_pos(obj_4, 60, 60);
+        lv_obj_set_size(obj_4, 80, 80);
+        lv_obj_set_style_blend_mode(obj_4, LV_BLEND_MODE_ADDITIVE, 0);
+        lv_obj_set_scrollbar_mode(obj_4, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_color(obj_4, lv_color_hex(0x673824), 0);
+        lv_obj_set_style_bg_opa(obj_4, 255, 0);
+        lv_obj_set_style_bitmap_mask_src(obj_4, &adjustment_weight_0, 0);
+        lv_obj_set_style_border_width(obj_4, 0, 0);
+        lv_obj_set_style_pad_all(obj_4, 0, 0);
+        lv_obj_set_style_radius(obj_4, 0, 0);
     }
     return root;
 }

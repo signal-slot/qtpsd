@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 200;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_36;
+    if (font_roboto_regular_36 == NULL)
+        font_roboto_regular_36 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 36, &lv_font_montserrat_36);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 200);
@@ -21,10 +37,14 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
-        lv_obj_set_pos(obj_1, 53, 73);
-        lv_obj_set_size(obj_1, 76, 28);
-        lv_image_set_src(obj_1, "A:images/italic.png");
+        lv_obj_t * obj_1 = lv_label_create(root);
+        lv_obj_set_pos(obj_1, 50, 67);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 42);
+        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_text_font(obj_1, font_roboto_regular_36, 0);
+        lv_label_set_text(obj_1, "Italic");
     }
     return root;
 }

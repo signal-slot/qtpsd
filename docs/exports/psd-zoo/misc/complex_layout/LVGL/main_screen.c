@@ -4,8 +4,27 @@
 const int32_t main_screen_width = 400;
 const int32_t main_screen_height = 300;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_bold_20;
+    if (font_roboto_bold_20 == NULL)
+        font_roboto_bold_20 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Bold.ttf", 20, &lv_font_montserrat_20);
+    static const lv_font_t * font_roboto_regular_12;
+    if (font_roboto_regular_12 == NULL)
+        font_roboto_regular_12 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 12, &lv_font_montserrat_12);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 400, 300);
@@ -35,10 +54,14 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_border_width(obj_2, 0, 0);
     }
     {
-        lv_obj_t * obj_3 = lv_image_create(root);
-        lv_obj_set_pos(obj_3, 80, 65);
-        lv_obj_set_size(obj_3, 87, 16);
-        lv_image_set_src(obj_3, "A:images/title.png");
+        lv_obj_t * obj_3 = lv_label_create(root);
+        lv_obj_set_pos(obj_3, 80, 62);
+        lv_obj_set_size(obj_3, LV_SIZE_CONTENT, 23);
+        lv_label_set_long_mode(obj_3, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_color(obj_3, lv_color_hex(0x1e1e1e), 0);
+        lv_obj_set_style_text_font(obj_3, font_roboto_bold_20, 0);
+        lv_label_set_text(obj_3, "Card Title");
     }
     {
         lv_obj_t * obj_4 = lv_label_create(root);
@@ -46,7 +69,8 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_size(obj_4, 250, 121);
         lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(obj_4, lv_color_hex(0x505050), 0);
-        lv_obj_set_style_text_font(obj_4, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_font(obj_4, font_roboto_regular_12, 0);
+        lv_obj_set_style_text_line_space(obj_4, 7, 0);
         lv_label_set_text(obj_4, "This is body text in a card layout with multiple layers and groups.");
     }
     return root;

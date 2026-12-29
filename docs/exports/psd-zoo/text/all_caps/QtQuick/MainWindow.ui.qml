@@ -15,6 +15,7 @@ Item {
         color: "#ff000000"
         font.capitalization: Font.AllUppercase
         font.family: "Roboto"
+        font.features: ({ "cpsp": 1 })
         font.pixelSize: 36
         height: 48
         horizontalAlignment: Text.AlignLeft

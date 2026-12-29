@@ -1,0 +1,1 @@
+GradStroke	stroke effect

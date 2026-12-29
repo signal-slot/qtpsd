@@ -11,12 +11,20 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
+    Text {
+        color: "#ff000000"
+        font.bold: true
+        font.family: "Roboto"
+        font.pixelSize: 28
         height: 37
-        source: "images/distort.png"
-        width: 137
-        x: 42
-        y: 85
+        horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
+        text: "DISTORT"
+        verticalAlignment: Text.AlignBottom
+        width: 114
+        x: 50
+        y: 91
     }
 }

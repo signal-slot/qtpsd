@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 400;
 const int32_t main_screen_height = 300;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_16;
+    if (font_roboto_regular_16 == NULL)
+        font_roboto_regular_16 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 16, &lv_font_montserrat_16);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 400, 300);
@@ -26,7 +42,8 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_size(obj_1, 354, 252);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_font(obj_1, font_roboto_regular_16, 0);
+        lv_obj_set_style_text_line_space(obj_1, 10, 0);
         lv_label_set_text(obj_1, "Paragraph text in a bounding box. This text wraps automatically when it reaches the edge of the box.");
     }
     return root;

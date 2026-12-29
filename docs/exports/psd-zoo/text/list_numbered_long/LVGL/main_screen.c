@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 400;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_20;
+    if (font_roboto_regular_20 == NULL)
+        font_roboto_regular_20 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 20, &lv_font_montserrat_20);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 400);
@@ -22,13 +38,14 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 30, 14);
-        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 22);
+        lv_obj_set_pos(obj_1, 76, 14);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 287);
         lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_20, 0);
-        lv_label_set_text(obj_1, "Item 1Item 2Item 3Item 4Item 5Item 6Item 7Item 8Item 9Item 10Item 11Item 12");
+        lv_obj_set_style_text_font(obj_1, font_roboto_regular_20, 0);
+        lv_obj_set_style_text_line_space(obj_1, 1, 0);
+        lv_label_set_text(obj_1, "Item 1\nItem 2\nItem 3\nItem 4\nItem 5\nItem 6\nItem 7\nItem 8\nItem 9\nItem 10\nItem 11\nItem 12");
     }
     return root;
 }

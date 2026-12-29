@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 200;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_notosans_regular_36;
+    if (font_notosans_regular_36 == NULL)
+        font_notosans_regular_36 = main_screen_font(MAIN_SCREEN_FONT_DIR "NotoSans-Regular.ttf", 36, &lv_font_montserrat_36);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 200);
@@ -21,10 +37,61 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
-        lv_obj_set_pos(obj_1, 33, 68);
-        lv_obj_set_size(obj_1, 198, 41);
-        lv_image_set_src(obj_1, "A:images/621467c782bef57f.png");
+        lv_obj_t * obj_1 = lv_spangroup_create(root);
+        lv_obj_set_pos(obj_1, 30, 62);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 49);
+        lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_36, 0);
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "😀");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, " ");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_notosans_regular_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "🚀");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, " ");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_notosans_regular_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "❤");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, " ");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, font_notosans_regular_36);
+        }
+        {
+            lv_span_t * span = lv_spangroup_add_span(obj_1);
+            lv_span_set_text(span, "🌟");
+            lv_style_t * span_style = lv_span_get_style(span);
+            lv_style_set_text_color(span_style, lv_color_hex(0x000000));
+            lv_style_set_text_font(span_style, &lv_font_montserrat_36);
+        }
+        lv_spangroup_refresh(obj_1);
     }
     return root;
 }
