@@ -1247,6 +1247,7 @@ private:
         bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
         bool innerGlow = false;    // the inner glow as strip or inset children (outputInnerEffects)
         bool satin = false;        // the inverted satin as an inset child (outputInnerEffects)
+        bool patternOverlay = false; // the pattern overlay as a tiled child (outputPatternOverlay)
     };
     mutable Drawn drawn;
     // The first enabled inner shadow, the inner glow and the inverted satin
@@ -1264,6 +1265,12 @@ private:
     PixelGradientOverlay pixelGradientOverlay(const QPsdImageLayerItem *image) const;
     void outputPixelGradientOverlay(const QPsdImageLayerItem *image, const PixelGradientOverlay &overlay,
                                     Element *element) const;
+    // The pattern overlay of a layer whose alpha is its opaque box, as a
+    // tiled child of element (see the definition)
+    void outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element) const;
+    // Whether the stroke effect drawn on item needs the place of the pattern
+    // overlay's child (see the definition)
+    bool strokeConflictsWithPatternOverlay(const QPsdAbstractLayerItem *item) const;
     // The first enabled drop shadow, else the outer glow, of a box-shaped
     // shape layer as LVGL's box shadow (style_shadow_*)
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
@@ -1318,6 +1325,18 @@ private:
     // with the linear gradient of the L1 distance in its quadrant
     void outputDiamondQuadrants(const QPsdShapeLayerItem *shape, const QPsdShapeLayerItem::FillGradient &fill,
                                 const QRect &box, int inset, Element *el) const;
+    // The tile of a pattern and how it is laid out on the canvas
+    struct PatternTile {
+        QString id;
+        qreal scale = 1;   // a fraction
+        qreal angle = 0;   // degrees, counterclockwise
+        QPointF origin = {}; // on the canvas
+        qreal opacity = 1; // 0..1
+    };
+    // The tile, saved once per pattern id, as the tiled bg_image of an lv_obj
+    // that covers content (canvas coordinates) and is placed relative to its
+    // top left; the parent clips it. nullopt without the tile.
+    std::optional<Element> patternTileChild(const PatternTile &pattern, const QRectF &content) const;
     // A pattern fill: the tile of the pattern, saved once per pattern id, as
     // the tiled bg_image of a child of el (box: el's canvas rect, inset: its
     // border width), scaled and rotated by the fill's scale and angle with
@@ -2774,6 +2793,9 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
             break;
         case LvglEffect::OuterGlow:
             isDrawn = drawn.outerGlow;
+            break;
+        case LvglEffect::PatternOverlay:
+            isDrawn = drawn.patternOverlay;
             break;
         default:
             break;
@@ -4495,6 +4517,29 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         }
         outputBoxShadow(shape, element);
     };
+    // The pattern overlay covers the shape's fill: the box of a
+    // square-cornered shape with an opaque fill, no stroke of its own and no
+    // mask (outputPatternOverlay looks at the stroke effect). A gradient
+    // overlay drawn as the shape's bg_grad is opaque and hides it
+    // in Photoshop; the child would cover the gradient, so it stays reported
+    const auto patternOverlay = [&] {
+        if (!shape->layerMask().isNull() || !hasFill || hasPen || overlay)
+            return;
+        if (gradient) {
+            for (const auto &stop : gradient->stops()) {
+                if (stop.second.alpha() < 255)
+                    return;
+            }
+        } else if (diamondFill) {
+            for (QRgb c : fill.lut) {
+                if (qAlpha(c) < 255)
+                    return;
+            }
+        } else if (shape->brush().color().alpha() < 255) {
+            return;
+        }
+        outputPatternOverlay(shape, element);
+    };
     // The inner shadow and inner glow follow the shape's alpha: the box of a
     // square-cornered shape with an opaque fill, no stroke and no mask
     const auto innerEffects = [&] {
@@ -4559,6 +4604,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         if (!outputBase(shapeIndex, element))
             return false;
         outputGradientOrSolid(element, shape->rect());
+        patternOverlay();
         boxShadow();
         innerEffects();
         outputStrokeEffect(shape, element);
@@ -4587,6 +4633,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             if (fillChildren)
                 element->attributes.insert("style_clip_corner", "true");
         }
+        if (!isEllipse && qRound(radius) == 0)
+            patternOverlay();
         // The stadium of a non-circular ellipse is not its shape: its
         // shadow stays reported
         if (!isEllipse || qAbs(path.rect.width() - path.rect.height()) < 0.5)
@@ -5280,6 +5328,103 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
     element->children.append(children);
 }
 
+// Photoshop paints the stroke effect over the pattern overlay. A stroke outside
+// the box never meets the overlay's child; one that reaches into the box does:
+// - on a box shape (outputStrokeEffect) LVGL draws the children over the inner
+//   half of a centred solid outline, and an inside stroke, solid or linear
+//   gradient, is not drawn at all on an object with children;
+// - on an image (wrapBorder) an inside border holds the image and its children,
+//   which outputPatternOverlay allows for, but a centred one moves them.
+// The stroke is drawn then and the overlay stays reported. A stroke LVGL does
+// not draw in any case (reported itself) does not matter.
+bool QPsdExporterLvglPlugin::strokeConflictsWithPatternOverlay(const QPsdAbstractLayerItem *item) const
+{
+    const auto normal = [](const QPsdBorder &border) {
+        return border.blendMode() == QPsdBlend::Normal || border.blendMode() == QPsdBlend::Invalid;
+    };
+    if (item->type() == QPsdAbstractLayerItem::Image) {
+        const QPsdBorder *border = item->border();
+        return border && border->isEnable() && normal(*border) && border->fillType() == QPsdBorder::Solid
+                && border->position() == QPsdBorder::Center;
+    }
+    const auto descriptor = lvglStrokeDescriptor(item);
+    if (!descriptor || !lvglLayerEffects(item).contains(LvglEffect::Stroke))
+        return false;
+    const QPsdBorder border(*descriptor);
+    if (!normal(border) || qRound(border.size() * unitScale) <= 0)
+        return false;
+    if (border.fillType() == QPsdBorder::Solid)
+        return border.position() != QPsdBorder::Outer;
+    return border.fillType() == QPsdBorder::Gradient && border.gradientType() == "Lnr "
+            && border.position() == QPsdBorder::Inner;
+}
+
+// Photoshop paints a pattern overlay over every pixel of the layer, under its
+// gradient overlay, color overlay, inner effects and stroke. Over a layer
+// whose alpha is its box (the callers check that) LVGL draws it as the tiled
+// child patternTileChild gives, laid out from the document origin, with the
+// effect's opacity as style_bg_image_opa and its blend mode where LVGL has it
+// exactly (lvglBlendForm Single). Not drawn, and reported by reportOmissions
+// as "pattern overlay effect": another blend mode (or a non-Normal one over a
+// fill opacity below 100%, which Photoshop blends with the unfaded pixels), a
+// layer blend mode other than Normal (Photoshop blends layer and overlay
+// together with it), a moved pattern (phase), a scaled export, an image whose
+// color overlay is drawn as its recolor, which the child would cover, a fill
+// opacity that is drawn as part of style_opa (Photoshop does not fade the
+// overlay with it), and a stroke the child would cover or be moved by
+// (strokeConflictsWithPatternOverlay).
+// Calibrated against the Photoshop composite of psd-zoo
+// effect/pattern_overlay_angle.psd.
+void QPsdExporterLvglPlugin::outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    const QPsdPatternFill *pattern = item->patternFill();
+    if (!pattern || !lvglLayerEffects(item).contains(LvglEffect::PatternOverlay))
+        return;
+    if (imageScaling || !qFuzzyCompare(horizontalScale, 1.0) || !qFuzzyCompare(verticalScale, 1.0))
+        return;
+    if (!lvglIsPlainBlend(item->record().blendMode()) || drawn.colorOverlay || !pattern->phase().isNull())
+        return;
+    // Without other effects displayOpacity() has the fill opacity in it
+    if (item->fillOpacity() < 1.0 && !computeEffectiveOpacity(item).hasEffects)
+        return;
+    if (strokeConflictsWithPatternOverlay(item))
+        return;
+    QString blendMode;
+    if (pattern->blendMode() != QPsdBlend::Normal && pattern->blendMode() != QPsdBlend::Invalid) {
+        const BlendForm form = lvglBlendForm(pattern->blendMode());
+        if (form.recipe != BlendForm::Single || !form.exact || item->fillOpacity() < 1.0)
+            return;
+        blendMode = form.mode;
+    }
+
+    QRect content = item->rect();
+    // wrapBorder moves the image's box inside an inner stroke
+    const QPsdBorder *border = item->border();
+    if (item->type() == QPsdAbstractLayerItem::Image && border && border->isEnable()
+        && border->fillType() == QPsdBorder::Solid && border->position() == QPsdBorder::Inner
+        && (border->blendMode() == QPsdBlend::Normal || border->blendMode() == QPsdBlend::Invalid)) {
+        const int bw = qRound(border->size() * unitScale);
+        content.adjust(bw, bw, -bw, -bw);
+    }
+    auto child = patternTileChild({ pattern->patternID(), pattern->scale() / 100.0, pattern->angle(), QPointF(0, 0),
+                                    qBound(0.0, pattern->opacity(), 1.0) },
+                                  content);
+    if (!child)
+        return;
+    if (!blendMode.isEmpty())
+        child->attributes.insert("blend_mode", blendMode);
+
+    // The layer opacity applies to the layer and the overlay as a whole
+    if (element->attributes.contains("style_opa"))
+        element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
+    // Clip the child, which reaches outside the box, without scrolling to it
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("scrollable", "false");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->children.append(*child);
+    drawn.patternOverlay = true;
+}
+
 // Photoshop paints a gradient overlay over every pixel of the layer, under
 // its color overlay, inner glow, inner shadow and stroke. Over a layer whose
 // alpha is its box (every pixel opaque, no layer or vector mask, not a
@@ -5359,7 +5504,7 @@ void QPsdExporterLvglPlugin::outputPixelGradientOverlay(const QPsdImageLayerItem
     element->attributes.insert("style_pad_all", "0");
     element->attributes.insert("scrollable", "false");
     element->attributes.insert("scrollbar_mode", "off");
-    element->children.prepend(child);
+    element->children.append(child);
     drawn.gradientOverlay = true;
 }
 
@@ -5453,8 +5598,15 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
         }
     }
 
+    // The pattern overlay lies under the gradient overlay and the inner
+    // effects: its child comes first
+    if (image->patternFill() && image->layerMask().isNull()
+        && image->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
+        && image->linkedFile().type.isEmpty() && lvglOpaqueImage(image->image()))
+        outputPatternOverlay(image, element);
+
     // Photoshop draws the gradient overlay under the inner glow and the
-    // inner shadow: its child comes first
+    // inner shadow: its child comes before theirs
     if (overlay.gradient)
         outputPixelGradientOverlay(image, overlay, element);
 
@@ -5524,6 +5676,8 @@ void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *eleme
     wrapper.attributes.insert("height", QString::number(h + grow));
     if (element->attributes.contains("style_opa"))
         wrapper.attributes.insert("style_opa", element->attributes.take("style_opa"));
+    if (element->attributes.contains("style_opa_layered"))
+        wrapper.attributes.insert("style_opa_layered", element->attributes.take("style_opa_layered"));
     if (element->attributes.contains("hidden"))
         wrapper.attributes.insert("hidden", element->attributes.take("hidden"));
     wrapper.attributes.insert("style_bg_opa", "0");
@@ -5698,7 +5852,7 @@ void QPsdExporterLvglPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *ite
     wrapper.attributes.insert("y", QString::number(wrapperRect.y()));
     wrapper.attributes.insert("width", QString::number(wrapperRect.width()));
     wrapper.attributes.insert("height", QString::number(wrapperRect.height()));
-    for (const char *key : { "hidden", "blend_mode", "style_shadow_width", "style_shadow_spread",
+    for (const char *key : { "hidden", "blend_mode", "style_opa_layered", "style_shadow_width", "style_shadow_spread",
                              "style_shadow_offset_x", "style_shadow_offset_y", "style_shadow_color",
                              "style_shadow_opa" }) {
         if (attrs.contains(QLatin1StringView(key)))
@@ -5940,37 +6094,31 @@ void QPsdExporterLvglPlugin::outputStripeBands(const StripeRuns &runs, const QRe
 bool QPsdExporterLvglPlugin::outputPatternFill(const QPsdShapeLayerItem *shape, const QRect &box, int inset,
                                                Element *el) const
 {
-    const QString patternId = shape->vscgPatternId();
-    const QImage tile = model()->guiLayerTreeItemModel()->patternImage(patternId);
-    if (tile.isNull() || tile.width() <= 0 || tile.height() <= 0)
+    const auto child = patternTileChild({ shape->vscgPatternId(), shape->vscgPatternScale(), shape->vscgPatternAngle() },
+                                        QRectF(box.adjusted(inset, inset, -inset, -inset)));
+    if (!child)
         return false;
-    imageStore = QPsdImageStore(dir, "images"_L1);
-    // One file per pattern id, shared by every layer that uses the pattern
-    const QString name = imageStore.save(imageFileName(u"pattern_%1"_s.arg(patternId), "PNG"_L1, patternId.toUtf8()),
-                                         tile, "PNG");
-    if (name.isEmpty())
-        return false;
-    const QString imageName = QFileInfo(name).completeBaseName();
-    const bool known = std::any_of(exportedImages.cbegin(), exportedImages.cend(),
-                                   [&](const auto &pair) { return pair.first == imageName; });
-    if (!known)
-        exportedImages.append(qMakePair(imageName, name));
+    prepareFillChildren(el, inset);
+    el->children.append(*child);
+    return true;
+}
 
-    qreal scale = shape->vscgPatternScale();
-    if (scale <= 0)
-        scale = 1;
-    const qreal angle = shape->vscgPatternAngle();
-    const QRectF content(box.x() + inset, box.y() + inset, box.width() - 2 * inset, box.height() - 2 * inset);
-    if (content.isEmpty())
-        return false;
+std::optional<QPsdExporterLvglPlugin::Element> QPsdExporterLvglPlugin::patternTileChild(const PatternTile &pattern,
+                                                                                        const QRectF &content) const
+{
+    const QImage tile = model()->guiLayerTreeItemModel()->patternImage(pattern.id);
+    if (tile.isNull() || tile.width() <= 0 || tile.height() <= 0 || content.isEmpty())
+        return std::nullopt;
+    const qreal scale = pattern.scale > 0 ? pattern.scale : 1;
+    const qreal angle = pattern.angle;
 
     // The tile space (pixels of the tile) in the document: scaled, then
-    // rotated counterclockwise by the angle, about the document origin
+    // rotated counterclockwise by the angle, about the pattern's origin
     QTransform t;
     if (angle != 0)
         t.rotate(-angle);
     t.scale(scale, scale);
-    const QRectF bounds = t.inverted().mapRect(content);
+    const QRectF bounds = t.inverted().mapRect(content.translated(-pattern.origin));
     const int tw = tile.width();
     const int th = tile.height();
     const int bx = int(std::floor(bounds.left() / tw)) * tw;
@@ -5978,18 +6126,31 @@ bool QPsdExporterLvglPlugin::outputPatternFill(const QPsdShapeLayerItem *shape, 
     const int w = int(std::ceil(bounds.right())) - bx;
     const int h = int(std::ceil(bounds.bottom())) - by;
     if (w <= 0 || h <= 0 || qint64(w) * h > 64 * 1024 * 1024)
-        return false;
+        return std::nullopt;
 
-    prepareFillChildren(el, inset);
+    imageStore = QPsdImageStore(dir, "images"_L1);
+    // One file per pattern id, shared by every layer that uses the pattern
+    const QString name = imageStore.save(imageFileName(u"pattern_%1"_s.arg(pattern.id), "PNG"_L1, pattern.id.toUtf8()),
+                                         tile, "PNG");
+    if (name.isEmpty())
+        return std::nullopt;
+    const QString imageName = QFileInfo(name).completeBaseName();
+    const bool known = std::any_of(exportedImages.cbegin(), exportedImages.cend(),
+                                   [&](const auto &pair) { return pair.first == imageName; });
+    if (!known)
+        exportedImages.append(qMakePair(imageName, name));
+
     Element child;
     child.type = "lv_obj";
-    child.attributes.insert("x", QString::number(qRound(bx - content.x())));
-    child.attributes.insert("y", QString::number(qRound(by - content.y())));
+    child.attributes.insert("x", QString::number(qRound(pattern.origin.x() + bx - content.x())));
+    child.attributes.insert("y", QString::number(qRound(pattern.origin.y() + by - content.y())));
     child.attributes.insert("width", QString::number(w));
     child.attributes.insert("height", QString::number(h));
     child.attributes.insert("style_bg_opa", "0");
     child.attributes.insert("style_bg_image_src", imageName);
     child.attributes.insert("style_bg_image_tiled", "true");
+    if (pattern.opacity < 1)
+        child.attributes.insert("style_bg_image_opa", QString::number(qRound(pattern.opacity * 255)));
     child.attributes.insert("style_border_width", "0");
     child.attributes.insert("style_pad_all", "0");
     child.attributes.insert("style_radius", "0");
@@ -6005,8 +6166,7 @@ bool QPsdExporterLvglPlugin::outputPatternFill(const QPsdShapeLayerItem *shape, 
             child.attributes.insert("style_transform_scale_y", s);
         }
     }
-    el->children.append(child);
-    return true;
+    return child;
 }
 
 void QPsdExporterLvglPlugin::prepareFillChildren(Element *el, int inset)
@@ -6422,6 +6582,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_text_decor(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_bg_image_src"_L1) {
             out << ipad << "lv_obj_set_style_bg_image_src(" << var << ", \"" << imageSourcePath(value) << "\", 0);\n";
+        } else if (key == "style_bg_image_opa"_L1) {
+            out << ipad << "lv_obj_set_style_bg_image_opa(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_bg_image_tiled"_L1) {
             out << ipad << "lv_obj_set_style_bg_image_tiled(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_image_recolor"_L1) {

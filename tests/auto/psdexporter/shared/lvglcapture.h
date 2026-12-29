@@ -35,6 +35,7 @@
 #include <QtCore/QSet>
 #include <QtGui/QImage>
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <cmath>
@@ -351,8 +352,8 @@ inline Score score(const QString &psdPath, const QString &workDir, const QString
 // Image policy (owner, 2026-12-23): the exporter writes an image file only for
 // an allowed exception: an image layer (smart objects included), a linked
 // image, a layer marked as image by export hint, or the merged image of a PSD
-// without layers, or the tile of a pattern fill, allowed by the name the
-// exporter saves it under (pattern_<id>, one per pattern id). Adjustment
+// without layers, or the tile of a pattern fill or of a layer's pattern
+// overlay, allowed by the name the exporter saves it under (pattern_<id>, one per pattern id). Adjustment
 // LUT/weight images are allowed too, but have no layer to map to and are not
 // written today, so they are not exempted by name. The same rules as
 // tst_psdexporter_lvgl_image_policy.
@@ -393,6 +394,11 @@ inline void collectAllowed(QPsdExporterTreeItemModel *model, const QModelIndex &
                 const QString patternId = shape->vscgPatternId();
                 if (!patternId.isEmpty())
                     out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
+            }
+            // The tile of a pattern overlay effect, under the same name
+            if (const QPsdPatternFill *overlay = item->patternFill(); overlay && !overlay->patternID().isEmpty()) {
+                const QString patternId = overlay->patternID();
+                out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
             }
             if (hint.type == QPsdExporterTreeItemModel::ExportHint::Merged || !hint.imageSource.isEmpty())
                 allowed = true;
