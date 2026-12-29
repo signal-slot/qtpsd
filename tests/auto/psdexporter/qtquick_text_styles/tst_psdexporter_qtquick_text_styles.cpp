@@ -452,7 +452,8 @@ void tst_QtQuickTextStyles::emoji()
         rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/emoji.png");
     const double s = compareImages(rendered, truth);
     qInfo().noquote() << "emoji similarity" << QString::number(s, 'f', 2);
-    QVERIFY2(s >= 64.0, qPrintable(QString::number(s, 'f', 2)));
+    // At Photoshop's em of the colour bitmap font: 99.74 offscreen, 99.13 on xcb
+    QVERIFY2(s >= 98.5, qPrintable(QString::number(s, 'f', 2)));
 }
 
 // Paragraph text with several runs: only the whitespace around the whole
