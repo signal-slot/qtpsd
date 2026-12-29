@@ -78,8 +78,6 @@ void tst_PsdExporterFlutterSilent::initTestCase()
                                          PD::mergedImage(), &error));
     QVERIFY2(!m_psds.value(u"pixel"_s).isEmpty(), qPrintable(error));
 
-    m_psds.insert(u"diamond"_s, PF::writeGradientShape(dir, PF::GradientKind::Diamond, &error));
-    QVERIFY2(!m_psds.value(u"diamond"_s).isEmpty(), qPrintable(error));
 }
 
 void tst_PsdExporterFlutterSilent::unsupportedAttribute_data()
@@ -96,8 +94,6 @@ void tst_PsdExporterFlutterSilent::unsupportedAttribute_data()
     QTest::newRow("text satin") << u"text"_s << u"Silent Text"_s << u"satin effect"_s << u"Text"_s << false;
     QTest::newRow("text stroke") << u"text"_s << u"Silent Text"_s << u"stroke effect"_s << u"Text"_s << false;
     QTest::newRow("pixel vector mask") << u"pixel"_s << u"Silent Pixel"_s << u"vector mask"_s << u"Image.asset("_s << true;
-    QTest::newRow("diamond fill") << u"diamond"_s << QString::fromLatin1(PF::GradientShapeLayerName)
-        << u"diamond gradient fill"_s << u"Container("_s << false;
 }
 
 void tst_PsdExporterFlutterSilent::unsupportedAttribute()

@@ -21,8 +21,8 @@ using namespace Qt::StringLiterals;
 // that already come out right. Everything is asserted on the emitted Dart
 // source (no Flutter SDK, no rendering) against facts qtpsd decodes from the
 // Photoshop-authored psd-zoo files and the Photoshop-merged composite.
-// Pattern fills, diamond gradients and no-fill shapes are deliberately left
-// out: they are not exported correctly yet.
+// Pattern fills, diamond gradients and no-fill shapes have suites of their
+// own (flutter_pattern_native, flutter_diamond_native, flutter_fills).
 class tst_FlutterGuardFills : public QObject
 {
     Q_OBJECT

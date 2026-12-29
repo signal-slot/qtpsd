@@ -34,11 +34,12 @@ void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage_data()
     QTest::addColumn<QString>("omitted");     // regular expression that must NOT match (omitted attribute)
     QTest::addColumn<QStringList>("images");  // exactly the image files allowed
 
-    QTest::newRow("diamond gradient fill")
+    QTest::newRow("diamond gradient fill is a run-time shader")
         << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
-        << u"diamond gradient fill"_s
-        << u"left: 40,\\s*top: 40,\\s*width: 120,?\\s*child: Container"_s
-        << u"gradient:"_s << QStringList{ pixelImage };
+        << QString()
+        << u"left: 40,\\s*top: 40,\\s*width: 120,?\\s*child: Stack[^;]*PsdDiamondGradient\\("_s
+        << u"gradient:"_s
+        << QStringList{ u"assets/images/policy_gradient_shape_diamond_lut.png"_s, pixelImage };
     QTest::newRow("angle gradient fill is native")
         << QString::fromLatin1(PF::GradientAngleId) << QString::fromLatin1(PF::GradientShapeLayerName)
         << QString()

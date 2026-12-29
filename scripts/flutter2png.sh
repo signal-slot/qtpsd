@@ -196,10 +196,10 @@ for i in "${!inputs[@]}"; do
     E="e${i}" perl -0pi -e 's{(["\x27])assets/images/}{$1assets/images/$ENV{E}/}g' "${dart_file}"
   done < <(find "${lib_dir}" -type f -name '*.dart' | sort)
 
-  # Exports with adjustment layers or non-native blend modes ship fragment
-  # shaders that must be declared in the pubspec so impellerc compiles them
+  # Exports with adjustment layers, non-native blend modes or diamond
+  # gradient fills ship fragment shaders that must be declared in the pubspec so impellerc compiles them
   # into the bundle. Every export ships the same shader sources.
-  for shader in psd_adjustment.frag psd_blend.frag psd_camera_raw.frag; do
+  for shader in psd_adjustment.frag psd_blend.frag psd_camera_raw.frag psd_diamond.frag; do
     if [[ -f "${lib_dir}/shaders/${shader}" && ! -f "${work_dir}/shaders/${shader}" ]]; then
       mkdir -p "${work_dir}/shaders"
       cp "${lib_dir}/shaders/${shader}" "${work_dir}/shaders/"
