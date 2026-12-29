@@ -183,6 +183,10 @@ protected:
     // layer's inner glow (then it is not reported as left out).
     bool drawsInnerGlowNatively(const QPsdAbstractLayerItem *item) const;
     void applyInnerGlow(const QPsdAbstractLayerItem *item, Element *element) const;
+    // A Normal colour overlay replaces the layer's colour with a ShaderEffect
+    // running coloroverlay.frag.qsb (MultiEffect colorization would tint by luminance)
+    mutable bool m_needsColorOverlayShader = false;
+
     mutable bool m_needsInnerGlowShader = false;
     mutable int m_innerGlowCounter = 0;
 
