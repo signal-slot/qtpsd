@@ -72,10 +72,10 @@ const Row rows[] = {
     { "bevel/texture.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
     { "effect/color_overlay.psd", 100, true }, // measured 100.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/color_overlay_blendmode.psd", 54.90, true }, // measured 55.44, 2 image files, 0 omissions reported
-    { "effect/combined_3.psd", 94.50, true }, // measured 95.07 (native inner shadow; was 94.11), 2 image files, 2 omissions reported
+    { "effect/combined_3.psd", 97.40, true }, // measured 97.97 (native inner shadow and box shadow; was 94.11), 2 image files, 1 omission reported (the glow next to the shadow)
     { "effect/disabled.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/drop_shadow.psd", 94.20, true }, // measured 94.76, 2 image files, 0 omissions reported
-    { "effect/drop_shadow_knockout.psd", 91.10, true }, // measured 91.62, 2 image files, 0 omissions reported
+    { "effect/drop_shadow.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
+    { "effect/drop_shadow_knockout.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 91.62), 2 image files, 0 omissions reported
     { "effect/drop_shadow_noise.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/drop_shadow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/global_light.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
@@ -92,13 +92,13 @@ const Row rows[] = {
     { "effect/inner_shadow.psd", 99.20, true }, // measured 99.78 (native inner shadow; was 94.73), 2 image files, 0 omissions reported
     { "effect/knockout_deep.psd", 99.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
     { "effect/knockout_shallow.psd", 99.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
-    { "effect/multiple_effects.psd", 96.50, true }, // measured 97.00, 2 image files, 0 omissions reported
-    { "effect/multiple_styled_layers.psd", 96.30, true }, // measured 96.87, 4 image files, 0 omissions reported
+    { "effect/multiple_effects.psd", 99.30, true }, // measured 99.84 (native box shadow on the opaque pixel layer; was 97.00), 2 image files, 0 omissions reported
+    { "effect/multiple_styled_layers.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 96.87), 4 image files, 0 omissions reported
     { "effect/outer_glow.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/outer_glow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/pattern_overlay_angle.psd", 2.30, true }, // measured 2.80, 1 image files, 0 omissions reported
     { "effect/satin.psd", 12.30, true }, // measured 12.86, 2 image files, 0 omissions reported
-    { "effect/scaled.psd", 94.20, true }, // measured 94.76, 2 image files, 0 omissions reported
+    { "effect/scaled.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
     { "effect/stroke_center.psd", 98.90, true }, // measured 99.49, 2 image files, 0 omissions reported
     { "effect/stroke_effect.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/stroke_gradient.psd", 99.50, true }, // measured 100.00, 2 image files, 1 omission reported (gradient stroke, no longer drawn as a solid black border; it falls off the canvas)

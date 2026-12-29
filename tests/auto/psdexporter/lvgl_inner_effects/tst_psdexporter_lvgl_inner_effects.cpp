@@ -211,9 +211,10 @@ void tst_PsdExporterLvglInnerEffects::innerEffects_data()
     // Screen in (255,255,200) is not Normal: the center glow stays reported
     QTest::newRow("image center glow") << u"effect/inner_glow_center.psd"_s << u"Inner Glow Center"_s << u"none"_s
                                        << QVariantMap() << u"none"_s << QStringList { u"inner glow effect"_s };
+    // The drop shadow is the image's box shadow, which leaves none for the glow
     QTest::newRow("image combined") << u"effect/combined_3.psd"_s << u"Multi Effects"_s << u"none"_s << QVariantMap()
                                     << u"shadow"_s
-                                    << QStringList { u"drop shadow effect"_s, u"outer glow effect"_s };
+                                    << QStringList { u"outer glow effect"_s };
 
     // Shape layers with Photoshop's effects
     QTest::newRow("rectangle inner shadow") << u"shape/rect_small.psd"_s << QString() << u"shadow"_s << QVariantMap()
