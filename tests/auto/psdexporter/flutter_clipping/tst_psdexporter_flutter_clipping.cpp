@@ -222,6 +222,7 @@ void tst_FlutterClipping::structure()
         const QString clipBlock = group.mid(clipPos, clipEnd - clipPos + 1);
         QVERIFY2(clipBlock.contains(name), qPrintable(name + " is outside its PsdClipped"));
         QCOMPARE(clipBlock.contains("opacity: "_L1), opacity < 1.0);
+        QCOMPARE(clipBlock.contains(u"opacity: %1,"_s.arg(opacity)), opacity < 1.0);
         QVERIFY(!clipBlock.contains("Opacity("_L1));
         last = pos;
         // nothing clipped paints outside the group
