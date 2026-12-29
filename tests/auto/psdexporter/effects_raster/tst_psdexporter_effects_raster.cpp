@@ -19,13 +19,14 @@
 using namespace Qt::StringLiterals;
 
 // Exports psd-zoo files whose look depends on satin or inner glow with the
-// QtQuick and Flutter exporters, composites the written layer images at the
+// QtQuick exporter (Flutter draws them natively since flutter_inner_effects,
+// so its rows were dropped), composites the written layer images at the
 // positions the generated code places them, and scores the result against
-// the Photoshop-merged Image Data stored in the same file. Flutter has no
-// native satin or inner glow; QtQuick draws both natively with ShaderEffects
-// over the layer image (satin.frag, innerglow.frag), which this composite of
-// the written images does not include. By the owner's no-rasterization policy
-// of 2026-12-23 (docs/export_policy.md) QPsdExporterPlugin::saveLayerImage()
+// the Photoshop-merged Image Data stored in the same file. QtQuick draws
+// both natively with ShaderEffects over the layer image (satin.frag,
+// innerglow.frag), which this composite of the written images does not
+// include. By the owner's no-rasterization policy of 2026-12-23
+// (docs/export_policy.md) QPsdExporterPlugin::saveLayerImage()
 // must not bake them into the layer images: the layer is still written as an
 // image with its own pixels, and the export reports the omitted effect unless
 // the exporter draws it natively. The score is only logged; its drop is the
@@ -250,7 +251,7 @@ QList<Placement> parseQml(const QString &path, QString *error)
 // Flutter: a Stack of `Positioned(left:, top:, width:, height:,
 // child: Image.asset("..."))`, possibly nested in other Positioned/SizedBox
 // widgets whose offsets are not used by these documents (checked below).
-QList<Placement> parseDart(const QString &path, QString *error)
+[[maybe_unused]] QList<Placement> parseDart(const QString &path, QString *error)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -337,8 +338,8 @@ void tst_PsdExporterEffectsRaster::effects_data()
     auto row = [](const char *psd, const QString &attribute, bool qtQuickDrawn = false) {
         QTest::addRow("%s QtQuick", psd) << QString::fromLatin1(psd) << u"QtQuick"_s
                                          << u"MainWindow.ui.qml"_s << attribute << qtQuickDrawn;
-        QTest::addRow("%s Flutter", psd) << QString::fromLatin1(psd) << u"Flutter"_s
-                                         << u"main_window.dart"_s << attribute << false;
+        // Flutter draws satin and inner glow natively over the unbaked layer
+        // asset (flutter_inner_effects), so it has no row here
     };
     // tests/auto/psdexporter/qtquick_satin and qtquick_inner_glow cover the
     // QtQuick shaders
