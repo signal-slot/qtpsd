@@ -108,7 +108,7 @@ static const Row rows[] = {
     {"text/bold.psd", 93},
     {"text/drop_shadow.psd", 98},
     {"text/emoji.psd", 95},
-    {"text/faux_bold.psd", 82},
+    {"text/faux_bold.psd", 96},
     {"text/faux_italic.psd", 97},
     {"text/horizontal_scale.psd", 88},
     {"text/hyphenation.psd", 95},

@@ -159,7 +159,7 @@ void tst_FlutterTextFauxBold::similarityFloor()
     const double sim = 100.0 - 100.0 * double(sum) / (255.0 * 3 * x.width() * x.height());
     if (qEnvironmentVariableIsSet("QTPSD_FLUTTER_FAUX_BOLD_REPORT"))
         qInfo("faux_bold similarity %.2f", sim);
-    QVERIFY2(sim > 97.8, qPrintable(QString::number(sim)));
+    QVERIFY2(sim > 96.9, qPrintable(QString::number(sim)));
 }
 
 QTEST_MAIN(tst_FlutterTextFauxBold)

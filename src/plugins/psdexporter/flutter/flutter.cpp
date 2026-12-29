@@ -713,6 +713,29 @@ qreal halfCapHeight(const QFont &font, qreal pixelSize)
 }
 } // namespace
 
+// Photoshop's Faux Bold also widens every glyph advance by this fraction of
+// the font size (FauxBoldAdvanceFactor in src/psdwidget/qpsdtextitem.cpp,
+// measured from the Photoshop pixels of text/faux_bold.psd)
+static constexpr qreal fauxBoldAdvanceRatio = 0.0267;
+
+// Letter spacing of a run in document pixels: its tracking (snapped to 1/1000
+// em, as Photoshop stores it) plus the wider advances of faux bold
+static qreal runLetterSpacing(const QPsdTextLayerItem::Run &run)
+{
+    const qreal fontSize = run.font.pointSizeF();
+    qreal ls = 0;
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
+        ls = run.font.letterSpacing();
+        if (fontSize > 0)
+            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
+        if (qAbs(ls) <= 0.01)
+            ls = 0;
+    }
+    if (run.fauxBold && fontSize > 0)
+        ls += fauxBoldAdvanceRatio * fontSize;
+    return ls;
+}
+
 bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &index, Element *element) const
 {
     const auto *item = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(index));
@@ -745,13 +768,9 @@ bool QPsdExporterFlutterPlugin::outputPositionedTextBounds(const QModelIndex &in
     }
     // SkParagraph puts half of the letter spacing before each glyph, so
     // tracked text starts letterSpacing / 2 to the right of its frame
-    if (const auto runs = item->runs(); !runs.isEmpty()
-        && runs.first().font.letterSpacingType() == QFont::AbsoluteSpacing) {
-        const qreal fontSize = runs.first().font.pointSizeF();
-        qreal ls = runs.first().font.letterSpacing();
-        if (fontSize > 0)
-            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
-        if (qAbs(ls) > 0.01)
+    if (const auto runs = item->runs(); !runs.isEmpty()) {
+        const qreal ls = runLetterSpacing(runs.first());
+        if (ls != 0)
             rect.translate(-ls / 2.0, 0);
     }
     // Vertical text: the box of the column, with the horizontal line
@@ -1116,18 +1135,17 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
         style.properties.insert("decoration", "TextDecoration.lineThrough"_L1);
 
     // Same reading of the font's letter spacing as the Slint exporter
-    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
-        qreal ls = run.font.letterSpacing();
-        // Photoshop's tracking is a whole number of 1/1000 em; QFont keeps
-        // the spacing in 1/64 pixel, so snap to that to get 7.2, not 7.1875
-        if (fontSize > 0)
-            ls = std::round(ls / fontSize * 1000.0) * fontSize / 1000.0;
-        if (qAbs(ls) > 0.01)
-            style.properties.insert("letterSpacing", ls * fontScaleFactor);
-    } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
+    if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
         const qreal ls = run.font.letterSpacing();
+        qreal spacing = 0;
         if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
-            style.properties.insert("letterSpacing", (ls - 100.0) / 100.0 * fontSize * fontScaleFactor);
+            spacing = (ls - 100.0) / 100.0 * fontSize;
+        if (run.fauxBold)
+            spacing += fauxBoldAdvanceRatio * fontSize;
+        if (spacing != 0)
+            style.properties.insert("letterSpacing", spacing * fontScaleFactor);
+    } else if (const qreal ls = runLetterSpacing(run); ls != 0) {
+        style.properties.insert("letterSpacing", ls * fontScaleFactor);
     }
 
     // Line advance: the leading set in Photoshop, or the paragraph's auto
