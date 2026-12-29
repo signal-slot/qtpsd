@@ -461,9 +461,11 @@ void QPsdExporterPlugin::finishLayerImage(QImage &image, const QPsdAbstractLayer
     if (innerEffectsReported && !item->satin().isEmpty())
         reportUnsupported(item, u"satin effect"_s);
     if (innerEffectsReported && !item->innerGlow().isEmpty()
-        && effects != LayerImageEffects::OmitEffectsCallerReportsInnerGlow)
+        && effects != LayerImageEffects::OmitEffectsCallerReportsInnerGlow
+        && effects != LayerImageEffects::OmitEffectsCallerReportsInnerGlowAndGradientOverlay)
         reportUnsupported(item, u"inner glow effect"_s);
-    if (item->hasGradientOverlay() || item->gradient())
+    if ((item->hasGradientOverlay() || item->gradient())
+        && effects != LayerImageEffects::OmitEffectsCallerReportsInnerGlowAndGradientOverlay)
         reportUnsupported(item, u"gradient overlay effect"_s);
 }
 
