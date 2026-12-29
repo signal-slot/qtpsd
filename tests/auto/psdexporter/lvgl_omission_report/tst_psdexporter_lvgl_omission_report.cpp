@@ -79,8 +79,7 @@ void tst_PsdExporterLvglOmissionReport::omissionsAreReported_data()
     QTest::newRow("text_warp/arc") << u"text_warp/arc.psd"_s << u"WarpArc"_s << u"text warp"_s << int(T::Text);
     QTest::newRow("text_warp/flag") << u"text_warp/flag.psd"_s << u"WarpFlag"_s << u"text warp"_s << int(T::Text);
     QTest::newRow("text_warp/wave") << u"text_warp/wave.psd"_s << u"WarpWave"_s << u"text warp"_s << int(T::Text);
-    // satin and bevel and emboss: left out of the layer's own pixels
-    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"Satin"_s << u"satin effect"_s << int(T::Image);
+    // bevel and emboss: left out of the layer's own pixels
     QTest::newRow("bevel/emboss") << u"bevel/emboss.psd"_s << u"Bevel Layer"_s << u"bevel and emboss effect"_s << int(T::Image);
     QTest::newRow("bevel/pillow") << u"bevel/pillow.psd"_s << u"Pillow"_s << u"bevel and emboss effect"_s << int(T::Image);
     QTest::newRow("bevel/chisel_hard") << u"bevel/chisel_hard.psd"_s << u"ChiselHard"_s << u"bevel and emboss effect"_s << int(T::Image);
