@@ -15,8 +15,9 @@ using namespace Qt::StringLiterals;
 // express stays unsupported). LVGL draws a Normal color overlay (image
 // recolor or the label's text color) and, for now, the gradient overlay,
 // satin the shared layer image carries, and the inner shadow and inner glow
-// of a layer that is an opaque box (tst_psdexporter_lvgl_inner_effects).
-// Every other effect (drop shadow, outer glow, bevel and emboss, pattern
+// (tst_psdexporter_lvgl_inner_effects) and the drop shadow or outer glow
+// (tst_psdexporter_lvgl_box_shadow) of a layer that is an opaque box.
+// Every other effect (a drop shadow on text, a Screen outer glow, bevel and emboss, pattern
 // overlay, stroke on anything but an image layer's box) is left out: the layer keeps
 // its own native object, the effect is reported as "layer name + attribute",
 // and nothing is cut from the Photoshop-merged composite (no *_baked.png).
@@ -173,19 +174,20 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects_data()
 {
     QTest::addColumn<QString>("file");
     // Attribute at least one layer of the file reports; empty when LVGL
-    // draws all of it (a stroke on an image layer's box is its border)
+    // draws all of it (a stroke on an image layer's box is its border, a
+    // drop shadow its box shadow)
     QTest::addColumn<QString>("attribute");
 
-    QTest::newRow("drop_shadow") << u"effect/drop_shadow.psd"_s << u"drop shadow effect"_s;
-    QTest::newRow("drop_shadow_knockout") << u"effect/drop_shadow_knockout.psd"_s << u"drop shadow effect"_s;
+    QTest::newRow("drop_shadow") << u"effect/drop_shadow.psd"_s << QString();
+    QTest::newRow("drop_shadow_knockout") << u"effect/drop_shadow_knockout.psd"_s << QString();
     QTest::newRow("outer_glow") << u"effect/outer_glow.psd"_s << u"outer glow effect"_s;
     QTest::newRow("bevel/emboss") << u"bevel/emboss.psd"_s << u"bevel and emboss effect"_s;
     QTest::newRow("bevel/pillow") << u"bevel/pillow.psd"_s << u"bevel and emboss effect"_s;
     QTest::newRow("stroke_center") << u"effect/stroke_center.psd"_s << QString();
     QTest::newRow("stroke_inside") << u"effect/stroke_inside.psd"_s << QString();
     QTest::newRow("stroke_outside") << u"effect/stroke_outside.psd"_s << QString();
-    QTest::newRow("multiple_effects") << u"effect/multiple_effects.psd"_s << u"drop shadow effect"_s;
-    QTest::newRow("combined_3") << u"effect/combined_3.psd"_s << u"drop shadow effect"_s;
+    QTest::newRow("multiple_effects") << u"effect/multiple_effects.psd"_s << QString();
+    QTest::newRow("combined_3") << u"effect/combined_3.psd"_s << u"outer glow effect"_s;
     QTest::newRow("text/with_effect") << u"text/with_effect.psd"_s << u"drop shadow effect"_s;
     QTest::newRow("text/drop_shadow") << u"text/drop_shadow.psd"_s << u"drop shadow effect"_s;
 }
@@ -233,7 +235,10 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects()
         found |= u.attribute == attribute;
     }
     if (attribute.isEmpty()) {
-        QVERIFY(source.code.contains("lv_obj_set_style_border_width("_L1));
+        QVERIFY(plugin->unsupportedAttributes().isEmpty());
+        const bool shadow = file.contains("drop_shadow"_L1);
+        QVERIFY(source.code.contains(shadow ? "lv_obj_set_style_shadow_width("_L1
+                                            : "lv_obj_set_style_border_width("_L1));
         checkPngFiles(dir);
         return;
     }

@@ -60,8 +60,9 @@ QT_BEGIN_NAMESPACE
 // (they are drawn as blend-mode overlays fitted on the covered colours,
 // outputAdjustment),
 // no clipping masks, no masks on labels or groups and of the layer effects
-// only a stroke, a color overlay and, on box-shaped shapes, one drop shadow
-// or outer glow as the object's box shadow (outputBoxShadow) and one
+// only a stroke, a color overlay and, on box-shaped shapes and opaque pixel
+// layers, one drop shadow or outer glow as the object's box shadow
+// (outputBoxShadow, outputPixelBoxShadow) and one
 // gradient overlay as its background gradient (gradientOverlay). What
 // it cannot draw stays unsupported: the layer keeps its native object, only
 // the attribute is left out and reported (reportUnsupported). Nothing is
@@ -1224,6 +1225,8 @@ private:
     // The first enabled drop shadow, else the outer glow, of a box-shaped
     // shape layer as LVGL's box shadow (style_shadow_*)
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
+    // The same for an opaque, unmasked pixel layer (see the definition)
+    void outputPixelBoxShadow(const QPsdImageLayerItem *image, Element *element) const;
     // The single gradient overlay of a shape layer drawn as an lv_obj when
     // its bg_grad gives Photoshop's result; null otherwise, the overlay then
     // reported
@@ -5081,6 +5084,29 @@ void QPsdExporterLvglPlugin::outputPixelGradientOverlay(const QPsdImageLayerItem
     drawn.gradientOverlay = true;
 }
 
+// The drop shadow or outer glow of a pixel layer whose alpha is its box
+// (the caller checks that) as the box shadow of its lv_image; element is the
+// finished image, or the container wrapBorder put around it, whose box is
+// the stroked layer that casts Photoshop's shadow. LVGL draws the shadow
+// under the whole box, where Photoshop knocks it out: it is not drawn, and
+// stays reported, where it would show through (a fill opacity below 100%, a
+// translucent stroke). The same goes for a layer blend mode other than
+// Normal, which LVGL would apply to the shadow too, and for an image scaled
+// unevenly, which does not fill its box.
+void QPsdExporterLvglPlugin::outputPixelBoxShadow(const QPsdImageLayerItem *image, Element *element) const
+{
+    if (image->fillOpacity() < 1.0 || !lvglIsPlainBlend(image->record().blendMode()))
+        return;
+    if (imageScaling && !qFuzzyCompare(horizontalScale, verticalScale))
+        return;
+    if (drawn.stroke && image->border()->opacity() < 1.0)
+        return;
+    outputBoxShadow(image, element);
+    // The layer opacity applies to the layer and its shadow as a whole
+    if (element->attributes.contains("style_shadow_width") && element->attributes.contains("style_opa"))
+        element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
+}
+
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
@@ -5148,10 +5174,12 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
     if (overlay.gradient)
         outputPixelGradientOverlay(image, overlay, element);
 
-    // The inner effects follow the layer's alpha: the image box when every
-    // pixel is opaque and no mask cuts it
-    if (image->layerMask().isNull() && image->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
-        && image->linkedFile().type.isEmpty() && lvglOpaqueImage(image->image()))
+    // The inner effects and the box shadow follow the layer's alpha: the
+    // image box when every pixel is opaque and no mask cuts it
+    const bool opaqueBox = image->layerMask().isNull()
+        && image->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
+        && image->linkedFile().type.isEmpty() && lvglOpaqueImage(image->image());
+    if (opaqueBox)
         outputInnerEffects(image, element);
 
     // An LVGL border is one solid colour in Normal mode: a gradient or
@@ -5163,6 +5191,8 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
         drawn.stroke = true;
         wrapBorder(border, element);
     }
+    if (opaqueBox)
+        outputPixelBoxShadow(image, element);
     return true;
 }
 

@@ -487,7 +487,9 @@ void tst_PsdExporterLvglNative::effects_data()
     // lower similarity from this is correct)
     QTest::addColumn<qreal>("minSimilarity");
     QTest::addColumn<bool>("reported");
-    QTest::newRow("multiple_effects") << "effect/multiple_effects.psd" << 0.5 << true;
+    // Drawn completely, but renderCode() here does not paint box shadows (the
+    // LVGL render is scored by tst_psdexporter_lvgl_guard_effects)
+    QTest::newRow("multiple_effects") << "effect/multiple_effects.psd" << 0.5 << false;
     QTest::newRow("stroke_inside") << "effect/stroke_inside.psd" << 0.9 << false;
 }
 
