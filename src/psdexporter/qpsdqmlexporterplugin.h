@@ -101,6 +101,7 @@ protected:
     bool outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     void outputVectorMaskDensity(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
+    void outputGradientStrokeEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     void outputRasterGradientOverlay(const QPsdAbstractLayerItem *item, const QString &source,
@@ -168,6 +169,14 @@ protected:
     // accumulated effect tree won't be serialised. Called when an element is
     // re-wrapped into a different container.
     static void stripLayerEffects(Element &element);
+
+    // Satin layer effect (ChFX): drawn natively as a layer.effect chain of
+    // four ShaderEffect passes running satin.frag.qsb (see satinEffect() in
+    // the .cpp) on image and shape layers outside NoGPU; reported otherwise.
+    bool drawsSatin(const QPsdAbstractLayerItem *item) const;
+    Element satinEffect(const QPsdAbstractLayerItem *item) const;
+    mutable bool m_needsSatinShader = false;
+    mutable int m_satinCounter = 0;
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 

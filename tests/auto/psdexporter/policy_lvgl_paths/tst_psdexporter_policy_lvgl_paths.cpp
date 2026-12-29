@@ -3,13 +3,14 @@
 
 // No-rasterization policy (owner, 2026-12-23) for the LVGL exporter's complex
 // paths, gradient strokes, layer masks and soft (feathered) vector masks.
-// LVGL draws no gradient stroke, layer mask or soft vector mask, so the layer
+// LVGL draws no layer mask or soft vector mask, so the layer
 // keeps its lv_obj / lv_image at its place, the attribute is reported (layer
 // name + attribute) and nothing is drawn into an image to imitate it.
 // A complex path is drawn natively at run time: the generated C draws it
 // with lv_draw_vector on an lv_canvas (LV_USE_VECTOR_GRAPHIC). That is draw
 // commands, not an image: no image file is written for it either, and its
-// geometry is no longer reported.
+// geometry is no longer reported. A linear or radial gradient stroke is
+// drawn the same way, with a vector stroke gradient, and not reported.
 //
 // Inputs: the shape rows read psd-zoo PSDs (as the other LVGL tests do); they
 // are only used to see what the exporter keeps, reports and writes, never as
@@ -188,7 +189,8 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement_data()
     QTest::newRow("multi-subpath path") << u"shape/multiple_on_layer.psd"_s << u"path geometry"_s;
     // (psd-zoo shape/path_bezier.psd holds only a saved path, no shape layer)
     QTest::newRow("curved path") << u"local:curved"_s << u"path geometry"_s;
-    // Gradient stroke: LVGL borders have one colour
+    // Gradient stroke: LVGL borders have one colour, so the shape is
+    // vector-drawn with a stroke gradient and the stroke is not reported
     QTest::newRow("gradient stroke") << u"shape/stroke_gradient.psd"_s << u"gradient stroke"_s;
     // Shape with a soft layer mask: LVGL clips only to a rectangular one
     QTest::newRow("layer mask") << u"psb/layer_mask.psb"_s << u"layer mask"_s;
@@ -216,7 +218,7 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement()
     const QRegularExpression at(u"lv_obj_set_pos\\(\\w+, %1, %2\\);"_s
                                     .arg(layer.rect.x()).arg(layer.rect.y()));
     QVERIFY2(at.match(r.code).hasMatch(), qPrintable(r.code));
-    if (attribute == "path geometry"_L1) {
+    if (attribute == "path geometry"_L1 || attribute == "gradient stroke"_L1) {
         // 2. the path is drawn by the generated code (one canvas, one
         // lv_draw_vector), so its geometry is not reported
         QVERIFY2(!PA::isReported(r.unsupported, layer.name, attribute),
@@ -227,6 +229,10 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement()
         // ... and the canvas shows no image file
         QCOMPARE(r.code.count(u"lv_image_set_src("_s), layer.imageLayers);
         QVERIFY2(!r.code.contains(u"lv_canvas_set_buffer("_s), qPrintable(r.code));
+        if (attribute == "gradient stroke"_L1) {
+            QVERIFY2(r.code.contains(u"lv_draw_vector_dsc_set_stroke_gradient_color_stops(dsc, "_s),
+                     qPrintable(r.code));
+        }
         if (file == "local:curved"_L1) {
             // Both subpaths, closed. The curves keep their shape: as cubic
             // segments, or as the many short lines QPainterPath makes of

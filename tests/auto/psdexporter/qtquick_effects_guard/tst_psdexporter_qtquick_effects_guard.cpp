@@ -74,7 +74,7 @@ static const Guard guards[] = {
     {"multiple_styled_layers", 95.3},
     {"outer_glow", 98.5},
     {"outer_glow_spread", 98.5},
-    {"satin", 10.8}, // policy
+    {"satin", 11.3}, // software: 12.86, the satin.frag passes need GL (99.95 there, qtquick_satin)
     {"scaled", 93.2},
     {"stroke_center", 97.9},
     {"stroke_effect", 98.5},
