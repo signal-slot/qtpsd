@@ -11,8 +11,10 @@
 #include <QtCore/QFile>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QtEndian>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 
@@ -24,8 +26,8 @@ using namespace Qt::StringLiterals;
 // Per file:
 //  - the export succeeds and every visible non-adjustment layer has an object
 //    in main_screen.c;
-//  - the files under images/ are only allowed ones (image layers, the merged
-//    image of a PSD without layers): no image of a shape, text or effect;
+//  - the files under images/ are only allowed ones (image layers, pattern
+//    tiles, the merged image of a PSD without layers): no image of a shape, text or effect;
 //  - the render of main_screen.c (tools/lvgl_capture, scripts/lvgl2png.sh)
 //    scores at least the row's floor against the Photoshop-merged Image Data.
 // The score part skips without an lvgl_capture build (QTPSD_LVGL_CAPTURE,
@@ -40,6 +42,8 @@ private slots:
     void coverage();
     void guard_data();
     void guard();
+    void patternOverlay_data();
+    void patternOverlay();
 
 private:
     QString m_zoo;
@@ -96,7 +100,7 @@ const Row rows[] = {
     { "effect/multiple_styled_layers.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 96.87), 4 image files, 0 omissions reported
     { "effect/outer_glow.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/outer_glow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/pattern_overlay_angle.psd", 2.30, true }, // measured 2.80, 1 image files, 0 omissions reported
+    { "effect/pattern_overlay_angle.psd", 99.50, true }, // measured 100.00 (native tiled child on the box shape; was 2.80), 2 image files (the background layer, the pattern tile), 0 omissions reported
     { "effect/satin.psd", 99.00, true }, // measured 99.55 (native inverted satin; was 12.86), 2 image files, 0 omissions reported
     { "effect/scaled.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
     { "effect/stroke_center.psd", 98.90, true }, // measured 99.49, 2 image files, 0 omissions reported
@@ -223,6 +227,141 @@ void tst_LvglGuardEffects::guard()
         return;
     }
     QVERIFY2(s.score >= floor, qPrintable(u"%1: %2 < floor %3"_s.arg(file).arg(s.score).arg(floor)));
+}
+
+// What the pattern overlay child is made of, on effect/pattern_overlay_angle.psd
+// with bytes of its shape layer (its effects descriptor and the blocks around
+// it) replaced in place by others of the same length
+struct Edit {
+    QByteArray from;
+    QByteArray to;
+};
+
+static QByteArray number(double value)
+{
+    QByteArray ret(sizeof(double), Qt::Uninitialized);
+    qToBigEndian(value, ret.data());
+    return ret;
+}
+
+static QList<Edit> strokeEdits(const QByteArray &position)
+{
+    // Photoshop wrote the disabled stroke as a frameFXMulti list of one; as a
+    // plain FrFX it is 16 bytes shorter, taken by the descriptor's (unused)
+    // name, 8 characters longer
+    const QByteArray multi = "\0\0\0\x0c" "frameFXMultiVlLs\0\0\0\1Objc\0\0\0\1\0\0"_ba;
+    const QByteArray single = "\0\0\0\0FrFXObjc\0\0\0\x09"_ba + QByteArray(18, '\0');
+    return {
+        { multi, single },
+        { "FrFX\0\0\0\x0a\0\0\0\0enabbool\0"_ba, "FrFX\0\0\0\x0a\0\0\0\0enabbool\1"_ba },
+        { "FStl\0\0\0\0InsF"_ba, "FStl\0\0\0\0"_ba + position },
+        { "Sz  UntF#Pxl"_ba + number(1), "Sz  UntF#Pxl"_ba + number(20) },
+    };
+}
+
+void tst_LvglGuardEffects::patternOverlay_data()
+{
+    QTest::addColumn<QList<Edit>>("edits");
+    QTest::addColumn<QStringList>("tileCalls"); // styles of the tiled child; none: no child, reported instead
+    QTest::addColumn<int>("content"); // left of the box the child is placed in, on the canvas
+    QTest::addColumn<QStringList>("calls"); // what else main_screen.c has (regular expressions)
+    const int left = 29; // of the shape
+    const QString rotation = u"style_transform_rotation(%1, -300,"_s;
+
+    QTest::newRow("file") << QList<Edit>() << QStringList { rotation, u"style_bg_opa(%1, 0,"_s } << left << QStringList();
+    QTest::newRow("opacity 50") << QList<Edit> { { "OpctUntF#Prc"_ba + number(100), "OpctUntF#Prc"_ba + number(50) } }
+                                << QStringList { u"style_bg_image_opa(%1, 128,"_s } << left << QStringList();
+    // scale() is a percentage, LVGL's scale 1/256
+    QTest::newRow("scale 50") << QList<Edit> { { "Scl UntF#Prc"_ba + number(100), "Scl UntF#Prc"_ba + number(50) } }
+                              << QStringList { u"style_transform_scale_x(%1, 128,"_s, u"style_transform_scale_y(%1, 128,"_s }
+                              << left << QStringList();
+    QTest::newRow("moved") << QList<Edit> { { "Hrzndoub"_ba + number(0), "Hrzndoub"_ba + number(7) } }
+                           << QStringList() << 0 << QStringList();
+
+    // The fill opacity, which Photoshop applies to the shape's fill only, is
+    // in style_opa when the layer has no other effect
+    const Edit fill50 { "infx\0\0\0\4\0"_ba, "iOpa\0\0\0\4\x80"_ba };
+    QTest::newRow("fill opacity 50") << QList<Edit> { fill50 } << QStringList() << 0
+                                     << QStringList { uR"(style_opa\(\w+, 128,)"_s };
+
+    // The stroke effect lies over the pattern overlay
+    const QString border = uR"(style_border_width\(\w+, 20,)"_s;
+    const QString outline = uR"(style_outline_width\(\w+, 20,)"_s;
+    QTest::newRow("outside stroke") << strokeEdits("OutF") << QStringList { rotation } << left << QStringList { outline };
+    QTest::newRow("inside stroke") << strokeEdits("InsF") << QStringList() << 0 << QStringList { border };
+    QTest::newRow("centred stroke") << strokeEdits("CtrF") << QStringList() << 0 << QStringList { outline };
+
+    // The same layer as opaque pixels: without its fill and its vector mask,
+    // and its transparency (channel -1) made a channel that is not drawn
+    const QList<Edit> pixels { { "8BIMSoCo"_ba, "8BIMzzz1"_ba }, { "8BIMvmsk"_ba, "8BIMzzz2"_ba },
+                               { "8BIMvogk"_ba, "8BIMzzz3"_ba }, { "\0\4\xff\xff"_ba, "\0\4\0\4"_ba } };
+    QTest::newRow("image with transparency") << pixels.first(3) << QStringList() << 0 << QStringList();
+    QTest::newRow("image") << pixels << QStringList { rotation } << left << QStringList();
+    QTest::newRow("image, fill opacity 50") << pixels + QList<Edit> { fill50 } << QStringList() << 0 << QStringList();
+    QTest::newRow("image, outside stroke") << pixels + strokeEdits("OutF") << QStringList { rotation } << left
+                                           << QStringList { border };
+    QTest::newRow("image, inside stroke") << pixels + strokeEdits("InsF") << QStringList { rotation } << left + 20
+                                          << QStringList { border };
+    QTest::newRow("image, centred stroke") << pixels + strokeEdits("CtrF") << QStringList() << 0
+                                           << QStringList { border };
+}
+
+void tst_LvglGuardEffects::patternOverlay()
+{
+    QFETCH(QList<Edit>, edits);
+    QFETCH(QStringList, tileCalls);
+    QFETCH(int, content);
+    QFETCH(QStringList, calls);
+    QFile in(m_zoo + u"/effect/pattern_overlay_angle.psd"_s);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray bytes = in.readAll();
+    const qsizetype effect = bytes.indexOf("patternFillObjc");
+    QVERIFY(effect > 0);
+    for (const Edit &edit : std::as_const(edits)) {
+        QCOMPARE(edit.to.size(), edit.from.size());
+        // In or after the pattern overlay, else the layer's only one before it
+        qsizetype at = bytes.indexOf(edit.from, effect);
+        if (at < 0)
+            at = bytes.indexOf(edit.from);
+        QVERIFY2(at > 0, edit.from.constData());
+        bytes.replace(at, edit.to.size(), edit.to);
+    }
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString psd = tmp.filePath(u"overlay.psd"_s);
+    QFile out(psd);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(bytes);
+    out.close();
+    const auto e = LvglCapture::exportLvgl(psd, tmp.path() + u"/export"_s);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    QFile c(tmp.path() + u"/export/main_screen.c"_s);
+    QVERIFY(c.open(QIODevice::ReadOnly));
+    const QString code = QString::fromUtf8(c.readAll());
+
+    // Drawn or reported, and nothing else is left out
+    QStringList reported;
+    for (const auto &u : e.report)
+        reported << u.attribute;
+    QCOMPARE(reported, tileCalls.isEmpty() ? QStringList { u"pattern overlay effect"_s } : QStringList());
+    static const QRegularExpression tiled(u"style_bg_image_tiled\\((\\w+), true"_s);
+    const auto m = tiled.match(code);
+    QCOMPARE(m.hasMatch(), !tileCalls.isEmpty());
+    // The tile is the only image that is not a pixel layer's
+    QCOMPARE(e.images.filter(u"pattern_"_s).size(), tileCalls.isEmpty() ? 0 : 1);
+    QCOMPARE(LvglCapture::unallowedImages(psd, e.images), QStringList());
+    const QString tile = m.captured(1);
+    for (const QString &call : std::as_const(tileCalls))
+        QVERIFY2(code.contains(call.arg(tile)), qPrintable(call + u'\n' + code));
+    if (!tileCalls.isEmpty()) {
+        // The pivot of the child is the origin of the document
+        const auto x = QRegularExpression(u"lv_obj_set_pos\\(%1, (-?\\d+),"_s.arg(tile)).match(code);
+        const auto pivot = QRegularExpression(u"style_transform_pivot_x\\(%1, (-?\\d+),"_s.arg(tile)).match(code);
+        QVERIFY2(x.hasMatch() && pivot.hasMatch(), qPrintable(code));
+        QCOMPARE(content + x.captured(1).toInt() + pivot.captured(1).toInt(), 0);
+    }
+    for (const QString &call : std::as_const(calls))
+        QVERIFY2(code.contains(QRegularExpression(call)), qPrintable(call + u'\n' + code));
 }
 
 QTEST_MAIN(tst_LvglGuardEffects)

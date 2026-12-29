@@ -4,8 +4,8 @@
 // Owner policy (2026-12-23): an exporter bakes nothing to an image. The LVGL
 // exporter may write an image file only for an allowed exception: an image
 // layer, a linked image, a layer marked as image by export hint, the merged
-// image of a PSD without layers (and pattern tiles / adjustment LUT images,
-// which the exporter does not write today). The allowed set is derived from
+// image of a PSD without layers, the tile of a pattern fill or pattern
+// overlay (and adjustment LUT images, which the exporter does not write today). The allowed set is derived from
 // the layer tree; each file written must be the file name one of those
 // layers produces (QPsdExporterPlugin::imageFileName, with the image store's
 // _N suffix for equal names).
@@ -16,6 +16,7 @@
 #include "policyassert.h"
 
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <QtCore/QDir>
@@ -68,6 +69,11 @@ void collect(QPsdExporterTreeItemModel *model, const QModelIndex &parent, Allowe
                 const QString patternId = shape->vscgPatternId();
                 if (!patternId.isEmpty())
                     out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
+            }
+            // The tile of a pattern overlay effect, under the same name
+            if (const QPsdPatternFill *overlay = item->patternFill(); overlay && !overlay->patternID().isEmpty()) {
+                const QString patternId = overlay->patternID();
+                out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
             }
             // A layer a person marked as image by export hint
             if (hint.type == QPsdExporterTreeItemModel::ExportHint::Merged
