@@ -20,6 +20,7 @@ qt_internal_add_resource(QPsdExporterQtQuickPlugin "qtquick"
         diamond.frag.qsb
         blend.frag.qsb
         adjustment.frag.qsb
+        dissolve.frag.qsb
         cameraraw.frag.qsb
         innerglow.frag.qsb
         coloroverlay.frag.qsb

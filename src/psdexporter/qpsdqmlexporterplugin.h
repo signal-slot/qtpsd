@@ -213,6 +213,13 @@ protected:
     mutable int m_inlinedInstanceDepth = 0;
     mutable bool m_needsBlendShader = false;
     mutable bool m_needsAdjustmentShader = false;
+    // Dissolve blend mode drawn natively: a ShaderEffect running
+    // dissolve.frag.qsb as the last layer.effect of the layer's element.
+    // drawsDissolve() tells whether applyDissolve() draws it (then it is
+    // not reported as left out).
+    bool drawsDissolve(const QPsdAbstractLayerItem *item, const Element &element) const;
+    void applyDissolve(const QPsdAbstractLayerItem *item, Element *element) const;
+    mutable bool m_needsDissolveShader = false;
     // True once any saved QML file imports QtQuick.Controls. Lets the Qt for
     // MCUs subclass emit `MCU.qulModules: ["Controls"]` only when needed.
     mutable bool m_usedControls = false;
