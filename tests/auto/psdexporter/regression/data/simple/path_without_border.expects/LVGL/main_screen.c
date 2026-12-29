@@ -74,6 +74,7 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
                     lv_vector_path_delete(path);
                     lv_draw_vector_dsc_delete(dsc);
                     lv_canvas_finish_layer(obj_1, &layer);
+                    buf->header.cf = LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED;
                 }
             }
 #endif

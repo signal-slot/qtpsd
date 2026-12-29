@@ -83,8 +83,8 @@ static const Row rows[] = {
     {"fill/vs_opacity.psd", 99.5}, // measured 100.00
     {"shape/circle.psd", 99.5}, // measured 100.00
     {"shape/ellipse.psd", 99.5}, // measured 100.00
-    {"shape/ellipse_tall.psd", 99.00}, // measured 99.57; vector-drawn ellipse (was 88.00 as a stadium)
-    {"shape/ellipse_wide.psd", 99.10}, // measured 99.67; vector-drawn ellipse (was 88.89 as a stadium)
+    {"shape/ellipse_tall.psd", 99.5}, // measured 100.00; vector-drawn ellipse on a premultiplied canvas (was 99.57, 88.00 as a stadium)
+    {"shape/ellipse_wide.psd", 99.5}, // measured 100.00; vector-drawn ellipse on a premultiplied canvas (was 99.67, 88.89 as a stadium)
     {"shape/gradient_fill.psd", 99.5}, // measured 100.00
     {"shape/gradient_fill_perceptual.psd", 99.5}, // measured 100.00
     {"shape/gradient_fill_stripes.psd", 99.5}, // measured 100.00
@@ -97,8 +97,8 @@ static const Row rows[] = {
     {"shape/rect_small.psd", 99.5}, // measured 100.00
     {"shape/saved_path.psd", 99.5}, // measured 100.00
     {"shape/square.psd", 99.5}, // measured 100.00
-    {"shape/stroke_gradient.psd", 90.30}, // measured 90.88; reported omission: Gradient Stroke: gradient stroke
-    {"shape/stroke_gradient_perceptual.psd", 73.00}, // measured 73.54; reported omission: Rectangle 1: gradient stroke
+    {"shape/stroke_gradient.psd", 99.5}, // measured 100.00; vector stroke gradient (was 90.88 with the gradient stroke reported)
+    {"shape/stroke_gradient_perceptual.psd", 99.5}, // measured 100.00; vector stroke gradient on the box path (was 73.54 with the gradient stroke reported)
     {"shape/stroke_pattern_angle.psd", 88.90}, // measured 89.45; reported omission: Ellipse 1: pattern stroke
     {"shape/vector_stroke.psd", 99.5}, // measured 100.00
 };
