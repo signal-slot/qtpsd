@@ -1066,6 +1066,29 @@ QRectF QPsdExporterFlutterPlugin::verticalTextBox(const QPsdTextLayerItem *text)
     return QRectF(left, top, baselineX + ascent - left, length);
 }
 
+// Text with a horizontal or vertical scale is set at the larger scale times
+// the font size, and shrunk along the other axis by a Transform (see
+// outputText): Flutter rounds glyph advances to whole pixels, which a
+// Transform on text at the nominal size would magnify. 1 when the runs
+// differ in scale or none is set.
+static qreal textScaleFont(const QPsdTextLayerItem *text)
+{
+    if (!text)
+        return 1;
+    const auto runs = text->runs();
+    if (runs.isEmpty())
+        return 1;
+    const qreal sx = runs.first().horizontalScale;
+    const qreal sy = runs.first().verticalScale;
+    for (const auto &run : runs) {
+        if (!qFuzzyCompare(run.horizontalScale, sx) || !qFuzzyCompare(run.verticalScale, sy))
+            return 1;
+    }
+    if (sx <= 0 || sy <= 0)
+        return 1;
+    return std::max(sx, sy);
+}
+
 // Extra stem width of Photoshop's Faux Bold, as a fraction of the font size
 // (fitted to the Image Data of text/faux_bold.psd)
 static constexpr qreal fauxBoldStemRatio = 0.017;
@@ -1075,8 +1098,9 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     Element style;
     style.type = "TextStyle";
     const qreal fontSize = run.font.pointSizeF();
+    const qreal scaleFont = textScaleFont(text);
     style.properties.insert("fontFamily", dartString(run.font.family()));
-    style.properties.insert("fontSize", fontSize * fontScaleFactor);
+    style.properties.insert("fontSize", fontSize * fontScaleFactor * scaleFont);
     // Emoji code points have no glyph in the text's own family
     for (const char32_t c : run.text.toUcs4()) {
         if ((c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF)) {
@@ -1133,7 +1157,7 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     if (run.fauxBold) {
         // Synthetic emboldening: copies of the glyphs shifted sideways and
         // up/down thicken stems and horizontal strokes alike, by fauxBoldStemRatio of the font size
-        const qreal d = fontSize * fontScaleFactor * fauxBoldStemRatio / 2;
+        const qreal d = fontSize * fontScaleFactor * scaleFont * fauxBoldStemRatio / 2;
         QVariantList shadows = style.properties.value("shadows").toList();
         for (const QPointF o : { QPointF(-d, 0), QPointF(d, 0), QPointF(0, -d), QPointF(0, d), QPointF(-d, -d), QPointF(d, -d), QPointF(-d, d), QPointF(d, d) }) {
             Element s;
@@ -1161,9 +1185,9 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
         if (run.fauxBold)
             spacing += fauxBoldAdvanceRatio * fontSize;
         if (spacing != 0)
-            style.properties.insert("letterSpacing", spacing * fontScaleFactor);
+            style.properties.insert("letterSpacing", spacing * fontScaleFactor * scaleFont);
     } else if (const qreal ls = runLetterSpacing(run); ls != 0) {
-        style.properties.insert("letterSpacing", ls * fontScaleFactor);
+        style.properties.insert("letterSpacing", ls * fontScaleFactor * scaleFont);
     }
 
     // Line advance: the leading set in Photoshop, or the paragraph's auto
@@ -1674,10 +1698,11 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
             return qFuzzyCompare(span.run.horizontalScale, firstRun.horizontalScale)
                 && qFuzzyCompare(span.run.verticalScale, firstRun.verticalScale);
         });
-        const qreal scaleX = firstRun.horizontalScale;
-        const qreal scaleY = firstRun.verticalScale;
-        if (sameScale && scaleX > 0 && scaleY > 0
-            && (!qFuzzyCompare(scaleX, 1.0) || !qFuzzyCompare(scaleY, 1.0))) {
+        const qreal scaleFont = textScaleFont(text);
+        const qreal scaleX = firstRun.horizontalScale / scaleFont;
+        const qreal scaleY = firstRun.verticalScale / scaleFont;
+        if (sameScale && firstRun.horizontalScale > 0 && firstRun.verticalScale > 0
+            && (!qFuzzyCompare(firstRun.horizontalScale, 1.0) || !qFuzzyCompare(firstRun.verticalScale, 1.0))) {
             const QRect bounds = computeTextBounds(text);
             qreal originX = 0;
             switch (static_cast<Qt::Alignment>(groups.first().alignment)) {
@@ -1685,16 +1710,28 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
             case Qt::AlignRight: originX = bounds.width(); break;
             default: break;
             }
-            const qreal originY = firstBaselineOffset(text);
+            // The text is set at scaleFont times the size, so its first
+            // baseline is scaleFont times the nominal one below the top
+            // (the Text's top is the origin of the shrinking Transform);
+            // it ends up at verticalScale times that, and is moved back
+            // to where Photoshop has it
+            const qreal baseline = std::max(0.0, firstBaselineOffset(text));
             Element transform;
             transform.type = "Transform.scale";
             transform.properties.insert("alignment", "Alignment.topLeft"_L1);
-            transform.properties.insert("origin", u"Offset(%1, %2)"_s
-                .arg(originX * horizontalScale).arg(std::max(0.0, originY) * verticalScale));
+            transform.properties.insert("origin", u"Offset(%1, 0)"_s.arg(originX * horizontalScale));
             transform.properties.insert("scaleX", scaleX);
             transform.properties.insert("scaleY", scaleY);
             transform.properties.insert("child", QVariant::fromValue(*element));
             *element = transform;
+            const qreal dy = baseline * (1 - firstRun.verticalScale) * verticalScale;
+            if (qAbs(dy) > 1e-6) {
+                Element translate;
+                translate.type = "Transform.translate";
+                translate.properties.insert("offset", u"Offset(0, %1)"_s.arg(dy));
+                translate.properties.insert("child", QVariant::fromValue(*element));
+                *element = translate;
+            }
         }
     }
 
