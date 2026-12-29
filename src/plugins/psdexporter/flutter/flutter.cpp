@@ -129,6 +129,10 @@ private:
     // layer's image asset (masks of the content alpha, blurred, coloured
     // and blended inside the content); what Flutter cannot draw is reported
     void outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
+    // Gradient overlay of a raster layer, drawn natively: a Flutter gradient
+    // over the layer element, kept inside its alpha; what Flutter cannot
+    // draw is reported
+    void outputGradientOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // Color overlay and drop shadow of a raster layer, drawn natively over
     // the layer's image asset
     void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
@@ -2393,8 +2397,17 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     // (isMergedSourceLayer()) has them baked by its export hint
     const bool innerEffects = image && (!image->satin().isEmpty() || !image->innerGlow().isEmpty())
         && !isMergedSourceLayer(image);
-    QString name = saveLayerImage(image, innerEffects ? LayerImageEffects::OmitInnerEffectsDrawnNatively
-                                                      : LayerImageEffects::OmitEffects);
+    // The gradient overlay is drawn, or reported, by outputGradientOverlay().
+    // LayerImageEffects has no value for a caller that draws satin and the
+    // gradient overlay: a layer with both still gets the gradient overlay
+    // reported although it is drawn
+    const bool gradientOverlay = image && image->hasGradientOverlay() && !isMergedSourceLayer(image);
+    LayerImageEffects effects = LayerImageEffects::OmitEffects;
+    if (gradientOverlay && image->satin().isEmpty())
+        effects = LayerImageEffects::OmitEffectsCallerReportsInnerGlowAndGradientOverlay;
+    else if (innerEffects)
+        effects = LayerImageEffects::OmitInnerEffectsDrawnNatively;
+    QString name = saveLayerImage(image, effects);
     // A layer without pixels has no asset; Image.asset("assets/images/")
     // would paint Flutter's error placeholder
     if (name.isEmpty())
@@ -2405,8 +2418,12 @@ bool QPsdExporterFlutterPlugin::outputImage(const QModelIndex &imageIndex, Eleme
     outputRectProp(image->rect(), element);
     element->properties.insert("fit", "BoxFit.contain");
     // The stroke layer effect is drawn by outputStrokeEffect()
-    if (innerEffects)
+    if (innerEffects) {
+        // Photoshop stacks satin and inner glow above the gradient overlay
+        if (gradientOverlay)
+            outputGradientOverlay(image, element, imports);
         outputInnerEffects(image, element, imports);
+    }
 
     return true;
 }
@@ -2830,7 +2847,7 @@ void QPsdExporterFlutterPlugin::outputInnerEffects(const QPsdAbstractLayerItem *
     const QRect rect = item->rect();
     const QCborMap satin = item->satin();
     const QCborMap glow = item->innerGlow();
-    if (rect.isEmpty() || element->type != "Image.asset"_L1) {
+    if (rect.isEmpty() || (element->type != "Image.asset"_L1 && !element->layerImage)) {
         if (!satin.isEmpty())
             reportUnsupported(item, u"satin effect"_s);
         if (!glow.isEmpty())
@@ -2975,6 +2992,159 @@ void QPsdExporterFlutterPlugin::outputInnerEffects(const QPsdAbstractLayerItem *
         content = apply(content, mask, pad, u"inner glow"_s, glow, QPsdBlend::Screen);
     }
     *element = content;
+}
+
+namespace {
+// The enabled gradient overlays (GrFl) of a layer's effects, in the order
+// Photoshop stores them (top one first); empty when the effects are off
+QList<QHash<QByteArray, QVariant>> flutterGradientOverlays(const QPsdAbstractLayerItem *item)
+{
+    QList<QHash<QByteArray, QVariant>> ret;
+    const auto info = item->record().additionalLayerInformation();
+    const QVariant block = info.contains("lmfx") ? info.value("lmfx") : info.value("lfx2");
+    if (!block.canConvert<QPsdDescriptor>())
+        return ret;
+    const auto fx = block.value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return ret;
+    const QVariantList entries = fx.contains("gradientFillMulti") ? fx.value("gradientFillMulti").toList()
+                                                                  : QVariantList{ fx.value("GrFl") };
+    for (const auto &entry : entries) {
+        if (!entry.canConvert<QPsdDescriptor>())
+            continue;
+        const auto data = entry.value<QPsdDescriptor>().data();
+        if (data.value("enab", false).toBool())
+            ret.append(data);
+    }
+    return ret;
+}
+} // namespace
+
+// The gradient overlay of a raster layer, with the geometry and the colours
+// of QPsdAbstractLayerItem::gradientOverlayImage(): a DecoratedBox with a
+// Flutter gradient, evaluated while the app runs, over the layer element.
+// Normal draws it with srcATop, which keeps it inside the layer's alpha.
+// Other blend modes also paint where the layer is transparent; dstIn puts
+// the layer's alpha back. All of it in a layer of its own, so the backdrop
+// stays out. Nothing is painted into the layer image.
+// Left out and reported: a diamond gradient (Flutter has none), and a blend
+// mode without a Flutter BlendMode (the gradient is then drawn as normal).
+void QPsdExporterFlutterPlugin::outputGradientOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+{
+    if (!item->hasGradientOverlay() || isMergedSourceLayer(item))
+        return;
+    const qreal w = item->rect().width() * horizontalScale;
+    const qreal h = item->rect().height() * verticalScale;
+    if (w <= 0 || h <= 0)
+        return;
+    const auto align = [&](const QPointF &p) {
+        return u"Alignment(%1, %2)"_s.arg(p.x() * 2 / w - 1).arg(p.y() * 2 / h - 1);
+    };
+
+    const Element raw = *element;  // the alpha source
+    const auto overlays = flutterGradientOverlays(item);
+    // The first overlay of the list is the top one
+    for (auto it = overlays.crbegin(); it != overlays.crend(); ++it) {
+        const auto &data = *it;
+        const qreal opacity = std::clamp(innerEffectNumber(data, "Opct", 100) / 100, 0.0, 1.0);
+        if (opacity <= 0)
+            continue;
+        const auto grad = data.value("Grad").value<QPsdDescriptor>().data();
+        auto spec = QtPsdGui::gradientSpecFromDescriptor(data.value("Grad"),
+                                                         QString::fromLatin1(data.value("gs99").value<QPsdEnum>().value()),
+                                                         data.value("Rvrs").toBool());
+        spec.easeWeight = QtPsdGui::gradientEaseWeight(spec.method, innerEffectNumber(grad, "Intr", 4096));
+        QGradientStops stops = QtPsdGui::gradientStops(spec);
+        const QByteArray type = data.value("Type").value<QPsdEnum>().value();
+        if (type == "Dmnd" || stops.isEmpty()) {
+            reportUnsupported(item, type == "Dmnd" ? u"diamond gradient overlay effect"_s : u"gradient overlay effect"_s);
+            continue;
+        }
+
+        // The reference box: the layer, or the canvas when not aligned with it
+        QRectF box(0, 0, w, h);
+        if (!data.value("Algn", true).toBool() && !canvasSize().isEmpty()) {
+            box = QRectF(-item->rect().x() * horizontalScale, -item->rect().y() * verticalScale,
+                         canvasSize().width() * horizontalScale, canvasSize().height() * verticalScale);
+        }
+        const auto offset = data.value("Ofst").value<QPsdDescriptor>().data();
+        const QPointF center = box.center()
+            + QPointF(innerEffectNumber(offset, "Hrzn") / 100 * box.width(),
+                      innerEffectNumber(offset, "Vrtc") / 100 * box.height());
+        const qreal angle = qDegreesToRadians(innerEffectNumber(data, "Angl", 90));
+        const qreal percent = innerEffectNumber(data, "Scl ", 100);
+        const qreal scale = percent > 0 ? percent / 100 : 1.0;
+        // The gradient direction (y down) and the extent of the box along it
+        const QPointF dir(std::cos(angle), -std::sin(angle));
+        const qreal length = std::max<qreal>(1e-6, (std::abs(box.width() * dir.x()) + std::abs(box.height() * dir.y())) * scale);
+
+        Element gradient;
+        if (type == "Rdl ") {
+            gradient.type = "RadialGradient"_L1;
+            gradient.properties.insert("center"_L1, align(center));
+            gradient.properties.insert("radius"_L1, length / 2 / std::min(w, h));
+        } else if (type == "Angl") {
+            // Clockwise from the gradient angle, as Flutter sweeps; repeated,
+            // since the directions before startAngle are before the first stop
+            qreal start = std::fmod(-angle, 2 * M_PI);
+            if (start < 0)
+                start += 2 * M_PI;
+            gradient.type = "SweepGradient"_L1;
+            gradient.properties.insert("center"_L1, align(center));
+            gradient.properties.insert("startAngle"_L1, start);
+            gradient.properties.insert("endAngle"_L1, start + 2 * M_PI);
+            gradient.properties.insert("tileMode"_L1, "TileMode.repeated"_L1);
+        } else {
+            gradient.type = "LinearGradient"_L1;
+            gradient.properties.insert("begin"_L1, align(center - dir * length / 2));
+            gradient.properties.insert("end"_L1, align(center + dir * length / 2));
+            if (type == "Rflc") {
+                // From the centre to both ends
+                QGradientStops mirrored;
+                for (auto s = stops.crbegin(); s != stops.crend(); ++s)
+                    mirrored.append({ 0.5 - s->first / 2, s->second });
+                for (const auto &s : std::as_const(stops))
+                    mirrored.append({ 0.5 + s.first / 2, s.second });
+                stops = mirrored;
+            }
+        }
+        QVariantList positions;
+        QVariantList colors;
+        for (const auto &s : std::as_const(stops)) {
+            positions.append(s.first);
+            colors.append(colorValue(s.second));
+        }
+        gradient.properties.insert("stops"_L1, positions);
+        gradient.properties.insert("colors"_L1, colors);
+
+        const QPsdBlend::Mode mode = QPsdBlend::from(data.value("Md  ").value<QPsdEnum>().value());
+        const bool normal = mode == QPsdBlend::Normal || mode == QPsdBlend::Invalid || mode == QPsdBlend::PassThrough;
+        const QString blend = normal ? QString() : flutterBlendMode(mode);
+        if (!normal && blend.isEmpty())
+            reportUnsupported(item, u"gradient overlay effect blend mode %1"_s.arg(flutterBlendName(mode)));  // drawn as normal
+
+        Element decoration;
+        decoration.type = "BoxDecoration"_L1;
+        decoration.properties.insert("gradient"_L1, QVariant::fromValue(gradient));
+        Element painted;
+        painted.type = "DecoratedBox"_L1;
+        painted.properties.insert("decoration"_L1, QVariant::fromValue(decoration));
+
+        QList<Element> layers = {
+            flutterPositionedFill(*element),
+            flutterPositionedFill(flutterBlend(blend.isEmpty() ? u"BlendMode.srcATop"_s : blend, painted, opacity)),
+        };
+        if (!blend.isEmpty())
+            layers.append(flutterPositionedFill(flutterBlend(u"BlendMode.dstIn"_s, raw)));
+        Element drawn = flutterSizedBox(w, h);
+        drawn.properties.insert("child"_L1, QVariant::fromValue(
+            flutterBlend(u"BlendMode.srcOver"_s, flutterStack(layers))));
+        drawn.layerImage = true;
+        *element = drawn;
+        m_needsLayerEffectWidget = true;
+        imports->insert("package:flutter/rendering.dart"_L1);
+        imports->insert("dart:ui as ui"_L1);
+    }
 }
 
 void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports, ExportData *exports) const
@@ -3580,8 +3750,8 @@ QList<const FlutterEffect *> enabledFlutterEffects(const QPsdAbstractLayerItem *
 
 // What no output function of this exporter draws, reported with the layer
 // name; the element itself stays. Image layers: satin and inner glow are
-// drawn by outputInnerEffects() and the gradient overlay is reported by
-// saveLayerImage, and the layer mask is applied to its pixels, so they are
+// drawn by outputInnerEffects() and the gradient overlay by
+// outputGradientOverlay(), and the layer mask is applied to its pixels, so they are
 // not reported here.
 // Shape layers: the geometry is the vector mask, and their fill carries the
 // gradient overlay and the colour overlay.
@@ -3683,6 +3853,11 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (!outputImage(index, &element, imports))
                 return true;
             outputPatternOverlay(item, &element, imports);
+            // Above the pattern overlay and below the colour overlay, as
+            // Photoshop stacks them; outputImage() has already drawn it
+            // when satin or an inner glow goes on top
+            if (item->satin().isEmpty() && item->innerGlow().isEmpty())
+                outputGradientOverlay(item, &element, imports);
             outputRasterEffects(item, &element, imports);
             outputStrokeEffect(item, &element, imports, exports);
             existsPositioned = outputPositioned(index, &positionedElement);
@@ -4082,6 +4257,9 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         case QPsdAbstractLayerItem::Image: {
             if (!outputImage(index, &component, &i))
                 return true;
+            // Drawn by outputImage() under satin or an inner glow
+            if (item->satin().isEmpty() && item->innerGlow().isEmpty())
+                outputGradientOverlay(item, &component, &i);
             outputStrokeEffect(item, &component, &i, &x);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }

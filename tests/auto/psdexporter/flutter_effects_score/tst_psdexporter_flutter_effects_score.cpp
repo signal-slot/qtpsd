@@ -59,8 +59,8 @@ static const Row rows[] = {
     {"effect/drop_shadow_noise.psd", 98.5},
     {"effect/drop_shadow_spread.psd", 98.5},
     {"effect/global_light.psd", 98.5},
-    {"effect/gradient_overlay.psd", 0}, // smoke only: scores 0.00
-    {"effect/gradient_overlay2.psd", 0}, // smoke only: scores 0.00
+    {"effect/gradient_overlay.psd", 99.0},
+    {"effect/gradient_overlay2.psd", 99.0},
     {"effect/gradient_overlay_classic.psd", 98.5},
     {"effect/gradient_overlay_linear.psd", 98.5},
     {"effect/gradient_overlay_perceptual.psd", 98.5},
