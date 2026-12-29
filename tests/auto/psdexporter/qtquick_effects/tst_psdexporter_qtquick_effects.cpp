@@ -40,8 +40,6 @@ private slots:
     void initTestCase();
     void colorOverlay();
     void multipleEffects();
-    void shapeFrfxStroke_data();
-    void shapeFrfxStroke();
     void insideStroke();
 
 private:
@@ -358,37 +356,6 @@ void tst_QtQuickEffects::checkShapeKept(const QString &name, const QPsdAbstractL
     QVERIFY2(isNear(center, fill, 8), qPrintable(center.name() + u" vs "_s + fill.name()));
 }
 
-// Photoshop stroke effects (FrFX) on shape layers: Qt Quick has no item for
-// gradient strokes. The stroke is left out and reported; the shape and its
-// fill stay native. A pattern stroke effect (stroke_pattern_angle) is tiled
-// natively in the stroke ring; tests/auto/psdexporter/qtquick_pattern_path
-// covers it.
-void tst_QtQuickEffects::shapeFrfxStroke_data()
-{
-    QTest::addColumn<QString>("name");
-    QTest::addColumn<QString>("attribute");
-    QTest::newRow("stroke_gradient_stripes") << u"stroke_gradient_stripes"_s << u"gradient stroke effect"_s;
-    QTest::newRow("stroke_gradient_smooth") << u"stroke_gradient_smooth"_s << u"gradient stroke effect"_s;
-}
-
-void tst_QtQuickEffects::shapeFrfxStroke()
-{
-    QFETCH(QString, name);
-    QFETCH(QString, attribute);
-
-    // Facts decoded from the Photoshop file: a shape layer whose only
-    // stroke is a layer-effect stroke (no vector stroke)
-    QPsdGuiLayerTreeItemModel model;
-    model.load(m_zoo + "/" + name + ".psd");
-    const auto *layer = findLayer(model, [](const QPsdAbstractLayerItem *item) {
-        return item->type() == QPsdAbstractLayerItem::Shape && firstStroke(item);
-    });
-    QVERIFY(layer);
-    QVERIFY(firstStroke(layer)->fillType() != QPsdBorder::Solid);
-    QCOMPARE(static_cast<const QPsdShapeLayerItem *>(layer)->pen().style(), Qt::NoPen);
-
-    checkShapeKept(name, layer, attribute);
-}
 
 // The pattern overlay of a vector shape (pattern_overlay_angle) is tiled
 // natively; tests/auto/psdexporter/qtquick_pattern_path covers it.

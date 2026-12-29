@@ -101,6 +101,7 @@ protected:
     bool outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     void outputVectorMaskDensity(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
+    void outputGradientStrokeEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     void outputRasterGradientOverlay(const QPsdAbstractLayerItem *item, const QString &source,
