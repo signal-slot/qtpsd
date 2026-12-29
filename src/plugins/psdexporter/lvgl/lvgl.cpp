@@ -257,9 +257,9 @@ QColor lvglDescriptorColor(const QHash<QByteArray, QVariant> &data, const QColor
 }
 
 // Is the contour (transfer curve, TrnS) of an effect the linear default
-bool lvglLinearContour(const QHash<QByteArray, QVariant> &data)
+bool lvglLinearContour(const QHash<QByteArray, QVariant> &data, const char *key = "TrnS")
 {
-    const QVariant v = data.value("TrnS");
+    const QVariant v = data.value(key);
     if (!v.canConvert<QPsdDescriptor>())
         return true;
     const auto points = v.value<QPsdDescriptor>().data().value("Crv ").toList();
@@ -357,6 +357,23 @@ struct LvglInnerEffect {
     bool gradientGlow = false;
 };
 
+// The layer's lmfx or lfx2 effects descriptor; empty when its effects are
+// switched off
+QHash<QByteArray, QVariant> lvglEffectsData(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    const QByteArray key = info.contains("lmfx") ? "lmfx"_ba : info.contains("lfx2") ? "lfx2"_ba : QByteArray();
+    if (key.isEmpty() || !info.value(key).canConvert<QPsdDescriptor>())
+        return {};
+    const auto fx = info.value(key).value<QPsdDescriptor>().data();
+    if (!fx.value("masterFXSwitch", true).toBool())
+        return {};
+    if (key == "lmfx"_ba && info.value("lfx2").canConvert<QPsdDescriptor>()
+        && !info.value("lfx2").value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
+        return {};
+    return fx;
+}
+
 // The enabled inner shadows (glow false, every instance of
 // innerShadowMulti) or the inner glow (glow true) of the layer's lmfx or lfx2
 // descriptor, in Photoshop's order; none when its effects are switched off.
@@ -364,16 +381,7 @@ struct LvglInnerEffect {
 QList<LvglInnerEffect> lvglInnerEffects(const QPsdAbstractLayerItem *item, bool glow, qreal globalAngle)
 {
     QList<LvglInnerEffect> ret;
-    const auto info = item->record().additionalLayerInformation();
-    const QByteArray key = info.contains("lmfx") ? "lmfx"_ba : info.contains("lfx2") ? "lfx2"_ba : QByteArray();
-    if (key.isEmpty() || !info.value(key).canConvert<QPsdDescriptor>())
-        return ret;
-    const auto fx = info.value(key).value<QPsdDescriptor>().data();
-    if (!fx.value("masterFXSwitch", true).toBool())
-        return ret;
-    if (key == "lmfx"_ba && info.value("lfx2").canConvert<QPsdDescriptor>()
-        && !info.value("lfx2").value<QPsdDescriptor>().data().value("masterFXSwitch", true).toBool())
-        return ret;
+    const auto fx = lvglEffectsData(item);
     QVariantList entries;
     if (!glow && fx.contains("innerShadowMulti"))
         entries = fx.value("innerShadowMulti").toList();
@@ -403,6 +411,29 @@ QList<LvglInnerEffect> lvglInnerEffects(const QPsdAbstractLayerItem *item, bool 
         ret.append(e);
     }
     return ret;
+}
+
+// The enabled inverted satin of the layer's lmfx or lfx2 descriptor, with its
+// own angle (Photoshop has no global light for it); none for one that is not
+// inverted, which has no calibrated native form
+std::optional<LvglInnerEffect> lvglInvertedSatin(const QPsdAbstractLayerItem *item)
+{
+    const QVariant v = lvglEffectsData(item).value("ChFX");
+    if (!v.canConvert<QPsdDescriptor>())
+        return std::nullopt;
+    const auto data = v.value<QPsdDescriptor>().data();
+    if (!data.value("enab", false).toBool() || !data.value("Invr", false).toBool())
+        return std::nullopt;
+    LvglInnerEffect e;
+    e.color = lvglDescriptorColor(data, QColor(Qt::black));
+    const QByteArray mode = data.value("Md  ").value<QPsdEnum>().value();
+    e.blendMode = mode.isEmpty() ? QPsdBlend::Multiply : QPsdBlend::from(mode);
+    e.opacity = std::clamp(lvglDescriptorNumber(data, "Opct", 100) / 100, 0.0, 1.0);
+    e.angle = lvglDescriptorNumber(data, "lagl", 19);
+    e.distance = std::clamp(lvglDescriptorNumber(data, "Dstn"), 0.0, 30000.0);
+    e.size = std::clamp(lvglDescriptorNumber(data, "blur"), 0.0, 250.0);
+    e.linearContour = lvglLinearContour(data, "MpgS");
+    return e;
 }
 
 // Is every pixel of the layer image opaque: its alpha is then the layer box
@@ -1215,11 +1246,12 @@ private:
         bool outerGlow = false;    // the outer glow as the lv_obj box shadow (outputBoxShadow)
         bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
         bool innerGlow = false;    // the inner glow as strip or inset children (outputInnerEffects)
+        bool satin = false;        // the inverted satin as an inset child (outputInnerEffects)
     };
     mutable Drawn drawn;
-    // The first enabled inner shadow and the inner glow of a layer whose
-    // alpha is its opaque, square-cornered box, as children of element that
-    // cast LVGL box shadows into it
+    // The first enabled inner shadow, the inner glow and the inverted satin
+    // of a layer whose alpha is its opaque, square-cornered box, as children
+    // of element that cast LVGL box shadows into it
     void outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element) const;
     // The gradient overlay of an opaque, unmasked pixel layer as a child of
     // its lv_image with bg_grad (see the definition); null when it is not
@@ -2718,15 +2750,12 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
             isDrawn = drawn.innerShadow;
             break;
         case LvglEffect::InnerGlow:
-            // outputImage leaves the inner glow to this function
-            // (OmitEffectsCallerReportsInnerGlow)
+            // outputImage leaves the inner glow and the satin to this
+            // function (OmitInnerEffectsDrawnNatively)
             isDrawn = drawn.innerGlow;
             break;
         case LvglEffect::Satin:
-            // Not baked: saveLayerImage writes the layer's pixels only and
-            // reports the satin itself through reportUnsupported, so it
-            // is not reported a second time here
-            isDrawn = drawn.layerImage;
+            isDrawn = drawn.satin;
             break;
         case LvglEffect::GradientOverlay:
             // Drawn as a shape's bg_grad (outputShape, which reports the
@@ -5101,6 +5130,15 @@ static LvglPlacedTransform lvglPlacedTransform(const QPsdImageLayerItem *image, 
 // as do a gradient glow, further inner shadows and (drawn without them) noise
 // and a non-linear contour or glow range. Calibrated against the Photoshop
 // composites of psd-zoo effect/inner_shadow and effect/inner_glow.
+//
+// Photoshop's inverted satin colours the pixels where the layer's alpha moved
+// by +offset and by -offset agree, blurred by the size. In a box that is the
+// box inset by the offset on every side (and, not drawn, the two offset-sized
+// corners both copies leave), so LVGL draws one child: that core shrunk by
+// the blur, its shadow (style_shadow_width = 2 * size) spread back over it.
+// The same colors and modes are drawn. A satin that is not inverted, or whose
+// core is too small to shrink, stays reported. Calibrated against the
+// Photoshop composite of psd-zoo effect/satin.
 void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element) const
 {
     const int w = element->attributes.value("width").toInt();
@@ -5172,7 +5210,24 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
             reportUnsupported(item, u"%1 effect contour"_s.arg(name));
     };
 
-    // The inner glow first: Photoshop draws the inner shadow above it
+    // The satin first: Photoshop draws the inner glow and shadow above it
+    const auto satin = lvglInvertedSatin(item);
+    if (satin && drawable(*satin)) {
+        const LvglInnerEffect &e = *satin;
+        const qreal a = qDegreesToRadians(e.angle);
+        const int width = qMax(1, qRound(lvglShadowBlurScale * e.size * unitScale));
+        const int spread = width / 2;
+        const int insetX = qRound(qAbs(e.distance * std::cos(a)) * unitScale) + spread;
+        const int insetY = qRound(qAbs(e.distance * std::sin(a)) * unitScale) + spread;
+        if (w > 2 * insetX && h > 2 * insetY) {
+            addChild(e, QRect(insetX, insetY, w - 2 * insetX, h - 2 * insetY), width, spread);
+            drawn.satin = true;
+            if (!e.linearContour)
+                reportUnsupported(item, u"satin effect contour"_s);
+        }
+    }
+
+    // The inner glow before the inner shadow, which Photoshop draws above it
     const auto glows = lvglInnerEffects(item, true, globalAngle);
     if (!glows.isEmpty() && drawable(glows.first())) {
         const LvglInnerEffect &e = glows.first();
@@ -5212,6 +5267,12 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
 
     if (children.isEmpty())
         return;
+    // The layer opacity applies to the layer and its satin as a whole:
+    // style_opa would scale each of them. A stroke wraps the object and takes
+    // style_opa with it (wrapBorder, outputStrokeEffect)
+    const QPsdBorder *border = item->border();
+    if (drawn.satin && element->attributes.contains("style_opa") && !(border && border->isEnable()))
+        element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
     // The strips stand outside the box: keep it from scrolling to them
     element->attributes.insert("style_pad_all", "0");
     element->attributes.insert("scrollable", "false");
@@ -5333,14 +5394,14 @@ void QPsdExporterLvglPlugin::outputPixelBoxShadow(const QModelIndex &index, cons
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
-    // The layer image with its layer mask, gradient and fill opacity; the
-    // inner glow is drawn or reported here (outputInnerEffects, reportOmissions)
+    // The layer image with its layer mask, gradient and fill opacity; the satin
+    // and inner glow are drawn or reported here (outputInnerEffects, reportOmissions)
     imageStore = QPsdImageStore(dir, "images"_L1);
     // A gradient overlay drawn natively over the pixels is not reported
     const PixelGradientOverlay overlay = pixelGradientOverlay(image);
     const QString name = saveLayerImage(image, overlay.gradient
-                                                   ? LayerImageEffects::OmitEffectsCallerReportsInnerGlowAndGradientOverlay
-                                                   : LayerImageEffects::OmitEffectsCallerReportsInnerGlow);
+                                                   ? LayerImageEffects::OmitInnerEffectsAndGradientOverlayDrawnNatively
+                                                   : LayerImageEffects::OmitInnerEffectsDrawnNatively);
     if (name.isEmpty()) {
         // No image file: an empty pixel layer (Photoshop gives it no bounds)
         // has nothing to show. The layer still keeps an object, an empty one

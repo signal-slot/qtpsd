@@ -4,7 +4,8 @@
 // The LVGL exporter draws the inner shadow and the inner glow of a layer
 // whose alpha is its box (an opaque image layer, a square-cornered shape with
 // an opaque fill and no stroke) natively: strip lv_obj children around the
-// box cast LVGL box shadows into it, and the effect is no longer reported.
+// box cast LVGL box shadows into it, and the effect is no longer reported. An
+// inverted satin is one inset child with a spread shadow.
 // What LVGL cannot draw stays reported and nothing is drawn into an image.
 //
 // The image layers are the psd-zoo effect/ files. No psd-zoo file has a
@@ -38,11 +39,14 @@ private slots:
     void photoshopValues();
     void innerEffects_data();
     void innerEffects();
+    void satin_data();
+    void satin();
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
     QVariant m_shadowFx; // lfx2 of the layer of effect/inner_shadow.psd
     QVariant m_glowFx;   // lfx2 of the layer of effect/inner_glow.psd
+    QVariant m_satinFx;  // lfx2 of the layer of effect/satin.psd
 };
 
 namespace {
@@ -170,6 +174,8 @@ void tst_PsdExporterLvglInnerEffects::initTestCase()
     m_glowFx = layerFx(zoo("effect/inner_glow.psd"), u"Inner Glow Layer"_s);
     QVERIFY(m_shadowFx.canConvert<QPsdDescriptor>());
     QVERIFY(m_glowFx.canConvert<QPsdDescriptor>());
+    m_satinFx = layerFx(zoo("effect/satin.psd"), u"Satin"_s);
+    QVERIFY(m_satinFx.canConvert<QPsdDescriptor>());
 }
 
 // The Photoshop values the expectations below rest on
@@ -389,6 +395,141 @@ void tst_PsdExporterLvglInnerEffects::innerEffects()
     const QRect box(0, 0, rect.width(), rect.height());
     QVERIFY(bounds.contains(box.adjusted(-width - spread, -width - spread, width + spread, width + spread)));
     QCOMPARE(QRegion(bounds) - region, QRegion(hole));
+}
+
+void tst_PsdExporterLvglInnerEffects::satin_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QVariantMap>("change"); // changes to the satin descriptor
+    QTest::addColumn<QRect>("child");        // in the layer's object; null: not drawn
+    QTest::addColumn<int>("width");          // of the shadow, twice the size
+    QTest::addColumn<QStringList>("reported");
+    const QStringList omitted { u"satin effect"_s };
+
+    // Black, Multiply, 50%, angle 19, distance 11, size 14: offset 10 and 4
+    QTest::newRow("image") << u"effect/satin.psd"_s << QVariantMap()
+                           << QRect(24, 18, 152, 164) << 28 << QStringList();
+    // The satin has its own angle
+    QTest::newRow("angle") << u"effect/satin.psd"_s << QVariantMap { { u"lagl"_s, 90.0 } }
+                           << QRect(14, 25, 172, 150) << 28 << QStringList();
+    QTest::newRow("normal red") << u"effect/satin.psd"_s
+                                << QVariantMap { { u"Md  "_s, u"Nrml"_s }, { u"Clr "_s, u"#ff0000"_s } }
+                                << QRect(24, 18, 152, 164) << 28 << QStringList();
+    // The shape's box is 202x202
+    QTest::newRow("rectangle shape") << u"shape/rect_full.psd"_s << QVariantMap()
+                                     << QRect(24, 18, 154, 166) << 28 << QStringList();
+
+    // Drawn with the linear contour, the contour reported
+    QTest::newRow("contour") << u"effect/satin.psd"_s << QVariantMap { { u"contour"_s, true } }
+                             << QRect(24, 18, 152, 164) << 28 << QStringList { u"satin effect contour"_s };
+    // The layer opacity fades the layer and its satin as a whole
+    QTest::newRow("layer opacity") << u"effect/satin.psd"_s << QVariantMap { { u"layer opacity"_s, 128 } }
+                                   << QRect(24, 18, 152, 164) << 28 << QStringList();
+
+    QTest::newRow("not inverted") << u"effect/satin.psd"_s << QVariantMap { { u"Invr"_s, false } }
+                                  << QRect() << 0 << omitted;
+    QTest::newRow("multiply red") << u"effect/satin.psd"_s << QVariantMap { { u"Clr "_s, u"#ff0000"_s } }
+                                  << QRect() << 0 << omitted;
+    QTest::newRow("overlay") << u"effect/satin.psd"_s << QVariantMap { { u"Md  "_s, u"Ovrl"_s } }
+                             << QRect() << 0 << omitted;
+    // The core cannot be shrunk by the blur
+    QTest::newRow("core too small") << u"effect/satin.psd"_s << QVariantMap { { u"blur"_s, 95.0 } }
+                                    << QRect() << 0 << omitted;
+    QTest::newRow("circle") << u"shape/circle.psd"_s << QVariantMap() << QRect() << 0 << omitted;
+}
+
+// An inverted satin is one child of the layer's object: the box inset by the
+// satin's offset and by its size, the shadow spread back over the size
+void tst_PsdExporterLvglInnerEffects::satin()
+{
+    QFETCH(QString, file);
+    QFETCH(QVariantMap, change);
+    QFETCH(QRect, child);
+    QFETCH(int, width);
+    QFETCH(QStringList, reported);
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(zoo(file));
+    const bool shape = file.startsWith("shape/"_L1);
+    const QModelIndex index = findLayer(model, [&](const QPsdAbstractLayerItem *item) {
+        return shape ? item->type() == QPsdAbstractLayerItem::Shape : item->name() == "Satin"_L1;
+    });
+    QVERIFY(index.isValid());
+    auto *item = const_cast<QPsdAbstractLayerItem *>(model.layerItem(index));
+    const bool contour = change.take(u"contour"_s).toBool();
+    const int layerOpacity = change.take(u"layer opacity"_s).toInt();
+    QVariant fx = changedFx(m_satinFx, "ChFX", change);
+    if (contour) {
+        QPsdDescriptor point;
+        point.setData({ { "Hrzn", 128.0 }, { "Vrtc", 200.0 } });
+        QPsdDescriptor curve;
+        curve.setData({ { "Crv ", QVariantList { QVariant::fromValue(point) } } });
+        QPsdDescriptor outer = fx.value<QPsdDescriptor>();
+        Fx data = outer.data();
+        QPsdDescriptor satin = data.value("ChFX").value<QPsdDescriptor>();
+        Fx values = satin.data();
+        values.insert("MpgS", QVariant::fromValue(curve));
+        satin.setData(values);
+        data.insert("ChFX", QVariant::fromValue(satin));
+        outer.setData(data);
+        fx = QVariant::fromValue(outer);
+    }
+    QPsdLayerRecord record = item->record();
+    auto info = record.additionalLayerInformation();
+    info.remove("lmfx");
+    info.insert("lfx2", fx);
+    record.setAdditionalLayerInformation(info);
+    item->setRecord(record);
+    if (layerOpacity > 0)
+        item->setOpacity(layerOpacity / 255.0);
+
+    auto exporter = QPsdExporterPlugin::plugin("LVGL");
+    QVERIFY(exporter);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    QFile f(tmp.filePath(u"main_screen.c"_s));
+    QVERIFY(f.open(QFile::ReadOnly));
+    const QString code = QString::fromUtf8(f.readAll());
+
+    // Reported once when it is left out, not at all when it is drawn
+    QStringList attributes;
+    for (const auto &u : exporter->unsupportedAttributes()) {
+        if (u.layerName == item->name())
+            attributes << u.attribute;
+    }
+    QCOMPARE(attributes, reported);
+    if (child.isNull()) {
+        QVERIFY2(!code.contains(u"lv_obj_set_style_shadow_"_s), qPrintable(code));
+        return;
+    }
+
+    const QRect rect = item->rect();
+    const QRegularExpression layerObject(u"lv_obj_t \\* (obj_\\d+) = lv_(?:obj|image)_create\\(\\w+\\);\\s*"
+                                         "lv_obj_set_pos\\(\\1, %1, %2\\);\\s*lv_obj_set_size\\(\\1, %3, %4\\);"_s
+                                             .arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height()));
+    // The last one: the Background below has the same rectangle
+    QRegularExpressionMatch lm;
+    for (auto it = layerObject.globalMatch(code); it.hasNext(); )
+        lm = it.next();
+    QVERIFY2(lm.hasMatch(), qPrintable(code));
+    const QList<Child> children = childObjects(code, lm.captured(1));
+    QCOMPARE(children.size(), 1);
+    const Child &c = children.first();
+    QCOMPARE(c.rect, child);
+    const QString color = change.contains(u"Clr "_s) ? u"lv_color_hex(0xff0000)"_s : u"lv_color_hex(0x000000)"_s;
+    QCOMPARE(c.style.value(u"bg_color"_s), color);
+    QCOMPARE(c.style.value(u"shadow_color"_s), color);
+    QCOMPARE(c.style.value(u"bg_opa"_s), u"128"_s);
+    QCOMPARE(c.style.value(u"shadow_opa"_s), u"128"_s);
+    QCOMPARE(c.style.value(u"shadow_width"_s), QString::number(width));
+    QCOMPARE(c.style.value(u"shadow_spread"_s), QString::number(width / 2));
+    QVERIFY(!code.contains(u"lv_obj_set_style_opa("_s));
+    QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(lm.captured(1))), layerOpacity > 0);
 }
 
 QTEST_MAIN(tst_PsdExporterLvglInnerEffects)

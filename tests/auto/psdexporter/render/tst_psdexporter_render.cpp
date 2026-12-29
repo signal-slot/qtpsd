@@ -236,7 +236,7 @@ void tst_PsdExporterRender::addRows() const
     row("mask/mask_inverted.psd", 90, 90);
     row("mask/multiple_layer_masks.psd", 90, 90);
     row("mask/feather.psd", 90, 90);
-    row("effect/satin.psd", 10, 10); // Slint 12.9, LVGL 12.9
+    row("effect/satin.psd", 10, 90); // Slint 12.9
     row("effect/inner_glow_center.psd", 12, 12); // Slint 15.3, LVGL 15.3
     row("effect/color_overlay_blendmode.psd", 52, 52); // Slint 55.4, LVGL 55.4
     row("effect/multiple_effects.psd", 18, 90); // Slint 21.6

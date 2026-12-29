@@ -105,21 +105,22 @@ public:
     // Button's export hint names as textSource or imageSource.
     // - OmitEffectsCallerReportsInnerGlow: as OmitEffects, but the inner
     //   glow is left to the caller, which draws it natively or reports it
-    //   itself (the LVGL exporter on opaque box-shaped layers).
-    // - OmitEffectsCallerReportsInnerGlowAndGradientOverlay: as
-    //   OmitEffectsCallerReportsInnerGlow, and the gradient overlay is not
-    //   reported either: the caller draws it natively over the saved pixels
-    //   (the LVGL exporter on opaque pixel layers).
+    //   itself (the Qt Quick exporter).
     // - OmitInnerEffectsDrawnNatively: as OmitEffects, but satin and inner
     //   glow are not reported: the caller draws them natively over the saved
-    //   pixels (the React Native exporter's react-native-svg filters) and
-    //   reports what it leaves out of them itself.
+    //   pixels (the React Native exporter's react-native-svg filters, the
+    //   LVGL exporter's child objects) and reports what it leaves out of
+    //   them itself.
+    // - OmitInnerEffectsAndGradientOverlayDrawnNatively: as
+    //   OmitInnerEffectsDrawnNatively, and the gradient overlay is not
+    //   reported either: the caller draws it natively over the saved pixels
+    //   (the LVGL exporter on opaque pixel layers).
     enum class LayerImageEffects {
         OmitEffects,
         BakeEffects,
         OmitEffectsCallerReportsInnerGlow,
-        OmitEffectsCallerReportsInnerGlowAndGradientOverlay,
         OmitInnerEffectsDrawnNatively,
+        OmitInnerEffectsAndGradientOverlayDrawnNatively,
     };
 
     // Report an attribute that was omitted because the target cannot

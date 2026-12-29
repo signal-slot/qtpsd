@@ -97,7 +97,7 @@ const Row rows[] = {
     { "effect/outer_glow.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/outer_glow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/pattern_overlay_angle.psd", 2.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/satin.psd", 12.30, true }, // measured 12.86, 2 image files, 0 omissions reported
+    { "effect/satin.psd", 99.00, true }, // measured 99.55 (native inverted satin; was 12.86), 2 image files, 0 omissions reported
     { "effect/scaled.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
     { "effect/stroke_center.psd", 98.90, true }, // measured 99.49, 2 image files, 0 omissions reported
     { "effect/stroke_effect.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
