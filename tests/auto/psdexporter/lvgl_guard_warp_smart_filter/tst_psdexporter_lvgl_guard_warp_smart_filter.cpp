@@ -89,9 +89,10 @@ QStringList zooFiles(const QString &zoo)
 // (0 for smoke-only rows). The measured value follows each row.
 // ttfFloor (text_warp rows): the floor when the export loads the text's own
 // font file through TinyTTF (fonts/ is not empty; Roboto on the measuring
-// host), measured the same way. The warp stays left out and reported; the
-// unwarped glyphs are then Photoshop's own, which overlap the warped
-// composite more or less than the Montserrat ones did.
+// host), measured the same way. Each glyph is a label of its own placed,
+// turned and scaled along the warp (main_screen_warp_text); the bending
+// inside a glyph stays left out and "text warp" stays reported. The other
+// floor is measured with QTPSD_LVGL_TTF_FONTS=0 (built-in Montserrat).
 struct Row { const char *file; double floor; double ttfFloor = -1; };
 const Row rows[] = {
     { "filter/add_noise.psd", 99.5 }, // measured 100.00
@@ -112,23 +113,23 @@ const Row rows[] = {
     { "smart/filter_stack.psd", 99.5 }, // measured 100.00
     { "smart/object_embedded.psd", 99.5 }, // measured 100.00
     { "smart/object_linked.psd", 99.5 }, // measured 100.00
-    { "text_warp/arc.psd", 65.3, 65.6 }, // measured 65.87; 66.12 with the font file
-    { "text_warp/arclower.psd", 57.6, 64.2 }, // measured 58.10; 64.70 with the font file
-    { "text_warp/arcupper.psd", 55.1, 58.8 }, // measured 55.60; 59.31 with the font file
-    { "text_warp/bulge.psd", 55.3, 68.1 }, // measured 55.84; 68.62 with the font file
-    { "text_warp/fish.psd", 66.5, 82.7 }, // measured 67.09; 83.25 with the font file
-    { "text_warp/fisheye.psd", 68.9, 70.5 }, // measured 69.45; 71.01 with the font file
-    { "text_warp/flag.psd", 63.8, 76.9 }, // measured 64.34; 77.48 with the font file
-    { "text_warp/hdistort.psd", 70.4, 62.8 }, // measured 70.92; 63.39 with the font file
-    { "text_warp/inflate.psd", 68.4, 63.9 }, // measured 68.95; 64.45 with the font file
-    { "text_warp/negative.psd", 56.2, 48.4 }, // measured 56.70; 48.92 with the font file
-    { "text_warp/rise.psd", 61.6, 59.0 }, // measured 62.17; 59.57 with the font file
-    { "text_warp/shelllower.psd", 58.1, 61.2 }, // measured 58.68; 61.77 with the font file
-    { "text_warp/shellupper.psd", 54.5, 57.8 }, // measured 55.02; 58.34 with the font file
-    { "text_warp/squeeze.psd", 73.7, 70.1 }, // measured 74.28; 70.65 with the font file
-    { "text_warp/twist.psd", 72.4, 72.1 }, // measured 72.90; 72.62 with the font file
-    { "text_warp/vdistort.psd", 80.6, 67.6 }, // measured 81.17; 68.12 with the font file
-    { "text_warp/wave.psd", 78.5, 91.2 }, // measured 79.06; 91.71 with the font file
+    { "text_warp/arc.psd", 88.5, 97.3 }, // measured 88.98; 97.82 with the font file
+    { "text_warp/arclower.psd", 77.4, 96.5 }, // measured 77.91; 97.04 with the font file
+    { "text_warp/arcupper.psd", 79.0, 94.6 }, // measured 79.49; 95.08 with the font file
+    { "text_warp/bulge.psd", 81.9, 95.0 }, // measured 82.37; 95.49 with the font file
+    { "text_warp/fish.psd", 88.2, 93.8 }, // measured 88.73; 94.29 with the font file
+    { "text_warp/fisheye.psd", 87.9, 94.7 }, // measured 88.40; 95.20 with the font file
+    { "text_warp/flag.psd", 87.2, 90.1 }, // measured 87.75; 90.62 with the font file
+    { "text_warp/hdistort.psd", 88.2, 97.4 }, // measured 88.75; 97.93 with the font file
+    { "text_warp/inflate.psd", 88.0, 93.2 }, // measured 88.52; 93.75 with the font file
+    { "text_warp/negative.psd", 91.1, 98.3 }, // measured 91.63; 98.81 with the font file
+    { "text_warp/rise.psd", 81.2, 88.1 }, // measured 81.71; 88.58 with the font file
+    { "text_warp/shelllower.psd", 62.8, 77.4 }, // measured 63.25; 77.94 with the font file
+    { "text_warp/shellupper.psd", 67.7, 72.5 }, // measured 68.24; 73.01 with the font file
+    { "text_warp/squeeze.psd", 91.3, 95.4 }, // measured 91.85; 95.89 with the font file
+    { "text_warp/twist.psd", 74.8, 73.9 }, // measured 75.33; 74.37 with the font file
+    { "text_warp/vdistort.psd", 93.7, 93.2 }, // measured 94.16; 93.65 with the font file
+    { "text_warp/wave.psd", 95.0, 95.2 }, // measured 95.52; 95.66 with the font file
 };
 
 } // namespace
