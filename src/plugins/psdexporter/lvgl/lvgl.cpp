@@ -40,6 +40,7 @@
 #include <QtPsdCore/qpsdoglweffect.h>
 #include <QtPsdCore/qpsdenum.h>
 #include <QtPsdCore/qpsdshadoweffect.h>
+#include <QtPsdCore/qpsdtypetoolobjectsetting.h>
 #include <QtPsdCore/qpsdunitfloat.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
@@ -661,6 +662,71 @@ LvglTextTransform lvglTextTransform(const QPsdTextLayerItem *text)
     return r;
 }
 
+// Photoshop's Warp Text drawn as one label per glyph (the generated
+// <base>_warp_text helper, saveSource): every glyph is placed where the warp
+// puts its centre and turned and scaled by the warp there. The bending and
+// shearing inside a glyph stay left out, so "text warp" stays reported.
+// The style numbers are those of the helper's switch. The geometry was fitted
+// on the Photoshop composites of psd-zoo text_warp/ (bend 50 and -50, arc 30
+// with a horizontal or a vertical distortion of 50); the box is the text's
+// bounds() (advance width, ascent to descent).
+struct LvglTextWarp
+{
+    int style = 0;
+    qreal bend = 0;        // -1 .. 1
+    qreal horizontal = 0;  // horizontal distortion, -1 .. 1
+    qreal vertical = 0;    // vertical distortion, -1 .. 1
+};
+
+// The warp when it is one the helper draws: one line of point text in one run,
+// horizontal, warped along the horizontal axis, without transform, glyph
+// scale, baseline shift or blend mode. Anything else keeps the single label.
+std::optional<LvglTextWarp> lvglTextWarp(const QPsdTextLayerItem *text)
+{
+    if (!text->isWarped() || text->orientation() != Qt::Horizontal
+        || text->textType() != QPsdTextLayerItem::TextType::PointText || !text->textPath().isEmpty()
+        || !lvglIsPlainBlend(text->record().blendMode()))
+        return std::nullopt;
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    const auto data = tysh.warpData().data();
+    // warpArch and warpNone have no measured geometry
+    static const QHash<QByteArray, int> styles = {
+        { "warpArc", 1 }, { "warpArcLower", 2 }, { "warpArcUpper", 3 }, { "warpBulge", 4 },
+        { "warpShellLower", 5 }, { "warpShellUpper", 6 }, { "warpFlag", 7 }, { "warpWave", 8 },
+        { "warpFish", 9 }, { "warpRise", 10 }, { "warpFisheye", 11 }, { "warpInflate", 12 },
+        { "warpSqueeze", 13 }, { "warpTwist", 14 },
+    };
+    const auto style = styles.constFind(data.value("warpStyle").value<QPsdEnum>().value());
+    if (style == styles.cend())
+        return std::nullopt;
+    if (data.contains("warpRotate") && data.value("warpRotate").value<QPsdEnum>().value() != "Hrzn")
+        return std::nullopt;
+    const QTransform t = text->transform();
+    if (qAbs(t.m12()) > 0.001 || qAbs(t.m21()) > 0.001
+        || qAbs(t.m11() - 1.0) > 0.001 || qAbs(t.m22() - 1.0) > 0.001)
+        return std::nullopt;
+    const auto runs = text->runs();
+    if (runs.size() != 1)
+        return std::nullopt;
+    const auto &run = runs.first();
+    if (qAbs(run.baselineShift) > 0.001 || qAbs(run.horizontalScale - 1.0) > 0.001
+        || qAbs(run.verticalScale - 1.0) > 0.001)
+        return std::nullopt;
+    const QString all = run.text.trimmed();
+    if (all.isEmpty() || all.contains(u'\n') || all.contains(u'\r') || all.contains(QChar(0x2029)))
+        return std::nullopt;
+    const QRectF box = text->bounds();
+    if (box.width() < 1 || box.height() < 1)
+        return std::nullopt;
+
+    LvglTextWarp warp;
+    warp.style = style.value();
+    warp.bend = std::clamp(data.value("warpValue").toDouble() / 100.0, -1.0, 1.0);
+    warp.horizontal = std::clamp(data.value("warpPerspective").toDouble() / 100.0, -1.0, 1.0);
+    warp.vertical = std::clamp(data.value("warpPerspectiveOther").toDouble() / 100.0, -1.0, 1.0);
+    return warp;
+}
+
 // Photoshop's name of an adjustment layer kind (additional layer information key)
 QString lvglAdjustmentName(const QByteArray &key)
 {
@@ -1058,6 +1124,8 @@ private:
     void outputTextSpans(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
                          const QRect &rect, Element *element) const;
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
+    mutable bool usesWarpText = false; // the <base>_warp_text helper is emitted (saveSource)
+    mutable QString sourceBaseName; // baseName of the source being written (saveSource)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     // A custom path or an ellipse as an lv_canvas drawn with lv_draw_vector
     void outputVectorPath(const QPsdShapeLayerItem *shape, const QGradient *gradient, bool hasFill,
@@ -1284,6 +1352,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     ttfFaces.clear();
     exportedFonts.clear();
     usesVector = false;
+    usesWarpText = false;
     exportedMasks.clear();
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
@@ -3160,8 +3229,27 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     reportTextOmissions(text);
 
     const QList<int> indents = lvglListIndents(text, lvglTextTransform(text).drawn);
-    if (indents.isEmpty())
-        return outputTextRuns(textIndex, text->runs(), element);
+    if (indents.isEmpty()) {
+        if (!outputTextRuns(textIndex, text->runs(), element))
+            return false;
+        // Warped text: the label's glyphs are placed along the warp at run
+        // time (<base>_warp_text). The box and the baseline are given from
+        // the label's top left, so they move with it.
+        const auto warp = lvglTextWarp(text);
+        auto &attrs = element->attributes;
+        if (warp && element->type == "lv_label"_L1 && attrs.contains("x"_L1) && attrs.contains("y"_L1)) {
+            const qreal x = attrs.value("x"_L1).toInt();
+            const qreal y = attrs.value("y"_L1).toInt();
+            const QRectF box = text->bounds();
+            const auto f = [](qreal v) { return QString::number(qRound64(v * 1000) / 1000.0 + 0.0, 'f', 3) + u'f'; };
+            attrs.insert("warp_text", QStringList {
+                QString::number(warp->style), f(warp->bend), f(warp->horizontal), f(warp->vertical),
+                f(box.x() - x), f(box.y() - y), f(box.width()), f(box.height()),
+                f(text->textOrigin().y() - y) }.join(", "_L1));
+            usesWarpText = true;
+        }
+        return true;
+    }
     if (std::any_of(indents.cbegin(), indents.cend(), [&](int i) { return i != indents.first(); }))
         return outputTextParts(textIndex, indents, element);
 
@@ -5493,7 +5581,7 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
     for (auto it = attrs.constBegin(); it != attrs.constEnd(); ++it) {
         const QString &key = it.key();
         const QString &value = it.value();
-        if (key == "x"_L1 || key == "y"_L1 || key == "width"_L1 || key == "height"_L1)
+        if (key == "x"_L1 || key == "y"_L1 || key == "width"_L1 || key == "height"_L1 || key == "warp_text"_L1)
             continue;
         if (key == "hidden"_L1) {
             if (value == "true"_L1)
@@ -5616,6 +5704,11 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             qWarning() << "lvgl exporter: unhandled attribute" << key << "=" << value;
         }
     }
+
+    // Warped text (outputText): the label's glyphs along the warp, once its
+    // text and text styles are set
+    if (attrs.contains("warp_text"_L1))
+        out << ipad << sourceBaseName << "_warp_text(" << var << ", " << attrs.value("warp_text"_L1) << ");\n";
 
     // The draw lines of a vector path, or of a vector mask (outputNativeMasks)
     if (!element.vector.isEmpty()) {
@@ -5740,9 +5833,15 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
     for (const auto &exp : exports)
         exportIds.insert(exp.first);
 
+    sourceBaseName = baseName;
     QTextStream out(&file);
     out << "/* Generated by Qt PSD Exporter - LVGL C exporter */\n";
-    out << "#include \"" << baseName << ".h\"\n\n";
+    out << "#include \"" << baseName << ".h\"\n";
+    // Warped text walks its UTF-8 with lv_text_encoded_next (LVGL's
+    // private text API) and places the glyphs with float math
+    if (usesWarpText)
+        out << "#include \"lvgl_private.h\"\n#include <math.h>\n";
+    out << "\n";
     out << "const int32_t " << baseName << "_width = " << targetSize.width() << ";\n";
     out << "const int32_t " << baseName << "_height = " << targetSize.height() << ";\n";
 
@@ -5791,6 +5890,265 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
         out << "    shifted->shift = shift;\n";
         out << "    return &shifted->font;\n";
         out << "}\n";
+    }
+    if (usesWarpText) {
+        const QString n = baseName;
+        out << R"(
+/* Photoshop's Warp Text (lvglTextWarp in the exporter): where the warp puts the
+ * point (x, y) of the text box. The style numbers: 1 arc, 2 arc lower, 3 arc
+ * upper, 4 bulge, 5 shell lower, 6 shell upper, 7 flag, 8 wave, 9 fish,
+ * 10 rise, 11 fisheye, 12 inflate, 13 squeeze, 14 twist. The forms were fitted
+ * on Photoshop's own renders; they approximate its warp. */
+typedef struct {
+    int32_t style;
+    float bend, hdist, vdist; /* -1 .. 1 */
+    float x, y, w, h;         /* the text box */
+} )" << n << R"(_warp_t;
+
+/* The point of an arc through the ends of the box edge at height y0, the
+ * middle moved by the arc up (dir 1) or down (dir -1) for a positive theta */
+static void )" << n << R"(_warp_edge(const )" << n << R"(_warp_t * w, float theta, float y0, float dir, float s,
+                                  float * ox, float * oy)
+{
+    const float a = fabsf(theta) / 2.0f;
+    if (a < 1e-4f) {
+        *ox = w->x + w->w / 2.0f + s * w->w / 2.0f;
+        *oy = y0;
+        return;
+    }
+    const float r = (w->w / 2.0f) / sinf(a);
+    *ox = w->x + w->w / 2.0f + r * sinf(s * a);
+    *oy = y0 - dir * (theta < 0 ? -1.0f : 1.0f) * r * (cosf(s * a) - cosf(a));
+}
+
+static void )" << n << R"(_warp_point(const )" << n << R"(_warp_t * w, float x, float y, float * ox, float * oy)
+{
+    const float pi = 3.14159265f;
+    const float cx = w->x + w->w / 2.0f;
+    const float cy = w->y + w->h / 2.0f;
+    const float bottom = w->y + w->h;
+    float b = w->bend;
+    const float u = (x - w->x) / w->w;
+    const float s = 2.0f * u - 1.0f;
+    /* The horizontal distortion scales the heights before the bend */
+    y = cy + (y - cy) * (1.0f + 0.6f * w->hdist * s);
+    /* Arc and shell bend the other way as mirror images */
+    int mirror = 0;
+    if (w->style == 1 || w->style == 5 || w->style == 6) {
+        mirror = (b < 0) != (w->style == 5);
+        b = fabsf(b);
+        if (mirror)
+            y = 2.0f * cy - y;
+    }
+    const float v = (y - w->y) / w->h;
+    const float t = 2.0f * v - 1.0f;
+    float X = x;
+    float Y = y;
+    float tx, ty, bx, by;
+    switch (w->style) {
+    case 1: { /* arc: the bottom edge stays the chord */
+        const float theta = b * pi;
+        if (theta > 1e-4f) {
+            const float rb = (w->w / 2.0f) / sinf(theta / 2.0f);
+            const float c = bottom + rb * cosf(theta / 2.0f);
+            const float r = rb + (bottom - y);
+            const float phi = (x - cx) / w->w * theta;
+            X = cx + r * sinf(phi);
+            Y = c - r * cosf(phi);
+        }
+        break; }
+    case 2: /* arc lower */
+        )" << n << R"(_warp_edge(w, 1.07f * b * pi, bottom, -1.0f, s, &bx, &by);
+        X = x * (1.0f - v) + bx * v;
+        Y = w->y * (1.0f - v) + by * v;
+        break;
+    case 3: /* arc upper */
+        )" << n << R"(_warp_edge(w, 0.88f * b * pi, w->y, 1.0f, s, &tx, &ty);
+        X = tx * (1.0f - v) + x * v;
+        Y = ty * (1.0f - v) + bottom * v;
+        break;
+    case 4: /* bulge */
+        )" << n << R"(_warp_edge(w, 0.85f * b * pi, w->y, 1.0f, s, &tx, &ty);
+        )" << n << R"(_warp_edge(w, 1.26f * 0.85f * b * pi, bottom, -1.0f, s, &bx, &by);
+        X = tx * (1.0f - v) + bx * v;
+        Y = ty * (1.0f - v) + by * v;
+        break;
+    case 5:
+    case 6: { /* shell (lower: mirrored above) */
+        const float theta = 0.42f * b * pi;
+        if (theta > 1e-4f) {
+            const float rb = (w->w / 2.0f) / sinf(theta / 2.0f);
+            const float r = rb + (bottom - y) * (1.0f + 0.75f * (1.0f - s * s));
+            const float phi = s * theta / 2.0f;
+            X = cx + r * sinf(phi);
+            Y = bottom + rb - r * cosf(phi);
+        }
+        break; }
+    case 7: /* flag */
+        Y = y - 0.6f * b * w->h * sinf(2.0f * pi * u - 0.11f);
+        break;
+    case 8: /* wave */
+        Y = y + 0.175f * b * w->h * sinf(2.0f * pi * u + 0.5f * t);
+        break;
+    case 9: /* fish */
+        Y = cy + (y - cy) * (1.0f + 1.03f * b * sinf(2.0f * pi * u - 0.04f));
+        break;
+    case 10: /* rise */
+        Y = y + b * w->h * (1.6f * (1.0f - u) + 0.75f * (1.0f - u) * (1.0f - u));
+        break;
+    case 11: { /* fisheye */
+        const float m = 1.0f + 0.68f * b * fmaxf(0.0f, 1.0f - 1.075f * s * s - t * t);
+        X = cx + (x - cx) * m;
+        Y = cy + (y - cy) * m;
+        break; }
+    case 12: /* inflate */
+        X = cx + (x - cx) * (1.0f + 0.431f * b * (1.0f - t * t));
+        Y = cy + (y - cy) * (1.0f + 0.506f * b * (1.0f - s * s));
+        break;
+    case 13: /* squeeze */
+        X = cx + (x - cx) * (1.0f - 0.4125f * b * (1.0f - t * t));
+        Y = cy + (y - cy) * (1.0f + 0.506f * b * (1.0f - s * s));
+        break;
+    case 14: /* twist */
+        X = x + 0.8f * b * (y - cy) * (1.0f + 0.45f * s * s);
+        Y = cy + (y - cy) * (1.0f - 0.525f * b);
+        break;
+    default:
+        break;
+    }
+    if (mirror)
+        Y = 2.0f * cy - Y;
+    /* The vertical distortion is a perspective after the bend */
+    if (w->vdist != 0.0f) {
+        const float k = 1.2f * w->vdist;
+        const float ss = (X - cx) / (w->w / 2.0f);
+        const float tt = (Y - cy) / (w->h / 2.0f);
+        const float den = 1.0f - k * tt;
+        if (fabsf(den) > 1e-4f) {
+            Y = cy + w->h / 2.0f * (tt - k) / den;
+            X = cx + w->w / 2.0f * (1.0f - k * k) * ss / den;
+        }
+    }
+    *ox = X;
+    *oy = Y;
+}
+
+/* Draws the single line of `label` (its text, font and text styles) along the
+ * warp: one label per glyph, its centre where the warp puts it and turned and
+ * scaled by the warp there. The glyphs keep their own shape: the bending inside
+ * a glyph is not drawn. The box and the baseline are given from the label's
+ * top left; the glyphs are spread over the box width. */
+static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend, float hdist, float vdist,
+                                  float box_x, float box_y, float box_w, float box_h, float baseline)
+{
+    const )" << n << R"(_warp_t w = { style, bend, hdist, vdist, box_x, box_y, box_w, box_h };
+    const char * text = lv_label_get_text(label);
+    const lv_font_t * font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+    if (text == NULL || font == NULL || box_w <= 0.0f || box_h <= 0.0f)
+        return;
+    const int32_t space = lv_obj_get_style_text_letter_space(label, LV_PART_MAIN);
+    const int32_t line_height = lv_font_get_line_height(font);
+    const int32_t from_top = line_height - font->base_line; /* a glyph label's baseline */
+    const int32_t pad = line_height / 4 + 1; /* room for glyphs wider than their advance */
+
+    /* The advance width of the line */
+    float total = 0.0f;
+    uint32_t i = 0;
+    int32_t glyphs = 0;
+    while (text[i] != '\0') {
+        const uint32_t letter = lv_text_encoded_next(text, &i);
+        uint32_t j = i;
+        const uint32_t next = text[i] != '\0' ? lv_text_encoded_next(text, &j) : 0;
+        total += (float)lv_font_get_glyph_width(font, letter, next) + (float)(glyphs > 0 ? space : 0);
+        ++glyphs;
+    }
+    if (total <= 0.0f)
+        return;
+    const float fx = box_w / total; /* the line stretched to the box */
+
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_SCROLLABLE);
+    float pen = 0.0f;
+    /* What the turned and scaled glyphs cover, from the label's top left */
+    float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
+    i = 0;
+    while (text[i] != '\0') {
+        const uint32_t start = i;
+        const uint32_t letter = lv_text_encoded_next(text, &i);
+        uint32_t j = i;
+        const uint32_t next = text[i] != '\0' ? lv_text_encoded_next(text, &j) : 0;
+        const int32_t advance = lv_font_get_glyph_width(font, letter, next);
+        const float x = pen;
+        pen += (float)(advance + space);
+        if (letter == ' ' || letter == '\t' || letter == 0xA0 || letter == 0x3000 || advance <= 0)
+            continue;
+
+        /* The glyph's centre and the warp's Jacobian there */
+        const float gx = box_x + (x + (float)advance / 2.0f) * fx;
+        const float gy = box_y + box_h / 2.0f;
+        const float hx = fmaxf((float)advance / 2.0f, 2.0f);
+        const float hy = box_h / 4.0f;
+        float px, py, x0, y0, x1, y1;
+        )" << n << R"(_warp_point(&w, gx, gy, &px, &py);
+        )" << n << R"(_warp_point(&w, gx - hx, gy, &x0, &y0);
+        )" << n << R"(_warp_point(&w, gx + hx, gy, &x1, &y1);
+        const float a = (x1 - x0) / (2.0f * hx);
+        const float c = (y1 - y0) / (2.0f * hx);
+        )" << n << R"(_warp_point(&w, gx, gy - hy, &x0, &y0);
+        )" << n << R"(_warp_point(&w, gx, gy + hy, &x1, &y1);
+        const float b2 = (x1 - x0) / (2.0f * hy);
+        const float d = (y1 - y0) / (2.0f * hy);
+        /* Turned with the warped vertical axis, scaled along both axes */
+        const float angle = atan2f(-b2, d);
+        const float scale_x = (a * cosf(angle) + c * sinf(angle)) * fx;
+        const float scale_y = -b2 * sinf(angle) + d * cosf(angle);
+
+        char glyph[8];
+        const uint32_t length = i - start < sizeof(glyph) - 1 ? i - start : (uint32_t)sizeof(glyph) - 1;
+        lv_memcpy(glyph, text + start, length);
+        glyph[length] = '\0';
+        lv_obj_t * g = lv_label_create(label);
+        lv_label_set_text(g, glyph);
+        lv_label_set_long_mode(g, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_style_text_letter_space(g, 0, 0);
+        lv_obj_set_style_text_align(g, LV_TEXT_ALIGN_CENTER, 0);
+        const int32_t gw = advance + 2 * pad;
+        lv_obj_set_size(g, gw, line_height);
+        /* The pivot is the point of the glyph at the box's middle height */
+        const int32_t pivot_x = gw / 2;
+        const int32_t pivot_y = (int32_t)lroundf((float)from_top - (baseline - gy));
+        lv_obj_set_pos(g, (int32_t)lroundf(px) - pivot_x, (int32_t)lroundf(py) - pivot_y);
+        lv_obj_set_style_transform_pivot_x(g, pivot_x, 0);
+        lv_obj_set_style_transform_pivot_y(g, pivot_y, 0);
+        const int32_t rotation = (int32_t)lroundf(angle * 1800.0f / 3.14159265f);
+        if (rotation != 0)
+            lv_obj_set_style_transform_rotation(g, rotation, 0);
+        const int32_t sx = LV_MAX(1, (int32_t)lroundf(scale_x * 256.0f));
+        const int32_t sy = LV_MAX(1, (int32_t)lroundf(scale_y * 256.0f));
+        if (sx != 256)
+            lv_obj_set_style_transform_scale_x(g, sx, 0);
+        if (sy != 256)
+            lv_obj_set_style_transform_scale_y(g, sy, 0);
+        const float reach = sqrtf((float)(gw * gw + line_height * line_height)) * (float)LV_MAX(256, LV_MAX(sx, sy)) / 256.0f + 2.0f;
+        min_x = fminf(min_x, px - reach);
+        min_y = fminf(min_y, py - reach);
+        max_x = fmaxf(max_x, px + reach);
+        max_y = fmaxf(max_y, py + reach);
+    }
+    lv_label_set_text(label, "");
+    if (min_x > max_x)
+        return;
+    /* LVGL draws children only inside their parent: the label covers the
+     * glyphs, which keep their place on the screen */
+    const int32_t left = (int32_t)floorf(min_x);
+    const int32_t top = (int32_t)floorf(min_y);
+    lv_obj_set_pos(label, lv_obj_get_style_x(label, LV_PART_MAIN) + left, lv_obj_get_style_y(label, LV_PART_MAIN) + top);
+    lv_obj_set_size(label, (int32_t)ceilf(max_x) - left, (int32_t)ceilf(max_y) - top);
+    for (uint32_t k = 0; k < lv_obj_get_child_count(label); ++k) {
+        lv_obj_t * g = lv_obj_get_child(label, (int32_t)k);
+        lv_obj_set_pos(g, lv_obj_get_style_x(g, LV_PART_MAIN) - left, lv_obj_get_style_y(g, LV_PART_MAIN) - top);
+    }
+}
+)";
     }
     if (usesVector) {
         out << "\n#if LV_USE_VECTOR_GRAPHIC && LV_USE_CANVAS\n";
