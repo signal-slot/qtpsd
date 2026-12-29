@@ -1061,8 +1061,15 @@ QPsdExporterFlutterPlugin::Element QPsdExporterFlutterPlugin::textStyle(const QP
     if (run.font.italic() || run.fauxItalic)
         style.properties.insert("fontStyle", "FontStyle.italic"_L1);
     // Fonts without small capitals get them synthesised in outputText()
+    // All Caps: Photoshop also turns on the font's capital spacing (cpsp),
+    // a positioning feature that fonts without it ignore
+    QStringList fontFeatures;
     if (run.fontCaps == 1 && QtPsdGui::fontFeatureSubstitutesGlyphs(run.font, run.text, "smcp"))
-        style.properties.insert("fontFeatures", "[FontFeature.enable('smcp')]"_L1);
+        fontFeatures << u"FontFeature.enable('smcp')"_s;
+    if (run.fontCaps == 2)
+        fontFeatures << u"FontFeature.enable('cpsp')"_s;
+    if (!fontFeatures.isEmpty())
+        style.properties.insert("fontFeatures", u"[%1]"_s.arg(fontFeatures.join(u", "_s)));
 
     QColor textColor = run.color;
     if (text) {

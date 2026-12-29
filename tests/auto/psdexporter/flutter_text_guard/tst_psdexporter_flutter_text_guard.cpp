@@ -98,7 +98,7 @@ static const Row rows[] = {
     {"text/align_justify.psd", 97},
     {"text/align_left.psd", 91},
     {"text/align_right.psd", 90},
-    {"text/all_caps.psd", 81},
+    {"text/all_caps.psd", 96},
     {"text/anti_alias_crisp.psd", 97},
     {"text/anti_alias_none.psd", 98},
     {"text/anti_alias_sharp.psd", 97},
