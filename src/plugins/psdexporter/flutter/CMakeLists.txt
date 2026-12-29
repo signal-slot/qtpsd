@@ -18,6 +18,7 @@ qt_internal_add_resource(QPsdExporterFlutterPlugin "flutter"
         flutter.png
         qtpsd_path.dart
         qtpsd_stroke.dart
+        qtpsd_pattern.dart
         psd_adjustment.dart
         psd_adjustment.frag
         psd_blend.dart
