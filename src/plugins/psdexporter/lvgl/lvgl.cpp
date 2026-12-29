@@ -52,7 +52,8 @@ QT_BEGIN_NAMESPACE
 // mode is rendered into a layer of its own), and Screen, Linear Burn and
 // Hard Light as passes of those (appendBlendRecipe; some other modes are
 // drawn as the nearest such form and still reported). LVGL has no adjustment layers
-// (per-channel ones are drawn as blend-mode overlays, outputAdjustment),
+// (they are drawn as blend-mode overlays fitted on the covered colours,
+// outputAdjustment),
 // no clipping masks, no masks on labels or groups and of the layer effects
 // only a stroke, a color overlay and, on box-shaped shapes, one drop shadow
 // or outer glow as the object's box shadow (outputBoxShadow) and one
@@ -679,140 +680,293 @@ QString lvglAdjustmentName(const QByteArray &key)
 }
 
 // An adjustment layer as a stack of LVGL blend-mode overlays (see
-// QPsdExporterLvglPlugin::outputAdjustment). Each channel of the adjustment's
-// transfer function, sampled through qtpsd's adjustment model with the layer
-// opacity mixed in, is fitted to the integer arithmetic LVGL's software blend
-// does for the stack MULTIPLY m -> DIFFERENCE d -> ADDITIVE b (b > 0) or
-// SUBTRACTIVE -b (b < 0): y = clamp(|((x * m) >> 8) - d| + b), with no
-// MULTIPLY object at all when no channel needs one.
+// QPsdExporterLvglPlugin::outputAdjustment). Each channel is fitted, jointly
+// over the colours the overlays are drawn on, to the integer arithmetic
+// LVGL's software blend does for the stack MULTIPLY m -> DIFFERENCE d1 ->
+// DIFFERENCE d2 -> ADDITIVE b (b > 0) or SUBTRACTIVE -b (b < 0):
+// y = clamp(||((x * m) >> 8) - d1| - d2| + b), with no MULTIPLY object at all
+// when no channel needs one and no second DIFFERENCE object when no channel
+// needs one (a difference of 0 leaves a channel unchanged).
 struct LvglAdjustmentFit {
     bool multiply = false;            // a MULTIPLY object is drawn
     std::array<int, 3> mul { 255, 255, 255 };
     std::array<int, 3> diff { 0, 0, 0 };
+    std::array<int, 3> diff2 { 0, 0, 0 };
     std::array<int, 3> add { 0, 0, 0 }; // signed: ADDITIVE b or SUBTRACTIVE -b
-    int maxError = 0;                 // worst channel error over the 256 inputs
-    qint64 error = 0;                 // summed squared error
-    qint64 identityError = 0;         // summed squared error of drawing nothing
+    int maxError = 0;                 // worst channel error over the covered samples
+    double error = 0;                 // weighted summed squared error
+    double identityError = 0;         // weighted summed squared error of drawing nothing
 };
 
-// The per-channel adjustment kinds whose transfer function the stack can draw
-inline bool lvglAdjustmentIsSeparable(const QByteArray &key)
+// The adjustment kinds whose effect on the covered colours the stack is
+// fitted to; qtpsd's adjustment model (QtPsdGui::applyAdjustmentToImage)
+// gives their result. clrd looks at neighbours, so it is fitted on the
+// composite of the covered layers (outputAdjustment).
+inline bool lvglAdjustmentIsFitted(const QByteArray &key)
 {
-    return key == "brit" || key == "levl" || key == "curv" || key == "expA" || key == "nvrt";
+    static const QByteArrayList keys = {
+        "brit", "levl", "curv", "expA", "nvrt", "thrs", "post", "blwh", "grdm", "hue2",
+        "selc", "phfl", "blnc", "vibA", "mixr", "clrL", "clrd",
+    };
+    return keys.contains(key);
 }
 
 struct LvglChannelFit {
     int mul = 256; // 256: no multiply
     int diff = 0;
+    int diff2 = 0;
     int add = 0;
-    qint64 error = std::numeric_limits<qint64>::max();
+    double error = std::numeric_limits<double>::max();
     int maxError = 0;
 };
 
-inline int lvglStackValue(int x, int mul, int diff, int add)
+inline int lvglStackValue(int x, int mul, int diff, int diff2, int add)
 {
     int y = mul > 255 ? x : (x * mul) >> 8;
-    y = qAbs(y - diff);
+    y = qAbs(qAbs(y - diff) - diff2);
     return add >= 0 ? qMin(255, y + add) : qMax(0, y + add);
 }
 
-// Input weights of a channel fit: the inputs the overlays are drawn over
-using LvglChannelWeights = std::array<qint64, 256>;
+// What a channel fit is fitted to: per input value x, the summed weight W of
+// the samples with that input, their weighted output sum S and squared sum
+// Q (so drawing v costs W v^2 - 2 v S + Q), and the range of the outputs of
+// the covered samples (low > high: no covered sample has input x)
+struct LvglChannelSamples {
+    std::array<double, 256> weight {};
+    std::array<double, 256> sum {};
+    std::array<double, 256> squares {};
+    std::array<int, 256> low;
+    std::array<int, 256> high;
+    LvglChannelSamples() { low.fill(256); high.fill(-1); }
+    void add(int x, int y, double w, bool covered)
+    {
+        weight[x] += w;
+        sum[x] += w * y;
+        squares[x] += w * y * y;
+        if (covered) {
+            low[x] = qMin(low[x], y);
+            high[x] = qMax(high[x], y);
+        }
+    }
+    bool operator==(const LvglChannelSamples &o) const
+    {
+        return weight == o.weight && sum == o.sum && squares == o.squares && low == o.low && high == o.high;
+    }
+};
 
-LvglChannelFit lvglFitChannel(const std::array<int, 256> &target, const LvglChannelWeights &weight, int fixedMul)
+// fixedMul < 0: the multiply is searched as well (256 = none)
+LvglChannelFit lvglFitChannel(const LvglChannelSamples &samples, int fixedMul)
 {
     LvglChannelFit best;
-    qint64 weightSum = 0;
-    for (const qint64 w : weight)
-        weightSum += w;
-    const auto evaluate = [&](int mul, int diff) {
-        std::array<int, 256> y;
-        qint64 residual = 0;
-        for (int x = 0; x < 256; ++x) {
-            y[x] = qAbs((mul > 255 ? x : (x * mul) >> 8) - diff);
-            residual += weight[x] * (target[x] - y[x]);
+    std::array<int, 256> inputs;
+    int count = 0;
+    double weightSum = 0;
+    for (int x = 0; x < 256; ++x) {
+        if (samples.weight[x] > 0) {
+            inputs[count++] = x;
+            weightSum += samples.weight[x];
         }
-        const int center = qBound(-255, int(std::lround(double(residual) / weightSum)), 255);
+    }
+    if (count == 0)
+        return best;
+    std::array<int, 256> y;
+    const auto evaluate = [&](int mul, int diff, int diff2) {
+        double residual = 0;
+        for (int i = 0; i < count; ++i) {
+            const int x = inputs[i];
+            y[x] = qAbs(qAbs((mul > 255 ? x : (x * mul) >> 8) - diff) - diff2);
+            residual += samples.sum[x] - samples.weight[x] * y[x];
+        }
+        const int center = qBound(-255, int(std::lround(residual / weightSum)), 255);
         for (int add = qMax(-255, center - 4); add <= qMin(255, center + 4); ++add) {
-            qint64 error = 0;
-            for (int x = 0; x < 256 && error < best.error; ++x) {
+            // Each term is the weighted squared error at x, never negative
+            double error = 0;
+            for (int i = 0; i < count && error < best.error; ++i) {
+                const int x = inputs[i];
                 const int v = add >= 0 ? qMin(255, y[x] + add) : qMax(0, y[x] + add);
-                error += weight[x] * (v - target[x]) * (v - target[x]);
+                error += qMax(0.0, samples.weight[x] * v * v - 2.0 * v * samples.sum[x] + samples.squares[x]);
             }
             // Prefer the fewest objects on ties: no multiply, no difference
-            if (error < best.error) {
+            if (error < best.error - 1e-6) {
                 best.mul = mul;
                 best.diff = diff;
+                best.diff2 = diff2;
                 best.add = add;
                 best.error = error;
             }
         }
     };
-    const auto search = [&](int mulFrom, int mulTo, int mulStep, int diffFrom, int diffTo, int diffStep) {
+    const auto search = [&](int mulFrom, int mulTo, int mulStep, int diffFrom, int diffTo, int diffStep,
+                            int diff2From, int diff2To, int diff2Step) {
         for (int mul = mulFrom; mul <= mulTo; mul += mulStep) {
-            for (int diff = diffFrom; diff <= diffTo; diff += diffStep)
-                evaluate(mul, diff);
+            for (int diff = diffFrom; diff <= diffTo; diff += diffStep) {
+                for (int diff2 = diff2From; diff2 <= diff2To; diff2 += diff2Step)
+                    evaluate(mul, diff, diff2);
+            }
         }
     };
+    const auto refine = [&](int radius, bool withDiff2) {
+        const int m = best.mul;
+        const int d = best.diff;
+        const int d2 = best.diff2;
+        const int mulFrom = m > 255 ? 256 : qMax(0, m - radius);
+        const int mulTo = m > 255 ? 256 : qMin(255, m + radius);
+        search(mulFrom, mulTo, 1, qMax(0, d - radius), qMin(255, d + radius), 1,
+               withDiff2 ? qMax(0, d2 - radius) : 0, withDiff2 ? qMin(255, d2 + radius) : 0, 1);
+    };
+    const auto worst = [&](const LvglChannelFit &f) {
+        int e = 0;
+        for (int x = 0; x < 256; ++x) {
+            if (samples.low[x] > samples.high[x])
+                continue;
+            const int v = lvglStackValue(x, f.mul, f.diff, f.diff2, f.add);
+            e = qMax(e, qMax(qAbs(v - samples.low[x]), qAbs(v - samples.high[x])));
+        }
+        return e;
+    };
     if (fixedMul >= 0) {
-        search(fixedMul, fixedMul, 1, 0, 255, 1);
+        search(fixedMul, fixedMul, 1, 0, 255, 1, 0, 0, 1);
     } else {
         // No multiply, then a coarse grid refined around its best point
-        search(256, 256, 1, 0, 255, 1);
-        search(0, 255, 3, 0, 255, 3);
-        if (best.mul <= 255) {
-            const int m = best.mul;
-            const int d = best.diff;
-            search(qMax(0, m - 3), qMin(255, m + 3), 1, qMax(0, d - 3), qMin(255, d + 3), 1);
-        }
+        search(256, 256, 1, 0, 255, 1, 0, 0, 1);
+        search(0, 255, 3, 0, 255, 3, 0, 0, 1);
+        if (best.mul <= 255)
+            refine(3, false);
     }
-    for (int x = 0; x < 256; ++x)
-        best.maxError = qMax(best.maxError, qAbs(lvglStackValue(x, best.mul, best.diff, best.add) - target[x]));
+    best.maxError = worst(best);
+    // A second DIFFERENCE only where one leaves real error: a coarse grid
+    // over all three, refined around its best point
+    if (best.maxError > 1) {
+        const LvglChannelFit single = best;
+        if (fixedMul >= 0)
+            search(fixedMul, fixedMul, 1, 0, 255, 4, 4, 255, 4);
+        else
+            search(0, 256, 8, 0, 255, 8, 8, 255, 8);
+        if (best.diff2 > 0) {
+            refine(4, true);
+            refine(1, true);
+        }
+        best.maxError = worst(best);
+        if (best.diff2 > 0 && best.error >= single.error - 1e-6)
+            best = single;
+    }
     return best;
 }
 
-// weights: per channel, how often each input value occurs beneath
-std::optional<LvglAdjustmentFit> lvglFitAdjustment(const QPsdAdjustmentLayerItem *layer,
-                                                   const std::array<LvglChannelWeights, 3> &weights)
+// samples: per channel, the covered colours with their target outputs
+std::optional<LvglAdjustmentFit> lvglFitAdjustment(const std::array<LvglChannelSamples, 3> &samples)
 {
-    QImage ramp(256, 1, QImage::Format_ARGB32);
-    for (int x = 0; x < 256; ++x)
-        ramp.setPixel(x, 0, qRgb(x, x, x));
-    if (!QtPsdGui::applyAdjustmentToImage(ramp, layer))
-        return std::nullopt;
-    std::array<std::array<int, 256>, 3> target;
-    for (int x = 0; x < 256; ++x) {
-        const QRgb p = ramp.pixel(x, 0);
-        target[0][x] = qRed(p);
-        target[1][x] = qGreen(p);
-        target[2][x] = qBlue(p);
-    }
     std::array<LvglChannelFit, 3> channels;
-    bool multiply = false;
-    for (int c = 0; c < 3; ++c) {
-        channels[c] = lvglFitChannel(target[c], weights[c], -1);
-        multiply |= channels[c].mul <= 255;
-    }
+    const bool neutral = samples[0] == samples[1] && samples[1] == samples[2];
+    const auto fitAll = [&](int fixedMul, bool onlyUnmultiplied) {
+        for (int c = 0; c < 3; ++c) {
+            if (onlyUnmultiplied && channels[c].mul <= 255)
+                continue;
+            // A neutral fit is fitted once and used for all three channels
+            if (neutral && c > 0)
+                channels[c] = channels[0];
+            else
+                channels[c] = lvglFitChannel(samples[c], fixedMul);
+        }
+    };
+    fitAll(-1, false);
+    if (channels[0].error == std::numeric_limits<double>::max())
+        return std::nullopt;
     // One MULTIPLY object serves all channels: a channel that needs none is
     // multiplied by 255 there, (x * 255) >> 8, and refitted with it
-    if (multiply) {
-        for (int c = 0; c < 3; ++c) {
-            if (channels[c].mul > 255)
-                channels[c] = lvglFitChannel(target[c], weights[c], 255);
-        }
-    }
+    bool multiply = false;
+    for (int c = 0; c < 3; ++c)
+        multiply |= channels[c].mul <= 255;
+    if (multiply)
+        fitAll(255, true);
     LvglAdjustmentFit fit;
     fit.multiply = multiply;
     for (int c = 0; c < 3; ++c) {
         fit.mul[c] = qMin(255, channels[c].mul);
         fit.diff[c] = channels[c].diff;
+        fit.diff2[c] = channels[c].diff2;
         fit.add[c] = channels[c].add;
         fit.error += channels[c].error;
         fit.maxError = qMax(fit.maxError, channels[c].maxError);
-        for (int x = 0; x < 256; ++x)
-            fit.identityError += weights[c][x] * (x - target[c][x]) * (x - target[c][x]);
+        for (int x = 0; x < 256; ++x) {
+            fit.identityError += samples[c].weight[x] * x * x - 2.0 * x * samples[c].sum[x]
+                + samples[c].squares[x];
+        }
     }
     return fit;
+}
+
+// A covered colour, its target under the adjustment and its weight
+struct LvglColourSample {
+    QRgb in;
+    QRgb out;
+    double weight;
+};
+
+// The weighted squared error of fit against the per-channel samples
+double lvglStackError(const std::array<LvglChannelSamples, 3> &samples, const LvglAdjustmentFit &fit)
+{
+    double error = 0;
+    for (int c = 0; c < 3; ++c) {
+        const int mul = fit.multiply ? fit.mul[c] : 256;
+        for (int x = 0; x < 256; ++x) {
+            const int v = lvglStackValue(x, mul, fit.diff[c], fit.diff2[c], fit.add[c]);
+            error += qMax(0.0, samples[c].weight[x] * v * v - 2.0 * v * samples[c].sum[x] + samples[c].squares[x]);
+        }
+    }
+    return error;
+}
+
+// How different two colours look: an HSV distance in which a brightness gap
+// counts on its own, 0 below 0.08 (invisible) rising to 1 at 0.30
+double lvglColourDistance(QRgb a, QRgb b)
+{
+    const auto hsv = [](QRgb p) {
+        const double r = qRed(p) / 255.0;
+        const double g = qGreen(p) / 255.0;
+        const double bl = qBlue(p) / 255.0;
+        const double max = qMax(r, qMax(g, bl));
+        const double span = max - qMin(r, qMin(g, bl));
+        double h = 0;
+        if (span > 0) {
+            if (max == r)
+                h = 60.0 * std::fmod((g - bl) / span, 6.0);
+            else if (max == g)
+                h = 60.0 * ((bl - r) / span + 2.0);
+            else
+                h = 60.0 * ((r - g) / span + 4.0);
+        }
+        if (h < 0)
+            h += 360.0;
+        return std::array<double, 3> { h, max > 0 ? span / max : 0.0, max };
+    };
+    const auto p = hsv(a);
+    const auto q = hsv(b);
+    double hue = qAbs(p[0] - q[0]);
+    if (hue > 180.0)
+        hue = 360.0 - hue;
+    const double value = qAbs(p[2] - q[2]);
+    const double d = qMax(hue / 180.0 * 0.3 + qAbs(p[1] - q[1]) * 0.3 + value * 0.4, value);
+    return qBound(0.0, (d - 0.08) / 0.22, 1.0);
+}
+
+// The weighted perceptual distance of the stack's colours (none: drawing
+// nothing) from the targets over the covered colours
+double lvglAdjustmentCost(const QList<LvglColourSample> &colours, const std::optional<LvglAdjustmentFit> &fit)
+{
+    double cost = 0;
+    for (const LvglColourSample &s : colours) {
+        QRgb drawn = s.in;
+        if (fit) {
+            std::array<int, 3> v;
+            const std::array<int, 3> x { qRed(s.in), qGreen(s.in), qBlue(s.in) };
+            for (int c = 0; c < 3; ++c)
+                v[c] = lvglStackValue(x[c], fit->multiply ? fit->mul[c] : 256, fit->diff[c], fit->diff2[c], fit->add[c]);
+            drawn = qRgb(v[0], v[1], v[2]);
+        }
+        cost += s.weight * lvglColourDistance(drawn, s.out);
+    }
+    return cost;
 }
 
 } // namespace
@@ -955,16 +1109,20 @@ private:
     // bg_grad container around the shape; anything else stays reported
     void outputStrokeEffect(const QPsdAbstractLayerItem *item, Element *element) const;
 
-    // An adjustment layer of a per-channel kind as plain lv_obj rectangles
+    // An adjustment layer of a fitted kind (lvglAdjustmentIsFitted) as plain lv_obj rectangles
     // with LVGL blend modes, appended to parent after the layers it covers
     // (lvglFitAdjustment). Sets adjustmentExact when the stack gives the
     // adjustment's result exactly; otherwise it stays reported.
     void outputAdjustment(const QModelIndex &index, Element *parent) const;
     // The canvas area of what the adjustment at index changes: the visible
     // layers beneath it up to its nearest isolated group
-    QModelIndexList adjustmentCovered(const QModelIndex &index) const;
-    void visibleLayers(const QModelIndex &index, QModelIndexList *layers) const;
+    // withAdjustments: the adjustment layers drawn beneath (drawnAdjustments)
+    // are listed as well
+    QModelIndexList adjustmentCovered(const QModelIndex &index, bool withAdjustments = false) const;
+    void visibleLayers(const QModelIndex &index, QModelIndexList *layers, bool withAdjustments = false) const;
     mutable bool adjustmentExact = false;
+    // Adjustment layers outputAdjustment has drawn as overlays
+    mutable QSet<const QPsdAbstractLayerItem *> drawnAdjustments;
     // Weight masks of adjustment overlays (LV_COLOR_FORMAT_L8 image data in
     // main_screen.c, an allowed adjustment weight image)
     struct AdjustmentMask {
@@ -1140,6 +1298,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     view.attributes.insert("scrollbar_mode", "off");
 
     clippedNatively.clear();
+    drawnAdjustments.clear();
     if (!traverseChildren(QModelIndex {}, &view, &exports))
         return false;
 
@@ -2092,17 +2251,19 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
 }
 
 // The visible non-adjustment layers at and inside index
-void QPsdExporterLvglPlugin::visibleLayers(const QModelIndex &index, QModelIndexList *layers) const
+void QPsdExporterLvglPlugin::visibleLayers(const QModelIndex &index, QModelIndexList *layers, bool withAdjustments) const
 {
     const auto *item = model()->layerItem(index);
     if (!item || !item->isVisible() || !model()->layerHint(index).visible)
         return;
     switch (item->type()) {
     case QPsdAbstractLayerItem::Adjustment:
+        if (withAdjustments && drawnAdjustments.contains(item))
+            layers->append(index);
         break;
     case QPsdAbstractLayerItem::Folder:
         for (int row = 0; row < model()->rowCount(index); ++row)
-            visibleLayers(model()->index(row, 0, index), layers);
+            visibleLayers(model()->index(row, 0, index), layers, withAdjustments);
         break;
     default:
         layers->append(index);
@@ -2115,7 +2276,7 @@ void QPsdExporterLvglPlugin::visibleLayers(const QModelIndex &index, QModelIndex
 // areas transparent, while LVGL's blend modes ignore the alpha of what is
 // beneath and would also change what lies behind the screen. The overlays
 // are therefore limited to the bounds of the visible layers beneath.
-QModelIndexList QPsdExporterLvglPlugin::adjustmentCovered(const QModelIndex &index) const
+QModelIndexList QPsdExporterLvglPlugin::adjustmentCovered(const QModelIndex &index, bool withAdjustments) const
 {
     QModelIndexList r;
     QModelIndex current = index;
@@ -2123,7 +2284,7 @@ QModelIndexList QPsdExporterLvglPlugin::adjustmentCovered(const QModelIndex &ind
         const QModelIndex parent = current.parent();
         // Rows are ordered top to bottom: the layers beneath follow
         for (int row = current.row() + 1; row < model()->rowCount(parent); ++row)
-            visibleLayers(model()->index(row, 0, parent), &r);
+            visibleLayers(model()->index(row, 0, parent), &r, withAdjustments);
         if (!parent.isValid())
             break;
         const auto *group = model()->layerItem(parent);
@@ -2134,72 +2295,234 @@ QModelIndexList QPsdExporterLvglPlugin::adjustmentCovered(const QModelIndex &ind
     return r;
 }
 
-// Brightness/Contrast, Levels, Curves, Exposure and Invert change each
-// channel on its own, x -> f(x). LVGL has no adjustment layers, but its blend
-// modes give y = clamp(|((x * m) >> 8) - d| + b) per channel as plain colour
+// LVGL has no adjustment layers, but its blend modes give
+// y = clamp(||((x * m) >> 8) - d1| - d2| + b) per channel as plain colour
 // rectangles drawn over the layers beneath: MULTIPLY with m, DIFFERENCE with
-// d, then ADDITIVE with b or SUBTRACTIVE with -b, each left out where it
-// changes nothing (lvglFitAdjustment). The layer opacity is part of the
-// fitted function, so the objects are opaque. A layer mask, or the coverage
-// of a clipping base that is not clipped natively, becomes the objects' L8
-// bitmap mask (an allowed adjustment weight image), a rectangle of full
-// weight just their size. The covered layers stay native objects; nothing is
-// drawn into an image. Curves steeper than slope 1 (contrast, exposure) can
-// only be approximated, as can a stack under a partial mask weight: those
-// stay reported as "adjustment layer <Kind>". The other kinds mix channels
-// or look at neighbours and are only reported.
+// d1 and with d2, then ADDITIVE with b or SUBTRACTIVE with -b, each left out
+// where it changes nothing (lvglFitAdjustment). The stack is fitted on the
+// colours it is drawn on: the covered layers' colours are passed through
+// qtpsd's adjustment model (QtPsdGui::applyAdjustmentToImage) and each
+// channel's input -> output pairs, weighted by how often the colour occurs,
+// are fitted jointly, so kinds that mix channels (Hue/Saturation, Black &
+// White, Gradient Map, Threshold, ...) are fitted too. Clarity/Dehaze looks
+// at neighbours: it is fitted on the composite of the covered layers. The
+// layer opacity is part of the fitted function, so the objects are opaque. A
+// layer mask, or the coverage of a clipping base that is not clipped
+// natively, becomes the objects' L8 bitmap mask (an allowed adjustment
+// weight image), a rectangle of full weight just their size. The covered
+// layers stay native objects; nothing is drawn into an image. A fit off by
+// more than 1 on a covered colour, a stack under a partial mask weight and
+// Clarity/Dehaze (whose result depends on the neighbourhood) stay reported as
+// "adjustment layer <Kind>"; the other kinds are only reported.
 void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element *parent) const
 {
     const auto *layer = static_cast<const QPsdAdjustmentLayerItem *>(model()->layerItem(index));
-    if (!layer->isVisible() || !lvglAdjustmentIsSeparable(layer->adjustmentKey())
+    const QByteArray key = layer->adjustmentKey();
+    if (!layer->isVisible() || !lvglAdjustmentIsFitted(key)
         || !lvglIsPlainBlend(layer->record().blendMode()))
         return;
-    // The fit weighs every input value a little and the colours of the
+    // The fit weighs every grey input a little and the colours of the
     // covered layers' own pixels most, those hidden under an opaque pixel of
-    // a covered layer above left out (covered runs top to bottom)
-    const QModelIndexList covered = adjustmentCovered(index);
+    // a covered layer above left out (covered runs top to bottom). The
+    // adjustment layers drawn beneath change those colours first, as their
+    // overlays do.
+    const QModelIndexList covered = adjustmentCovered(index, true);
+    const auto isAdjustment = [](const QPsdAbstractLayerItem *item) {
+        return item->type() == QPsdAbstractLayerItem::Adjustment;
+    };
     QRect area;
-    std::array<LvglChannelWeights, 3> histogram {};
-    qint64 pixels = 0;
-    const QSize canvas = canvasSize();
-    const int step = qMax(1, int(std::sqrt(double(canvas.width()) * canvas.height() / 262144.0)));
-    QImage hidden(QSize((canvas.width() + step - 1) / step, (canvas.height() + step - 1) / step), QImage::Format_Grayscale8);
-    hidden.fill(0);
     for (const QModelIndex &c : covered) {
         const auto *item = model()->layerItem(c);
-        area |= item->rect();
-        const QImage image = item->image().convertToFormat(QImage::Format_ARGB32);
-        const QPoint origin = item->rect().topLeft();
-        for (int y = 0; y < image.height(); ++y) {
-            const int cy = origin.y() + y;
-            if (cy < 0 || cy >= canvas.height() || cy % step != 0)
-                continue;
-            const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-            uchar *hiddenLine = hidden.scanLine(cy / step);
-            for (int x = 0; x < image.width(); ++x) {
-                const int cx = origin.x() + x;
-                if (cx < 0 || cx >= canvas.width() || cx % step != 0)
+        if (!isAdjustment(item))
+            area |= item->rect();
+    }
+    const QSize canvas = canvasSize();
+    area &= QRect(QPoint(0, 0), canvas);
+    const int step = qMax(1, int(std::sqrt(double(canvas.width()) * canvas.height() / 262144.0)));
+    std::array<LvglChannelSamples, 3> samples;
+    QList<LvglColourSample> colours; // the covered colours with their targets
+    if (key == "clrd") {
+        // The covered layers composited as they lie, then filtered; each
+        // opaque pixel of the covered area is a sample
+        if (area.isEmpty() || qint64(canvas.width()) * canvas.height() > 16777216)
+            return;
+        QImage composite(canvas, QImage::Format_ARGB32_Premultiplied);
+        composite.fill(Qt::transparent);
+        {
+            QPainter painter(&composite);
+            for (auto it = covered.crbegin(); it != covered.crend(); ++it) {
+                const auto *item = model()->layerItem(*it);
+                if (isAdjustment(item)) {
+                    const auto *beneath = static_cast<const QPsdAdjustmentLayerItem *>(item);
+                    painter.end();
+                    QImage straight = composite.convertToFormat(QImage::Format_ARGB32);
+                    QtPsdGui::applyAdjustmentToImage(straight, beneath,
+                                                     QtPsdGui::adjustmentWeightMask(beneath, nullptr, canvas));
+                    composite = straight.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                    painter.begin(&composite);
                     continue;
-                if (qAlpha(line[x]) == 0 || hiddenLine[cx / step])
+                }
+                painter.setOpacity(item->opacity());
+                painter.drawImage(item->rect().topLeft(), item->image());
+            }
+        }
+        const QImage before = composite.convertToFormat(QImage::Format_ARGB32);
+        QImage after = before;
+        if (!QtPsdGui::applyAdjustmentToImage(after, layer))
+            return;
+        after = after.convertToFormat(QImage::Format_ARGB32);
+        QHash<quint64, qint64> pairs; // input << 32 | output
+        qint64 pixels = 0;
+        for (int y = area.top(); y <= area.bottom(); y += step) {
+            const QRgb *in = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+            const QRgb *out = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+            for (int x = area.left(); x <= area.right(); x += step) {
+                if (qAlpha(in[x]) < 255)
                     continue;
-                if (qAlpha(line[x]) == 255)
-                    hiddenLine[cx / step] = 1;
-                ++histogram[0][qRed(line[x])];
-                ++histogram[1][qGreen(line[x])];
-                ++histogram[2][qBlue(line[x])];
+                ++pairs[quint64(in[x]) << 32 | (out[x] | 0xFF000000u)];
                 ++pixels;
             }
         }
-    }
-    area &= QRect(QPoint(0, 0), canvas);
-    std::array<LvglChannelWeights, 3> weights;
-    for (int c = 0; c < 3; ++c) {
+        if (pixels == 0)
+            return;
+        // In a fixed order, so the sums and thus the fit do not depend on
+        // the hash order
+        QList<quint64> keys = pairs.keys();
+        std::sort(keys.begin(), keys.end());
+        for (const quint64 k : std::as_const(keys)) {
+            const QRgb in = QRgb(k >> 32);
+            const QRgb out = QRgb(k);
+            const double w = pairs.value(k) * 65536.0 / pixels;
+            samples[0].add(qRed(in), qRed(out), w, true);
+            samples[1].add(qGreen(in), qGreen(out), w, true);
+            samples[2].add(qBlue(in), qBlue(out), w, true);
+            colours.append({ in, out, w });
+        }
+    } else {
+        // The colours of a covered layer are counted under the adjustments
+        // drawn between it and this one: group g lies beneath the first g
+        // of them (above, nearest last)
+        QList<const QPsdAdjustmentLayerItem *> above;
+        QList<QHash<QRgb, qint64>> groups(1);
+        qint64 pixels = 0;
+        QImage hidden(QSize((canvas.width() + step - 1) / step, (canvas.height() + step - 1) / step), QImage::Format_Grayscale8);
+        hidden.fill(0);
+        for (const QModelIndex &c : covered) {
+            const auto *item = model()->layerItem(c);
+            if (isAdjustment(item)) {
+                above.append(static_cast<const QPsdAdjustmentLayerItem *>(item));
+                groups.append(QHash<QRgb, qint64>());
+                continue;
+            }
+            QHash<QRgb, qint64> &colours = groups.last();
+            const QImage image = item->image().convertToFormat(QImage::Format_ARGB32);
+            const QPoint origin = item->rect().topLeft();
+            for (int y = 0; y < image.height(); ++y) {
+                const int cy = origin.y() + y;
+                if (cy < 0 || cy >= canvas.height() || cy % step != 0)
+                    continue;
+                const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+                uchar *hiddenLine = hidden.scanLine(cy / step);
+                for (int x = 0; x < image.width(); ++x) {
+                    const int cx = origin.x() + x;
+                    if (cx < 0 || cx >= canvas.width() || cx % step != 0)
+                        continue;
+                    if (qAlpha(line[x]) == 0 || hiddenLine[cx / step])
+                        continue;
+                    if (qAlpha(line[x]) == 255)
+                        hiddenLine[cx / step] = 1;
+                    ++colours[line[x] | 0xFF000000u];
+                    ++pixels;
+                }
+            }
+        }
+        // The covered colours (after the adjustments beneath) and a grey
+        // ramp, as one N x 1 image through the adjustment model
+        qsizetype total = 0;
+        for (const auto &colours : std::as_const(groups))
+            total += colours.size();
+        QImage probe(int(total) + 256, 1, QImage::Format_ARGB32);
+        QList<qint64> counts;
+        counts.reserve(total);
+        int n = 0;
+        for (qsizetype g = 0; g < groups.size(); ++g) {
+            if (groups.at(g).isEmpty())
+                continue;
+            QImage part(int(groups.at(g).size()), 1, QImage::Format_ARGB32);
+            QRgb *partLine = reinterpret_cast<QRgb *>(part.scanLine(0));
+            // In a fixed order, so the fit does not depend on the hash order
+            QList<QRgb> keys = groups.at(g).keys();
+            std::sort(keys.begin(), keys.end());
+            for (int i = 0; i < keys.size(); ++i) {
+                partLine[i] = keys.at(i);
+                counts.append(groups.at(g).value(keys.at(i)));
+            }
+            for (qsizetype a = g - 1; a >= 0; --a)
+                QtPsdGui::applyAdjustmentToImage(part, above.at(a));
+            part = part.convertToFormat(QImage::Format_ARGB32);
+            QRgb *line = reinterpret_cast<QRgb *>(probe.scanLine(0));
+            std::copy_n(reinterpret_cast<const QRgb *>(part.constScanLine(0)), part.width(), line + n);
+            n += part.width();
+        }
+        QRgb *line = reinterpret_cast<QRgb *>(probe.scanLine(0));
         for (int x = 0; x < 256; ++x)
-            weights[c][x] = 1 + (pixels > 0 ? histogram[c][x] * 65536 / pixels : 0);
+            line[n + x] = qRgb(x, x, x);
+        const QImage input = probe.copy();
+        if (!QtPsdGui::applyAdjustmentToImage(probe, layer))
+            return;
+        probe = probe.convertToFormat(QImage::Format_ARGB32);
+        const QRgb *in = reinterpret_cast<const QRgb *>(input.constScanLine(0));
+        const QRgb *out = reinterpret_cast<const QRgb *>(probe.constScanLine(0));
+        for (int i = 0; i < n; ++i) {
+            const double w = counts.at(i) * 65536.0 / pixels;
+            samples[0].add(qRed(in[i]), qRed(out[i]), w, true);
+            samples[1].add(qGreen(in[i]), qGreen(out[i]), w, true);
+            samples[2].add(qBlue(in[i]), qBlue(out[i]), w, true);
+            colours.append({ in[i], out[i], w });
+        }
+        // The ramp weighs every input a little; with nothing covered it is
+        // what the fit is judged on
+        for (int x = 0; x < 256; ++x) {
+            samples[0].add(x, qRed(out[n + x]), 1, pixels == 0);
+            samples[1].add(x, qGreen(out[n + x]), 1, pixels == 0);
+            samples[2].add(x, qBlue(out[n + x]), 1, pixels == 0);
+        }
     }
-    const auto fit = lvglFitAdjustment(layer, weights);
-    // Drawn only when the overlays come clearly closer than leaving it out
-    if (!fit || fit->identityError == 0 || fit->error * 4 > fit->identityError * 3)
+    // Channels fitted on their own can tint a grey the adjustment keeps grey;
+    // one stack for all three channels, fitted on all their samples, cannot.
+    // Of the two, the one perceptually closer to the targets on the covered
+    // colours is drawn, and only when it comes clearly closer than leaving
+    // the adjustment out and does not look further from it.
+    auto fit = lvglFitAdjustment(samples);
+    if (!fit)
+        return;
+    const double identityCost = lvglAdjustmentCost(colours, std::nullopt);
+    double cost = lvglAdjustmentCost(colours, *fit);
+    LvglChannelSamples pooled;
+    for (int x = 0; x < 256; ++x) {
+        for (const auto &c : samples) {
+            pooled.weight[x] += c.weight[x];
+            pooled.sum[x] += c.sum[x];
+            pooled.squares[x] += c.squares[x];
+            pooled.low[x] = qMin(pooled.low[x], c.low[x]);
+            pooled.high[x] = qMax(pooled.high[x], c.high[x]);
+        }
+    }
+    if (!(samples[0] == samples[1] && samples[1] == samples[2])) {
+        const auto neutral = lvglFitAdjustment({ pooled, pooled, pooled });
+        if (neutral) {
+            const double neutralCost = lvglAdjustmentCost(colours, *neutral);
+            if (neutralCost < cost) {
+                // judged on the per-channel targets, as the joint fit is
+                const double identity = fit->identityError;
+                fit = neutral;
+                fit->identityError = identity;
+                fit->error = lvglStackError(samples, *fit);
+                cost = neutralCost;
+            }
+        }
+    }
+    if (fit->identityError <= 0 || fit->error * 4 > fit->identityError * 3 || cost > identityCost)
         return;
 
     const QPsdAbstractLayerItem *clipBase = nullptr;
@@ -2256,6 +2579,8 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
         steps.append({ u"LV_BLEND_MODE_MULTIPLY"_s, fit->mul });
     if (any(fit->diff, [](int v) { return v != 0; }))
         steps.append({ u"LV_BLEND_MODE_DIFFERENCE"_s, fit->diff });
+    if (any(fit->diff2, [](int v) { return v != 0; }))
+        steps.append({ u"LV_BLEND_MODE_DIFFERENCE"_s, fit->diff2 });
     if (any(fit->add, [](int v) { return v > 0; })) {
         Step s { u"LV_BLEND_MODE_ADDITIVE"_s, {} };
         for (int c = 0; c < 3; ++c)
@@ -2292,8 +2617,10 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
             e.attributes.insert("style_bitmap_mask_src", maskName);
         parent->children.append(e);
     }
-    // A partial weight mixes each object of a stack on its own
-    adjustmentExact = fit->maxError <= 1 && (steps.size() == 1 || binaryWeight);
+    drawnAdjustments.insert(layer);
+    // A partial weight mixes each object of a stack on its own; Clarity/
+    // Dehaze depends on the neighbourhood, which the fit only samples
+    adjustmentExact = key != "clrd" && fit->maxError <= 1 && (steps.size() == 1 || binaryWeight);
 }
 
 // LVGL has no vector mask density below full or feather: an lv_obj (or an
