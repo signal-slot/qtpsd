@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <QtGui/QBrush>
@@ -45,14 +46,17 @@
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/qpsdadjustments.h>
+#include <QtPsdGui/qpsdguiglobal.h>
 
 QT_BEGIN_NAMESPACE
 
 // What LVGL draws natively: blend modes Multiply, Additive (Linear Dodge),
 // Subtractive and Difference, on layers and groups (a group with a blend
 // mode is rendered into a layer of its own), and Screen, Linear Burn and
-// Hard Light as passes of those (appendBlendRecipe; some other modes are
-// drawn as the nearest such form and still reported). LVGL has no adjustment layers
+// Hard Light as passes of those, Overlay, Darken and Lighten as passes over
+// a copy of the backdrop (appendBlendRecipe; some other modes are drawn as
+// the nearest such form, or as a stack fitted on the colours beneath,
+// appendBlendFit, and still reported). LVGL has no adjustment layers
 // (they are drawn as blend-mode overlays fitted on the covered colours,
 // outputAdjustment),
 // no clipping masks, no masks on labels or groups and of the layer effects
@@ -983,6 +987,41 @@ double lvglStackError(const std::array<LvglChannelSamples, 3> &samples, const Lv
     return error;
 }
 
+// The objects of a fitted stack, bottom to top: an LVGL blend mode and the
+// colour of a plain rectangle drawn with it, each left out where it changes
+// nothing
+struct LvglStackStep {
+    QString mode;
+    std::array<int, 3> color;
+};
+
+QList<LvglStackStep> lvglStackSteps(const LvglAdjustmentFit &fit)
+{
+    QList<LvglStackStep> steps;
+    const auto any = [](const std::array<int, 3> &v, auto pred) {
+        return std::any_of(v.cbegin(), v.cend(), pred);
+    };
+    if (fit.multiply)
+        steps.append({ u"LV_BLEND_MODE_MULTIPLY"_s, fit.mul });
+    if (any(fit.diff, [](int v) { return v != 0; }))
+        steps.append({ u"LV_BLEND_MODE_DIFFERENCE"_s, fit.diff });
+    if (any(fit.diff2, [](int v) { return v != 0; }))
+        steps.append({ u"LV_BLEND_MODE_DIFFERENCE"_s, fit.diff2 });
+    if (any(fit.add, [](int v) { return v > 0; })) {
+        LvglStackStep s { u"LV_BLEND_MODE_ADDITIVE"_s, {} };
+        for (int c = 0; c < 3; ++c)
+            s.color[c] = qMax(0, fit.add[c]);
+        steps.append(s);
+    }
+    if (any(fit.add, [](int v) { return v < 0; })) {
+        LvglStackStep s { u"LV_BLEND_MODE_SUBTRACTIVE"_s, {} };
+        for (int c = 0; c < 3; ++c)
+            s.color[c] = qMax(0, -fit.add[c]);
+        steps.append(s);
+    }
+    return steps;
+}
+
 // How different two colours look: an HSV distance in which a brightness gap
 // counts on its own, 0 below 0.08 (invisible) rising to 1 at 0.30
 double lvglColourDistance(QRgb a, QRgb b)
@@ -1108,7 +1147,21 @@ private:
     // Appends element, the finished layer or group at index, to parent
     // drawn with the multi-pass form of its blend mode. False, leaving
     // parent untouched, when that form does not apply to the element.
-    bool appendBlendRecipe(const QModelIndex &index, const Element &element, Element *parent) const;
+    // form: drawn instead of the layer's own form
+    bool appendBlendRecipe(const QModelIndex &index, const Element &element, Element *parent,
+                           const BlendForm *form = nullptr) const;
+    // What parent already holds, the backdrop of the layer at index, copied
+    // without ids and moved by -offset; nullopt when parent does not hold
+    // exactly that backdrop or a copy would draw differently (see the definition)
+    std::optional<QList<Element>> backdropCopy(const QModelIndex &index, const Element &parent,
+                                               const QPoint &offset) const;
+    // The layers beneath the layer at index composited in qtpsd's model at
+    // box (canvas coordinates); null unless they are all opaque Normal layers
+    // and cover box entirely
+    QImage backdropComposite(const QModelIndex &index, const QRect &box) const;
+    // R2: a single-colour box-shaped layer whose blend mode is not drawn
+    // otherwise as blend-mode rectangles fitted on the colours beneath it
+    bool appendBlendFit(const QModelIndex &index, const Element &element, Element *parent) const;
     // "blend mode <mode>" ("group blend mode <mode>") of item
     void reportBlendOmission(const QPsdAbstractLayerItem *item, QPsdBlend::Mode mode) const;
     // The blend mode of item, whose multi-pass form was not drawn; one only
@@ -1248,13 +1301,20 @@ private:
             HardLight,   // F3: b * min(2s, 1), then 1 - (1 - b)(1 - max(2s - 1, 0)), each a multiply between inversions
             LinearLight, // F4: b - (1 - s) + s: the inverted layer subtracted, the layer added
             Divide,      // F5: b + (1 - s): the inverted layer added
+            // Over a copy of the backdrop (backdropCopy), for an opaque box
+            // (clipsToBox):
+            Overlay,     // R1: s * min(2b, 1), then 1 - (1 - x)(1 - max(2b - 1, 0)): F3 with b and s swapped
+            Darken,      // R3: b - max(b - s, 0)
+            Lighten,     // R3: b + max(s - b, 0)
         } recipe = None;
         QString mode;       // the LVGL blend mode of Single
         // false: the nearest native form, drawn and still reported as the
         // blend mode (it differs from Photoshop for some backdrops)
         bool exact = false;
     };
-    static BlendForm lvglBlendForm(QPsdBlend::Mode mode) {
+    // group: the form of a group's blend mode; the backdrop forms (R1, R3)
+    // need an opaque box, which a group is not
+    static BlendForm lvglBlendForm(QPsdBlend::Mode mode, bool group = false) {
         switch (mode) {
         case QPsdBlend::Mode::Multiply: return { BlendForm::Single, "LV_BLEND_MODE_MULTIPLY"_L1, true };
         case QPsdBlend::Mode::LinearDodge: return { BlendForm::Single, "LV_BLEND_MODE_ADDITIVE"_L1, true };
@@ -1265,8 +1325,11 @@ private:
         // b / (1 - s); its linear sibling b + s
         case QPsdBlend::Mode::ColorDodge: return { BlendForm::Single, "LV_BLEND_MODE_ADDITIVE"_L1, false };
         case QPsdBlend::Mode::Screen: return { BlendForm::Screen, {}, true };
-        // max(b, s); Screen lightens likewise
-        case QPsdBlend::Mode::Lighten: return { BlendForm::Screen, {}, false };
+        // max(b, s); a group as Screen, which lightens likewise
+        case QPsdBlend::Mode::Lighten:
+            return group ? BlendForm { BlendForm::Screen, {}, false } : BlendForm { BlendForm::Lighten, {}, true };
+        case QPsdBlend::Mode::Darken: return group ? BlendForm {} : BlendForm { BlendForm::Darken, {}, true };
+        case QPsdBlend::Mode::Overlay: return group ? BlendForm {} : BlendForm { BlendForm::Overlay, {}, true };
         case QPsdBlend::Mode::LinearBurn: return { BlendForm::LinearBurn, {}, true };
         case QPsdBlend::Mode::HardLight: return { BlendForm::HardLight, {}, true };
         // the darken / lighten branches of Hard Light's multiply / screen
@@ -1717,8 +1780,8 @@ QPsdExporterLvglPlugin::BlendForm QPsdExporterLvglPlugin::nativeBlendMode(const 
     const auto *item = model()->layerItem(index);
     if (!item)
         return {};
-    const BlendForm lvBlend = lvglBlendForm(item->type() == QPsdAbstractLayerItem::Folder
-                                                ? lvglGroupBlendMode(item) : item->record().blendMode());
+    const bool group = item->type() == QPsdAbstractLayerItem::Folder;
+    const BlendForm lvBlend = lvglBlendForm(group ? lvglGroupBlendMode(item) : item->record().blendMode(), group);
     if (lvBlend.recipe == BlendForm::None)
         return {};
     QModelIndex current = index;
@@ -1763,10 +1826,25 @@ QPsdExporterLvglPlugin::BlendForm QPsdExporterLvglPlugin::nativeBlendMode(const 
 // The forms of F2, F4 and F5 add or subtract INV, so they need the image
 // form of INV. Nothing is drawn into an image: the image layer's own PNG is
 // all they show.
-bool QPsdExporterLvglPlugin::appendBlendRecipe(const QModelIndex &index, const Element &element, Element *parent) const
+// The backdrop forms draw a copy BC of the backdrop (backdropCopy: the
+// objects of the layers beneath, again) at the layer's box, which has to be
+// opaque (clipsToBox):
+// R1 Overlay: a container at B with opacity o holding the element, a
+//    MULTIPLY container with BC and BC in an ADDITIVE container
+//    (s * min(2b, 1)), W, a MULTIPLY container with INV(BC) and INV(BC) in
+//    ADDITIVE (min(2 (1 - b), 1)), W: F3 with b and s swapped, mixed with b
+//    at o. Where BC is transparent each MULTIPLY is the identity: s, as in
+//    Photoshop.
+// R3 Darken: a SUBTRACTIVE container at o holding BC and the element in
+//    SUBTRACTIVE: b - o max(b - s, 0) = (1 - o) b + o min(b, s).
+// R3 Lighten: an ADDITIVE container at o holding the element and BC in a
+//    SUBTRACTIVE container: b + o max(s - b, 0). Neither clamps, so they are
+//    exact; they need an opaque backdrop (backdropComposite).
+bool QPsdExporterLvglPlugin::appendBlendRecipe(const QModelIndex &index, const Element &element, Element *parent,
+                                               const BlendForm *formOverride) const
 {
     const auto *item = model()->layerItem(index);
-    const BlendForm form = nativeBlendMode(index);
+    const BlendForm form = formOverride ? *formOverride : nativeBlendMode(index);
     if (!item || form.recipe == BlendForm::None || form.recipe == BlendForm::Single)
         return false;
     // One object at its box: an id, a touch area or a hidden flag would be
@@ -1794,13 +1872,27 @@ bool QPsdExporterLvglPlugin::appendBlendRecipe(const QModelIndex &index, const E
     }
     // The layer's own alpha has to be kept where INV is added or subtracted
     const bool imageInverse = element.type == "lv_image"_L1 && element.children.isEmpty();
-    if (!imageInverse && form.recipe != BlendForm::Screen && form.recipe != BlendForm::HardLight)
+    const bool backdropForm = form.recipe == BlendForm::Overlay || form.recipe == BlendForm::Darken
+        || form.recipe == BlendForm::Lighten;
+    if (!imageInverse && !backdropForm && form.recipe != BlendForm::Screen && form.recipe != BlendForm::HardLight)
         return false;
 
     const QString x = attrs.value("x");
     const QString y = attrs.value("y");
     const QString w = attrs.value("width");
     const QString h = attrs.value("height");
+    QList<Element> backdrop; // BC, at (0, 0) of the box
+    if (backdropForm) {
+        const QRect box(attrs.value("x").toInt(), attrs.value("y").toInt(), w.toInt(), h.toInt());
+        if (!clipsToBox(index, element))
+            return false;
+        const auto copy = backdropCopy(index, *parent, box.topLeft());
+        if (!copy)
+            return false;
+        if (form.recipe != BlendForm::Overlay && backdropComposite(index, box).isNull())
+            return false;
+        backdrop = *copy;
+    }
     const auto opac = displayOpacity(item);
     const int opa = opac ? qRound(*opac * 255) : 255;
 
@@ -1906,9 +1998,278 @@ bool QPsdExporterLvglPlugin::appendBlendRecipe(const QModelIndex &index, const E
     case BlendForm::Divide:
         parent->children.append(inverse(x, y, additive, opa));
         break;
+    case BlendForm::Overlay: {
+        // BC in a container at (0, 0) with mode, inverted when invertIt
+        const auto copy = [&](const QString &mode, bool invertIt) {
+            Element e = container(u"0"_s, u"0"_s, mode, 255);
+            e.children.append(backdrop);
+            if (invertIt)
+                e.children.append(invert(u"0"_s, u"0"_s));
+            return e;
+        };
+        Element overlay = container(x, y, {}, opa);
+        overlay.children.append(content);
+        Element darken = container(u"0"_s, u"0"_s, multiply, 255);
+        darken.children.append(backdrop);
+        darken.children.append(copy(additive, false));
+        overlay.children.append(darken);
+        overlay.children.append(invert(u"0"_s, u"0"_s));
+        Element lighten = container(u"0"_s, u"0"_s, multiply, 255);
+        lighten.children.append(backdrop);
+        lighten.children.append(invert(u"0"_s, u"0"_s));
+        lighten.children.append(copy(additive, true));
+        overlay.children.append(lighten);
+        overlay.children.append(invert(u"0"_s, u"0"_s));
+        parent->children.append(overlay);
+        break; }
+    case BlendForm::Darken: {
+        Element darken = container(x, y, subtractive, opa);
+        darken.children.append(backdrop);
+        Element layer = content;
+        layer.attributes.insert("blend_mode", subtractive);
+        darken.children.append(layer);
+        parent->children.append(darken);
+        break; }
+    case BlendForm::Lighten: {
+        Element lighten = container(x, y, additive, opa);
+        lighten.children.append(content);
+        Element beneath = container(u"0"_s, u"0"_s, subtractive, 255);
+        beneath.children.append(backdrop);
+        lighten.children.append(beneath);
+        parent->children.append(lighten);
+        break; }
     default:
         return false;
     }
+    return true;
+}
+
+// The backdrop of a layer is what its parent element holds when every group
+// above the layer is a Pass Through group drawn into its parent's element
+// (outputFolder: no container, no artboard) and no adjustment overlay lies
+// beneath: then parent's children are the objects of all the layers beneath,
+// in canvas coordinates. A copy of an object with a blend mode would blend
+// with the copies instead of the screen, so none may have one.
+std::optional<QList<QPsdExporterLvglPlugin::Element>> QPsdExporterLvglPlugin::backdropCopy(
+        const QModelIndex &index, const Element &parent, const QPoint &offset) const
+{
+    for (QModelIndex p = index.parent(); p.isValid(); p = p.parent()) {
+        const auto *group = model()->layerItem(p);
+        const auto hint = model()->layerHint(p);
+        const auto *folder = dynamic_cast<const QPsdFolderLayerItem *>(group);
+        if (!group || lvglGroupBlendMode(group) != QPsdBlend::PassThrough || displayOpacity(group)
+            || !group->isVisible() || !hint.visible || !hint.id.isEmpty()
+            || hint.type != QPsdExporterTreeItemModel::ExportHint::Embed
+            || (folder && folder->artboardRect().isValid()))
+            return std::nullopt;
+    }
+    const QModelIndexList covered = adjustmentCovered(index, true);
+    if (covered.isEmpty() || parent.children.isEmpty())
+        return std::nullopt;
+    for (const QModelIndex &c : covered) {
+        if (model()->layerItem(c)->type() == QPsdAbstractLayerItem::Adjustment)
+            return std::nullopt;
+    }
+    const std::function<bool(Element *)> strip = [&](Element *e) {
+        if (e->attributes.contains("blend_mode"_L1))
+            return false;
+        e->id.clear();
+        for (Element &child : e->children) {
+            if (!strip(&child))
+                return false;
+        }
+        return true;
+    };
+    QList<Element> copies;
+    for (const Element &child : parent.children) {
+        Element e = child;
+        if (!strip(&e))
+            return std::nullopt;
+        if (e.attributes.contains("x"_L1) && e.attributes.contains("y"_L1)) {
+            e.attributes.insert("x", QString::number(e.attributes.value("x").toInt() - offset.x()));
+            e.attributes.insert("y", QString::number(e.attributes.value("y").toInt() - offset.y()));
+        }
+        copies.append(e);
+    }
+    return copies;
+}
+
+QImage QPsdExporterLvglPlugin::backdropComposite(const QModelIndex &index, const QRect &box) const
+{
+    if (box.isEmpty())
+        return {};
+    const QModelIndexList covered = adjustmentCovered(index, true);
+    if (covered.isEmpty())
+        return {};
+    QImage composite(box.size(), QImage::Format_ARGB32_Premultiplied);
+    composite.fill(Qt::transparent);
+    QPainter painter(&composite);
+    // covered runs top to bottom
+    for (auto it = covered.crbegin(); it != covered.crend(); ++it) {
+        const auto *item = model()->layerItem(*it);
+        if (item->type() == QPsdAbstractLayerItem::Adjustment || !lvglIsPlainBlend(item->record().blendMode()))
+            return {};
+        // groups between the layer and the backdrop's group: plain and opaque
+        for (QModelIndex p = it->parent(); p.isValid() && p != index.parent(); p = p.parent()) {
+            const auto *group = model()->layerItem(p);
+            if (!group || !lvglIsPlainBlend(lvglGroupBlendMode(group)) || group->opacity() < 1.0)
+                return {};
+        }
+        painter.setOpacity(displayOpacity(item).value_or(1.0));
+        painter.drawImage(item->rect().topLeft() - box.topLeft(), item->image());
+    }
+    painter.end();
+    for (int y = 0; y < composite.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(composite.constScanLine(y));
+        for (int x = 0; x < composite.width(); ++x) {
+            if (qAlpha(line[x]) != 255)
+                return {};
+        }
+    }
+    return composite.convertToFormat(QImage::Format_ARGB32);
+}
+
+// R2. A layer of one opaque colour s over its whole box (clipsToBox: an image
+// layer whose pixels are all s, or a shape with the solid fill s) changes
+// each colour b beneath it to blend(b, s) mixed with b at the layer
+// opacity, qtpsd's blend model (QtPsdGui::customBlend). Like an adjustment
+// layer (outputAdjustment), that is fitted per channel on the colours
+// beneath the box (backdropComposite, weighted by how often they occur, with
+// a light grey ramp) to the stack of plain LVGL blend-mode rectangles
+// lvglFitAdjustment gives, drawn at the box in a plain container that stands
+// for the layer. The stack is used only when it comes perceptually closer to
+// the blend on those colours than the layer drawn as Normal; it is exact on
+// them at most, not for the mode in general, so the blend mode stays
+// reported. Nothing is drawn into an image.
+bool QPsdExporterLvglPlugin::appendBlendFit(const QModelIndex &index, const Element &element, Element *parent) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item || item->type() == QPsdAbstractLayerItem::Folder)
+        return false;
+    const QPsdBlend::Mode mode = item->record().blendMode();
+    if (lvglIsPlainBlend(mode) || mode == QPsdBlend::Dissolve)
+        return false;
+    const auto &attrs = element.attributes;
+    if (!element.id.isEmpty() || attrs.value("hidden") == "true"_L1 || !clipsToBox(index, element))
+        return false;
+    for (auto it = attrs.constBegin(); it != attrs.constEnd(); ++it) {
+        if (it.key().startsWith("style_outline"_L1) || it.key().startsWith("style_bg_grad"_L1)
+            || it.key().startsWith("style_bg_image"_L1) || it.key().startsWith("image_"_L1)
+            || it.key() == "blend_mode"_L1)
+            return false;
+    }
+    if (item->record().clipping() == QPsdLayerRecord::NonBase)
+        return false;
+    if (index.row() > 0) {
+        const auto *above = model()->layerItem(model()->index(index.row() - 1, 0, index.parent()));
+        if (above && above->record().clipping() == QPsdLayerRecord::NonBase)
+            return false;
+    }
+
+    // The single colour of the layer
+    QRgb colour = 0;
+    if (item->type() == QPsdAbstractLayerItem::Image) {
+        const QImage image = item->image().convertToFormat(QImage::Format_ARGB32);
+        if (image.isNull())
+            return false;
+        colour = image.pixel(0, 0);
+        for (int y = 0; y < image.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                if (line[x] != colour)
+                    return false;
+            }
+        }
+    } else if (item->type() == QPsdAbstractLayerItem::Shape) {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        if (shape->brush().style() != Qt::SolidPattern)
+            return false;
+        colour = shape->brush().color().rgba();
+    } else {
+        return false;
+    }
+    if (qAlpha(colour) != 255)
+        return false;
+
+    const QRect box(attrs.value("x").toInt(), attrs.value("y").toInt(), attrs.value("width").toInt(),
+                    attrs.value("height").toInt());
+    const QImage backdrop = backdropComposite(index, box);
+    if (backdrop.isNull())
+        return false;
+    QHash<QRgb, qint64> counts;
+    for (int y = 0; y < backdrop.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(backdrop.constScanLine(y));
+        for (int x = 0; x < backdrop.width(); ++x)
+            ++counts[line[x]];
+    }
+    // In a fixed order, so the fit does not depend on the hash order
+    QList<QRgb> keys = counts.keys();
+    std::sort(keys.begin(), keys.end());
+    const int n = int(keys.size());
+    QImage probe(n + 256, 1, QImage::Format_ARGB32_Premultiplied);
+    QRgb *probeLine = reinterpret_cast<QRgb *>(probe.scanLine(0));
+    for (int i = 0; i < n; ++i)
+        probeLine[i] = keys.at(i);
+    for (int x = 0; x < 256; ++x)
+        probeLine[n + x] = qRgb(x, x, x);
+    const QImage input = probe.copy();
+    QImage source(probe.size(), QImage::Format_ARGB32_Premultiplied);
+    source.fill(colour);
+    const qreal opacity = displayOpacity(item).value_or(1.0);
+    QtPsdGui::customBlend(probe, source, mode, opacity);
+    const QRgb *in = reinterpret_cast<const QRgb *>(input.constScanLine(0));
+    const QRgb *out = reinterpret_cast<const QRgb *>(probe.constScanLine(0));
+
+    std::array<LvglChannelSamples, 3> samples;
+    QList<LvglColourSample> colours;
+    const double pixels = double(backdrop.width()) * backdrop.height();
+    double normalCost = 0;
+    for (int i = 0; i < n; ++i) {
+        const double w = counts.value(keys.at(i)) * 65536.0 / pixels;
+        const QRgb target = out[i] | 0xFF000000u;
+        samples[0].add(qRed(in[i]), qRed(target), w, true);
+        samples[1].add(qGreen(in[i]), qGreen(target), w, true);
+        samples[2].add(qBlue(in[i]), qBlue(target), w, true);
+        colours.append({ in[i], target, w });
+        // The layer drawn as Normal at its opacity
+        const auto mix = [&](int b, int c) { return qRound(b + (c - b) * opacity); };
+        const QRgb normal = qRgb(mix(qRed(in[i]), qRed(colour)), mix(qGreen(in[i]), qGreen(colour)),
+                                 mix(qBlue(in[i]), qBlue(colour)));
+        normalCost += w * lvglColourDistance(normal, target);
+    }
+    for (int x = 0; x < 256; ++x) {
+        samples[0].add(x, qRed(out[n + x]), 1, false);
+        samples[1].add(x, qGreen(out[n + x]), 1, false);
+        samples[2].add(x, qBlue(out[n + x]), 1, false);
+    }
+    const auto fit = lvglFitAdjustment(samples);
+    if (!fit || lvglAdjustmentCost(colours, *fit) >= normalCost)
+        return false;
+
+    Element holder;
+    holder.type = "lv_obj";
+    outputRect(box, &holder);
+    holder.attributes.insert("style_bg_opa", "0");
+    holder.attributes.insert("style_border_width", "0");
+    holder.attributes.insert("style_radius", "0");
+    holder.attributes.insert("style_pad_all", "0");
+    holder.attributes.insert("scrollbar_mode", "off");
+    const QString radius = attrs.value("style_radius");
+    for (const LvglStackStep &step : lvglStackSteps(*fit)) {
+        Element e;
+        e.type = "lv_obj";
+        outputRect(QRect(QPoint(0, 0), box.size()), &e);
+        const QRgb rgb = qRgb(step.color[0], step.color[1], step.color[2]);
+        e.attributes.insert("style_bg_color", u"0x%1"_s.arg(rgb & 0xFFFFFF, 6, 16, QChar('0')));
+        e.attributes.insert("style_bg_opa", "255");
+        e.attributes.insert("style_border_width", "0");
+        e.attributes.insert("style_radius", radius.isEmpty() ? u"0"_s : radius);
+        e.attributes.insert("style_pad_all", "0");
+        e.attributes.insert("scrollbar_mode", "off");
+        e.attributes.insert("blend_mode", step.mode);
+        holder.children.append(e);
+    }
+    parent->children.append(holder);
     return true;
 }
 
@@ -2016,7 +2377,18 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         else if (lvBlend.recipe != BlendForm::None) {
             if (appendBlendRecipe(index, element, parent))
                 break;
+            // The exact form does not apply: the fitted stack (R2), else
+            // Lighten as Screen, its nearest form; either is reported
+            bool fallback = appendBlendFit(index, element, parent);
+            if (!fallback && lvBlend.recipe == BlendForm::Lighten) {
+                const BlendForm screen { BlendForm::Screen, {}, false };
+                fallback = appendBlendRecipe(index, element, parent, &screen);
+            }
             reportBlendRecipeOmission(item, lvBlend);
+            if (fallback)
+                break;
+        } else if (appendBlendFit(index, element, parent)) {
+            break; // reported by reportOmissions
         }
 
         if (!id.isEmpty()) {
@@ -2237,7 +2609,7 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
     // form; the exact multi-pass forms are reported where they cannot be
     // drawn (reportBlendRecipeOmission)
     const auto blendMode = type == QPsdAbstractLayerItem::Folder ? lvglGroupBlendMode(item) : item->record().blendMode();
-    if (!lvglIsPlainBlend(blendMode) && !lvglBlendForm(blendMode).exact)
+    if (!lvglIsPlainBlend(blendMode) && !lvglBlendForm(blendMode, type == QPsdAbstractLayerItem::Folder).exact)
         reportBlendOmission(item, blendMode);
 
     // A clipped layer needs a base layer below it in the same group; over a
@@ -2636,32 +3008,7 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
     if (area.isEmpty())
         return;
 
-    struct Step {
-        QString mode;
-        std::array<int, 3> color;
-    };
-    QList<Step> steps;
-    const auto any = [](const std::array<int, 3> &v, auto pred) {
-        return std::any_of(v.cbegin(), v.cend(), pred);
-    };
-    if (fit->multiply)
-        steps.append({ u"LV_BLEND_MODE_MULTIPLY"_s, fit->mul });
-    if (any(fit->diff, [](int v) { return v != 0; }))
-        steps.append({ u"LV_BLEND_MODE_DIFFERENCE"_s, fit->diff });
-    if (any(fit->diff2, [](int v) { return v != 0; }))
-        steps.append({ u"LV_BLEND_MODE_DIFFERENCE"_s, fit->diff2 });
-    if (any(fit->add, [](int v) { return v > 0; })) {
-        Step s { u"LV_BLEND_MODE_ADDITIVE"_s, {} };
-        for (int c = 0; c < 3; ++c)
-            s.color[c] = qMax(0, fit->add[c]);
-        steps.append(s);
-    }
-    if (any(fit->add, [](int v) { return v < 0; })) {
-        Step s { u"LV_BLEND_MODE_SUBTRACTIVE"_s, {} };
-        for (int c = 0; c < 3; ++c)
-            s.color[c] = qMax(0, -fit->add[c]);
-        steps.append(s);
-    }
+    const QList<LvglStackStep> steps = lvglStackSteps(*fit);
     if (steps.isEmpty())
         return;
 
@@ -2670,7 +3017,7 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
         maskName = u"adjustment_weight_%1"_s.arg(exportedMasks.size());
         exportedMasks.append({ maskName, weight.copy(area) });
     }
-    for (const Step &step : std::as_const(steps)) {
+    for (const LvglStackStep &step : steps) {
         Element e;
         e.type = "lv_obj";
         outputRect(area, &e);

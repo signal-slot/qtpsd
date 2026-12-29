@@ -96,10 +96,10 @@ const QHash<QString, double> &floors()
         { u"adjustment/vibrance"_s, 99.5 }, // measured 100.00
         { u"adjustment/with_mask"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
         { u"blend_mode/blend_interior_effects"_s, 99.5 }, // measured 100.00
-        { u"blend_mode/color"_s, 0.0 }, // smoke only, measured 0.00
-        { u"blend_mode/colorburn"_s, 0.0 }, // smoke only, measured 0.00
+        { u"blend_mode/color"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
+        { u"blend_mode/colorburn"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
         { u"blend_mode/colordodge"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/darken"_s, 99.5 }, // measured 100.00
+        { u"blend_mode/darken"_s, 99.5 }, // measured 100.00 (Darken over a backdrop copy, R3)
         { u"blend_mode/darkercolor"_s, 99.5 }, // measured 100.00
         { u"blend_mode/difference"_s, 99.5 }, // measured 100.00
         { u"blend_mode/dissolve"_s, 66.0 }, // measured 66.55
@@ -107,20 +107,20 @@ const QHash<QString, double> &floors()
         { u"blend_mode/exclusion"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/hardlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/hardmix"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/hue"_s, 0.0 }, // smoke only, measured 0.00
-        { u"blend_mode/lighten"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/lightercolor"_s, 14.6 }, // measured 15.15
+        { u"blend_mode/hue"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
+        { u"blend_mode/lighten"_s, 99.5 }, // measured 100.00 (Lighten over a backdrop copy, R3)
+        { u"blend_mode/lightercolor"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
         { u"blend_mode/linearburn"_s, 99.5 }, // measured 100.00
         { u"blend_mode/lineardodge"_s, 99.5 }, // measured 100.00
         { u"blend_mode/linearlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/luminosity"_s, 0.0 }, // smoke only, measured 0.00
+        { u"blend_mode/luminosity"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
         { u"blend_mode/multiply"_s, 99.5 }, // measured 100.00
-        { u"blend_mode/opacity_fill_blend_combined"_s, 1.0 }, // measured 1.58
-        { u"blend_mode/overlay"_s, 0.0 }, // smoke only, measured 0.00
+        { u"blend_mode/opacity_fill_blend_combined"_s, 99.5 }, // measured 100.00 (Overlay over a backdrop copy, R1)
+        { u"blend_mode/overlay"_s, 99.5 }, // measured 100.00 (Overlay over a backdrop copy, R1)
         { u"blend_mode/pinlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/saturation"_s, 0.0 }, // smoke only, measured 0.00
+        { u"blend_mode/saturation"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
         { u"blend_mode/screen"_s, 99.5 }, // measured 100.00 (native blend recipe)
-        { u"blend_mode/softlight"_s, 5.7 }, // measured 6.24
+        { u"blend_mode/softlight"_s, 99.5 }, // measured 100.00 (fitted blend stack, R2)
         { u"blend_mode/subtract"_s, 99.5 }, // measured 100.00
         { u"blend_mode/vividlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
     };
