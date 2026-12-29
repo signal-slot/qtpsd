@@ -124,7 +124,7 @@ static const Row rows[] = {
     {"psb/layer_mask.psb", 98.5},
     {"psb/layers.psb", 98.5},
     {"psb/many_layers.psb", 98.5},
-    {"psb/pattern_fill.psb", 56.9},
+    {"psb/pattern_fill.psb", 98.48},
     {"psb/smart_object.psb", 98.5},
     {"psb/text_and_effects.psb", 93.1},
     {"psb/text_list.psb", 95},

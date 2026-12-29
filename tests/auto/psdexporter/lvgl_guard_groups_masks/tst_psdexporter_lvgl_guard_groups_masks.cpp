@@ -44,48 +44,48 @@ private:
 
 struct Row { const char *file; double floor; };
 
-// Floors are the measured score minus 1.5 (0.5 for the native group Screen; Linux offscreen, LVGL v9.4.0 lvgl_capture);
+// Floors are the measured score minus 0.5 (Linux offscreen, LVGL v9.4.0 lvgl_capture);
 // 0 marks a smoke-only row. The measured value is in the comment.
 static const Row rows[] = {
-    {"channel/alpha.psd", 98.5},  // measured 100.00
-    {"channel/multiple_alpha.psd", 98.5},  // measured 100.00
-    {"channel/selection.psd", 98.5},  // measured 100.00
-    {"channel/spot_color.psd", 98.5},  // measured 100.00
-    {"group/blend_clipped.psd", 98.5},  // measured 100.00
-    {"group/blend_mode.psd", 36.82},  // measured 38.32
-    {"group/blend_multiply.psd", 98.5},  // measured 100.00 (native group Multiply)
-    {"group/blend_normal.psd", 98.5},  // measured 100.00
-    {"group/deep_nesting_10.psd", 98.5},  // measured 100.00
-    {"group/empty_group.psd", 98.5},  // measured 100.00
-    {"group/group.psd", 98.5},  // measured 100.00
-    {"group/group_closed.psd", 98.5},  // measured 100.00
-    {"group/many_groups.psd", 98.5},  // measured 100.00
-    {"group/nested_groups.psd", 98.5},  // measured 100.00
+    {"channel/alpha.psd", 99.5},  // measured 100.00
+    {"channel/multiple_alpha.psd", 99.5},  // measured 100.00
+    {"channel/selection.psd", 99.5},  // measured 100.00
+    {"channel/spot_color.psd", 99.5},  // measured 100.00
+    {"group/blend_clipped.psd", 99.5},  // measured 100.00
+    {"group/blend_mode.psd", 99.50},  // measured 100.00
+    {"group/blend_multiply.psd", 99.5},  // measured 100.00 (native group Multiply)
+    {"group/blend_normal.psd", 99.5},  // measured 100.00
+    {"group/deep_nesting_10.psd", 99.5},  // measured 100.00
+    {"group/empty_group.psd", 99.5},  // measured 100.00
+    {"group/group.psd", 99.5},  // measured 100.00
+    {"group/group_closed.psd", 99.5},  // measured 100.00
+    {"group/many_groups.psd", 99.5},  // measured 100.00
+    {"group/nested_groups.psd", 99.5},  // measured 100.00
     {"group/nested_groups_blend.psd", 99.5},  // measured 100.00 (native group Screen)
-    {"group/nesting_5_levels.psd", 98.5},  // measured 100.00
-    {"group/opacity.psd", 66.95},  // measured 68.45
-    {"group/pass_through_group.psd", 98.5},  // measured 100.00
-    {"group/passthrough.psd", 98.5},  // measured 100.00
-    {"group/siblings.psd", 98.5},  // measured 100.00
-    {"group/with_vector_mask.psd", 98.5},  // measured 100.00
-    {"mask/clipping_chain.psd", 98.5},  // measured 100.00 (native clip; was 37.21)
-    {"mask/clipping_mask.psd", 98.5},  // measured 100.00 (native clip; was 26.01)
-    {"mask/clipping_mask_chain.psd", 98.5},  // measured 100.00 (native clip; was 50.41)
-    {"mask/density.psd", 98.5},  // measured 100.00
-    {"mask/disabled.psd", 98.5},  // measured 100.00
-    {"mask/feather.psd", 98.5},  // measured 100.00
-    {"mask/mask.psd", 98.5},  // measured 100.00
-    {"mask/mask_disabled.psd", 98.5},  // measured 100.00
-    {"mask/mask_inverted.psd", 98.5},  // measured 100.00
-    {"mask/multiple_layer_masks.psd", 98.5},  // measured 100.00
-    {"mask/multiple_masks.psd", 98.5},  // measured 100.00 (rectangular layer mask clipped natively; 42.10 before)
-    {"mask/vector_mask_combined.psd", 98.5},  // measured 100.00 (shape vector mask)
-    {"mask/vector_mask_density.psd", 65.22},  // measured 66.72 (density reported)
-    {"mask/vector_mask_disabled.psd", 98.5},  // measured 100.00 (disabled mask ignored)
-    {"mask/vector_mask_ellipse.psd", 98.5},  // measured 100.00 (shape vector mask)
-    {"mask/vector_mask_feather.psd", 90.88},  // measured 92.38 (feather reported)
-    {"mask/vector_mask_rectangle.psd", 98.5},  // measured 100.00 (shape vector mask)
-    {"mask/vector_mask_triangle.psd", 98.5},  // measured 100.00
+    {"group/nesting_5_levels.psd", 99.5},  // measured 100.00
+    {"group/opacity.psd", 99.50},  // measured 100.00
+    {"group/pass_through_group.psd", 99.5},  // measured 100.00
+    {"group/passthrough.psd", 99.5},  // measured 100.00
+    {"group/siblings.psd", 99.5},  // measured 100.00
+    {"group/with_vector_mask.psd", 99.5},  // measured 100.00
+    {"mask/clipping_chain.psd", 99.5},  // measured 100.00 (native clip; was 37.21)
+    {"mask/clipping_mask.psd", 99.5},  // measured 100.00 (native clip; was 26.01)
+    {"mask/clipping_mask_chain.psd", 99.5},  // measured 100.00 (native clip; was 50.41)
+    {"mask/density.psd", 99.5},  // measured 100.00
+    {"mask/disabled.psd", 99.5},  // measured 100.00
+    {"mask/feather.psd", 99.5},  // measured 100.00
+    {"mask/mask.psd", 99.5},  // measured 100.00
+    {"mask/mask_disabled.psd", 99.5},  // measured 100.00
+    {"mask/mask_inverted.psd", 99.5},  // measured 100.00
+    {"mask/multiple_layer_masks.psd", 99.5},  // measured 100.00
+    {"mask/multiple_masks.psd", 99.5},  // measured 100.00 (rectangular layer mask clipped natively; 42.10 before)
+    {"mask/vector_mask_combined.psd", 99.5},  // measured 100.00 (shape vector mask)
+    {"mask/vector_mask_density.psd", 66.20},  // measured 66.72 (density reported)
+    {"mask/vector_mask_disabled.psd", 99.5},  // measured 100.00 (disabled mask ignored)
+    {"mask/vector_mask_ellipse.psd", 99.5},  // measured 100.00 (shape vector mask)
+    {"mask/vector_mask_feather.psd", 91.80},  // measured 92.38 (feather reported)
+    {"mask/vector_mask_rectangle.psd", 99.5},  // measured 100.00 (shape vector mask)
+    {"mask/vector_mask_triangle.psd", 99.5},  // measured 100.00
 };
 
 void tst_LvglGuardGroupsMasks::initTestCase()

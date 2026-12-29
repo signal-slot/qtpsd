@@ -30,7 +30,7 @@ using namespace Qt::StringLiterals;
 //    scores at least the row's floor against the Photoshop-merged Image Data.
 // The score part skips without an lvgl_capture build (QTPSD_LVGL_CAPTURE,
 // LVGL_CAPTURE_ENV, $CONNECTED_DEPS_DIR/lvgl_capture_build).
-// Floors are the measured score minus 1.5 (Linux offscreen, LVGL v9.4.0).
+// Floors are the measured score minus 0.5 (Linux offscreen, LVGL v9.4.0).
 // QTPSD_LVGL_REPORT=1 prints every score instead of asserting.
 class tst_LvglGuardEffects : public QObject
 {
@@ -55,58 +55,58 @@ struct FileNames : QPsdExporterPlugin
 namespace {
 struct Row {
     const char *file;
-    double floor;  // measured score minus 1.5; 0 = smoke-only
+    double floor;  // measured score minus 0.5; 0 = smoke-only
     bool objects;  // false: the layer tree of the file is not decoded (see the row)
 };
 
 // Each row comment is the baseline record: the measured score (Linux offscreen,
 // LVGL v9.4.0 capture harness), the image files written and the omissions reported.
 const Row rows[] = {
-    { "bevel/chisel_hard.psd", 96.32, true }, // measured 97.82, 2 image files, 0 omissions reported
-    { "bevel/chisel_soft.psd", 96.32, true }, // measured 97.82, 2 image files, 0 omissions reported
-    { "bevel/emboss.psd", 94.43, true }, // measured 95.93, 2 image files, 0 omissions reported
-    { "bevel/emboss_style.psd", 97.14, true }, // measured 98.64, 2 image files, 0 omissions reported
-    { "bevel/outer.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "bevel/pillow.psd", 97.67, true }, // measured 99.17, 2 image files, 0 omissions reported
-    { "bevel/stroke_emboss.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "bevel/texture.psd", 96.32, true }, // measured 97.82, 2 image files, 0 omissions reported
-    { "effect/color_overlay.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
-    { "effect/color_overlay_blendmode.psd", 53.94, true }, // measured 55.44, 2 image files, 0 omissions reported
-    { "effect/combined_3.psd", 93.57, true }, // measured 95.07 (native inner shadow; was 94.11), 2 image files, 2 omissions reported
-    { "effect/disabled.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/drop_shadow.psd", 93.26, true }, // measured 94.76, 2 image files, 0 omissions reported
-    { "effect/drop_shadow_knockout.psd", 90.12, true }, // measured 91.62, 2 image files, 0 omissions reported
-    { "effect/drop_shadow_noise.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/drop_shadow_spread.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/global_light.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "bevel/chisel_hard.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
+    { "bevel/chisel_soft.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
+    { "bevel/emboss.psd", 95.40, true }, // measured 95.93, 2 image files, 0 omissions reported
+    { "bevel/emboss_style.psd", 98.10, true }, // measured 98.64, 2 image files, 0 omissions reported
+    { "bevel/outer.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "bevel/pillow.psd", 98.60, true }, // measured 99.17, 2 image files, 0 omissions reported
+    { "bevel/stroke_emboss.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "bevel/texture.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
+    { "effect/color_overlay.psd", 100, true }, // measured 100.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
+    { "effect/color_overlay_blendmode.psd", 54.90, true }, // measured 55.44, 2 image files, 0 omissions reported
+    { "effect/combined_3.psd", 94.50, true }, // measured 95.07 (native inner shadow; was 94.11), 2 image files, 2 omissions reported
+    { "effect/disabled.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/drop_shadow.psd", 94.20, true }, // measured 94.76, 2 image files, 0 omissions reported
+    { "effect/drop_shadow_knockout.psd", 91.10, true }, // measured 91.62, 2 image files, 0 omissions reported
+    { "effect/drop_shadow_noise.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/drop_shadow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/global_light.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/gradient_overlay.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/gradient_overlay2.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
-    { "effect/gradient_overlay_classic.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_linear.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_perceptual.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_perceptual_radial.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_smooth.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/gradient_overlay_stripes.psd", 98.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
-    { "effect/inner_glow.psd", 98.50, true }, // measured 100.00 (native inner glow; was 93.40), 2 image files, 0 omissions reported
-    { "effect/inner_glow_center.psd", 13.80, true }, // measured 15.30, 2 image files, 0 omissions reported
-    { "effect/inner_shadow.psd", 98.28, true }, // measured 99.78 (native inner shadow; was 94.73), 2 image files, 0 omissions reported
-    { "effect/knockout_deep.psd", 98.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
-    { "effect/knockout_shallow.psd", 98.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
-    { "effect/multiple_effects.psd", 16.61, true }, // measured 18.11, 2 image files, 0 omissions reported
-    { "effect/multiple_styled_layers.psd", 95.37, true }, // measured 96.87, 4 image files, 0 omissions reported
-    { "effect/outer_glow.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/outer_glow_spread.psd", 98.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/pattern_overlay_angle.psd", 1.30, true }, // measured 2.80, 1 image files, 0 omissions reported
-    { "effect/satin.psd", 11.36, true }, // measured 12.86, 2 image files, 0 omissions reported
-    { "effect/scaled.psd", 93.26, true }, // measured 94.76, 2 image files, 0 omissions reported
-    { "effect/stroke_center.psd", 97.45, true }, // measured 98.95, 2 image files, 0 omissions reported
-    { "effect/stroke_effect.psd", 94.05, true }, // measured 95.55, 2 image files, 0 omissions reported
-    { "effect/stroke_gradient.psd", 98.50, true }, // measured 100.00, 2 image files, 1 omission reported (gradient stroke, no longer drawn as a solid black border; it falls off the canvas)
-    { "effect/stroke_gradient_smooth.psd", 98.50, true }, // measured 100.00 (native bg_grad container; was 76.25), 1 image files, 0 omissions reported
-    { "effect/stroke_gradient_stripes.psd", 98.50, true }, // measured 100.00 (native bg_grad container; was 60.87), 1 image files, 0 omissions reported
-    { "effect/stroke_inside.psd", 87.40, true }, // measured 88.90, 2 image files, 0 omissions reported
-    { "effect/stroke_outside.psd", 89.56, true }, // measured 91.06, 2 image files, 0 omissions reported
-    { "effect/stroke_pattern_angle.psd", 8.83, true }, // measured 10.33, 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_classic.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_linear.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_perceptual.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_perceptual_radial.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_smooth.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/gradient_overlay_stripes.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
+    { "effect/inner_glow.psd", 99.50, true }, // measured 100.00 (native inner glow; was 93.40), 2 image files, 0 omissions reported
+    { "effect/inner_glow_center.psd", 14.80, true }, // measured 15.30, 2 image files, 0 omissions reported
+    { "effect/inner_shadow.psd", 99.20, true }, // measured 99.78 (native inner shadow; was 94.73), 2 image files, 0 omissions reported
+    { "effect/knockout_deep.psd", 99.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
+    { "effect/knockout_shallow.psd", 99.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
+    { "effect/multiple_effects.psd", 96.50, true }, // measured 97.00, 2 image files, 0 omissions reported
+    { "effect/multiple_styled_layers.psd", 96.30, true }, // measured 96.87, 4 image files, 0 omissions reported
+    { "effect/outer_glow.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/outer_glow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/pattern_overlay_angle.psd", 2.30, true }, // measured 2.80, 1 image files, 0 omissions reported
+    { "effect/satin.psd", 12.30, true }, // measured 12.86, 2 image files, 0 omissions reported
+    { "effect/scaled.psd", 94.20, true }, // measured 94.76, 2 image files, 0 omissions reported
+    { "effect/stroke_center.psd", 98.90, true }, // measured 99.49, 2 image files, 0 omissions reported
+    { "effect/stroke_effect.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/stroke_gradient.psd", 99.50, true }, // measured 100.00, 2 image files, 1 omission reported (gradient stroke, no longer drawn as a solid black border; it falls off the canvas)
+    { "effect/stroke_gradient_smooth.psd", 99.50, true }, // measured 100.00 (native bg_grad container; was 76.25), 1 image files, 0 omissions reported
+    { "effect/stroke_gradient_stripes.psd", 99.50, true }, // measured 100.00 (native bg_grad container; was 60.87), 1 image files, 0 omissions reported
+    { "effect/stroke_inside.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/stroke_outside.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
+    { "effect/stroke_pattern_angle.psd", 90.90, true }, // measured 91.41, 1 image files, 0 omissions reported
 };
 }
 

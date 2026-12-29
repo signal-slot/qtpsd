@@ -76,7 +76,7 @@ static const Row rows[] = {
     {"effect/multiple_styled_layers.psd", 97.7},
     {"effect/outer_glow.psd", 98.5},
     {"effect/outer_glow_spread.psd", 98.5},
-    {"effect/pattern_overlay_angle.psd", 1.2},
+    {"effect/pattern_overlay_angle.psd", 98.46},
     {"effect/satin.psd", 11.3},
     {"effect/scaled.psd", 97.2},
     {"effect/stroke_center.psd", 98.5},
@@ -86,7 +86,7 @@ static const Row rows[] = {
     {"effect/stroke_gradient_stripes.psd", 98.5}, // gradient smoothness/stripes is omitted on purpose (reported, not baked)
     {"effect/stroke_inside.psd", 98.5},
     {"effect/stroke_outside.psd", 98.5},
-    {"effect/stroke_pattern_angle.psd", 89.9},
+    {"effect/stroke_pattern_angle.psd", 98.47},
 };
 
 void tst_FlutterEffectsScore::initTestCase()

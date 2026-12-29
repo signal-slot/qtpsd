@@ -39,6 +39,16 @@ protected:
     // Copy the bundled blend / adjustment / Camera Raw / inner glow shaders into the output directory
     // when the traversal emitted ShaderEffect items that reference them.
     void onAfterExport(const ExportConfig & /*config*/) const override {
+        // The diamond gradient fill shader
+        if (m_needsDiamondShader) {
+            QFile shader(":/qtquick/diamond.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("diamond.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsDiamondShader = false;
+        }
         if (m_needsBlendShader) {
             QFile shader(":/qtquick/blend.frag.qsb"_L1);
             if (shader.open(QIODevice::ReadOnly)) {
@@ -75,6 +85,15 @@ protected:
                     output.write(shader.readAll());
             }
             m_needsCameraRawShader = false;
+        }
+        if (m_needsColorOverlayShader) {
+            QFile shader(":/qtquick/coloroverlay.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("coloroverlay.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsColorOverlayShader = false;
         }
         if (m_needsInnerGlowShader) {
             QFile shader(":/qtquick/innerglow.frag.qsb"_L1);

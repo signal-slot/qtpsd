@@ -44,6 +44,7 @@
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdguiglobal.h>
 #include <QtPsdGui/qpsdborder.h>
+#include <QtPsdGui/qpsdgradientsampler.h>
 #include <QtPsdGui/private/qpsddescriptorcolor_p.h>
 
 QT_BEGIN_NAMESPACE
@@ -148,6 +149,15 @@ QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
+// The layer.effect of a Normal colour overlay (a MultiEffect colorization of
+// an older export, GE.ColorOverlay or the coloroverlay.frag shader)
+static bool isColorOverlayEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1
+        || (layer.type == "ShaderEffect"_L1
+            && layer.properties.value("fragmentShader"_L1).toString() == "\"coloroverlay.frag.qsb\""_L1);
+}
+
 // The layer.effect applyInnerGlow() adds (the final innerglow.frag pass)
 static bool isInnerGlowEffect(const QPsdQmlExporterPlugin::Element &layer)
 {
@@ -189,6 +199,7 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
 
     ImportData imports;
     imports.insert("QtQuick");
+    m_diamondCounter = 0;
     ExportData exports;
 
     Element window;
@@ -533,11 +544,15 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                         colorize.properties.insert("color", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
                         colorize.properties.insert("opacity", sofi.opacity());
                     } else {
-                        imports->insert("QtQuick.Effects");
-                        colorize.type = "MultiEffect";
-                        colorize.properties.insert("colorization", 1.0);
-                        colorize.properties.insert("colorizationColor", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
-                        colorize.properties.insert("opacity", sofi.opacity());
+                        // MultiEffect.colorization would multiply the colour by
+                        // the luminance of the pixel; a shader replaces the RGB
+                        // and keeps the layer's alpha
+                        colorize.type = "ShaderEffect";
+                        colorize.properties.insert("fragmentShader", u"\"coloroverlay.frag.qsb\""_s);
+                        colorize.properties.insert("property var source", u"null"_s);
+                        colorize.properties.insert("property color overlayColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
+                        colorize.properties.insert("property real overlayOpacity", sofi.opacity());
+                        m_needsColorOverlayShader = true;
                     }
                     element->layers.append(colorize);
                     break; }
@@ -919,7 +934,7 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                 for (const auto &layer : std::as_const(element->layers)) {
                     if (layer.properties.contains("shadowEnabled"_L1) || layer.type == "GE.DropShadow"_L1)
                         reportUnsupported(item, u"drop shadow effect"_s);
-                    else if (layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1)
+                    else if (isColorOverlayEffect(layer))
                         reportUnsupported(item, u"color overlay effect"_s);
                     else if (isInnerGlowEffect(layer))
                         reportUnsupported(item, u"inner glow effect"_s);
@@ -3341,6 +3356,88 @@ void QPsdQmlExporterPlugin::applyInnerGlow(const QPsdAbstractLayerItem *item, El
     m_needsInnerGlowShader = true;
 }
 
+// The area a gradient stroke effect (FrFX) paints, in layer coordinates: the
+// outline of the layer's transparency stroked at the effect's position
+// (outside, centre or inside). Empty when the layer has no known outline: a
+// raster layer is stroked around its rectangle only when it is fully opaque.
+static QPainterPath gradientStrokeEffectOutline(const QPsdAbstractLayerItem *item, const QPsdBorder *border)
+{
+    QPainterPath outline;
+    if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+        const auto info = shape->pathInfo();
+        // A vector stroke (vstk) is part of the layer's pixels
+        const QPen pen = shape->pen();
+        const qreal penWidth = pen.style() == Qt::NoPen ? 0 : std::max<qreal>(1, pen.widthF());
+        qreal grow = 0;
+        switch (shape->strokeAlignment()) {
+        case QPsdShapeLayerItem::StrokeCenter: grow = penWidth / 2; break;
+        case QPsdShapeLayerItem::StrokeOutside: grow = penWidth; break;
+        default: break;
+        }
+        switch (info.type) {
+        case QPsdAbstractLayerItem::PathInfo::Rectangle:
+            outline.addRect(info.rect.adjusted(-grow, -grow, grow, grow));
+            break;
+        case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: {
+            const QRectF r = info.rect.adjusted(-grow, -grow, grow, grow);
+            const qreal radius = info.radius > 0 ? info.radius + grow : 0;
+            if (radius > 0)
+                outline.addRoundedRect(r, radius, radius);
+            else
+                outline.addRect(r);
+            break; }
+        case QPsdAbstractLayerItem::PathInfo::Path:
+            outline = info.path;
+            if (grow > 0) {
+                QPainterPathStroker stroker;
+                stroker.setWidth(grow * 2);
+                stroker.setJoinStyle(pen.joinStyle());
+                stroker.setCapStyle(pen.capStyle());
+                outline = outline.united(stroker.createStroke(info.path)).simplified();
+            }
+            break;
+        case QPsdAbstractLayerItem::PathInfo::None:
+            break;
+        }
+    } else if (item->type() == QPsdAbstractLayerItem::Image) {
+        const QImage image = item->image();
+        bool opaque = !image.isNull() && item->layerMask().isNull()
+            && item->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None;
+        if (opaque && image.hasAlphaChannel()) {
+            const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; opaque && y < argb.height(); ++y) {
+                const QRgb *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+                for (int x = 0; x < argb.width(); ++x) {
+                    if (qAlpha(line[x]) != 255) {
+                        opaque = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (opaque)
+            outline.addRect(QRectF(QPointF(0, 0), QSizeF(item->rect().size())));
+    }
+    if (outline.isEmpty())
+        return {};
+
+    const qreal size = border->size();
+    QPainterPathStroker stroker;
+    stroker.setJoinStyle(Qt::MiterJoin);
+    switch (border->position()) {
+    case QPsdBorder::Center:
+        stroker.setWidth(size);
+        return stroker.createStroke(outline);
+    case QPsdBorder::Inner:
+        stroker.setWidth(size * 2);
+        return stroker.createStroke(outline).intersected(outline);
+    case QPsdBorder::Outer:
+    default:
+        stroker.setWidth(size * 2);
+        return stroker.createStroke(outline).subtracted(outline);
+    }
+}
+
 // True for a vector shape (with a path) whose own fill is a pattern (PtFl or
 // a vscg pattern), drawn by outputShape() as a tiled ShapePath fill item.
 static bool hasPatternPathFill(const QPsdAbstractLayerItem *item)
@@ -3435,6 +3532,119 @@ static bool hasBevelEmboss(const QPsdAbstractLayerItem *item)
     return false;
 }
 
+// A diamond gradient fill (GdFl Type Dmnd) is drawn by a ShaderEffect of
+// diamond.frag.qsb outside NoGPU (no ShaderEffect there, nor in Qt for MCUs)
+bool QPsdQmlExporterPlugin::drawsDiamondFill(const QPsdShapeLayerItem *shape) const
+{
+    if (!shape || effectMode() == NoGPU || !hasDiamondTextureFill(shape) || effectiveGradient(shape))
+        return false;
+    const auto fill = shape->fillGradient();
+    return fill.type == "Dmnd" && fill.lut.size() >= 2 && fill.extent > 0;
+}
+
+// The ShaderEffect drawing the diamond gradient fill of the shape over an
+// item of docSize document pixels placed at the layer rect. It samples the
+// gradient's ramp (QPsdShapeLayerItem::FillGradient::lut: colour and
+// opacity stops, interpolation method and reverse applied) from a 1-D LUT
+// image; the geometry is the one qtpsd decodes (centre with the offset,
+// angle, extent with the scale), sampled like QPsdView's diamond brush. With
+// clipToSource the effect is a layer.effect and keeps the alpha of the item
+// it is applied to (a white fill-only shape of the layer's path).
+bool QPsdQmlExporterPlugin::diamondFillEffect(const QPsdShapeLayerItem *shape, const QSizeF &docSize,
+                                              bool clipToSource, Element *effect) const
+{
+    const auto fill = shape->fillGradient();
+    QImage lut(int(fill.lut.size()), 1, QImage::Format_ARGB32);
+    for (int i = 0; i < fill.lut.size(); ++i)
+        lut.setPixel(i, 0, fill.lut.at(i));
+    const QString file = imageStore.save(imageFileName(shape->name() + "_diamond_lut"_L1, "PNG"_L1), lut, "PNG");
+    if (file.isEmpty()) {
+        // Not drawn after all: left out and reported
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+        return false;
+    }
+
+    const int n = m_diamondCounter++;
+    effect->type = "ShaderEffect";
+    effect->properties.insert("fragmentShader", u"\"diamond.frag.qsb\""_s);
+    effect->properties.insert("property real docW", docSize.width());
+    effect->properties.insert("property real docH", docSize.height());
+    effect->properties.insert("property real centerX", fill.center.x());
+    effect->properties.insert("property real centerY", fill.center.y());
+    const qreal angle = qDegreesToRadians(fill.angle);
+    effect->properties.insert("property real cosA", std::cos(angle));
+    effect->properties.insert("property real sinA", std::sin(angle));
+    effect->properties.insert("property real extent", fill.extent);
+    effect->properties.insert("property real lutSize", lut.width());
+    effect->properties.insert("property real coverage", clipToSource ? 1.0 : 0.0);
+    bool dither = false;
+    const auto info = shape->record().additionalLayerInformation();
+    if (info.value("GdFl").canConvert<QPsdDescriptor>())
+        dither = info.value("GdFl").value<QPsdDescriptor>().data().value("Dthr").toBool();
+    effect->properties.insert("property real dither", dither ? 1.0 : 0.0);
+
+    Element lutImage;
+    lutImage.type = "Image";
+    lutImage.id = u"_diamond_%1_lut"_s.arg(n);
+    lutImage.properties.insert("source", u"\"images/%1\""_s.arg(file));
+    lutImage.properties.insert("smooth", false);
+    lutImage.properties.insert("visible", false);
+    effect->children.append(lutImage);
+    effect->properties.insert("property var lut", lutImage.id);
+    // Without a layer the 'source' sampler is unused but has to be bound
+    if (!clipToSource)
+        effect->properties.insert("property var source", lutImage.id);
+    m_needsDiamondShader = true;
+    return true;
+}
+
+// The diamond gradient fill of a shape layer with a path: a fill-only Shape
+// of the path, white, under the shape's own items (its stroke), with the
+// diamond ShaderEffect as its layer.effect. The software scene graph runs no
+// ShaderEffect; the Shape is hidden there (the fill is missing, as before).
+void QPsdQmlExporterPlugin::outputDiamondPathFill(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
+{
+    const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    const auto path = shape->pathInfo();
+    if (!drawsDiamondFill(shape) || path.type == QPsdAbstractLayerItem::PathInfo::None)
+        return;
+    QPainterPath area = path.path;
+    if (area.isEmpty()) {
+        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+            area.addRoundedRect(path.rect, path.radius, path.radius);
+        else
+            area.addRect(path.rect);
+    }
+    const QSizeF docSize = shape->rect().size();
+    Element effect;
+    if (!diamondFillEffect(shape, docSize, true, &effect))
+        return;
+    imports->insert("QtQuick.Shapes");
+    Element fillShape;
+    fillShape.type = "Shape";
+    outputRect(QRectF(QPointF(0, 0), docSize), &fillShape);
+    fillShape.properties.insert("z", -1);
+    fillShape.properties.insert("visible", u"GraphicsInfo.api !== GraphicsInfo.Software"_s);
+    Element shapePath;
+    shapePath.type = "ShapePath";
+    shapePath.properties.insert("strokeWidth", -1);
+    shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+    shapePath.properties.insert("fillColor", u"\"white\""_s);
+    if (!outputPath(area, &shapePath)) {
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+        return;
+    }
+    fillShape.children.append(shapePath);
+    fillShape.layers.append(effect);
+    // A feathered vector mask moved the shape's items into a blurred Item
+    // (outputVectorMaskFeather()): the fill goes there too
+    Element *parent = element;
+    if (!element->children.isEmpty() && element->children.last().layers.size() == 1
+        && element->children.last().layers.first().properties.contains("blurEnabled"_L1))
+        parent = &element->children.last();
+    parent->children.append(fillShape);
+}
+
 void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *shape) const
 {
     // Drawn by outputShape() when the pattern can be tiled natively
@@ -3442,7 +3652,7 @@ void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *sha
         reportUnsupported(shape, u"pattern fill"_s);
     if (hasPatternStroke(shape) && !canTilePattern(model(), effectMode(), shape->strokePatternId()))
         reportUnsupported(shape, u"pattern stroke"_s);
-    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape))
+    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape) && !drawsDiamondFill(shape))
         reportUnsupported(shape, u"diamond gradient fill"_s);
     if (shape->pen().style() != Qt::NoPen && shape->pen().brush().style() == Qt::TexturePattern)
         reportUnsupported(shape, u"diamond gradient stroke"_s);
@@ -3471,7 +3681,14 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
         if (nativeBorder || drawsPatternBorder(item, b, model(), effectMode()))
             continue;
         switch (b->fillType()) {
-        case QPsdBorder::Gradient: reportUnsupported(item, u"gradient stroke effect"_s); break;
+        case QPsdBorder::Gradient:
+            // Drawn natively by outputGradientStrokeEffects() unless it
+            // has no outline or is a diamond gradient
+            if (gradientStrokeEffectOutline(item, b).isEmpty() || b->gradientType() == "Dmnd")
+                reportUnsupported(item, u"gradient stroke effect"_s);
+            else if (b->blendMode() != QPsdBlend::Normal && b->blendMode() != QPsdBlend::Invalid)
+                reportUnsupported(item, u"gradient stroke effect blend mode"_s);
+            break;
         case QPsdBorder::Pattern:  reportUnsupported(item, u"pattern stroke effect"_s); break;
         default:                   reportUnsupported(item, u"stroke effect"_s); break;
         }
@@ -3699,6 +3916,99 @@ bool QPsdQmlExporterPlugin::outputBrushStroke(const QPsdShapeLayerItem *shape, E
     return true;
 }
 
+// Gradient stroke effects (FrFX): Qt Quick Shapes cannot stroke with a
+// gradient, so each effect is appended as a ShapePath filled with the
+// gradient, over the stroke area. The gradient box is the layer grown by the
+// part of the stroke outside it; angle, scale, reverse and the Linear,
+// Reflected, Radial and Angle types are applied; Diamond is not drawn
+// (reportUnsupportedEffects()).
+void QPsdQmlExporterPlugin::outputGradientStrokeEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+{
+    const auto borders = item->borders();
+    const QRectF layerRect(QPointF(0, 0), QSizeF(item->rect().size()));
+    for (const QPsdBorder *border : borders) {
+        if (!border || !border->isEnable() || border->size() <= 0
+            || border->fillType() != QPsdBorder::Gradient || border->gradientType() == "Dmnd")
+            continue;
+        const QPainterPath outline = gradientStrokeEffectOutline(item, border);
+        const auto spec = QtPsdGui::gradientSpecFromDescriptor(border->gradient(), border->gradientMethod(),
+                                                              border->isGradientReversed());
+        QGradientStops stops = QtPsdGui::gradientStops(spec);
+        if (outline.isEmpty() || layerRect.isEmpty() || stops.isEmpty())
+            continue;
+
+        const qreal size = border->size();
+        const QByteArray type = border->gradientType();
+        const qreal outset = border->position() == QPsdBorder::Outer ? size
+                : border->position() == QPsdBorder::Center ? size / 2.0 : 0.0;
+        const QRectF gbox = layerRect.adjusted(-outset, -outset, outset, outset);
+        const qreal angle = qDegreesToRadians(border->gradientAngle());
+        const qreal scale = border->gradientScale();
+        const QPointF dir(std::cos(angle), -std::sin(angle));
+        const QPointF c = gbox.center();
+
+        Element gradient;
+        if (type == "Rdl ") {
+            const qreal radius = std::hypot(gbox.width() / 2, gbox.height() / 2) * scale;
+            gradient.type = "fillGradient: RadialGradient";
+            gradient.properties.insert("centerX", c.x() * horizontalScale);
+            gradient.properties.insert("centerY", c.y() * verticalScale);
+            gradient.properties.insert("centerRadius", radius * std::max(horizontalScale, verticalScale));
+            gradient.properties.insert("focalX", c.x() * horizontalScale);
+            gradient.properties.insert("focalY", c.y() * verticalScale);
+            gradient.properties.insert("focalRadius", 0);
+        } else if (type == "Angl") {
+            // Counterclockwise from the angle, as a ConicalGradient
+            gradient.type = "fillGradient: ConicalGradient";
+            gradient.properties.insert("centerX", c.x() * horizontalScale);
+            gradient.properties.insert("centerY", c.y() * verticalScale);
+            gradient.properties.insert("angle", border->gradientAngle());
+        } else {
+            const qreal lin = std::max(1e-6, (std::abs(gbox.width() * dir.x()) + std::abs(gbox.height() * dir.y())) * scale);
+            const QPointF start = c - dir * lin / 2;
+            const QPointF end = c + dir * lin / 2;
+            gradient.type = "fillGradient: LinearGradient";
+            gradient.properties.insert("x1", start.x() * horizontalScale);
+            gradient.properties.insert("y1", start.y() * verticalScale);
+            gradient.properties.insert("x2", end.x() * horizontalScale);
+            gradient.properties.insert("y2", end.y() * verticalScale);
+            if (type == "Rflc") {
+                // Mirrored about the centre
+                QGradientStops mirrored;
+                for (auto s = stops.crbegin(); s != stops.crend(); ++s)
+                    mirrored.append({ 0.5 - s->first / 2, s->second });
+                for (const auto &s : std::as_const(stops))
+                    mirrored.append({ 0.5 + s.first / 2, s.second });
+                stops = mirrored;
+            }
+        }
+        const qreal opacity = std::clamp(border->opacity(), 0.0, 1.0);
+        for (const auto &stop : std::as_const(stops)) {
+            QColor color = stop.second;
+            color.setAlphaF(color.alphaF() * opacity);
+            Element stopElement;
+            stopElement.type = "GradientStop";
+            stopElement.properties.insert("position", stop.first);
+            stopElement.properties.insert("color", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
+            gradient.children.append(stopElement);
+        }
+
+        imports->insert("QtQuick.Shapes");
+        Element shapePath;
+        shapePath.type = "ShapePath";
+        shapePath.properties.insert("strokeWidth", 0);
+        shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+        shapePath.children.append(gradient);
+        if (!outputPath(outline, &shapePath))
+            continue;
+        Element shapeElement;
+        shapeElement.type = "Shape";
+        outputRect(layerRect, &shapeElement);
+        shapeElement.children.append(shapePath);
+        element->children.append(shapeElement);
+    }
+}
+
 bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
 {
     const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
@@ -3875,8 +4185,13 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
                            pf->phase(), area, border->opacity(), false);
     }
     outputVectorMaskFeather(shape, element, imports);
+    // A diamond gradient fill of a path is drawn natively under the shape
+    outputDiamondPathFill(shapeIndex, element, imports);
     outputVectorMaskDensity(shape, element);
-    return outputBrushStroke(shape, element, imports);
+    if (!outputBrushStroke(shape, element, imports))
+        return false;
+    outputGradientStrokeEffects(shape, element, imports);
+    return true;
 }
 
 // Photoshop softens the vector mask edge with a Gaussian of sigma = feather
@@ -4209,11 +4524,19 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
             }
         } else if (shape->brush().style() == Qt::TexturePattern) {
             // Sampled fill without a QGradient equivalent (a diamond
-            // gradient): the fill layer stays an empty item, its fill is
-            // left out (reportUnsupportedFills())
+            // gradient): drawn by a ShaderEffect covering the layer
+            // (drawsDiamondFill()); otherwise the fill layer stays an empty
+            // item, its fill is left out (reportUnsupportedFills())
             element->type = "Item";
             if (!outputBase(shapeIndex, element, imports))
                 return false;
+            if (drawsDiamondFill(shape)) {
+                Element effect;
+                if (diamondFillEffect(shape, computeBaseRect(shapeIndex).size(), false, &effect)) {
+                    effect.properties.insert("anchors.fill", "parent");
+                    element->children.append(effect);
+                }
+            }
         } else if (shape->brush() != Qt::NoBrush) {
             element->type = "Rectangle";
             if (!outputBase(shapeIndex, element, imports))
@@ -5265,6 +5588,7 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
     }
 
     outputRasterGradientOverlay(image, name, element, imports);
+    outputGradientStrokeEffects(image, element, imports);
 
     // A solid stroke is a native Rectangle border
     const auto *border = image->border();
@@ -5301,7 +5625,7 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // the image as well would apply a drop shadow or opacity twice. The
         // color overlay colors the layer pixels only, not the stroke.
         const auto isColorOverlay = [](const Element &layer) {
-            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay"
+            return isColorOverlayEffect(layer)
                 || isInnerGlowEffect(layer);
         };
         element->properties.remove("opacity");

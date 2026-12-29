@@ -3276,8 +3276,9 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
 // or, for what LVGL cannot draw, a placeholder at the layer's bounds. What
 // LVGL cannot draw of it is left out and reported, never drawn into an image
 // (owner, 2026-12-23):
-// - a stroke painted with a gradient, a diamond gradient or a pattern
-//   (LVGL borders are one solid color)
+// - a stroke painted with a diamond gradient or a pattern (LVGL borders are
+//   one solid color; a linear or radial gradient stroke is vector-drawn,
+//   see below, and reported where it cannot be)
 // - a diamond gradient fill (a texture brush), a hatch fill or a pattern fill
 // - a layer mask other than a rectangle (outputNativeMasks clips to one;
 //   an lv_obj has no raster mask)
@@ -3292,10 +3293,18 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     const auto path = shape->pathInfo();
 
     bool hasPen = shape->pen().style() != Qt::NoPen;
+    // A linear or radial gradient stroke is drawn by outputVectorPath
+    // (lv_draw_vector stroke gradient); it is reported below where the
+    // shape is not vector-drawn
+    bool gradientStroke = false;
     if (hasPen) {
         const QBrush penBrush = shape->pen().brush();
         QString omitted;
-        if (penBrush.gradient())
+        if (penBrush.gradient() && shape->strokePatternId().isEmpty()
+            && (penBrush.gradient()->type() == QGradient::LinearGradient
+                || penBrush.gradient()->type() == QGradient::RadialGradient))
+            gradientStroke = true;
+        else if (penBrush.gradient())
             omitted = u"gradient stroke"_s;
         else if (penBrush.style() == Qt::TexturePattern)
             omitted = u"diamond gradient stroke"_s;
@@ -3352,6 +3361,36 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
 
     // A layer mask is clipped to or reported after the shape is drawn
     // (outputNativeMasks, reportOmissions)
+
+    // A non-square ellipse is a custom path of the ellipse in path.rect
+    // (QPsdAbstractLayerItem::vectorMask); lv_obj draws it as a stadium, the
+    // nearest shape it has
+    const bool isEllipse = [&] {
+        if (path.type != QPsdAbstractLayerItem::PathInfo::Path || path.rect.isEmpty())
+            return false;
+        QPainterPath ellipse;
+        ellipse.addEllipse(path.rect);
+        return ellipse == path.path;
+    }();
+
+    // A gradient stroke needs the vector path: a box keeps its fill drawn by
+    // the lv_obj (angle, diamond, stripes, reflected, pattern) and its
+    // effects (shadow, inner effects, stroke effect) only without it
+    if (gradientStroke) {
+        const bool isPath = path.type == QPsdAbstractLayerItem::PathInfo::Path;
+        const bool isBox = path.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+                           || path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle;
+        const bool angleFill = gradient && gradient->type() == QGradient::ConicalGradient;
+        const bool vectorDrawn = !path.path.isEmpty() && !shape->rect().isEmpty()
+                && ((isPath && !(isEllipse && (angleFill || diamondFill || stripesFill)))
+                    || (isBox && !angleFill && !diamondFill && !stripesFill && !reflectedFill && !patternFill
+                               && lvglLayerEffects(shape).isEmpty()));
+        if (!vectorDrawn) {
+            reportUnsupported(shape, u"gradient stroke"_s);
+            hasPen = false;
+            gradientStroke = false;
+        }
+    }
 
     const QGradient *overlay = gradientOverlay(shape, gradient, hasFill, hasPen);
 
@@ -3412,17 +3451,6 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         }
     };
 
-    // A non-square ellipse is a custom path of the ellipse in path.rect
-    // (QPsdAbstractLayerItem::vectorMask); lv_obj draws it as a stadium, the
-    // nearest shape it has
-    const bool isEllipse = [&] {
-        if (path.type != QPsdAbstractLayerItem::PathInfo::Path || path.rect.isEmpty())
-            return false;
-        QPainterPath ellipse;
-        ellipse.addEllipse(path.rect);
-        return ellipse == path.path;
-    }();
-
     // LVGL's box shadow is cast by the object's whole box: it stands for
     // Photoshop's shadow of the shape only when the box is the shape's
     // opaque alpha (an opaque fill, no layer mask)
@@ -3465,8 +3493,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     // as its bg_grad, and so does one with an angle, a diamond or a stripes
     // fill, which the lv_obj draws (quadrants, bands)
     const bool angleGradient = gradient && gradient->type() == QGradient::ConicalGradient;
-    const bool vectorPath = path.type == QPsdAbstractLayerItem::PathInfo::Path && !path.path.isEmpty()
-                            && !shape->rect().isEmpty()
+    const bool vectorPath = (path.type == QPsdAbstractLayerItem::PathInfo::Path || gradientStroke)
+                            && !path.path.isEmpty() && !shape->rect().isEmpty()
                             && !(isEllipse && (angleGradient || overlay || diamondFill || stripesFill));
 
     if (vectorPath) {
@@ -3720,10 +3748,12 @@ void lvglAppendVectorPath(QStringList *lines, const QString &pts, const QPainter
 // (lv_draw_vector, LV_USE_VECTOR_GRAPHIC) into an lv_canvas of the layer's
 // bounds: draw commands in the generated C, no image file. The path keeps
 // its subpaths, its curves and its fill rule; it is filled with the shape's
-// color or its linear or radial gradient and stroked with the solid pen.
-// lv_draw_vector strokes on the path's center line: an ellipse is stroked
-// along the ellipse moved by half the width, as its inside or outside
-// alignment asks; for another path the alignment is left out and reported.
+// color or its linear or radial gradient and stroked with the solid pen or
+// its linear or radial gradient.
+// lv_draw_vector strokes on the path's center line: an ellipse or a box is
+// stroked along its outline moved by half the width, as its inside or
+// outside alignment asks; for another path the alignment is left out and
+// reported.
 void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, const QGradient *gradient,
                                               bool hasFill, bool hasPen, bool isEllipse, Element *element) const
 {
@@ -3748,16 +3778,19 @@ void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, c
     body << u"lv_vector_path_t * path = lv_vector_path_create(LV_VECTOR_PATH_QUALITY_HIGH);"_s;
     lvglAppendVectorPath(&body, u"pts"_s, info.path);
 
-    // Fill
-    if (hasFill && gradient) {
+    // A linear or radial gradient for the fill or the stroke ("fill",
+    // "stroke"), appended to to; its stops are the static array named
+    // stopsName
+    const auto setGradient = [&](QStringList *to, const QGradient *g, const QString &target,
+                                 const QString &stopsName) {
         const QList<GradientStop> stops = [&] {
             QList<GradientStop> list;
-            for (const auto &stop : gradient->stops())
+            for (const auto &stop : g->stops())
                 list.append({ qRound(stop.first * 255), stop.second.rgb() & 0xFFFFFF, stop.second.alpha() });
             // lv_vector_gradient_t holds LV_GRADIENT_MAX_STOPS stops
             return lvglCapGradientStops(list);
         }();
-        QString line = u"static const lv_grad_stop_t stops[] = {"_s;
+        QString line = u"static const lv_grad_stop_t %1[] = {"_s.arg(stopsName);
         for (const auto &stop : stops) {
             line += u" { LV_COLOR_MAKE(0x%1, 0x%2, 0x%3), %4, %5 },"_s
                         .arg((stop.rgb >> 16) & 0xFF, 2, 16, QChar('0'))
@@ -3765,23 +3798,29 @@ void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, c
                         .arg(stop.rgb & 0xFF, 2, 16, QChar('0'))
                         .arg(stop.opa).arg(stop.offset);
         }
-        body << line + u" };"_s;
-        if (gradient->type() == QGradient::RadialGradient) {
-            const auto *rg = static_cast<const QRadialGradient *>(gradient);
-            body << u"lv_draw_vector_dsc_set_fill_radial_gradient(dsc, %1, %2, %3);"_s
-                        .arg(lvglFloat(rg->center().x()), lvglFloat(rg->center().y()), lvglFloat(rg->radius()));
+        *to << line + u" };"_s;
+        if (g->type() == QGradient::RadialGradient) {
+            const auto *rg = static_cast<const QRadialGradient *>(g);
+            *to << u"lv_draw_vector_dsc_set_%1_radial_gradient(dsc, %2, %3, %4);"_s
+                        .arg(target, lvglFloat(rg->center().x()), lvglFloat(rg->center().y()), lvglFloat(rg->radius()));
         } else {
-            const auto *lg = static_cast<const QLinearGradient *>(gradient);
-            body << u"lv_draw_vector_dsc_set_fill_linear_gradient(dsc, %1, %2, %3, %4);"_s
-                        .arg(lvglFloat(lg->start().x()), lvglFloat(lg->start().y()),
+            const auto *lg = static_cast<const QLinearGradient *>(g);
+            *to << u"lv_draw_vector_dsc_set_%1_linear_gradient(dsc, %2, %3, %4, %5);"_s
+                        .arg(target, lvglFloat(lg->start().x()), lvglFloat(lg->start().y()),
                              lvglFloat(lg->finalStop().x()), lvglFloat(lg->finalStop().y()));
         }
-        body << u"lv_draw_vector_dsc_set_fill_gradient_color_stops(dsc, stops, %1);"_s.arg(stops.size());
-        if (gradient->spread() != QGradient::PadSpread) {
-            body << u"lv_draw_vector_dsc_set_fill_gradient_spread(dsc, %1);"_s
-                        .arg(gradient->spread() == QGradient::ReflectSpread ? "LV_VECTOR_GRADIENT_SPREAD_REFLECT"_L1
-                                                                            : "LV_VECTOR_GRADIENT_SPREAD_REPEAT"_L1);
+        *to << u"lv_draw_vector_dsc_set_%1_gradient_color_stops(dsc, %2, %3);"_s
+                    .arg(target, stopsName).arg(stops.size());
+        if (g->spread() != QGradient::PadSpread) {
+            *to << u"lv_draw_vector_dsc_set_%1_gradient_spread(dsc, %2);"_s
+                        .arg(target, g->spread() == QGradient::ReflectSpread ? "LV_VECTOR_GRADIENT_SPREAD_REFLECT"_L1
+                                                                             : "LV_VECTOR_GRADIENT_SPREAD_REPEAT"_L1);
         }
+    };
+
+    // Fill
+    if (hasFill && gradient) {
+        setGradient(&body, gradient, u"fill"_s, u"stops"_s);
     } else if (hasFill) {
         const QColor color = shape->brush().color();
         body << u"lv_draw_vector_dsc_set_fill_color(dsc, %1);"_s.arg(hex(color));
@@ -3800,18 +3839,40 @@ void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, c
         const qreal width = computeStrokeWidth(pen, unitScale);
         const auto alignment = shape->strokeAlignment();
         if (alignment != QPsdShapeLayerItem::StrokeCenter) {
+            const qreal d = alignment == QPsdShapeLayerItem::StrokeInside ? width / 2 : -width / 2;
+            const QRectF r = info.rect.adjusted(d, d, -d, -d);
+            const bool box = info.type == QPsdAbstractLayerItem::PathInfo::Rectangle
+                             || info.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle;
             if (isEllipse) {
-                const qreal d = alignment == QPsdShapeLayerItem::StrokeInside ? width / 2 : -width / 2;
-                const QRectF r = info.rect.adjusted(d, d, -d, -d);
                 if (r.width() > 0 && r.height() > 0)
                     strokePath.addEllipse(r);
+            } else if (box) {
+                // A box (a gradient stroke, outputShape) is stroked along
+                // the box moved by half the width; its corner radius moves
+                // with it, a square corner stays square
+                const qreal radius = info.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle && info.radius > 0
+                                             ? qMax<qreal>(0, info.radius - d) : 0;
+                if (r.width() > 0 && r.height() > 0) {
+                    if (radius > 0)
+                        strokePath.addRoundedRect(r, radius, radius);
+                    else
+                        strokePath.addRect(r);
+                }
             } else {
                 reportUnsupported(shape, alignment == QPsdShapeLayerItem::StrokeInside
                                              ? u"stroke alignment Inside"_s : u"stroke alignment Outside"_s);
             }
         }
-        stroke << u"lv_draw_vector_dsc_set_stroke_color(dsc, %1);"_s.arg(hex(pen.color()));
-        stroke << u"lv_draw_vector_dsc_set_stroke_opa(dsc, %1);"_s.arg(pen.color().alpha());
+        // A linear or radial gradient stroke (outputShape leaves out the
+        // others); its stops carry the stroke's opacity
+        const QGradient *penGradient = pen.brush().gradient();
+        if (penGradient && (penGradient->type() == QGradient::LinearGradient
+                            || penGradient->type() == QGradient::RadialGradient)) {
+            setGradient(&stroke, penGradient, u"stroke"_s, u"stroke_stops"_s);
+        } else {
+            stroke << u"lv_draw_vector_dsc_set_stroke_color(dsc, %1);"_s.arg(hex(pen.color()));
+            stroke << u"lv_draw_vector_dsc_set_stroke_opa(dsc, %1);"_s.arg(pen.color().alpha());
+        }
         stroke << u"lv_draw_vector_dsc_set_stroke_width(dsc, %1);"_s.arg(lvglFloat(width));
         if (pen.capStyle() == Qt::RoundCap)
             stroke << u"lv_draw_vector_dsc_set_stroke_cap(dsc, LV_VECTOR_STROKE_CAP_ROUND);"_s;
@@ -3844,6 +3905,9 @@ void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, c
     body << u"lv_vector_path_delete(path);"_s;
     body << u"lv_draw_vector_dsc_delete(dsc);"_s;
     body << u"lv_canvas_finish_layer($obj, &layer);"_s;
+    // The vector draw leaves premultiplied pixels: the canvas is blended
+    // as such, else its alpha is lost
+    body << u"buf->header.cf = LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED;"_s;
     for (const QString &line : std::as_const(body))
         out << u"    "_s + line;
     out << u"}"_s;

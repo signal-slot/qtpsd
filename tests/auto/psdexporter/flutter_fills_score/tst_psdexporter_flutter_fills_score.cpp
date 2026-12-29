@@ -77,11 +77,11 @@ static const Row rows[] = {
     {"fill/multiple_solid_colors.psd", 98.5},
     {"fill/opacity.psd", 98.5},
     {"fill/opacity_1.psd", 98.5},
-    {"fill/pattern.psd", 0}, // scores ~0 (smoke only): diamond gradient / pattern fill not matched
-    {"fill/pattern_angle_0.psd", 40.67},
-    {"fill/pattern_angle_30.psd", 56.99},
-    {"fill/pattern_angle_45_scale_50.psd", 86.34},
-    {"fill/pattern_angle_negative_scale_200.psd", 35.16},
+    {"fill/pattern.psd", 98.5}, // drawn natively by QtPsdPattern; measured 100.00 on 2026-12-29
+    {"fill/pattern_angle_0.psd", 98.5},
+    {"fill/pattern_angle_30.psd", 98.48},
+    {"fill/pattern_angle_45_scale_50.psd", 98.42},
+    {"fill/pattern_angle_negative_scale_200.psd", 98.48},
     {"fill/solid_color_fill.psd", 98.5},
     {"fill/vs_opacity.psd", 98.5},
     {"shape/circle.psd", 98.5},
@@ -95,14 +95,14 @@ static const Row rows[] = {
     {"shape/multiple_paths.psd", 98.5},
     {"shape/no_fill.psd", 98.5},
     {"shape/path_bezier.psd", 98.5},
-    {"shape/pattern_fill_angle.psd", 58.37},
+    {"shape/pattern_fill_angle.psd", 98.47},
     {"shape/rect_full.psd", 98.5},
     {"shape/rect_small.psd", 98.5},
     {"shape/saved_path.psd", 98.5},
     {"shape/square.psd", 98.5},
     {"shape/stroke_gradient.psd", 99.0},
     {"shape/stroke_gradient_perceptual.psd", 99.0}, // gradient vector stroke drawn natively with QtPsdStroke
-    {"shape/stroke_pattern_angle.psd", 87.95},
+    {"shape/stroke_pattern_angle.psd", 98.44},
     {"shape/vector_stroke.psd", 98.5},
 };
 

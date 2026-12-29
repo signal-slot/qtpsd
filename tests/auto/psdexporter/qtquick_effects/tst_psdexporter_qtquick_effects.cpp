@@ -40,8 +40,6 @@ private slots:
     void initTestCase();
     void colorOverlay();
     void multipleEffects();
-    void shapeFrfxStroke_data();
-    void shapeFrfxStroke();
     void insideStroke();
 
 private:
@@ -261,9 +259,11 @@ void tst_QtQuickEffects::colorOverlay()
     const QString dir = exportPsd("color_overlay", out);
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
-    // The overlay is a native colorization of the layer image
-    QCOMPARE(qml.count("colorization: 1"), 1);
-    QVERIFY2(qml.contains("colorizationColor: \"#ffff0080\""), qPrintable(qml));
+    // The overlay replaces the colour of the layer image with a shader
+    // (MultiEffect colorization would tint by luminance)
+    QVERIFY(!qml.contains("colorization"));
+    QCOMPARE(qml.count("fragmentShader: \"coloroverlay.frag.qsb\""), 1);
+    QVERIFY2(qml.contains("property color overlayColor: \"#ff0080\""), qPrintable(qml));
     QVERIFY(qml.contains("images/color_overlay_layer.png"));
     QVERIFY2(m_reported.isEmpty(), qPrintable(reportedText()));
 
@@ -274,8 +274,9 @@ void tst_QtQuickEffects::colorOverlay()
     const QPoint center(png.width() / 2, png.height() / 2);
     QCOMPARE(png.pixelColor(center).rgb(), layer->image().pixelColor(center).rgb());
     QVERIFY(png.pixelColor(center).rgb() != QColor(0xff, 0x00, 0x80).rgb());
-    // No render comparison: MultiEffect colorization is not Photoshop's color
-    // overlay, and the software backend cannot run MultiEffect at all.
+    // No render comparison: the software backend cannot run the shader (the
+    // score is measured by measure_exporter_similarity.sh and the structure
+    // by tst_psdexporter_qtquick_color_overlay).
 }
 
 void tst_QtQuickEffects::multipleEffects()
@@ -288,15 +289,15 @@ void tst_QtQuickEffects::multipleEffects()
     // Drop shadow, color overlay and solid stroke are all native
     QVERIFY2(m_reported.isEmpty(), qPrintable(reportedText()));
     // The stroke wrapper carries the shadow exactly once, the image inside
-    // it the colorization exactly once.
+    // it the colour overlay shader exactly once.
     QCOMPARE(qml.count("shadowEnabled: true"), 1);
-    QCOMPARE(qml.count("colorization: 1"), 1);
+    QCOMPARE(qml.count("fragmentShader: \"coloroverlay.frag.qsb\""), 1);
     const qsizetype wrapper = qml.indexOf("Rectangle {"_L1);
     const qsizetype image = qml.indexOf("source: \"images/multi_effect.png\""_L1);
     QVERIFY(wrapper >= 0 && image > wrapper);
     // layer.effect is written after the children: the colorization inside
     // the Image block, the shadow after it, in the wrapper's block
-    const qsizetype colorization = qml.indexOf("colorization: 1"_L1);
+    const qsizetype colorization = qml.indexOf("fragmentShader: \"coloroverlay.frag.qsb\""_L1);
     QVERIFY2(colorization > image && qml.indexOf("shadowEnabled: true"_L1) > colorization,
              qPrintable(qml));
     QVERIFY2(qml.indexOf("}"_L1, image) > colorization, qPrintable(qml));
@@ -355,37 +356,6 @@ void tst_QtQuickEffects::checkShapeKept(const QString &name, const QPsdAbstractL
     QVERIFY2(isNear(center, fill, 8), qPrintable(center.name() + u" vs "_s + fill.name()));
 }
 
-// Photoshop stroke effects (FrFX) on shape layers: Qt Quick has no item for
-// gradient strokes. The stroke is left out and reported; the shape and its
-// fill stay native. A pattern stroke effect (stroke_pattern_angle) is tiled
-// natively in the stroke ring; tests/auto/psdexporter/qtquick_pattern_path
-// covers it.
-void tst_QtQuickEffects::shapeFrfxStroke_data()
-{
-    QTest::addColumn<QString>("name");
-    QTest::addColumn<QString>("attribute");
-    QTest::newRow("stroke_gradient_stripes") << u"stroke_gradient_stripes"_s << u"gradient stroke effect"_s;
-    QTest::newRow("stroke_gradient_smooth") << u"stroke_gradient_smooth"_s << u"gradient stroke effect"_s;
-}
-
-void tst_QtQuickEffects::shapeFrfxStroke()
-{
-    QFETCH(QString, name);
-    QFETCH(QString, attribute);
-
-    // Facts decoded from the Photoshop file: a shape layer whose only
-    // stroke is a layer-effect stroke (no vector stroke)
-    QPsdGuiLayerTreeItemModel model;
-    model.load(m_zoo + "/" + name + ".psd");
-    const auto *layer = findLayer(model, [](const QPsdAbstractLayerItem *item) {
-        return item->type() == QPsdAbstractLayerItem::Shape && firstStroke(item);
-    });
-    QVERIFY(layer);
-    QVERIFY(firstStroke(layer)->fillType() != QPsdBorder::Solid);
-    QCOMPARE(static_cast<const QPsdShapeLayerItem *>(layer)->pen().style(), Qt::NoPen);
-
-    checkShapeKept(name, layer, attribute);
-}
 
 // The pattern overlay of a vector shape (pattern_overlay_angle) is tiled
 // natively; tests/auto/psdexporter/qtquick_pattern_path covers it.

@@ -10,11 +10,12 @@
 using namespace Qt::StringLiterals;
 
 // LVGL borders are one colour, so a shape layer whose stroke is painted with a
-// gradient keeps its native lv_obj (and its fill) at the layer's place
-// without a border; the stroke is left out and reported as "gradient
-// stroke", and no image of the layer is generated (owner, 2026-12-23: what
-// LVGL cannot express stays unsupported). Fixtures: psd-zoo
-// shape/stroke_gradient*.psd.
+// linear or radial gradient is drawn natively with LVGL's vector drawing: an
+// lv_canvas at the layer's place whose generated code fills the shape and
+// strokes it with an lv_draw_vector stroke gradient. That is draw commands,
+// not an image: no image of the layer is generated, and the stroke is not
+// reported (owner, 2026-12-23: only what LVGL cannot express stays
+// unsupported). Fixtures: psd-zoo shape/stroke_gradient*.psd.
 
 namespace {
 
@@ -97,10 +98,10 @@ void tst_PsdExporterLvglStrokeGradient::strokeGradient()
     // No colour border stands in for the gradient stroke
     QVERIFY2(!code.contains(u"lv_obj_set_style_border_color"_s), "a colour border is left in the output");
 
-    // The shape is kept: an lv_obj at the layer's place
-    static const QRegularExpression objRe(u"lv_obj_t \\* (\\w+) = lv_obj_create\\("_s);
+    // The shape is kept: an lv_canvas at the layer's place
+    static const QRegularExpression canvasRe(u"lv_obj_t \\* (\\w+) = lv_canvas_create\\("_s);
     bool kept = false;
-    for (auto it = objRe.globalMatch(code); it.hasNext();) {
+    for (auto it = canvasRe.globalMatch(code); it.hasNext();) {
         const QString var = it.next().captured(1);
         const QRegularExpression posRe(u"lv_obj_set_pos\\(%1, (-?\\d+), (-?\\d+)\\)"_s.arg(var));
         const auto pm = posRe.match(code);
@@ -109,16 +110,26 @@ void tst_PsdExporterLvglStrokeGradient::strokeGradient()
             break;
         }
     }
-    QVERIFY2(kept, qPrintable(u"no lv_obj for the gradient stroke layer:\n"_s + code));
+    QVERIFY2(kept, qPrintable(u"no lv_canvas for the gradient stroke layer:\n"_s + code));
+
+    // The stroke is a vector stroke gradient with its stops
+    QVERIFY2(code.contains(u"lv_draw_vector_dsc_set_stroke_linear_gradient(dsc, "_s)
+                 || code.contains(u"lv_draw_vector_dsc_set_stroke_radial_gradient(dsc, "_s),
+             qPrintable(code));
+    QVERIFY2(code.contains(u"lv_draw_vector_dsc_set_stroke_gradient_color_stops(dsc, stroke_stops, "_s),
+             qPrintable(code));
+    QVERIFY2(!code.contains(u"lv_draw_vector_dsc_set_stroke_color("_s), qPrintable(code));
+    // The canvas keeps its alpha
+    QVERIFY2(code.contains(u"buf->header.cf = LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED;"_s), qPrintable(code));
 
     // No image is generated for it: only the image layers have one
     QCOMPARE(code.count(u"lv_image_create("_s), imageLayers);
     const QStringList pngs = QDir(dir.filePath(u"images"_s)).entryList({ u"*.png"_s }, QDir::Files);
     QVERIFY2(pngs.size() <= imageLayers, qPrintable(pngs.join(u", "_s)));
 
-    // The stroke is reported
-    const QPsdExporterPlugin::UnsupportedAttribute expected { shapeName, u"gradient stroke"_s };
-    QVERIFY2(plugin->unsupportedAttributes().contains(expected), qPrintable(shapeName));
+    // The stroke is drawn, so it is not reported
+    const QPsdExporterPlugin::UnsupportedAttribute omitted { shapeName, u"gradient stroke"_s };
+    QVERIFY2(!plugin->unsupportedAttributes().contains(omitted), qPrintable(shapeName));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglStrokeGradient)
