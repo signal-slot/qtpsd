@@ -354,7 +354,7 @@ void tst_ReactNativeTextParagraph::zooStructure()
     for (const QString &name : texts) {
         const QString block = styleBlock(tsx, name);
         QVERIFY2(block.contains(u"lineHeight:"_s), qPrintable(name + block));
-        QVERIFY2(block.contains(u"textAlign: 'left'"_s), qPrintable(name + block));
+        QVERIFY2(block.contains(u"textAlign: 'left'"_s), qPrintable(name + block + u"\n"_s + tsx));
     }
     // Justify-all: the last line is stretched too
     if (file.endsWith(u"justify_all.psd"_s) || file.endsWith(u"align_justify.psd"_s)) {
@@ -432,7 +432,7 @@ void tst_ReactNativeTextParagraph::boxIndentsAndSpacing()
 {
     QTemporaryDir dir;
     const QString psd = writeParagraphText(dir.path(),
-        u"First paragraph that is long enough to wrap onto a second line in the box\rSecond paragraph"_s,
+        u"First paragraph that is long enough to wrap onto a second line in the box\rSecond"_s,
         "/FirstLineIndent\n12.0\n/StartIndent\n10.0\n/EndIndent\n6.0\n/SpaceBefore\n8.0\n/SpaceAfter\n4.0\n");
     QVERIFY(!psd.isEmpty());
     QTemporaryDir out;
@@ -442,8 +442,10 @@ void tst_ReactNativeTextParagraph::boxIndentsAndSpacing()
 
     const QStringList texts = columnTexts(e.code);
     // First line, rest of the first paragraph, second paragraph's first
-    // line (a one-line paragraph: no rest)
-    QCOMPARE(texts.size(), 3);
+    // line (a one-line paragraph: no rest). The second paragraph is one short
+    // word so that it stays on one line in any face Qt picks on the host
+    // (up to 1 em per glyph: 6 x 14 px within the 192 px of the first line)
+    QVERIFY2(texts.size() == 3, qPrintable(texts.join(u", "_s) + u"\n"_s + e.code));
     const QString firstLine = styleBlock(e.code, texts.at(0));
     QVERIFY2(firstLine.contains(u"marginLeft: 22,"_s), qPrintable(firstLine));
     QVERIFY2(!firstLine.contains(u"marginTop"_s), qPrintable(firstLine));
@@ -456,7 +458,7 @@ void tst_ReactNativeTextParagraph::boxIndentsAndSpacing()
     QVERIFY2(second.contains(u"marginLeft: 22,"_s), qPrintable(second));
     // The first line holds the start of the text, the rest the remainder
     QVERIFY(e.code.contains(u"{'First paragraph"_s));
-    QVERIFY(e.code.contains(u"{'Second paragraph'}"_s));
+    QVERIFY2(e.code.contains(u"{'Second'}"_s), qPrintable(e.code));
 }
 
 // Only a first-line indent: the second paragraph is set the same way
@@ -470,7 +472,7 @@ void tst_ReactNativeTextParagraph::boxFirstLineIndentOnly()
     QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
     QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
     const QStringList texts = columnTexts(e.code);
-    QCOMPARE(texts.size(), 2);
+    QVERIFY2(texts.size() == 2, qPrintable(texts.join(u", "_s) + u"\n"_s + e.code));
     for (const QString &name : texts) {
         const QString block = styleBlock(e.code, name);
         QVERIFY2(block.contains(u"marginLeft: 16,"_s), qPrintable(block));
@@ -494,11 +496,11 @@ void tst_ReactNativeTextParagraph::boxJustifyLastRight()
     const QStringList texts = columnTexts(e.code);
     QVERIFY2(texts.size() >= 2, qPrintable(e.code));
     for (qsizetype i = 0; i + 1 < texts.size(); ++i)
-        QVERIFY2(styleBlock(e.code, texts.at(i)).contains(u"textAlign: 'left'"_s), qPrintable(texts.at(i)));
+        QVERIFY2(styleBlock(e.code, texts.at(i)).contains(u"textAlign: 'left'"_s), qPrintable(texts.at(i) + u"\n"_s + e.code));
     const QString last = styleBlock(e.code, texts.last());
-    QVERIFY2(last.contains(u"textAlign: 'right'"_s), qPrintable(last));
+    QVERIFY2(last.contains(u"textAlign: 'right'"_s), qPrintable(last + u"\n"_s + e.code));
     // The right-aligned last line is exactly as wide as the box
-    QVERIFY2(last.contains(u"width: 220,"_s), qPrintable(last));
+    QVERIFY2(last.contains(u"width: 220,"_s), qPrintable(last + u"\n"_s + e.code));
     QVERIFY(e.code.contains(u"letterSpacing"_s));
 }
 
@@ -511,7 +513,7 @@ void tst_ReactNativeTextParagraph::boxLeftAlignedStaysOneText()
     QTemporaryDir out;
     const FixtureExport e = exportFixture(psd, &out);
     QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
-    QVERIFY(columnTexts(e.code).isEmpty());
+    QVERIFY2(columnTexts(e.code).isEmpty(), qPrintable(e.code));
     QVERIFY2(e.code.contains(u"{'One\\nTwo'}"_s), qPrintable(e.code));
     QVERIFY2(e.code.contains(u"width: 220,"_s), qPrintable(e.code));
 }
