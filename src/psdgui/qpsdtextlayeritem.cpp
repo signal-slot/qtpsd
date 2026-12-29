@@ -13,6 +13,7 @@
 #include <QtPsdCore/QPsdTypeToolObjectSetting>
 #include <QtPsdCore/QPsdEngineDataParser>
 #include <QtPsdCore/QPsdEnum>
+#include <QtPsdCore/QPsdUnitFloat>
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,7 @@ public:
     QPointF textOrigin; // Text baseline anchor (tx, ty from transform)
     QList<qsizetype> softLineBreaks;
     bool warped = false;
+    QPsdTextWarp textWarp;
     bool antialiased = true;
     QPsdTextLayerItem::AntiAliasMethod antiAliasMethod = QPsdTextLayerItem::AntiAliasMethod::Other;
     bool fractionalWidths = true;
@@ -59,6 +61,26 @@ public:
         return { std::hypot(t.m11(), t.m12()), std::hypot(t.m21(), t.m22()) };
     }
 };
+
+namespace {
+// The untransformed 'bounds' rectangle of the TySh text descriptor (the
+// advance width, ascent to descent, in text space): the box a text warp
+// maps. Falls back to the rectangle stored after the warp descriptor.
+QRectF textWarpBox(const QPsdTypeToolObjectSetting &tysh)
+{
+    const auto textData = tysh.textData().data();
+    if (!textData.contains("bounds"))
+        return tysh.rectF();
+    const auto bounds = textData.value("bounds").value<QPsdDescriptor>().data();
+    auto number = [&](const char *key) {
+        const QVariant value = bounds.value(key);
+        if (value.metaType() == QMetaType::fromType<QPsdUnitFloat>())
+            return value.value<QPsdUnitFloat>().value();
+        return value.toDouble();
+    };
+    return QRectF(QPointF(number("Left"), number("Top ")), QPointF(number("Rght"), number("Btom")));
+}
+} // namespace
 
 namespace {
 // Photoshop's gap between the widest marker of a list and the item text,
@@ -218,6 +240,8 @@ QPsdTextLayerItem::QPsdTextLayerItem(const QPsdLayerRecord &record, const QPsdTe
     if (warpDescriptor.contains("warpStyle")) {
         const auto warpStyle = warpDescriptor.value("warpStyle").value<QPsdEnum>().value();
         d->warped = !warpStyle.isEmpty() && warpStyle != "warpNone";
+        // The warp maps the untransformed 'bounds' of the text descriptor
+        d->textWarp = QPsdTextWarp(tysh.warpData(), textWarpBox(tysh));
     }
     const auto textData = tysh.textData();
     const auto antialias = textData.data().value("AntA");
@@ -666,6 +690,11 @@ QRectF QPsdTextLayerItem::bounds() const {
 
 QPsdTextLayerItem::TextType QPsdTextLayerItem::textType() const {
     return d->textType;
+}
+
+QPsdTextWarp QPsdTextLayerItem::textWarp() const
+{
+    return d->textWarp;
 }
 
 bool QPsdTextLayerItem::isWarped() const {
