@@ -117,7 +117,7 @@ void tst_PsdExporterSlintStrokeGradient::strokeGradient()
 
     QFile f(dir.filePath(u"MainWindow.slint"_s));
     QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
-    const QString slint = QString::fromUtf8(f.readAll());
+    const QString slint = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     QVERIFY(plugin->unsupportedAttributes().contains(
         QPsdExporterPlugin::UnsupportedAttribute { layerName, u"gradient stroke"_s }));

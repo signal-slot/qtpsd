@@ -132,12 +132,12 @@ bool tst_PsdExporterSlintBake::exportTo(const QPsdExporterTreeItemModel &model, 
     QFile slintFile(dir.filePath(u"MainWindow.slint"_s));
     if (!slintFile.open(QIODevice::ReadOnly | QIODevice::Text))
         return false;
-    out->slint = QString::fromUtf8(slintFile.readAll());
+    out->slint = QString::fromUtf8(slintFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     out->images = QDir(dir.filePath(u"images"_s)).entryList(QDir::Files);
     out->reports = plugin->unsupportedAttributes();
     QFile report(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     if (report.open(QIODevice::ReadOnly | QIODevice::Text))
-        out->reportLines = QString::fromUtf8(report.readAll()).split(u'\n', Qt::SkipEmptyParts);
+        out->reportLines = QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n', Qt::SkipEmptyParts);
     return true;
 }
 

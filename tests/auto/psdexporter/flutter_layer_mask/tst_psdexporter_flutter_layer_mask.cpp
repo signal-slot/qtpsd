@@ -182,7 +182,7 @@ bool tst_FlutterLayerMask::exportPsd(const QString &file, Export *out)
     QFile dartFile(out->dir + "/main_window.dart");
     if (!dartFile.open(QIODevice::ReadOnly))
         return false;
-    out->dart = QString::fromUtf8(dartFile.readAll());
+    out->dart = QString::fromUtf8(dartFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     return true;
 }
 
@@ -317,7 +317,7 @@ void tst_FlutterLayerMask::disabledMask()
     QVERIFY(QPsdExporterPlugin::plugin("Flutter")->exportTo(&model, dir, config));
     QFile dartFile(dir + "/main_window.dart");
     QVERIFY(dartFile.open(QIODevice::ReadOnly));
-    const QString dart = QString::fromUtf8(dartFile.readAll());
+    const QString dart = QString::fromUtf8(dartFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QVERIFY(!dart.contains("PsdMaskApply("));
 }
 

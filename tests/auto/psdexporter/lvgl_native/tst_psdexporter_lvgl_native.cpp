@@ -244,7 +244,7 @@ QString tst_PsdExporterLvglNative::exportFile(const QString &rel, const QDir &ou
     QFile f(out.filePath("main_screen.c"));
     if (!f.open(QFile::ReadOnly))
         return {};
-    return QString::fromUtf8(f.readAll());
+    return QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 qreal tst_PsdExporterLvglNative::similarity(const QImage &a, const QImage &b)

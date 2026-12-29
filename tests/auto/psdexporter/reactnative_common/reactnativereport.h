@@ -38,7 +38,7 @@ inline QString reportFile(const QString &exportDir)
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
     QStringList lines;
-    const QStringList fileLines = QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts);
+    const QStringList fileLines = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n', Qt::SkipEmptyParts);
     for (const QString &line : fileLines) {
         const qsizetype tab = line.indexOf(u'\t');
         lines.append(u"layer '%1': %2"_s.arg(line.left(tab), line.mid(tab + 1)));

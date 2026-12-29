@@ -105,7 +105,7 @@ QString tst_PsdExporterSlintNative::exportFile(const QString &file, QTemporaryDi
     QFile f(dir.filePath(u"MainWindow.slint"_s));
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
-    return QString::fromUtf8(f.readAll());
+    return QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 // Image layers of the document (top level)

@@ -164,7 +164,7 @@ void tst_PsdExporterLvglTextRaster::textRaster()
     QVERIFY(QPsdExporterPlugin::plugin("LVGL")->exportTo(&model, dir.absolutePath(), config));
     QFile file(dir.filePath(u"main_screen.c"_s));
     QVERIFY(file.open(QFile::ReadOnly));
-    const QString code = QString::fromUtf8(file.readAll());
+    const QString code = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     // The text layer is one lv_label; no lv_image shows it and no PNG of
     // its raster is written

@@ -113,6 +113,31 @@ jobs:
         run: |
           ctest --output-on-failure --timeout 1800 -E tst_psdexporter_similarity
 
+      # On Windows the log of a failed test shows only the wrapper's "execution
+      # failed" line, not the FAIL! lines of Qt Test. Run each failed test
+      # again with its Qt Test output written to a file (the wrapper script of
+      # qt_internal_add_test passes TESTARGS on) and print that file. This step
+      # only reports: the Test step above has already failed the job.
+      - name: Failed test output (Windows)
+        if: ${{ failure() && runner.os == 'Windows' }}
+        working-directory: build
+        env:
+          QT_QPA_PLATFORM: 'offscreen'
+        run: |
+          $list = 'Testing/Temporary/LastTestsFailed.log'
+          if (-not (Test-Path $list)) { Write-Host 'no list of failed tests'; exit 0 }
+          foreach ($entry in Get-Content $list) {
+            $name = ($entry -split ':', 2)[1]
+            if (-not $name) { continue }
+            $log = ((Join-Path $PWD "failed-$name.txt") -replace '\\', '/')
+            $env:TESTARGS = "-o $log,txt"
+            Write-Host "::group::Qt Test output of $name"
+            ctest --timeout 900 -R "^$name`$" 2>&1 | Out-Null
+            if (Test-Path $log) { Get-Content $log } else { Write-Host "no output file for $name" }
+            Write-Host '::endgroup::'
+          }
+          Remove-Item Env:TESTARGS
+
       # ctest shows nothing of a passing test: run the text guards again with
       # their output and keep the lines that say what this job measured
       # (SCORE), which face a guard skipped for (SKIP) and the totals.

@@ -78,7 +78,7 @@ bool tst_PsdExporterFlutterCaps::exportPsd()
     QFile f(m_dartPath);
     if (!f.open(QFile::ReadOnly))
         return false;
-    m_dart = QString::fromUtf8(f.readAll());
+    m_dart = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     return true;
 }
 

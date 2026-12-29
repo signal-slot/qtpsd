@@ -58,7 +58,7 @@ QString generatedQml(const QString &dir)
     while (it.hasNext()) {
         QFile f(it.next());
         if (f.open(QFile::ReadOnly))
-            code += QString::fromUtf8(f.readAll()) + u'\n';
+            code += QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")) + u'\n';
     }
     return code;
 }
@@ -68,7 +68,7 @@ QString readFile(const QString &path)
     QFile f(path);
     if (!f.open(QFile::ReadOnly))
         return {};
-    return QString::fromUtf8(f.readAll());
+    return QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 } // namespace

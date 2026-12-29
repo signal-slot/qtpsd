@@ -88,7 +88,7 @@ bool tst_PsdExporterImagesPolicy::runExport(const QString &psd, const QString &o
 static QByteArray readReport(const QString &dir)
 {
     QFile f(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
-    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    return f.open(QIODevice::ReadOnly) ? f.readAll().replace("\r\n", "\n") : QByteArray();
 }
 
 static void checkPixels(const QImage &image, const QColor &expected)

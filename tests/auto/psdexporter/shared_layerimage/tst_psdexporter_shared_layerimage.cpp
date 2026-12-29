@@ -296,7 +296,7 @@ void tst_PsdExporterSharedLayerImage::omitsAndReports()
     QCOMPARE(exporter.unsupportedAttributes(), expected);
     QFile report(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     QVERIFY(report.open(QIODevice::ReadOnly));
-    const QByteArray reportText = report.readAll();
+    const QByteArray reportText = report.readAll().replace("\r\n", "\n");
     QVERIFY(reportText.contains("Effects Pixel\tsatin effect\n"));
     QVERIFY(reportText.contains("Effects Pixel\tinner glow effect\n"));
     QVERIFY(reportText.contains("Effects Pixel\tgradient overlay effect\n"));
