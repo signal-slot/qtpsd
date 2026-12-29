@@ -64,6 +64,9 @@ Capture tools (environment variables; see tools/slint_capture/README.md):
                           <deps>/lvgl_capture_build/capture_env.sh, built when missing.
   QTPSD_QML_CAPTURE_SCRIPT, QTPSD_FLUTTER_CAPTURE_SCRIPT   as in the similarity test
                           (qtquick/flutter need their tools and an X display).
+                          A capture that is one uniform colour (e.g. grabbed before the
+                          scene rendered) is repeated serially with a longer delay after
+                          the parallel captures; this needs ImageMagick.
   REACTNATIVE_CAPTURE_HOME  Toolchain of scripts/reactnative2png.sh (node, react-native-web,
                           chrome-headless-shell). Default: <deps>/reactnative_capture,
                           installed by tools/reactnative_capture/prepare.sh when missing.
@@ -351,17 +354,30 @@ capture_retry() {
   fi
   return 1
 }
+type_of() {  # type_of <exporter>: the psdexporter --type, also the export directory name
+  case "$1" in
+    slint) echo Slint ;;
+    lvgl) echo LVGL ;;
+    qtquick) echo QtQuick ;;
+    flutter) echo Flutter ;;
+    reactnative) echo ReactNative ;;
+  esac
+}
+entry_of() {  # entry_of <exporter>: the exported file the capture script loads
+  case "$1" in
+    slint) echo MainWindow.slint ;;
+    lvgl) echo main_screen.c ;;
+    qtquick) echo MainWindow.ui.qml ;;
+    flutter) echo main_window.dart ;;
+    reactnative) echo components/MainScreen.tsx ;;
+  esac
+}
 export_one() {  # export_one <exporter> <relative psd path>; CMD_STR/PLUGIN_STR carry the arrays
   local e="$1" f="$2" type entry
   local -a cap_cmd qt_plugin_env
   eval "cap_cmd=(${CMD_STR}); qt_plugin_env=(${PLUGIN_STR})"
-  case "$e" in
-    slint) type=Slint; entry=MainWindow.slint ;;
-    lvgl) type=LVGL; entry=main_screen.c ;;
-    qtquick) type=QtQuick; entry=MainWindow.ui.qml ;;
-    flutter) type=Flutter; entry=main_window.dart ;;
-    reactnative) type=ReactNative; entry=components/MainScreen.tsx ;;
-  esac
+  type="$(type_of "$e")"
+  entry="$(entry_of "$e")"
   local rel="${f%.*}" odir="${exports_dir}/${f%.*}/${type}"
   local png="${images}/${e}/${source_id}/${rel}.png"
   local log="${out_dir}/logs/${e}.$(echo "${rel}" | tr '/' '_').log"
@@ -370,17 +386,74 @@ export_one() {  # export_one <exporter> <relative psd path>; CMD_STR/PLUGIN_STR 
     echo "   export failed: ${e} ${f}"; return 0
   fi
   [[ -f "${odir}/${entry}" ]] || { echo "   no ${entry}: ${e} ${f}"; return 0; }
-  case "$e" in
-    slint) capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
-    lvgl) capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
-    qtquick) QML_DISABLE_DISTANCE_FIELD=1 QML_CAPTURE_DELAY=2 capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
-    flutter) capture_retry "${log}" timeout -k 5 $((tmo * 3)) "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
-    reactnative) QTPSD_RN_CAPTURE_TIMEOUT=$((tmo * 3)) capture_retry "${log}" timeout -k 10 $((tmo * 3 + 15)) "${cap_cmd[@]}" "${odir}/${entry}" "${png}" || echo "   capture failed: ${e} ${f}" ;;
-  esac
+  if ! capture_one "${e}" "${odir}/${entry}" "${png}" "${log}" 0; then
+    echo "   capture failed: ${e} ${f}"
+  elif is_uniform "${png}"; then
+    echo "${f}" >> "${out_dir}/logs/uniform_${e}.txt"
+  fi
   return 0
 }
-export -f export_one run_env capture_retry
+# capture_one <exporter> <entry file> <png> <log> <retry 0|1>: one capture with the exporter's
+# command (cap_cmd of the caller). The retry waits longer before grabbing in the scripts that
+# have a capture delay (qml2png.sh, slint2png.sh).
+capture_one() {
+  local e="$1" in="$2" png="$3" log="$4" retry="$5"
+  local qml_delay=2 slint_delay="${SLINT_CAPTURE_DELAY:-}"
+  if (( retry )); then qml_delay=10; slint_delay=5; fi
+  case "$e" in
+    slint) SLINT_CAPTURE_DELAY="${slint_delay}" capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${in}" "${png}" ;;
+    lvgl) capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${in}" "${png}" ;;
+    qtquick) QML_DISABLE_DISTANCE_FIELD=1 QML_CAPTURE_DELAY="${qml_delay}" capture_retry "${log}" timeout -k 5 "${tmo}" "${cap_cmd[@]}" "${in}" "${png}" ;;
+    flutter) capture_retry "${log}" timeout -k 5 $((tmo * 3)) "${cap_cmd[@]}" "${in}" "${png}" ;;
+    reactnative) QTPSD_RN_CAPTURE_TIMEOUT=$((tmo * 3)) capture_retry "${log}" timeout -k 10 $((tmo * 3 + 15)) "${cap_cmd[@]}" "${in}" "${png}" ;;
+  esac
+}
+# is_uniform <png>: true when every pixel has the same colour. False when it cannot be told
+# (no ImageMagick). Large canvases exceed the default ImageMagick size limits, hence the policy.
+is_uniform() {
+  local -a identify=(identify)
+  command -v magick >/dev/null 2>&1 && identify=(magick identify)
+  [[ "$(MAGICK_CONFIGURE_PATH="${out_dir}/magick" "${identify[@]}" -format '%k' "$1" 2>/dev/null)" == "1" ]]
+}
+# retry_uniform <exporter>: a capture can be grabbed before a multi-pass effect chain has rendered.
+# Repeat the uniform captures one at a time with a longer delay. The repeated capture replaces the
+# first one only when it is not uniform; otherwise the score stays (real defect or uniform document).
+retry_uniform() {
+  local e="$1" f rel png log result
+  local list="${out_dir}/logs/uniform_${e}.txt"
+  [[ -s "${list}" ]] || return 0
+  local -a cap_cmd files
+  eval "cap_cmd=(${CMD_STR})"
+  mapfile -t files < <(LC_ALL=C sort "${list}")
+  echo "== retrying ${#files[@]} uniform ${e} capture(s) serially =="
+  for f in "${files[@]}"; do
+    rel="${f%.*}"
+    png="${images}/${e}/${source_id}/${rel}.png"
+    log="${out_dir}/logs/${e}.$(echo "${rel}" | tr '/' '_').log"
+    echo "== retry (uniform capture) ==" >> "${log}"
+    if ! capture_one "${e}" "${exports_dir}/${rel}/$(type_of "${e}")/$(entry_of "${e}")" "${png%.png}.retry.png" "${log}" 1 < /dev/null; then
+      result="retry failed, first capture kept"
+    elif is_uniform "${png%.png}.retry.png"; then
+      result="still uniform, first capture kept"
+    else
+      mv "${png%.png}.retry.png" "${png}"
+      result="rendered on retry"
+    fi
+    rm -f "${png%.png}.retry.png"
+    echo "   retried: ${e} ${f}: ${result}"
+  done
+}
+export -f export_one type_of entry_of capture_one is_uniform run_env capture_retry
 export exports_dir images source_id out_dir psdexporter_bin source_root tmo
+
+mkdir -p "${out_dir}/magick"
+cat > "${out_dir}/magick/policy.xml" <<'XML'
+<policymap>
+  <policy domain="resource" name="width" value="1GP"/>
+  <policy domain="resource" name="height" value="1GP"/>
+  <policy domain="resource" name="area" value="4GP"/>
+</policymap>
+XML
 
 for e in "${exp_list[@]}"; do
   echo "== export + capture: ${e} =="
@@ -394,7 +467,9 @@ for e in "${exp_list[@]}"; do
   esac
   plugin_str="$(printf '%q ' "${qt_plugin_env[@]}")"
   export CMD_STR="${cmd_str}" PLUGIN_STR="${plugin_str}"
+  rm -f "${out_dir}/logs/uniform_${e}.txt"
   xargs -a "${selected}" -d '\n' -P "${jobs}" -I{} bash -c 'export_one "$1" "$2"' _ "${e}" {}
+  retry_uniform "${e}"
 done
 
 # ---- Step 3: scores from the similarity test, report-only ------------------
