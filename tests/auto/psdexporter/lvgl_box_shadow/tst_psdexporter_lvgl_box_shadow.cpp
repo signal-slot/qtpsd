@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 // The LVGL exporter draws a drop shadow on a box-shaped shape layer (a
-// rectangle, a rounded rectangle or a circle) natively as LVGL's box shadow
-// (style_shadow_*) and no longer reports it; what the box shadow cannot draw
-// stays reported and nothing is drawn into an image.
+// rectangle, a rounded rectangle or a circle) and on an opaque pixel layer
+// natively as LVGL's box shadow (style_shadow_*) and no longer reports it;
+// what the box shadow cannot draw stays reported and nothing is drawn into an
+// image.
 //
 // No psd-zoo file has a box-shaped shape layer with a drop shadow (the
-// effect/ files put it on image layers, which stay reported). The drop
+// effect/ files put it on image layers, see pixelLayer()). The drop
 // shadow Photoshop stored in psd-zoo effect/drop_shadow.psd, as qtpsd
 // decodes it (QPsdAbstractLayerItem::dropShadow()), is therefore set on the
 // shape layer of a psd-zoo shape file. Only psd-zoo files are used.
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
+#include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
@@ -35,6 +37,8 @@ private slots:
     void photoshopShadowValues();
     void boxShadow_data();
     void boxShadow();
+    void pixelLayer_data();
+    void pixelLayer();
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
@@ -236,6 +240,118 @@ void tst_PsdExporterLvglBoxShadow::boxShadow()
         expect(u"opa"_s, u"191"_s);
         expect(u"color"_s, u"lv_color_hex(0x000000)"_s);
     }
+}
+
+void tst_PsdExporterLvglBoxShadow::pixelLayer_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("layer");
+    // Changes to the layer: opacity, fillOpacity, blend, hole, mask, and to
+    // its export hint: id, interactive
+    QTest::addColumn<QVariantMap>("change");
+    QTest::addColumn<bool>("drawn");
+
+    const QString file = u"effect/drop_shadow.psd"_s;
+    const QString layer = u"Drop Shadow Layer"_s;
+    QTest::newRow("opaque") << file << layer << QVariantMap() << true;
+    QTest::newRow("opacity") << file << layer << QVariantMap { { u"opacity"_s, 0.5 } } << true;
+    // The box shadow would show through the faded pixels
+    QTest::newRow("fill opacity") << file << layer << QVariantMap { { u"fillOpacity"_s, 0.5 } } << false;
+    // LVGL would blend the shadow with the layer's mode
+    QTest::newRow("multiply layer") << file << layer << QVariantMap { { u"blend"_s, u"mul "_s } } << false;
+    // The layer's alpha is not its box
+    QTest::newRow("transparent pixel") << file << layer << QVariantMap { { u"hole"_s, true } } << false;
+    QTest::newRow("mask") << file << layer << QVariantMap { { u"mask"_s, true } } << false;
+    // The stroke's container casts the shadow, as the stroked layer does
+    QTest::newRow("stroke") << u"effect/multiple_effects.psd"_s << QString() << QVariantMap() << true;
+    QTest::newRow("stroke and opacity") << u"effect/multiple_effects.psd"_s << QString()
+                                        << QVariantMap { { u"opacity"_s, 0.5 } } << true;
+    // The lv_button of an interactive layer is its box and would clip the
+    // shadow; without an id there is no button
+    const QVariantMap button { { u"id"_s, u"probe"_s }, { u"interactive"_s, true } };
+    QTest::newRow("interactive") << file << layer << button << false;
+    QTest::newRow("interactive stroke") << u"effect/multiple_effects.psd"_s << QString() << button << false;
+    QTest::newRow("interactive without id") << file << layer << QVariantMap { { u"interactive"_s, true } } << true;
+    QTest::newRow("id") << file << layer << QVariantMap { { u"id"_s, u"probe"_s } } << true;
+}
+
+// The drop shadow of a pixel layer, as Photoshop authored it
+void tst_PsdExporterLvglBoxShadow::pixelLayer()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, layer);
+    QFETCH(QVariantMap, change);
+    QFETCH(bool, drawn);
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(zoo(file));
+    const QModelIndex index = findLayer(model, [&](const QPsdAbstractLayerItem *item) {
+        return layer.isEmpty() ? !item->dropShadow().isEmpty() : item->name() == layer;
+    });
+    QVERIFY(index.isValid());
+    auto *item = const_cast<QPsdAbstractLayerItem *>(model.layerItem(index));
+    QCOMPARE(item->type(), QPsdAbstractLayerItem::Image);
+    if (change.contains(u"opacity"_s))
+        item->setOpacity(change.value(u"opacity"_s).toDouble());
+    if (change.contains(u"fillOpacity"_s))
+        item->setFillOpacity(change.value(u"fillOpacity"_s).toDouble());
+    if (change.contains(u"blend"_s)) {
+        QPsdLayerRecord record = item->record();
+        record.setBlendMode(QPsdBlend::from(change.value(u"blend"_s).toString().toLatin1()));
+        item->setRecord(record);
+    }
+    if (change.contains(u"hole"_s)) {
+        QImage image = item->image().convertToFormat(QImage::Format_ARGB32);
+        image.setPixelColor(image.width() / 2, image.height() / 2, Qt::transparent);
+        item->setImage(image);
+    }
+    if (change.contains(u"mask"_s)) {
+        QPsdAbstractLayerItem::PathInfo mask;
+        mask.type = QPsdAbstractLayerItem::PathInfo::Rectangle;
+        mask.rect = QRectF(0, 0, item->rect().width() / 2, item->rect().height());
+        item->setVectorMask(mask);
+    }
+    if (change.contains(u"id"_s) || change.contains(u"interactive"_s)) {
+        auto hint = model.layerHint(index);
+        hint.id = change.value(u"id"_s).toString();
+        hint.interactive = change.value(u"interactive"_s).toBool();
+        model.setLayerHint(index, hint);
+    }
+
+    auto exporter = QPsdExporterPlugin::plugin("LVGL");
+    QVERIFY(exporter);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    QFile f(tmp.filePath(u"main_screen.c"_s));
+    QVERIFY(f.open(QFile::ReadOnly));
+    const QString code = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
+
+    // Drawn or reported, never both and never neither
+    bool reported = false;
+    for (const auto &u : exporter->unsupportedAttributes())
+        reported |= u.layerName == item->name() && u.attribute == "drop shadow effect"_L1;
+    QCOMPARE(reported, !drawn);
+    // A touch area sets the width 0, which is no shadow
+    static const QRegularExpression width(u"lv_obj_set_style_shadow_width\\((\\w+), [1-9]"_s);
+    const auto match = width.match(code);
+    QCOMPARE(match.hasMatch(), drawn);
+    if (!drawn)
+        return;
+
+    // The shadow is on the box of the layer, or of the stroke around it
+    const QString var = match.captured(1);
+    const bool stroke = item->border() && item->border()->isEnable();
+    const QString block = objectBlock(code, var);
+    QVERIFY2(block.contains(stroke ? u"lv_obj_create(root)"_s : u"lv_image_create(root)"_s), qPrintable(block));
+    QCOMPARE(block.contains(u"lv_obj_set_style_border_width(%1, "_s.arg(var)), stroke);
+    // The layer opacity fades the layer and its shadow as a whole
+    QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(var)), change.contains(u"opacity"_s));
+    QVERIFY2(!code.contains(u"lv_obj_set_style_opa("_s), qPrintable(code));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglBoxShadow)
