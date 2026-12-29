@@ -21,7 +21,7 @@ namespace PA = PolicyAssert;
 namespace PF = PolicyFixtures;
 
 // Guard of the paragraph settings of React Native box (paragraph) text,
-// outputParagraphs() in src/plugins/psdexporter/reactnative/reactnative.cpp:
+// paragraphColumn() in src/plugins/psdexporter/reactnative/reactnative.cpp:
 //  - a justified paragraph is set line by line, each line a <Text> of its
 //    own with Photoshop's spacing (QPsdTextLayerItem::justifiedSpacing():
 //    the word gaps widen within the word spacing limit, else the letters
@@ -31,7 +31,10 @@ namespace PF = PolicyFixtures;
 //    first-line indent the margin of a first line set on its own, the space
 //    before / after a paragraph the top margin of the next one;
 //  - box text without any of that stays one <Text>, and so does point text
-//    (its paragraph settings stay reported).
+//    (its paragraph settings stay reported);
+//  - the column is made of the layer's finished <Text>: its <Text>s keep
+//    every text style of it, and the underline / strikethrough Rects are
+//    drawn once, on the lines of the column.
 // Nothing is rasterized. psd-zoo text/paragraph_indent and text/indent_lr
 // hold no indent (their engine data and the Photoshop composite agree:
 // every line starts at the frame's left edge), nor text/paragraph_spacing a
@@ -57,6 +60,9 @@ private slots:
     void boxFirstLineIndentOnly();
     void boxJustifyLastRight();
     void boxLeftAlignedStaysOneText();
+    void boxDecorationsFollowParagraphs();
+    void boxJustifiedDecorationSpansLine();
+    void boxColumnKeepsTextStyles();
     void pointTextKeepsReporting();
 };
 
@@ -148,8 +154,9 @@ const ZooRow zooRows[] = {
 // The text fixture: box (paragraph) text, or point text, with `text`
 // (paragraphs separated by '\r') and the paragraph properties `insert`
 // written into the engine data's ParagraphSheet before its Justification
+// `styleInsert`: character properties written into every style sheet
 QString writeParagraphText(const QString &dir, const QString &text, const QByteArray &insert,
-                           bool box = true, int justification = 0)
+                           bool box = true, int justification = 0, const QByteArray &styleInsert = {})
 {
     using namespace PF::detail;
     PF::CustomTextOptions o;
@@ -174,6 +181,13 @@ QString writeParagraphText(const QString &dir, const QString &text, const QByteA
     if (digit >= engine.size())
         return {};
     engine[digit] = char('0' + justification);
+    if (!styleInsert.isEmpty()) {
+        qsizetype style = engine.indexOf("/AutoKerning");
+        if (style < 0)
+            return {};
+        for (; style >= 0; style = engine.indexOf("/AutoKerning", style + styleInsert.size() + 1))
+            engine.insert(style, styleInsert);
+    }
     data.insert("EngineData", engine);
     textData.setData(data);
     setting.setTextData(textData);
@@ -208,6 +222,29 @@ FixtureExport exportFixture(const QString &psd, QTemporaryDir *out)
     if (r.images.size() != 1) {
         qWarning("images: %s", qPrintable(r.images.join(u", "_s)));
         ret.code.clear();
+    }
+    return ret;
+}
+
+// The decoration bars of the export (each an absolutely placed Svg holding a
+// Rect), in order: the Svg's left and top, and its width
+struct Bar {
+    int left;
+    int top;
+    int width;
+};
+
+QList<Bar> decorationBars(const QString &tsx)
+{
+    QList<Bar> ret;
+    static const QRegularExpression svgRe(u"<Svg width=\\{(\\d+)\\} height=\\{\\d+\\} style=\\{styles\\.(\\w+)\\}>\\s*<Rect "_s);
+    static const QRegularExpression leftRe(u"\\bleft: (-?\\d+),"_s);
+    static const QRegularExpression topRe(u"\\btop: (-?\\d+),"_s);
+    auto it = svgRe.globalMatch(tsx);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const QString block = styleBlock(tsx, m.captured(2));
+        ret.append({ leftRe.match(block).captured(1).toInt(), topRe.match(block).captured(1).toInt(), m.captured(1).toInt() });
     }
     return ret;
 }
@@ -516,6 +553,123 @@ void tst_ReactNativeTextParagraph::boxLeftAlignedStaysOneText()
     QVERIFY2(columnTexts(e.code).isEmpty(), qPrintable(e.code));
     QVERIFY2(e.code.contains(u"{'One\\nTwo'}"_s), qPrintable(e.code));
     QVERIFY2(e.code.contains(u"width: 220,"_s), qPrintable(e.code));
+}
+
+// The underline of box text set per paragraph is drawn once, by the Rects
+// (never by textDecorationLine as well), on the lines of the column: at the
+// first-line indent, at the left indent of the wrapped lines, and below the
+// paragraph spacing
+void tst_ReactNativeTextParagraph::boxDecorationsFollowParagraphs()
+{
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(),
+        u"First paragraph that is long enough to wrap onto a second line in the box\rSecond"_s,
+        "/FirstLineIndent\n12.0\n/StartIndent\n10.0\n/EndIndent\n6.0\n/SpaceBefore\n8.0\n/SpaceAfter\n4.0\n",
+        true, 0, "/Underline true\n");
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(!e.code.contains(u"textDecorationLine"_s), qPrintable(e.code));
+    QCOMPARE(columnTexts(e.code).size(), 3);
+
+    // The box is at x = 20: the first line of both paragraphs starts at
+    // 20 + 10 + 12, the wrapped lines at 20 + 10. The lines are 16.8 px
+    // apart (14 px, auto leading), the second paragraph 4 + 8 px further.
+    const QList<Bar> bars = decorationBars(e.code);
+    QVERIFY2(bars.size() >= 3, qPrintable(e.code));
+    QCOMPARE(bars.first().left, 42);
+    QCOMPARE(bars.last().left, 42);
+    for (qsizetype i = 1; i + 1 < bars.size(); ++i)
+        QCOMPARE(bars.at(i).left, 30);
+    for (qsizetype i = 1; i < bars.size(); ++i) {
+        const int step = bars.at(i).top - bars.at(i - 1).top;
+        if (i + 1 == bars.size())
+            QVERIFY2(step == 28 || step == 29, qPrintable(QString::number(step) + u'\n' + e.code));
+        else
+            QVERIFY2(step == 16 || step == 17, qPrintable(QString::number(step) + u'\n' + e.code));
+    }
+    // "Second": six glyphs of at most 1 em
+    QVERIFY2(bars.last().width <= 6 * 14, qPrintable(e.code));
+}
+
+// The strikethrough of a justified paragraph spans its stretched lines from
+// edge to edge of the box (220 px at x = 20), the last line its own width
+void tst_ReactNativeTextParagraph::boxJustifiedDecorationSpansLine()
+{
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(),
+        u"Justified text with enough words to wrap over a few lines of the box, ending short"_s,
+        QByteArray(), true, 3, "/Strikethrough true\n");
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(!e.code.contains(u"textDecorationLine"_s), qPrintable(e.code));
+
+    const QList<Bar> bars = decorationBars(e.code);
+    QVERIFY2(bars.size() >= 2, qPrintable(e.code));
+    QCOMPARE(bars.size(), columnTexts(e.code).size());
+    for (qsizetype i = 0; i < bars.size(); ++i) {
+        QCOMPARE(bars.at(i).left, 20);
+        if (i + 1 < bars.size())
+            QVERIFY2(bars.at(i).width == 220 || bars.at(i).width == 221, qPrintable(e.code));
+        else
+            QVERIFY2(bars.at(i).width < 220, qPrintable(e.code));
+    }
+}
+
+// The column is made of the finished <Text>, nothing is set anew: every
+// <Text> of the column has every text style the one <Text> of the same layer
+// without the paragraph setting has (here faux italic, tracking and a
+// leading), and the same attributes are reported
+void tst_ReactNativeTextParagraph::boxColumnKeepsTextStyles()
+{
+    const QByteArray style = "/FauxItalic true\n/Tracking 100\n/AutoLeading false\n/Leading 20.0\n";
+    QTemporaryDir dir;
+    QTemporaryDir plainDir;
+    const QString psd = writeParagraphText(dir.path(), u"Short one\rShort two"_s, "/FirstLineIndent\n16.0\n", true, 0, style);
+    const QString plainPsd = writeParagraphText(plainDir.path(), u"Short one\rShort two"_s, QByteArray(), true, 0, style);
+    QVERIFY(!psd.isEmpty() && !plainPsd.isEmpty());
+    QTemporaryDir out;
+    QTemporaryDir plainOut;
+    const FixtureExport e = exportFixture(psd, &out);
+    const FixtureExport plain = exportFixture(plainPsd, &plainOut);
+    QVERIFY2(!e.code.isEmpty() && !plain.code.isEmpty(), "export failed or wrote an image of its own");
+    QCOMPARE(e.reported, plain.reported);
+
+    static const QRegularExpression textRe(u"<Text style=\\{styles\\.(\\w+)\\}>"_s);
+    QVERIFY2(columnTexts(plain.code).isEmpty(), qPrintable(plain.code));
+    const auto one = textRe.match(plain.code);
+    QVERIFY2(one.hasMatch(), qPrintable(plain.code));
+    QStringList textStyles;
+    for (const QString &line : styleBlock(plain.code, one.captured(1)).split(u'\n', Qt::SkipEmptyParts)) {
+        const QString name = line.trimmed().section(u':', 0, 0);
+        static const QStringList box = { u"position"_s, u"left"_s, u"top"_s, u"width"_s, u"textAlign"_s };
+        if (!box.contains(name))
+            textStyles << line.trimmed();
+    }
+    QVERIFY2(textStyles.join(u' ').contains(u"lineHeight: 20,"_s), qPrintable(textStyles.join(u' ')));
+    QVERIFY2(textStyles.join(u' ').contains(u"letterSpacing: "_s), qPrintable(textStyles.join(u' ')));
+    QVERIFY2(textStyles.join(u' ').contains(u"fontStyle: 'italic',"_s), qPrintable(textStyles.join(u' ')));
+
+    const QStringList texts = columnTexts(e.code);
+    QCOMPARE(texts.size(), 2);
+    for (const QString &name : texts) {
+        QStringList block;
+        for (const QString &line : styleBlock(e.code, name).split(u'\n', Qt::SkipEmptyParts))
+            block << line.trimmed();
+        for (const QString &styleLine : std::as_const(textStyles))
+            QVERIFY2(block.contains(styleLine), qPrintable(styleLine + u'\n' + e.code));
+        // ... and nothing but the paragraph's own geometry on top of them
+        for (const QString &line : std::as_const(block)) {
+            const QString key = line.section(u':', 0, 0);
+            const bool geometry = key == "textAlign"_L1 || key == "marginLeft"_L1 || key == "width"_L1;
+            QVERIFY2(textStyles.contains(line) || geometry, qPrintable(line + u'\n' + e.code));
+        }
+    }
 }
 
 // Point text is not set per paragraph: its indents and spacing stay one

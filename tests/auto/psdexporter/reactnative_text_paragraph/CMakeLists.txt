@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
 
 # Paragraph settings of React Native box text: justification, indents,
-# paragraph spacing and alignment per paragraph (outputParagraphs()).
+# paragraph spacing and alignment per paragraph (paragraphColumn()).
 qt_internal_add_test(tst_psdexporter_reactnative_text_paragraph
     SOURCES
         tst_psdexporter_reactnative_text_paragraph.cpp
