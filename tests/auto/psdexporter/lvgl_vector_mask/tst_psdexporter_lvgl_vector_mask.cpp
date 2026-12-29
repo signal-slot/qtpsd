@@ -9,12 +9,13 @@
 
 using namespace Qt::StringLiterals;
 
-// Vector masks below full density (psd-zoo mask/vector_mask_density) or with
-// a feather (mask/vector_mask_feather) have no LVGL counterpart. What LVGL
-// cannot express stays unsupported (owner, 2026-12-23): the shape keeps its
-// native filled lv_obj with the hard mask shape, the density and the feather
-// are left out and reported, and no image is drawn for the layer. Hard
-// vector masks keep their native object without any report.
+// A flat shape's vector mask below full density (psd-zoo
+// mask/vector_mask_density) is its fill over the canvas at reduced opacity
+// under the shape, exactly and unreported. The feather of a flat box
+// (mask/vector_mask_feather) is LVGL's box shadow, close to Photoshop's
+// Gaussian but not equal, so it stays reported. No image is drawn for either
+// layer (owner, 2026-12-23). Hard vector masks keep their native object
+// without any report.
 class tst_PsdExporterLvglVectorMask : public QObject
 {
     Q_OBJECT
@@ -114,16 +115,17 @@ void tst_PsdExporterLvglVectorMask::softMaskStaysNative_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<QStringList>("attributes");
-    QTest::newRow("vector_mask_density") << u"mask/vector_mask_density.psd"_s
-                                         << QStringList { u"vector mask density"_s };
+    QTest::addColumn<int>("fills");
+    QTest::newRow("vector_mask_density") << u"mask/vector_mask_density.psd"_s << QStringList() << 2;
     QTest::newRow("vector_mask_feather") << u"mask/vector_mask_feather.psd"_s
-                                         << QStringList { u"vector mask feather"_s };
+                                         << QStringList { u"vector mask feather"_s } << 1;
 }
 
 void tst_PsdExporterLvglVectorMask::softMaskStaysNative()
 {
     QFETCH(QString, file);
     QFETCH(QStringList, attributes);
+    QFETCH(int, fills);
 
     const QString name = shapeName(file);
     QVERIFY2(!name.isEmpty(), qPrintable(file + u": no shape layer"_s));
@@ -133,8 +135,9 @@ void tst_PsdExporterLvglVectorMask::softMaskStaysNative()
     const auto objects = exportFile(file, &dir);
     QVERIFY2(!objects.isEmpty(), qPrintable(file + u": export failed"_s));
 
-    // Kept: the shape is a filled lv_obj with the hard mask shape; the only
-    // image is the background layer
+    // Kept: the shape is a filled lv_obj with the mask shape, with a density
+    // over a second one that fills the canvas; the only image is the
+    // background layer
     int images = 0;
     int filled = 0;
     for (const auto &o : objects) {
@@ -144,7 +147,7 @@ void tst_PsdExporterLvglVectorMask::softMaskStaysNative()
             ++filled;
     }
     QCOMPARE(images, 1);
-    QCOMPARE(filled, 1);
+    QCOMPARE(filled, fills);
     QCOMPARE(QDir(dir.filePath(u"images"_s)).entryList({ u"*.png"_s }, QDir::Files).size(), 1);
 
     // Reported, once each, and nothing else for this layer

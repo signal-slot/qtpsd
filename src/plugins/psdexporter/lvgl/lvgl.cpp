@@ -1187,7 +1187,11 @@ private:
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
-    // A rectangular layer mask or a hard vector mask of the layer at index
+    // The density and the feather of a flat shape's vector mask, composed
+    // around element (see the definitions)
+    bool outputMaskDensity(const QModelIndex &index, Element *element) const;
+    void outputMaskFeather(const QModelIndex &index, Element *element) const;
+    // A box-shaped layer mask or a hard vector mask of the layer at index
     // as a clipping parent of element (see the definition)
     void outputNativeMasks(const QModelIndex &index, Element *element) const;
     // What the output functions drew of the current layer's attributes,
@@ -2549,13 +2553,53 @@ struct LvglMaskBox {
         Other,      // soft, partial density or any other shape: no native form
     } kind = Other;
     QRect box;
+    int radius = 0; // of the box's corners; half its side is a circle
 };
+
+// The corner radius with which box (in mask's coordinates, the bounds of its
+// shown pixels) reproduces the antialiased mask, or -1 when none does. The
+// corners of radius r leave (4 - pi) * r * r of the box hidden, which gives
+// the radius; every pixel has to agree with that rounded box, up to the
+// difference between two antialiasings of the same edge.
+int lvglMaskCornerRadius(const QImage &mask, const QRect &box)
+{
+    constexpr int edgeTolerance = 48; // of 255; psb/layer_mask's circle: 32
+    double hidden = 0;
+    for (int y = box.top(); y <= box.bottom(); ++y) {
+        const uchar *line = mask.constScanLine(y);
+        for (int x = box.left(); x <= box.right(); ++x)
+            hidden += (255 - line[x]) / 255.0;
+    }
+    const int radius = qRound(std::sqrt(hidden / (4 - M_PI)));
+    if (radius <= 0 || 2 * radius > qMin(box.width(), box.height()))
+        return -1;
+    QImage rounded(box.size(), QImage::Format_Grayscale8);
+    if (rounded.isNull())
+        return -1;
+    rounded.fill(0);
+    QPainter painter(&rounded);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(Qt::white);
+    painter.drawRoundedRect(rounded.rect(), radius, radius);
+    painter.end();
+    for (int y = 0; y < box.height(); ++y) {
+        const uchar *line = mask.constScanLine(box.top() + y) + box.left();
+        const uchar *want = rounded.constScanLine(y);
+        for (int x = 0; x < box.width(); ++x) {
+            if (qAbs(line[x] - want[x]) > edgeTolerance)
+                return -1;
+        }
+    }
+    return radius;
+}
 
 // The layer mask of item as LVGL's clip box: a mask of fully shown and
 // fully hidden pixels whose shown pixels are one rectangle (or none) on a
-// hidden default, or a mask that shows every pixel. A mask with any other
-// value, a hole in a shown default, or a density below full (the hidden
-// part stays partly visible) has no native form.
+// hidden default, that rectangle with rounded corners or a circle, whose edge
+// is antialiased (lvglMaskCornerRadius), or a mask that shows every pixel. A
+// mask with any other value, a hole in a shown default, or a density below
+// full (the hidden part stays partly visible) has no native form.
 LvglMaskBox lvglLayerMaskBox(const QPsdAbstractLayerItem *item)
 {
     LvglMaskBox result;
@@ -2571,12 +2615,10 @@ LvglMaskBox lvglLayerMaskBox(const QPsdAbstractLayerItem *item)
     for (int y = 0; y < mask.height(); ++y) {
         const uchar *line = mask.constScanLine(y);
         for (int x = 0; x < mask.width(); ++x) {
-            if (line[x] == 255) {
+            if (line[x] != 0)
                 shown |= QRect(x, y, 1, 1);
+            if (line[x] == 255)
                 ++shownCount;
-            } else if (line[x] != 0) {
-                return result;
-            }
         }
     }
     if (defaultColor == 255) {
@@ -2585,10 +2627,15 @@ LvglMaskBox lvglLayerMaskBox(const QPsdAbstractLayerItem *item)
             result.kind = LvglMaskBox::RevealsAll;
         return result;
     }
-    if (shownCount != qint64(shown.width()) * shown.height())
-        return result; // the shown pixels are not one rectangle
     if (item->layerMaskDensity() < 255)
         return result;
+    if (shownCount != qint64(shown.width()) * shown.height()) {
+        // The shown pixels are not one rectangle
+        const int radius = lvglMaskCornerRadius(mask, shown);
+        if (radius < 0)
+            return result;
+        result.radius = radius;
+    }
     result.kind = LvglMaskBox::Box;
     result.box = shown.isEmpty() ? QRect(maskRect.topLeft(), QSize(0, 0)) : shown.translated(maskRect.topLeft());
     return result;
@@ -2632,7 +2679,7 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
     }
 
     // Layer masks are applied to the images of image layers; a shape or a
-    // label is clipped to a rectangular one (outputNativeMasks); a mask
+    // label is clipped to a box-shaped one (outputNativeMasks); a mask
     // that hides nothing changes nothing
     if (!item->layerMask().isNull() && !drawn.layerMask
         && (type == QPsdAbstractLayerItem::Text || type == QPsdAbstractLayerItem::Folder
@@ -3052,9 +3099,13 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
 
 // LVGL has no vector mask density below full or feather: an lv_obj (or an
 // image layer's lv_image) only shows the hard mask shape, or none at all.
-// The layer is drawn natively without them: a shape as outputShape() draws
-// it, its vector mask being its geometry, and the density and the feather
-// are left out and reported; an image layer as outputImage() draws it, with
+// Of a shape, whose vector mask is its geometry, both are composed natively
+// where the fill is one colour without a stroke, effects or a blur:
+// - density (outputMaskDensity): exactly, and not reported
+// - feather of a box (outputMaskFeather): as LVGL's box shadow, whose blur is
+//   not Photoshop's Gaussian to the last level, so it stays reported
+// Otherwise the shape is drawn as outputShape() draws it, without them, and
+// they are reported. An image layer is drawn as outputImage() draws it, with
 // the whole vector mask left out and reported. Nothing is drawn into an
 // image to imitate the soft mask.
 //
@@ -3073,11 +3124,13 @@ bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Elem
 
     switch (item->type()) {
     case QPsdAbstractLayerItem::Shape:
-        if (density < 255)
-            reportUnsupported(item, u"vector mask density"_s);
-        if (feather > 0)
-            reportUnsupported(item, u"vector mask feather"_s);
         outputShape(index, element);
+        if (feather > 0) {
+            outputMaskFeather(index, element);
+            reportUnsupported(item, u"vector mask feather"_s);
+        }
+        if (density < 255 && !outputMaskDensity(index, element))
+            reportUnsupported(item, u"vector mask density"_s);
         break;
     case QPsdAbstractLayerItem::Image:
         reportUnsupported(item, u"vector mask"_s);
@@ -3089,13 +3142,134 @@ bool QPsdExporterLvglPlugin::outputSoftVectorMask(const QModelIndex &index, Elem
     return true;
 }
 
+// Whether the shape layer is one colour without a stroke, effects or a blur
+static bool lvglIsFlatShape(const QPsdAbstractLayerItem *item)
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    return shape && shape->brush().style() == Qt::SolidPattern && shape->pen().style() == Qt::NoPen
+        && lvglLayerEffects(item).isEmpty() && item->layerBlur() <= 0;
+}
+
+// Photoshop's vector mask density D: a fill layer covers the canvas, inside
+// its mask with the layer's alpha a, outside it with ao = a * (1 - D). In
+// LVGL that is the fill over the whole canvas with ao and, above it, the
+// shape with as, chosen so that the two together give a inside:
+//     1 - (1 - ao) * (1 - as) = a
+// The two have one colour, so this is exact at any coverage of the shape's
+// edge. element, the shape's object, becomes a plain lv_obj over the canvas
+// that holds both and takes over its id (and its visibility and blend mode).
+// Returns false, leaving element untouched, for a shape that is not flat, a
+// blend mode drawn in several passes (which apply the opacity themselves) and
+// an interactive layer, whose touch area is the shape's box.
+bool QPsdExporterLvglPlugin::outputMaskDensity(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    const auto hint = model()->layerHint(index);
+    const auto recipe = nativeBlendMode(index).recipe;
+    if (!lvglIsFlatShape(item) || element->type.isEmpty() || (hint.interactive && !element->id.isEmpty())
+        || (recipe != BlendForm::None && recipe != BlendForm::Single))
+        return false;
+
+    const QColor color = static_cast<const QPsdShapeLayerItem *>(item)->brush().color();
+    const qreal inside = displayOpacity(item).value_or(1.0) * color.alphaF();
+    const qreal outside = inside * (255 - item->vectorMaskDensity()) / 255.0;
+    const qreal above = outside < 1 ? (inside - outside) / (1 - outside) : 0;
+
+    const QRect canvas(QPoint(0, 0), canvasSize());
+    const auto plain = [&](const QString &bgOpa) {
+        Element e;
+        e.type = "lv_obj";
+        outputRect(canvas, &e);
+        e.attributes.insert("style_bg_opa", bgOpa);
+        e.attributes.insert("style_border_width", "0");
+        e.attributes.insert("style_pad_all", "0");
+        e.attributes.insert("style_radius", "0");
+        e.attributes.insert("scrollbar_mode", "off");
+        return e;
+    };
+    Element fill = plain(QString::number(qRound(outside * 255)));
+    fill.attributes.insert("style_bg_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+
+    // The shape's own alpha stays in its fill
+    const int opa = color.alphaF() > 0 ? qRound(above / color.alphaF() * 255) : 255;
+    element->attributes.remove("style_opa");
+    if (opa < 255)
+        element->attributes.insert("style_opa", QString::number(opa));
+
+    Element parent = plain(u"0"_s);
+    parent.id = element->id;
+    element->id.clear();
+    parent.children.append(fill);
+    parent.children.append(*element);
+    *element = parent;
+    return true;
+}
+
+// LVGL blurs a box shadow of width w with two box filters of w / 2: a
+// triangle of variance w * w / 24, the Gaussian of Photoshop's feather
+// (its sigma, in pixels) for w = sqrt(24) * feather.
+constexpr double lvglFeatherShadowWidth = 4.898979;
+
+// The feather of a flat box as the box shadow, in the fill's colour, of a child.
+// LVGL leaves a shadow out under the object that casts it, so the child
+// stands beside the box and its shadow is moved back over it. element becomes
+// a plain lv_obj over all the blur reaches, which clips its child to that.
+// Any other shape, a blur wider than the box (LVGL's corners would overlap),
+// a blend mode drawn in several passes and an interactive layer, whose touch
+// area is the shape's box, keep the hard edge.
+void QPsdExporterLvglPlugin::outputMaskFeather(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    const auto hint = model()->layerHint(index);
+    const auto recipe = nativeBlendMode(index).recipe;
+    if (!lvglIsFlatShape(item) || element->type != "lv_obj"_L1 || !element->children.isEmpty()
+        || (hint.interactive && !element->id.isEmpty())
+        || (recipe != BlendForm::None && recipe != BlendForm::Single))
+        return;
+    const auto path = static_cast<const QPsdShapeLayerItem *>(item)->pathInfo();
+    if (path.type != QPsdAbstractLayerItem::PathInfo::Rectangle
+        && path.type != QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+        return;
+    // The mask's box as whole pixels, on the canvas
+    const QPoint topLeft(qRound(path.rect.left()), qRound(path.rect.top()));
+    const QSize size = QSize(qRound(path.rect.right()), qRound(path.rect.bottom()))
+        - QSize(topLeft.x(), topLeft.y());
+    const int width = qRound(lvglFeatherShadowWidth * item->vectorMaskFeather());
+    if (width <= 0 || width > qMin(size.width(), size.height()))
+        return;
+
+    const int reach = width / 2 + 1;
+    const int away = size.width() + width;
+    Element caster;
+    caster.type = "lv_obj";
+    outputRect(QRect(QPoint(reach - away, reach), size), &caster);
+    caster.attributes.insert("style_bg_color", element->attributes.value("style_bg_color"));
+    caster.attributes.insert("style_bg_opa", "0");
+    caster.attributes.insert("style_border_width", "0");
+    caster.attributes.insert("style_radius", element->attributes.value("style_radius", u"0"_s));
+    caster.attributes.insert("style_shadow_width", QString::number(width));
+    caster.attributes.insert("style_shadow_offset_x", QString::number(away));
+    caster.attributes.insert("style_shadow_color", element->attributes.value("style_bg_color"));
+    caster.attributes.insert("style_shadow_opa", element->attributes.value("style_bg_opa"));
+
+    outputRect(QRect(item->rect().topLeft() + topLeft, size).adjusted(-reach, -reach, reach, reach), element);
+    element->attributes.remove("style_bg_color");
+    element->attributes.insert("style_bg_opa", "0");
+    element->attributes.insert("style_radius", "0");
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("scrollable", "false");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->children.append(caster);
+}
+
 // LVGL clips children to their parent's box, rounded by style_radius when
 // style_clip_corner is set, and masks a parent's layer with the A8 image of
 // style_bitmap_mask_src. A mask the layer's own output does not carry
 // becomes such a clipping parent around element, a plain lv_obj that takes
 // over its id (and, as element, its visibility and blend mode):
-// - a layer mask of a shape or a label whose shown pixels are one rectangle
-//   (lvglLayerMaskBox): the parent's box is that rectangle; an image layer
+// - a layer mask of a shape or a label whose shown pixels are one rectangle,
+//   a rounded rectangle or a circle (lvglLayerMaskBox): the parent's box is
+//   that rectangle, with style_radius and style_clip_corner; an image layer
 //   has its layer mask in its pixels, a shape's vector mask is its geometry
 // - a hard vector mask (full density, no feather) of an image layer or a
 //   label: a rectangle is the parent's box, a rounded rectangle or a circle
@@ -3229,7 +3403,7 @@ void QPsdExporterLvglPlugin::outputNativeMasks(const QModelIndex &index, Element
         if (mask.kind == LvglMaskBox::RevealsAll) {
             drawn.layerMask = true;
         } else if (mask.kind == LvglMaskBox::Box) {
-            clip(mask.box, 0);
+            clip(mask.box, mask.radius);
             drawn.layerMask = true;
         }
     }
@@ -4053,8 +4227,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
 //   one solid color; a linear or radial gradient stroke is vector-drawn,
 //   see below, and reported where it cannot be)
 // - a diamond gradient fill (a texture brush), a hatch fill or a pattern fill
-// - a layer mask other than a rectangle (outputNativeMasks clips to one;
-//   an lv_obj has no raster mask)
+// - a layer mask other than a rectangle, a rounded one or a circle
+//   (outputNativeMasks clips to these; an lv_obj has no raster mask)
 // A non-square ellipse and any other custom vector path are drawn with LVGL's
 // vector drawing (outputVectorPath): an lv_canvas at the layer's bounds whose
 // generated code draws the path, which needs LV_USE_VECTOR_GRAPHIC. Only an
