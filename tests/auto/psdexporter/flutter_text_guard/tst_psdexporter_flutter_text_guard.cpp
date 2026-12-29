@@ -110,7 +110,7 @@ static const Row rows[] = {
     {"text/emoji.psd", 95},
     {"text/faux_bold.psd", 82},
     {"text/faux_italic.psd", 97},
-    {"text/horizontal_scale.psd", 88},
+    {"text/horizontal_scale.psd", 93},
     {"text/hyphenation.psd", 95},
     {"text/indent_lr.psd", 96},
     {"text/italic.psd", 94},
@@ -221,6 +221,18 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
         // A layer without any visible text (nobreak.psd) is still exported,
         // with the style of its first run
         const auto runs = text->runs();
+        // Scaled text is set at the larger scale times the size and
+        // squeezed back along the other axis by a Transform
+        qreal scaleFont = 1;
+        if (!runs.isEmpty()) {
+            const qreal sx = runs.first().horizontalScale;
+            const qreal sy = runs.first().verticalScale;
+            const bool same = std::all_of(runs.cbegin(), runs.cend(), [&](const QPsdTextLayerItem::Run &r) {
+                return qFuzzyCompare(r.horizontalScale, sx) && qFuzzyCompare(r.verticalScale, sy);
+            });
+            if (same && sx > 0 && sy > 0)
+                scaleFont = std::max(sx, sy);
+        }
         for (const auto &run : runs) {
             if (e.faceProblem.isEmpty())
                 e.faceProblem = TextFace::runMismatch(run, faces);
@@ -235,7 +247,7 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
             if (runText.isEmpty() && !(e.text.isEmpty() && &run == &runs.last() && e.sizes.isEmpty()))
                 continue;
             e.text += runText;
-            const QString size = QString::number(run.font.pointSizeF(), 'f', 2);
+            const QString size = QString::number(run.font.pointSizeF() * scaleFont, 'f', 2);
             const QString color = u"Color.fromARGB(%1, %2, %3, %4)"_s
                 .arg(run.color.alpha()).arg(run.color.red()).arg(run.color.green()).arg(run.color.blue());
             QString align = u"TextAlign.left"_s;
@@ -252,7 +264,7 @@ void tst_FlutterTextGuard::collectText(const QPsdExporterTreeItemModel &model, c
             }
             e.sizes.insert(size);
             if (syntheticSmallCaps && run.text != run.text.toUpper())
-                e.sizes.insert(QString::number(run.font.pointSizeF() * 0.8, 'f', 2));
+                e.sizes.insert(QString::number(run.font.pointSizeF() * scaleFont * 0.8, 'f', 2));
             e.colors.insert(color);
             e.alignments.insert(align);
         }
