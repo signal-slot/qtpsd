@@ -238,8 +238,9 @@ void tst_QtQuickTextEmoji::emojiRender()
     const double score = compareImages(truth, rendered);
     qInfo() << "emoji similarity" << score;
     // The emoji are drawn by the font fallback, not from Photoshop's raster
-    // (no-rasterization policy, owner 2026-12-23): about 66
-    QVERIFY2(score >= 64.0, qPrintable(QString::number(score)));
+    // (no-rasterization policy, owner 2026-12-23), at Photoshop's em of the
+    // colour bitmap font: 99.74 offscreen, 99.13 on xcb
+    QVERIFY2(score >= 98.5, qPrintable(QString::number(score)));
 }
 
 namespace PA = PolicyAssert;

@@ -207,14 +207,21 @@ void tst_PsdExporterLvglBake::exportBaked_data()
         const QString file = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(mode));
         QTest::newRow(qPrintable(file)) << file << u"blend mode "_s;
     }
-    const char *adjustments[] = {
-        "black_white", "brightness", "brightness_legacy", "exposure", "threshold",
-        "posterize", "levels_perchannel", "gradient_map_custom", "with_mask", "clipped",
-        "gradient_map",
-    };
-    for (const char *adjustment : adjustments) {
+    // Not drawn exactly: Clarity/Dehaze looks at neighbours, Grain has no
+    // native form, and the clipped Brightness/Contrast is only approximated
+    for (const char *adjustment : { "clipped", "clarity_dehaze_max", "dehaze_positive", "grain" }) {
         const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
         QTest::newRow(qPrintable(file)) << file << u"adjustment layer "_s;
+    }
+    // Drawn exactly on the covered colours as LVGL blend-mode overlays
+    // fitted on them (outputAdjustment), so not reported
+    const char *exactAdjustments[] = {
+        "black_white", "brightness", "brightness_legacy", "exposure", "threshold",
+        "posterize", "levels_perchannel", "gradient_map_custom", "with_mask", "gradient_map",
+    };
+    for (const char *adjustment : exactAdjustments) {
+        const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
+        QTest::newRow(qPrintable(file)) << file << QString();
     }
     // Drawn exactly as LVGL blend-mode passes over the layer (appendBlendRecipe)
     for (const char *mode : { "hardlight", "linearburn", "screen" }) {
@@ -272,7 +279,7 @@ void tst_PsdExporterLvglBake::exportBaked()
     // reported, unless drawn exactly as blend-mode overlays (Invert, ...)
     QStringList layerNames;
     QStringList adjustments;
-    QStringList exactKinds; // per-channel kinds outputAdjustment may draw exactly
+    QStringList exactKinds; // kinds outputAdjustment may draw exactly
     int nativeLeaves = 0;
     std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
         for (int r = 0; r < model.rowCount(parent); ++r) {
@@ -282,7 +289,8 @@ void tst_PsdExporterLvglBake::exportBaked()
             layerNames << item->name();
             if (item->type() == QPsdAbstractLayerItem::Adjustment) {
                 const QByteArray key = static_cast<const QPsdAdjustmentLayerItem *>(item)->adjustmentKey();
-                if (QList<QByteArray> { "brit", "levl", "curv", "expA", "nvrt" }.contains(key))
+                if (QList<QByteArray> { "brit", "levl", "curv", "expA", "nvrt", "thrs", "post", "blwh", "grdm",
+                                        "hue2", "selc", "phfl", "blnc", "vibA", "mixr", "clrL" }.contains(key))
                     exactKinds << item->name();
                 adjustments << item->name();
             }
@@ -378,8 +386,9 @@ void tst_PsdExporterLvglBake::policyFixtures_data()
     namespace PF = PolicyFixtures;
     QTest::newRow("dissolve") << QString::fromLatin1(PF::DissolveId) << QString::fromLatin1(PF::DissolveLayerName)
                               << QStringList { u"blend mode Dissolve"_s } << 1;
+    // Drawn exactly on the one covered colour (ADDITIVE and SUBTRACTIVE)
     QTest::newRow("levels") << QString::fromLatin1(PF::LevelsId) << QString::fromLatin1(PF::LevelsLayerName)
-                            << QStringList { u"adjustment layer Levels"_s } << 2;
+                            << QStringList() << 2;
     QTest::newRow("multiply") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
                               << QStringList() << 1;
     QTest::newRow("effects_shape") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
