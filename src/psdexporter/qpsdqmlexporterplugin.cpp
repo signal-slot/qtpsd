@@ -22,7 +22,9 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QPainter>
 #include <QtGui/QPen>
+#include <QtGui/QRawFont>
 #include <QtGui/QScreen>
+#include <QtCore/QtEndian>
 
 #include <QtPsdCore/qpsdblend.h>
 #include <QtPsdCore/QPsdBevlEffect>
@@ -2327,10 +2329,55 @@ struct RunMetrics
     QFontMetricsF fm;
 };
 
+// Colour bitmap fonts (CBDT or sbix strikes, e.g. Noto Color Emoji): the
+// em Photoshop draws them at over the em Qt draws them at. Photoshop scales
+// a glyph by the size over the head table's unitsPerEm (the glyph's advance
+// is the hmtx one), Qt by the size over the strike's bitmap height (128 for
+// the 109 ppem strike of Noto Color Emoji), which draws the emoji of
+// text/emoji.psd about 15% small. Measured on the glyphs of `text`, 1 for
+// outline fonts.
+qreal bitmapFontEmScale(const QFont &font, const QString &text)
+{
+    constexpr int probeSize = 128;
+    QFont probe = font;
+    probe.setPixelSize(probeSize);
+    const QRawFont raw = QRawFont::fromFont(probe);
+    if (!raw.isValid() || (raw.fontTable("CBDT").isEmpty() && raw.fontTable("sbix").isEmpty()))
+        return 1.0;
+    const QByteArray head = raw.fontTable("head");
+    const QByteArray hhea = raw.fontTable("hhea");
+    const QByteArray hmtx = raw.fontTable("hmtx");
+    if (head.size() < 20 || hhea.size() < 36)
+        return 1.0;
+    const quint16 unitsPerEm = qFromBigEndian<quint16>(head.constData() + 18);
+    const quint16 metricCount = qFromBigEndian<quint16>(hhea.constData() + 34);
+    if (unitsPerEm == 0 || metricCount == 0 || hmtx.size() < 4 * metricCount)
+        return 1.0;
+    for (const quint32 glyph : raw.glyphIndexesForString(text)) {
+        if (glyph == 0)
+            continue;
+        const quint32 entry = std::min<quint32>(glyph, metricCount - 1);
+        const quint16 units = qFromBigEndian<quint16>(hmtx.constData() + 4 * entry);
+        const QList<QPointF> advances = raw.advancesForGlyphIndexes(QList<quint32> { glyph });
+        if (units == 0 || advances.isEmpty() || !(advances.first().x() > 0))
+            continue;
+        const qreal scale = units * qreal(probeSize) / unitsPerEm / advances.first().x();
+        return scale > 0.5 && scale < 2.0 ? scale : 1.0;
+    }
+    return 1.0;
+}
+
+// The pixel size a run's Text gets, before fontScaleFactor: the run's size,
+// corrected for colour bitmap fonts (bitmapFontEmScale())
+qreal runPixelSize(const QPsdTextLayerItem::Run &run)
+{
+    return run.font.pointSizeF() * bitmapFontEmScale(run.font, run.text);
+}
+
 RunMetrics runMetrics(const QPsdTextLayerItem::Run &run)
 {
     QFont font = run.font;
-    font.setPixelSize(std::max(1, qRound(run.font.pointSizeF())));
+    font.setPixelSize(std::max(1, qRound(runPixelSize(run))));
     return RunMetrics(font);
 }
 
@@ -2622,7 +2669,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             const qreal fontSize = run.font.pointSizeF();
             textElement->properties.insert("renderType", "Text.NativeRendering"_L1);
             textElement->properties.insert("font.family", u"\"%1\""_s.arg(run.font.family()));
-            textElement->properties.insert("font.pixelSize", std::round(fontSize * fontScaleFactor));
+            textElement->properties.insert("font.pixelSize", std::round(runPixelSize(run) * fontScaleFactor));
             // Faux bold keeps the face: Photoshop strokes its glyphs
             const int weight = run.font.weight();
             if (weight == QFont::Bold)
