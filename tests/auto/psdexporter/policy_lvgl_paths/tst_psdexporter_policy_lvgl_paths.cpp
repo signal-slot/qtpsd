@@ -3,7 +3,7 @@
 
 // No-rasterization policy (owner, 2026-12-23) for the LVGL exporter's complex
 // paths, gradient strokes, layer masks and soft (feathered) vector masks.
-// LVGL draws no layer mask or soft vector mask, so the layer
+// LVGL draws no layer mask but a box and no exact soft vector mask, so the layer
 // keeps its lv_obj / lv_image at its place, the attribute is reported (layer
 // name + attribute) and nothing is drawn into an image to imitate it.
 // A complex path is drawn natively at run time: the generated C draws it
@@ -81,6 +81,35 @@ LayerInfo inspect(const QString &psd, QPsdAbstractLayerItem::Type type)
     LayerInfo info;
     scan(model, type, &info);
     return info;
+}
+
+// psd-zoo psb/layer_mask.psb, a shape layer with a circular layer mask in the
+// rectangle 40,40 - 160,160, with the mask's default colour (outside that
+// rectangle) changed from hidden to shown
+QString writeHoleMask(const QString &source, const QString &dir, QString *error)
+{
+    QFile in(source);
+    if (!in.open(QIODevice::ReadOnly)) {
+        *error = in.errorString();
+        return {};
+    }
+    QByteArray data = in.readAll();
+    const QByteArray rect = QByteArray::fromHex("0000002800000028000000a0000000a0");
+    // The layer record begins with the same rectangle; the mask's is next
+    const qsizetype layer = data.indexOf(rect + '\0');
+    const qsizetype at = layer < 0 ? -1 : data.indexOf(rect + '\0', layer + 1);
+    if (at < 0) {
+        *error = u"no layer mask record"_s;
+        return {};
+    }
+    data[at + rect.size()] = char(0xff);
+    const QString path = QDir(dir).filePath(u"hole.psb"_s);
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size()) {
+        *error = out.errorString();
+        return {};
+    }
+    return path;
 }
 
 // Image layer with its own pixels and a vector mask (a rectangle) whose
@@ -192,8 +221,9 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement_data()
     // Gradient stroke: LVGL borders have one colour, so the shape is
     // vector-drawn with a stroke gradient and the stroke is not reported
     QTest::newRow("gradient stroke") << u"shape/stroke_gradient.psd"_s << u"gradient stroke"_s;
-    // Shape with a soft layer mask: LVGL clips only to a rectangular one
-    QTest::newRow("layer mask") << u"psb/layer_mask.psb"_s << u"layer mask"_s;
+    // Shape with a layer mask that is a hole: LVGL clips only to a box, a
+    // rounded box or a circle
+    QTest::newRow("layer mask") << u"local:hole"_s << u"layer mask"_s;
     // Shape with a feathered vector mask: the feather is left out
     QTest::newRow("feathered vector mask") << u"mask/vector_mask_feather.psd"_s
                                            << u"vector mask feather"_s;
@@ -205,7 +235,9 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement()
     QFETCH(QString, attribute);
 
     QString error;
-    const QString psd = file == "local:curved"_L1 ? writeCurvedShape(m_psdDir.path(), &error) : zoo(file);
+    const QString psd = file == "local:curved"_L1 ? writeCurvedShape(m_psdDir.path(), &error)
+        : file == "local:hole"_L1 ? writeHoleMask(zoo(u"psb/layer_mask.psb"_s), m_psdDir.path(), &error)
+                                  : zoo(file);
     QVERIFY2(!psd.isEmpty(), qPrintable(file + error));
     const LayerInfo layer = inspect(psd, QPsdAbstractLayerItem::Shape);
     QVERIFY2(!layer.name.isEmpty(), "no shape layer");
@@ -214,9 +246,12 @@ void tst_PsdExporterPolicyLvglPaths::shapeKeepsElement()
     const PA::ExportResult r = PA::exportWith(PA::LVGL, psd, &out);
     QVERIFY2(r.ok, qPrintable(r.error));
 
-    // 1. the element is kept: an lv_obj at the layer's place in main_screen.c
-    const QRegularExpression at(u"lv_obj_set_pos\\(\\w+, %1, %2\\);"_s
-                                    .arg(layer.rect.x()).arg(layer.rect.y()));
+    // 1. the element is kept: an lv_obj at the layer's place in main_screen.c;
+    // a feathered box takes in the 37 px its blur (15 px) reaches around the
+    // mask, which is 1 px inside the layer's rectangle
+    const QPoint place = attribute == "vector mask feather"_L1 ? layer.rect.topLeft() - QPoint(36, 36)
+                                                               : layer.rect.topLeft();
+    const QRegularExpression at(u"lv_obj_set_pos\\(\\w+, %1, %2\\);"_s.arg(place.x()).arg(place.y()));
     QVERIFY2(at.match(r.code).hasMatch(), qPrintable(r.code));
     if (attribute == "path geometry"_L1 || attribute == "gradient stroke"_L1) {
         // 2. the path is drawn by the generated code (one canvas, one

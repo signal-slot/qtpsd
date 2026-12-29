@@ -35,8 +35,13 @@ private slots:
     void vectorMaskClip();
     void layerMaskReport_data();
     void layerMaskReport();
+    void densityWithOpacity();
 
 private:
+    // A copy of a psd-zoo file with the bytes of from (the occurrence after
+    // the first skip ones) replaced by to; empty when from is not there
+    QString patched(const QString &file, const QByteArray &from, const QByteArray &to, int skip = 0) const;
+
     QString m_zoo;
     QString m_root;
     QTemporaryDir m_out;
@@ -80,10 +85,10 @@ static const Row rows[] = {
     {"mask/multiple_layer_masks.psd", 99.5},  // measured 100.00
     {"mask/multiple_masks.psd", 99.5},  // measured 100.00 (rectangular layer mask clipped natively; 42.10 before)
     {"mask/vector_mask_combined.psd", 99.5},  // measured 100.00 (shape vector mask)
-    {"mask/vector_mask_density.psd", 66.20},  // measured 66.72 (density reported)
+    {"mask/vector_mask_density.psd", 99.5},  // measured 100.00 (fill over the canvas under the shape; was 66.72)
     {"mask/vector_mask_disabled.psd", 99.5},  // measured 100.00 (disabled mask ignored)
     {"mask/vector_mask_ellipse.psd", 99.5},  // measured 100.00 (shape vector mask)
-    {"mask/vector_mask_feather.psd", 91.80},  // measured 92.38 (feather reported)
+    {"mask/vector_mask_feather.psd", 99.5},  // measured 100.00 (box shadow, feather still reported; was 92.38)
     {"mask/vector_mask_rectangle.psd", 99.5},  // measured 100.00 (shape vector mask)
     {"mask/vector_mask_triangle.psd", 99.5},  // measured 100.00
 };
@@ -349,8 +354,31 @@ void tst_LvglGuardGroupsMasks::layerMaskReport_data()
                                     << u"lv_obj_set_pos(obj_1, 50, 50);\n        lv_obj_set_size(obj_1, 100, 100);"_s;
     // A mask that hides nothing changes nothing
     QTest::newRow("depth_16bit") << u"psb/depth_16bit.psb"_s << u"Gradient Fill 1"_s << false << QString();
-    // A soft mask has no native form: left out and reported, no image
-    QTest::newRow("layer_mask") << u"psb/layer_mask.psb"_s << u"Gradient Fill 1"_s << true << QString();
+    // An antialiased circle: a clipping parent with rounded corners
+    QTest::newRow("layer_mask") << u"psb/layer_mask.psb"_s << u"Gradient Fill 1"_s << false
+                                << u"lv_obj_set_style_radius(obj_1, 60, 0);"_s;
+    // The same mask on a shown default is a hole, which has no native form:
+    // left out and reported, no image
+    QTest::newRow("hole") << u"hole:psb/layer_mask.psb"_s << u"Gradient Fill 1"_s << true << QString();
+}
+
+QString tst_LvglGuardGroupsMasks::patched(const QString &file, const QByteArray &from, const QByteArray &to, int skip) const
+{
+    QFile in(m_zoo + u"/"_s + file);
+    if (!in.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray data = in.readAll();
+    qsizetype at = data.indexOf(from);
+    for (; skip > 0 && at >= 0; --skip)
+        at = data.indexOf(from, at + 1);
+    if (at < 0)
+        return {};
+    data.replace(at, from.size(), to);
+    const QString path = m_out.filePath(u"patched_"_s + QFileInfo(file).fileName());
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size())
+        return {};
+    return path;
 }
 
 // What the exporter reports of a shape's layer mask
@@ -360,7 +388,14 @@ void tst_LvglGuardGroupsMasks::layerMaskReport()
     QFETCH(QString, layer);
     QFETCH(bool, reported);
     QFETCH(QString, expected);
-    const QString psd = m_zoo + u"/"_s + file;
+    QString psd = m_zoo + u"/"_s + file;
+    if (file.startsWith(u"hole:"_s)) {
+        // The mask rectangle 40,40 - 160,160 and its default colour; the
+        // layer record begins with the same rectangle
+        const QByteArray rect = QByteArray::fromHex("0000002800000028000000a0000000a0");
+        psd = patched(file.mid(5), rect + '\0', rect + '\xff', 1);
+        QVERIFY(!psd.isEmpty());
+    }
     if (!QFileInfo::exists(psd))
         QSKIP("file is not in this psd-zoo checkout");
     const QString work = m_out.filePath(u"layer_mask_"_s + QString::fromLatin1(QTest::currentDataTag()));
@@ -376,6 +411,59 @@ void tst_LvglGuardGroupsMasks::layerMaskReport()
         const QString c = QString::fromUtf8(code.readAll());
         QVERIFY2(c.contains(expected), qPrintable(c));
     }
+}
+
+// The vector mask density of a layer below full opacity: psd-zoo
+// mask/vector_mask_density.psd with the shape layer's opacity set to 128. The
+// layer's alpha is its opacity inside the mask, and that times
+// (255 - density) / 255 outside it.
+void tst_LvglGuardGroupsMasks::densityWithOpacity()
+{
+    const QByteArray record("8BIMnorm");
+    const QString psd = patched(u"mask/vector_mask_density.psd"_s, record + '\xff', record + '\x80', 1);
+    QVERIFY(!psd.isEmpty());
+    qreal opacity = 0;
+    qreal density = 0;
+    {
+        QPsdGuiLayerTreeItemModel guiModel;
+        guiModel.load(psd);
+        for (int row = 0; row < guiModel.rowCount(); ++row) {
+            const auto *item = guiModel.layerItem(guiModel.index(row, 0));
+            if (item && item->type() == QPsdAbstractLayerItem::Shape) {
+                opacity = item->opacity();
+                density = item->vectorMaskDensity() / 255.0;
+            }
+        }
+    }
+    QVERIFY(qAbs(opacity - 128 / 255.0) < 0.01);
+    QVERIFY(density > 0 && density < 1);
+
+    const QString work = m_out.filePath(u"density_opacity"_s);
+    QDir().mkpath(work);
+    const auto e = LvglCapture::exportLvgl(psd, work + u"/export"_s);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    QVERIFY(e.report.isEmpty());
+    QCOMPARE(e.images.size(), 1); // the Background
+
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(skip));
+    const auto rendered = LvglCapture::render(work + u"/export"_s, work + u"/lvgl.png"_s, m_root);
+    QVERIFY2(rendered.ok, qPrintable(rendered.log.right(2000)));
+    const QImage out = QImage(work + u"/lvgl.png"_s).convertToFormat(QImage::Format_ARGB32);
+    QCOMPARE(out.size(), QSize(200, 200));
+    // The fill 0, 128, 255 over the white Background
+    const auto verify = [&](const QPoint &p, qreal alpha) {
+        const QColor c = out.pixelColor(p);
+        const int red = qRound(255 * (1 - alpha));
+        const int green = qRound(255 * (1 - alpha) + 128 * alpha);
+        QVERIFY2(qAbs(c.red() - red) <= 2 && qAbs(c.green() - green) <= 2 && c.blue() >= 253,
+                 qPrintable(u"%1,%2: %3, expected red %4 green %5"_s
+                                .arg(p.x()).arg(p.y()).arg(c.name()).arg(red).arg(green)));
+    };
+    verify(QPoint(100, 100), opacity);
+    verify(QPoint(5, 5), opacity * (1 - density));
+    verify(QPoint(195, 100), opacity * (1 - density));
 }
 
 QTEST_MAIN(tst_LvglGuardGroupsMasks)

@@ -93,7 +93,7 @@ const Row rows[] = {
     { "psb/grayscale.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/group_nested.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/lab.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
-    { "psb/layer_mask.psb", 84.10, true }, // measured 84.67, 1 image files, 1 omissions reported (Gradient Fill 1: layer mask)
+    { "psb/layer_mask.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/layers.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/many_layers.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/pattern_fill.psb", 99.40, true }, // measured 99.99, 1 image files, 1 omissions reported (Pattern Fill 1: pattern fill)
