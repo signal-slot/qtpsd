@@ -27,49 +27,223 @@ class MainWindow extends StatelessWidget {
             left: 45,
             top: 37.7344,
             width: 89,
-            child: Text.rich(
-              TextSpan(
+            child: OverflowBox(
+              alignment: Alignment.topCenter,
+              maxHeight: double.infinity,
+              minHeight: 0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  TextSpan(
-                    text: "Red\n",
-                    style: TextStyle(
-                      color: Color.fromARGB(255, 220, 0, 0),
-                      fontFamily: "Roboto",
-                      fontSize: 24,
-                      fontVariations: [FontVariation.weight(400)],
-                      fontWeight: FontWeight.w400,
-                      height: 1.2,
-                    ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      SizedBox(
+                        width: 26.3906,
+                        child: Text.rich(
+                          TextSpan(
+                            style: TextStyle(
+                              color: Color.fromARGB(255, 220, 0, 0),
+                              fontFamily: "Times New Roman",
+                              fontSize: 24,
+                              fontVariations: [FontVariation.weight(400)],
+                              fontWeight: FontWeight.w400,
+                              height: 1.2,
+                            ),
+                            children: [
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.baseline,
+                                baseline: TextBaseline.alphabetic,
+                                child: SizedBox(
+                                  height: 0,
+                                  width: 0,
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      Positioned(
+                                        left: 1.61531,
+                                        top: -11.388,
+                                        child: Container(
+                                          height: 5.16,
+                                          width: 5.16,
+                                          decoration: BoxDecoration(
+                                            color: Color.fromARGB(255, 220, 0, 0),
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textScaler: TextScaler.linear(1),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          "Red", 
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textAlign: TextAlign.left,
+                          textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: true),
+                          textScaler: TextScaler.linear(1),
+                          style: TextStyle(
+                            color: Color.fromARGB(255, 220, 0, 0),
+                            fontFamily: "Roboto",
+                            fontSize: 24,
+                            fontVariations: [FontVariation.weight(400)],
+                            fontWeight: FontWeight.w400,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  TextSpan(
-                    text: "Green\n",
-                    style: TextStyle(
-                      color: Color.fromARGB(255, 0, 150, 0),
-                      fontFamily: "Roboto",
-                      fontSize: 24,
-                      fontVariations: [FontVariation.weight(400)],
-                      fontWeight: FontWeight.w400,
-                      height: 1.2,
-                    ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      SizedBox(
+                        width: 26.3906,
+                        child: Text.rich(
+                          TextSpan(
+                            style: TextStyle(
+                              color: Color.fromARGB(255, 0, 150, 0),
+                              fontFamily: "Times New Roman",
+                              fontSize: 24,
+                              fontVariations: [FontVariation.weight(400)],
+                              fontWeight: FontWeight.w400,
+                              height: 1.2,
+                            ),
+                            children: [
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.baseline,
+                                baseline: TextBaseline.alphabetic,
+                                child: SizedBox(
+                                  height: 0,
+                                  width: 0,
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      Positioned(
+                                        left: 1.61531,
+                                        top: -11.388,
+                                        child: Container(
+                                          height: 5.16,
+                                          width: 5.16,
+                                          decoration: BoxDecoration(
+                                            color: Color.fromARGB(255, 0, 150, 0),
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textScaler: TextScaler.linear(1),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          "Green", 
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textAlign: TextAlign.left,
+                          textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: true, applyHeightToLastDescent: true),
+                          textScaler: TextScaler.linear(1),
+                          style: TextStyle(
+                            color: Color.fromARGB(255, 0, 150, 0),
+                            fontFamily: "Roboto",
+                            fontSize: 24,
+                            fontVariations: [FontVariation.weight(400)],
+                            fontWeight: FontWeight.w400,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  TextSpan(
-                    text: "Blue",
-                    style: TextStyle(
-                      color: Color.fromARGB(255, 0, 0, 220),
-                      fontFamily: "Roboto",
-                      fontSize: 24,
-                      fontVariations: [FontVariation.weight(400)],
-                      fontWeight: FontWeight.w400,
-                      height: 1.2,
-                    ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      SizedBox(
+                        width: 26.3906,
+                        child: Text.rich(
+                          TextSpan(
+                            style: TextStyle(
+                              color: Color.fromARGB(255, 0, 0, 220),
+                              fontFamily: "Times New Roman",
+                              fontSize: 24,
+                              fontVariations: [FontVariation.weight(400)],
+                              fontWeight: FontWeight.w400,
+                              height: 1.2,
+                            ),
+                            children: [
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.baseline,
+                                baseline: TextBaseline.alphabetic,
+                                child: SizedBox(
+                                  height: 0,
+                                  width: 0,
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      Positioned(
+                                        left: 1.61531,
+                                        top: -11.388,
+                                        child: Container(
+                                          height: 5.16,
+                                          width: 5.16,
+                                          decoration: BoxDecoration(
+                                            color: Color.fromARGB(255, 0, 0, 220),
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textScaler: TextScaler.linear(1),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          "Blue", 
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textAlign: TextAlign.left,
+                          textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: true, applyHeightToLastDescent: false),
+                          textScaler: TextScaler.linear(1),
+                          style: TextStyle(
+                            color: Color.fromARGB(255, 0, 0, 220),
+                            fontFamily: "Roboto",
+                            fontSize: 24,
+                            fontVariations: [FontVariation.weight(400)],
+                            fontWeight: FontWeight.w400,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              overflow: TextOverflow.visible,
-              softWrap: false,
-              textAlign: TextAlign.left,
-              textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: false),
-              textScaler: TextScaler.linear(1),
             ),
           ),
         ],

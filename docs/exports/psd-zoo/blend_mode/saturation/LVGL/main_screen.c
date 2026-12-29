@@ -21,10 +21,14 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
+        lv_obj_t * obj_1 = lv_obj_create(root);
         lv_obj_set_pos(obj_1, 0, 0);
         lv_obj_set_size(obj_1, 200, 200);
-        lv_image_set_src(obj_1, "A:images/saturation_layer_baked.png");
+        lv_obj_set_scrollbar_mode(obj_1, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_opa(obj_1, 0, 0);
+        lv_obj_set_style_border_width(obj_1, 0, 0);
+        lv_obj_set_style_pad_all(obj_1, 0, 0);
+        lv_obj_set_style_radius(obj_1, 0, 0);
     }
     return root;
 }

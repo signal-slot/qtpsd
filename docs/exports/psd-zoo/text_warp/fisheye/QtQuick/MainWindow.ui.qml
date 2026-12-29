@@ -11,12 +11,20 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 32
-        source: "images/fisheye.png"
+    Text {
+        color: "#ff000000"
+        font.bold: true
+        font.family: "Roboto"
+        font.pixelSize: 36
+        height: 48
+        horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
+        text: "FISHEYE"
+        verticalAlignment: Text.AlignBottom
         width: 141
         x: 50
-        y: 91
+        y: 82
     }
 }

@@ -11,12 +11,20 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 27
-        source: "images/twist.png"
+    Text {
+        color: "#ff000000"
+        font.bold: true
+        font.family: "Roboto"
+        font.pixelSize: 36
+        height: 48
+        horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
+        text: "TWIST"
+        verticalAlignment: Text.AlignBottom
         width: 108
-        x: 51
-        y: 94
+        x: 50
+        y: 82
     }
 }

@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 class MainWindow extends StatelessWidget {
@@ -27,9 +28,12 @@ class MainWindow extends StatelessWidget {
             left: 29,
             top: 29,
             width: 142,
-            child: Container(
-              decoration: BoxDecoration(
-                color: Color.fromARGB(255, 255, 0, 128),
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 15, sigmaY: 15, tileMode: TileMode.decal),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Color.fromARGB(255, 255, 0, 128),
+                ),
               ),
             ),
           ),

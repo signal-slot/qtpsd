@@ -168,18 +168,6 @@ class MainWindow extends StatelessWidget {
               ),
             ),
           ),
-          Positioned(
-            height: 200,
-            left: 0,
-            top: 0,
-            width: 200,
-            child: Image.asset(
-              "assets/images/grain_1_baked.png", 
-              fit: BoxFit.fill,
-              height: 200,
-              width: 200,
-            ),
-          ),
         ],
       ),
     );

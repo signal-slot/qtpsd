@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 240;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_18;
+    if (font_roboto_regular_18 == NULL)
+        font_roboto_regular_18 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 18, &lv_font_montserrat_18);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 240);
@@ -22,12 +38,13 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     }
     {
         lv_obj_t * obj_1 = lv_label_create(root);
-        lv_obj_set_pos(obj_1, 24, 17);
-        lv_obj_set_size(obj_1, 250, 222);
+        lv_obj_set_pos(obj_1, 48, 17);
+        lv_obj_set_size(obj_1, 226, 222);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_18, 0);
-        lv_label_set_text(obj_1, "A first item long enough to wrap onto a second lineA second item that also wraps inside the boxShort");
+        lv_obj_set_style_text_font(obj_1, font_roboto_regular_18, 0);
+        lv_obj_set_style_text_line_space(obj_1, 1, 0);
+        lv_label_set_text(obj_1, "A first item long enough to wrap onto a second line\nA second item that also wraps inside the box\nShort");
     }
     return root;
 }

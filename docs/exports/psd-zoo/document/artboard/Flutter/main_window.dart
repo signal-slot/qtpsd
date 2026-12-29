@@ -11,19 +11,43 @@ class MainWindow extends StatelessWidget {
       child: Stack(
         children: [
           Container(
-            color: Color.fromARGB(255, 255, 255, 255),
-            height: 400,
-            width: 400,
             child: Stack(
+              clipBehavior: Clip.none,
               children: [
                 Positioned(
                   height: 400,
                   left: 0,
                   top: 0,
                   width: 400,
-                  child: Container(
-                    decoration: BoxDecoration(
+                  child: ClipRect(
+                    child: Container(
                       color: Color.fromARGB(255, 255, 255, 255),
+                      child: Transform.translate(
+                        offset: Offset(0, 0),
+                        child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          maxHeight: 400,
+                          maxWidth: 400,
+                          minHeight: 400,
+                          minWidth: 400,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                height: 400,
+                                left: 0,
+                                top: 0,
+                                width: 400,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: Color.fromARGB(255, 255, 255, 255),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),

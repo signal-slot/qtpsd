@@ -1,0 +1,1 @@
+Color Dodge Layer	blend mode Color Dodge

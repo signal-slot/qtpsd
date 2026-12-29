@@ -29,9 +29,9 @@ class MainWindow extends StatelessWidget {
             width: 231,
             child: Transform.scale(
               alignment: Alignment.topLeft,
-              origin: Offset(0, 33.3984),
-              scaleX: 1.5,
-              scaleY: 1,
+              origin: Offset(0, 0),
+              scaleX: 1,
+              scaleY: 0.666667,
               child: Text(
                 "Stretched", 
                 overflow: TextOverflow.visible,
@@ -42,7 +42,7 @@ class MainWindow extends StatelessWidget {
                 style: TextStyle(
                   color: Color.fromARGB(255, 0, 0, 0),
                   fontFamily: "Roboto",
-                  fontSize: 36,
+                  fontSize: 54,
                   fontVariations: [FontVariation.weight(400)],
                   fontWeight: FontWeight.w400,
                   height: 1.75,

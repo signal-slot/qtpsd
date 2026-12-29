@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 200;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_bold_48;
+    if (font_roboto_bold_48 == NULL)
+        font_roboto_bold_48 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Bold.ttf", 48, &lv_font_montserrat_48);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 200);
@@ -21,10 +37,14 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_0, "A:images/background.png");
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
-        lv_obj_set_pos(obj_1, 21, 105);
-        lv_obj_set_size(obj_1, 171, 36);
-        lv_image_set_src(obj_1, "A:images/styled.png");
+        lv_obj_t * obj_1 = lv_label_create(root);
+        lv_obj_set_pos(obj_1, 20, 96);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 56);
+        lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
+        lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_color(obj_1, lv_color_hex(0xc83232), 0);
+        lv_obj_set_style_text_font(obj_1, font_roboto_bold_48, 0);
+        lv_label_set_text(obj_1, "STYLED");
     }
     return root;
 }

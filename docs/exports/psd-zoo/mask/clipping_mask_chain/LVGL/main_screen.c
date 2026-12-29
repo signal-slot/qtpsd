@@ -15,22 +15,40 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     lv_obj_set_style_bg_opa(root, 0, 0);
     lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
     {
-        lv_obj_t * obj_0 = lv_image_create(root);
-        lv_obj_set_pos(obj_0, 30, 30);
-        lv_obj_set_size(obj_0, 140, 140);
-        lv_image_set_src(obj_0, "A:images/base.png");
+        lv_obj_t * obj_0 = lv_obj_create(root);
+        lv_obj_set_pos(obj_0, 0, 0);
+        lv_obj_set_size(obj_0, 0, 0);
+        lv_obj_set_style_bg_opa(obj_0, 0, 0);
+        lv_obj_set_style_border_width(obj_0, 0, 0);
     }
     {
-        lv_obj_t * obj_1 = lv_image_create(root);
+        lv_obj_t * obj_1 = lv_obj_create(root);
         lv_obj_set_pos(obj_1, 30, 30);
         lv_obj_set_size(obj_1, 140, 140);
-        lv_image_set_src(obj_1, "A:images/clip_1_baked.png");
-    }
-    {
-        lv_obj_t * obj_2 = lv_image_create(root);
-        lv_obj_set_pos(obj_2, 30, 30);
-        lv_obj_set_size(obj_2, 140, 70);
-        lv_image_set_src(obj_2, "A:images/clip_2_baked.png");
+        lv_obj_set_scrollbar_mode(obj_1, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_opa(obj_1, 0, 0);
+        lv_obj_set_style_border_width(obj_1, 0, 0);
+        lv_obj_set_style_pad_all(obj_1, 0, 0);
+        lv_obj_set_style_radius(obj_1, 0, 0);
+        {
+            lv_obj_t * obj_2 = lv_image_create(obj_1);
+            lv_obj_set_pos(obj_2, 0, 0);
+            lv_obj_set_size(obj_2, 140, 140);
+            lv_image_set_src(obj_2, "A:images/base.png");
+        }
+        {
+            lv_obj_t * obj_3 = lv_image_create(obj_1);
+            lv_obj_set_pos(obj_3, -30, -30);
+            lv_obj_set_size(obj_3, 200, 200);
+            lv_image_set_src(obj_3, "A:images/clip_1.png");
+        }
+        {
+            lv_obj_t * obj_4 = lv_image_create(obj_1);
+            lv_obj_set_pos(obj_4, -30, -30);
+            lv_obj_set_size(obj_4, 200, 100);
+            lv_image_set_src(obj_4, "A:images/clip_2.png");
+            lv_obj_set_style_opa(obj_4, 128, 0);
+        }
     }
     return root;
 }

@@ -1,3 +1,4 @@
+import './qtpsd_pattern.dart';
 import 'package:flutter/material.dart';
 
 class MainWindow extends StatelessWidget {
@@ -27,11 +28,23 @@ class MainWindow extends StatelessWidget {
             left: 0,
             top: 0,
             width: 200,
-            child: Image.asset(
-              "assets/images/pattern_fill_1.png", 
-              fit: BoxFit.contain,
-              height: 200,
-              width: 200,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: QtPsdPattern(
+                    asset: "assets/images/pattern_fill_1_pattern.png",
+                    filterQuality: FilterQuality.low,
+                    matrix: const <double>[1, 1.732050808, 0, 0, -1.732050808, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                  ),
+                ),
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

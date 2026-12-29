@@ -1,0 +1,1 @@
+Subtract Layer	blend mode Subtract

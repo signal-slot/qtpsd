@@ -47,10 +47,52 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_radius(obj_2, 40, 0);
     }
     {
-        lv_obj_t * obj_3 = lv_image_create(root);
+        lv_obj_t * obj_3 = lv_obj_create(root);
         lv_obj_set_pos(obj_3, 0, 0);
         lv_obj_set_size(obj_3, 200, 200);
-        lv_image_set_src(obj_3, "A:images/clarity_and_dehaze_1_baked.png");
+        lv_obj_set_style_blend_mode(obj_3, LV_BLEND_MODE_MULTIPLY, 0);
+        lv_obj_set_scrollbar_mode(obj_3, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_color(obj_3, lv_color_hex(0xcccccc), 0);
+        lv_obj_set_style_bg_opa(obj_3, 255, 0);
+        lv_obj_set_style_border_width(obj_3, 0, 0);
+        lv_obj_set_style_pad_all(obj_3, 0, 0);
+        lv_obj_set_style_radius(obj_3, 0, 0);
+    }
+    {
+        lv_obj_t * obj_4 = lv_obj_create(root);
+        lv_obj_set_pos(obj_4, 0, 0);
+        lv_obj_set_size(obj_4, 200, 200);
+        lv_obj_set_style_blend_mode(obj_4, LV_BLEND_MODE_DIFFERENCE, 0);
+        lv_obj_set_scrollbar_mode(obj_4, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_color(obj_4, lv_color_hex(0xadadad), 0);
+        lv_obj_set_style_bg_opa(obj_4, 255, 0);
+        lv_obj_set_style_border_width(obj_4, 0, 0);
+        lv_obj_set_style_pad_all(obj_4, 0, 0);
+        lv_obj_set_style_radius(obj_4, 0, 0);
+    }
+    {
+        lv_obj_t * obj_5 = lv_obj_create(root);
+        lv_obj_set_pos(obj_5, 0, 0);
+        lv_obj_set_size(obj_5, 200, 200);
+        lv_obj_set_style_blend_mode(obj_5, LV_BLEND_MODE_DIFFERENCE, 0);
+        lv_obj_set_scrollbar_mode(obj_5, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_color(obj_5, lv_color_hex(0x8e8e8e), 0);
+        lv_obj_set_style_bg_opa(obj_5, 255, 0);
+        lv_obj_set_style_border_width(obj_5, 0, 0);
+        lv_obj_set_style_pad_all(obj_5, 0, 0);
+        lv_obj_set_style_radius(obj_5, 0, 0);
+    }
+    {
+        lv_obj_t * obj_6 = lv_obj_create(root);
+        lv_obj_set_pos(obj_6, 0, 0);
+        lv_obj_set_size(obj_6, 200, 200);
+        lv_obj_set_style_blend_mode(obj_6, LV_BLEND_MODE_ADDITIVE, 0);
+        lv_obj_set_scrollbar_mode(obj_6, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_color(obj_6, lv_color_hex(0x4f4f4f), 0);
+        lv_obj_set_style_bg_opa(obj_6, 255, 0);
+        lv_obj_set_style_border_width(obj_6, 0, 0);
+        lv_obj_set_style_pad_all(obj_6, 0, 0);
+        lv_obj_set_style_radius(obj_6, 0, 0);
     }
     return root;
 }

@@ -11,12 +11,20 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 67
-        source: "images/rise.png"
-        width: 74
-        x: 52
-        y: 94
+    Text {
+        color: "#ff000000"
+        font.bold: true
+        font.family: "Roboto"
+        font.pixelSize: 36
+        height: 48
+        horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
+        text: "RISE"
+        verticalAlignment: Text.AlignBottom
+        width: 76
+        x: 50
+        y: 82
     }
 }

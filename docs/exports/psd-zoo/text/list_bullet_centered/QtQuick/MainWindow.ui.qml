@@ -18,6 +18,7 @@ Item {
         y: 34
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: 13.1953
             Text {
                 color: "#ff000000"
                 font.family: "Roboto"
@@ -27,10 +28,20 @@ Item {
                 styleColor: "transparent"
                 text: "One"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff000000"
+                    height: 5.16
+                    radius: 2.58
+                    width: 5.16
+                    x: -24.7753
+                    y: parent.baselineOffset + -11.388
+                }
             }
         }
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: 13.1953
             y: 28.8
             Text {
                 color: "#ff000000"
@@ -41,10 +52,20 @@ Item {
                 styleColor: "transparent"
                 text: "Two"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff000000"
+                    height: 5.16
+                    radius: 2.58
+                    width: 5.16
+                    x: -24.7753
+                    y: parent.baselineOffset + -11.388
+                }
             }
         }
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: 13.1953
             y: 57.6
             Text {
                 color: "#ff000000"
@@ -55,6 +76,15 @@ Item {
                 styleColor: "transparent"
                 text: "Three"
                 y: 26 - baselineOffset
+                Rectangle {
+                    antialiasing: true
+                    color: "#ff000000"
+                    height: 5.16
+                    radius: 2.58
+                    width: 5.16
+                    x: -24.7753
+                    y: parent.baselineOffset + -11.388
+                }
             }
         }
     }

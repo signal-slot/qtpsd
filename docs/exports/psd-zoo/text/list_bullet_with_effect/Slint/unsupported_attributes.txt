@@ -1,0 +1,2 @@
+Apples Pears Plums	list marker
+Apples Pears Plums	drop shadow effect

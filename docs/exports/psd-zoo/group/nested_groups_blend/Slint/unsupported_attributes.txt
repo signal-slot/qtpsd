@@ -1,0 +1,2 @@
+Outer	group blend mode Screen
+Inner	group blend mode Multiply

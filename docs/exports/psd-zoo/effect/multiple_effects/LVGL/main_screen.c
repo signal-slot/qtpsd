@@ -36,6 +36,8 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
             lv_obj_set_pos(obj_2, 0, 0);
             lv_obj_set_size(obj_2, 200, 100);
             lv_image_set_src(obj_2, "A:images/multi_effect.png");
+            lv_obj_set_style_image_recolor(obj_2, lv_color_hex(0xff8000), 0);
+            lv_obj_set_style_image_recolor_opa(obj_2, 128, 0);
         }
     }
     return root;

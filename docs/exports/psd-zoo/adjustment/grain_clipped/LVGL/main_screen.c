@@ -46,11 +46,5 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_style_border_width(obj_2, 0, 0);
         lv_obj_set_style_radius(obj_2, 40, 0);
     }
-    {
-        lv_obj_t * obj_3 = lv_image_create(root);
-        lv_obj_set_pos(obj_3, 60, 60);
-        lv_obj_set_size(obj_3, 80, 80);
-        lv_image_set_src(obj_3, "A:images/grain_1_baked.png");
-    }
     return root;
 }

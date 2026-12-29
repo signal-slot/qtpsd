@@ -1,0 +1,2 @@
+Clip 1	clipping mask
+Clip 2	clipping mask

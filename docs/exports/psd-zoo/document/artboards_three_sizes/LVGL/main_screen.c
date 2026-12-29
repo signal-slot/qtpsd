@@ -18,30 +18,45 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_0 = lv_obj_create(root);
         lv_obj_set_pos(obj_0, 0, 0);
         lv_obj_set_size(obj_0, 100, 100);
+        lv_obj_remove_flag(obj_0, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_0, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_style_bg_color(obj_0, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_bg_opa(obj_0, 255, 0);
-    }
-    {
-        lv_obj_t * obj_1 = lv_obj_create(root);
-        lv_obj_set_pos(obj_1, 0, 0);
-        lv_obj_set_size(obj_1, 700, 300);
-        lv_obj_set_style_bg_color(obj_1, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_bg_opa(obj_1, 255, 0);
-        lv_obj_set_style_border_width(obj_1, 0, 0);
+        lv_obj_set_style_border_width(obj_0, 0, 0);
+        lv_obj_set_style_pad_all(obj_0, 0, 0);
+        lv_obj_set_style_radius(obj_0, 0, 0);
+        {
+            lv_obj_t * obj_1 = lv_obj_create(obj_0);
+            lv_obj_set_pos(obj_1, 0, 0);
+            lv_obj_set_size(obj_1, 700, 300);
+            lv_obj_set_style_bg_color(obj_1, lv_color_hex(0xffffff), 0);
+            lv_obj_set_style_bg_opa(obj_1, 255, 0);
+            lv_obj_set_style_border_width(obj_1, 0, 0);
+        }
     }
     {
         lv_obj_t * obj_2 = lv_obj_create(root);
-        lv_obj_set_pos(obj_2, 0, 0);
+        lv_obj_set_pos(obj_2, 150, 0);
         lv_obj_set_size(obj_2, 200, 200);
+        lv_obj_remove_flag(obj_2, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_2, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_style_bg_color(obj_2, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_bg_opa(obj_2, 255, 0);
+        lv_obj_set_style_border_width(obj_2, 0, 0);
+        lv_obj_set_style_pad_all(obj_2, 0, 0);
+        lv_obj_set_style_radius(obj_2, 0, 0);
     }
     {
         lv_obj_t * obj_3 = lv_obj_create(root);
-        lv_obj_set_pos(obj_3, 0, 0);
+        lv_obj_set_pos(obj_3, 400, 0);
         lv_obj_set_size(obj_3, 300, 300);
+        lv_obj_remove_flag(obj_3, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_3, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_style_bg_color(obj_3, lv_color_hex(0xffffff), 0);
         lv_obj_set_style_bg_opa(obj_3, 255, 0);
+        lv_obj_set_style_border_width(obj_3, 0, 0);
+        lv_obj_set_style_pad_all(obj_3, 0, 0);
+        lv_obj_set_style_radius(obj_3, 0, 0);
     }
     return root;
 }

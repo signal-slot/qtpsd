@@ -4,8 +4,24 @@
 const int32_t main_screen_width = 300;
 const int32_t main_screen_height = 300;
 
+static const lv_font_t * main_screen_font(const char * path, int32_t size, const lv_font_t * fallback)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const lv_font_t * font = lv_tiny_ttf_create_file(path, size);
+    if (font != NULL) return font;
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+#endif
+    return fallback;
+}
+
 lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
+    static const lv_font_t * font_roboto_regular_24;
+    if (font_roboto_regular_24 == NULL)
+        font_roboto_regular_24 = main_screen_font(MAIN_SCREEN_FONT_DIR "Roboto-Regular.ttf", 24, &lv_font_montserrat_24);
+
     lv_obj_t * root = lv_obj_create(parent);
     lv_obj_set_pos(root, 0, 0);
     lv_obj_set_size(root, 300, 300);
@@ -23,11 +39,12 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
     {
         lv_obj_t * obj_1 = lv_label_create(root);
         lv_obj_set_pos(obj_1, 50, 58);
-        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 81);
+        lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 112);
         lv_label_set_long_mode(obj_1, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(obj_1, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_text_font(obj_1, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(obj_1, font_roboto_regular_24, 0);
+        lv_obj_set_style_text_line_space(obj_1, 14, 0);
         lv_label_set_text(obj_1, "Line One\nLine Two\nLine Three");
     }
     return root;

@@ -1,0 +1,2 @@
+MultiEffect	drop shadow effect
+MultiEffect	color overlay effect

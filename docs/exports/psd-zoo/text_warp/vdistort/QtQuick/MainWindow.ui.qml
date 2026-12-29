@@ -11,12 +11,20 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 27
-        source: "images/vdistort.png"
-        width: 155
-        x: 39
+    Text {
+        color: "#ff000000"
+        font.bold: true
+        font.family: "Roboto"
+        font.pixelSize: 28
+        height: 37
+        horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
+        text: "VDISTORT"
+        verticalAlignment: Text.AlignBottom
+        width: 132
+        x: 50
         y: 91
     }
 }

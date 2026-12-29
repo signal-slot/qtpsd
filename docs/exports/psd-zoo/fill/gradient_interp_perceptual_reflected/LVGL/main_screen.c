@@ -8,10 +8,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
 {
     static lv_grad_dsc_t grad_gradient_fill_1_0;
     {
-        static const lv_color_t stops_gradient_fill_1_0_colors[] = { LV_COLOR_MAKE(0x0, 0x0, 0xff), LV_COLOR_MAKE(0x24, 0x2d, 0xf0), LV_COLOR_MAKE(0x98, 0x53, 0x98), LV_COLOR_MAKE(0xfd, 0xa, 0xe), LV_COLOR_MAKE(0xdb, 0x3e, 0x55), LV_COLOR_MAKE(0x98, 0x53, 0x98), LV_COLOR_MAKE(0x24, 0x2d, 0xf0), LV_COLOR_MAKE(0x0, 0x0, 0xff), };
+        static const lv_color_t stops_gradient_fill_1_0_colors[] = { LV_COLOR_MAKE(0xff, 0x0, 0x0), LV_COLOR_MAKE(0xf9, 0x19, 0x20), LV_COLOR_MAKE(0xd0, 0x45, 0x62), LV_COLOR_MAKE(0x9c, 0x53, 0x95), LV_COLOR_MAKE(0x6e, 0x50, 0xbb), LV_COLOR_MAKE(0x28, 0x30, 0xed), LV_COLOR_MAKE(0x9, 0x11, 0xfc), LV_COLOR_MAKE(0x0, 0x0, 0xff), };
         static const lv_opa_t stops_gradient_fill_1_0_opa[] = { 255, 255, 255, 255, 255, 255, 255, 255, };
-        static const uint8_t stops_gradient_fill_1_0_fracs[] = { 0, 16, 69, 130, 154, 186, 239, 255, };
-        lv_grad_linear_init(&grad_gradient_fill_1_0, 0, 100, 200, 100, LV_GRAD_EXTEND_PAD);
+        static const uint8_t stops_gradient_fill_1_0_fracs[] = { 0, 12, 65, 113, 154, 219, 247, 255, };
+        lv_grad_linear_init(&grad_gradient_fill_1_0, 100, 100, 200, 100, LV_GRAD_EXTEND_REFLECT);
         lv_grad_init_stops(&grad_gradient_fill_1_0, stops_gradient_fill_1_0_colors, stops_gradient_fill_1_0_opa, stops_gradient_fill_1_0_fracs, 8);
     }
 

@@ -27,20 +27,150 @@ class MainWindow extends StatelessWidget {
             left: 45,
             top: 37.7344,
             width: 117,
-            child: Text(
-              "Apples\nPears\nPlums", 
-              overflow: TextOverflow.visible,
-              softWrap: false,
-              textAlign: TextAlign.left,
-              textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: false),
-              textScaler: TextScaler.linear(1),
-              style: TextStyle(
-                color: Color.fromARGB(255, 0, 0, 0),
-                fontFamily: "Roboto",
-                fontSize: 24,
-                fontVariations: [FontVariation.weight(400)],
-                fontWeight: FontWeight.w400,
-                height: 1.2,
+            child: OverflowBox(
+              alignment: Alignment.topCenter,
+              maxHeight: double.infinity,
+              minHeight: 0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      SizedBox(
+                        width: 43.875,
+                        child: Padding(
+                          padding: EdgeInsets.only(left: 0),
+                          child: Text(
+                            'I.', 
+                            overflow: TextOverflow.visible,
+                            softWrap: false,
+                            textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: true),
+                            textScaler: TextScaler.linear(1),
+                            style: TextStyle(
+                              color: Color.fromARGB(255, 0, 0, 0),
+                              fontFamily: "Roboto",
+                              fontSize: 24,
+                              fontVariations: [FontVariation.weight(400)],
+                              fontWeight: FontWeight.w400,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          "Apples", 
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textAlign: TextAlign.left,
+                          textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: false, applyHeightToLastDescent: true),
+                          textScaler: TextScaler.linear(1),
+                          style: TextStyle(
+                            color: Color.fromARGB(255, 0, 0, 0),
+                            fontFamily: "Roboto",
+                            fontSize: 24,
+                            fontVariations: [FontVariation.weight(400)],
+                            fontWeight: FontWeight.w400,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      SizedBox(
+                        width: 43.875,
+                        child: Padding(
+                          padding: EdgeInsets.only(left: 0),
+                          child: Text(
+                            'II.', 
+                            overflow: TextOverflow.visible,
+                            softWrap: false,
+                            textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: true, applyHeightToLastDescent: true),
+                            textScaler: TextScaler.linear(1),
+                            style: TextStyle(
+                              color: Color.fromARGB(255, 0, 0, 0),
+                              fontFamily: "Roboto",
+                              fontSize: 24,
+                              fontVariations: [FontVariation.weight(400)],
+                              fontWeight: FontWeight.w400,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          "Pears", 
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textAlign: TextAlign.left,
+                          textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: true, applyHeightToLastDescent: true),
+                          textScaler: TextScaler.linear(1),
+                          style: TextStyle(
+                            color: Color.fromARGB(255, 0, 0, 0),
+                            fontFamily: "Roboto",
+                            fontSize: 24,
+                            fontVariations: [FontVariation.weight(400)],
+                            fontWeight: FontWeight.w400,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      SizedBox(
+                        width: 43.875,
+                        child: Padding(
+                          padding: EdgeInsets.only(left: 0),
+                          child: Text(
+                            'III.', 
+                            overflow: TextOverflow.visible,
+                            softWrap: false,
+                            textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: true, applyHeightToLastDescent: false),
+                            textScaler: TextScaler.linear(1),
+                            style: TextStyle(
+                              color: Color.fromARGB(255, 0, 0, 0),
+                              fontFamily: "Roboto",
+                              fontSize: 24,
+                              fontVariations: [FontVariation.weight(400)],
+                              fontWeight: FontWeight.w400,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          "Plums", 
+                          overflow: TextOverflow.visible,
+                          softWrap: false,
+                          textAlign: TextAlign.left,
+                          textHeightBehavior: TextHeightBehavior(applyHeightToFirstAscent: true, applyHeightToLastDescent: false),
+                          textScaler: TextScaler.linear(1),
+                          style: TextStyle(
+                            color: Color.fromARGB(255, 0, 0, 0),
+                            fontFamily: "Roboto",
+                            fontSize: 24,
+                            fontVariations: [FontVariation.weight(400)],
+                            fontWeight: FontWeight.w400,
+                            height: 1.2,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),

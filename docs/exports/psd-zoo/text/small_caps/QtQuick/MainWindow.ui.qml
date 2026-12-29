@@ -13,8 +13,8 @@ Item {
     }
     Text {
         color: "#ff000000"
-        font.capitalization: Font.SmallCaps
         font.family: "Roboto"
+        font.features: ({ "smcp": 1 })
         font.pixelSize: 36
         height: 48
         horizontalAlignment: Text.AlignLeft

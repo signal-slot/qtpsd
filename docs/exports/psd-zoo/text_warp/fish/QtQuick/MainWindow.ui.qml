@@ -11,12 +11,20 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 41
-        source: "images/fish.png"
-        width: 74
-        x: 52
-        y: 85
+    Text {
+        color: "#ff000000"
+        font.bold: true
+        font.family: "Roboto"
+        font.pixelSize: 36
+        height: 48
+        horizontalAlignment: Text.AlignLeft
+        renderType: Text.NativeRendering
+        style: Text.Raised
+        styleColor: "transparent"
+        text: "FISH"
+        verticalAlignment: Text.AlignBottom
+        width: 78
+        x: 50
+        y: 82
     }
 }

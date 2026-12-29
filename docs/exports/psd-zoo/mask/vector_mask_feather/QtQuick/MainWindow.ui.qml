@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 
 Item {
     height: 200
@@ -16,12 +17,21 @@ Item {
         width: 142
         x: 29
         y: 29
-        Rectangle {
-            color: "#ffff0080"
-            height: 140
-            width: 140
-            x: 0.999995
-            y: 0.999995
+        Item {
+            anchors.fill: parent
+            layer.enabled: true
+            Rectangle {
+                color: "#ffff0080"
+                height: 140
+                width: 140
+                x: 0.999995
+                y: 0.999995
+            }
+            layer.effect: MultiEffect {
+                blur: 0.703125
+                blurEnabled: true
+                blurMax: 64
+            }
         }
     }
 }

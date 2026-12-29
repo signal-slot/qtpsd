@@ -25,7 +25,7 @@ class MainWindow extends StatelessWidget {
           Positioned(
             height: 36,
             left: 30,
-            top: -527.523,
+            top: 61.516,
             width: 203,
             child: Text.rich(
               TextSpan(

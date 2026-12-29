@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Effects
 
 Item {
     height: 200
@@ -12,31 +11,19 @@ Item {
         x: 0
         y: 0
     }
-    Image {
-        fillMode: Image.PreserveAspectFit
-        height: 200
-        layer.enabled: true
-        source: "images/masked_layer.png"
-        width: 200
-        x: 0
-        y: 0
-        Item {
-            id: _rmask_0
+    Item {
+        clip: true
+        height: 100
+        width: 100
+        x: 50
+        y: 50
+        Image {
+            fillMode: Image.PreserveAspectFit
             height: 200
-            layer.enabled: true
-            visible: false
+            source: "images/masked_layer.png"
             width: 200
-            Image {
-                height: 100
-                source: "images/masked_layer_mask.png"
-                width: 100
-                x: 50
-                y: 50
-            }
-        }
-        layer.effect: MultiEffect {
-            maskEnabled: true
-            maskSource: _rmask_0
+            x: -50
+            y: -50
         }
     }
 }
