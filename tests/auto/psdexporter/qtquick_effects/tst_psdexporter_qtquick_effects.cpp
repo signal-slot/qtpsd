@@ -357,14 +357,14 @@ void tst_QtQuickEffects::checkShapeKept(const QString &name, const QPsdAbstractL
 }
 
 // Photoshop stroke effects (FrFX) on shape layers: Qt Quick has no item for
-// gradient and pattern strokes. The stroke is left out and reported; the
+// pattern strokes. The stroke is left out and reported; the
 // shape and its fill stay native.
 void tst_QtQuickEffects::shapeFrfxStroke_data()
 {
     QTest::addColumn<QString>("name");
     QTest::addColumn<QString>("attribute");
-    QTest::newRow("stroke_gradient_stripes") << u"stroke_gradient_stripes"_s << u"gradient stroke effect"_s;
-    QTest::newRow("stroke_gradient_smooth") << u"stroke_gradient_smooth"_s << u"gradient stroke effect"_s;
+    // The gradient strokes are drawn natively now: see
+    // tests/auto/psdexporter/qtquick_effect_stroke_gradient
     QTest::newRow("stroke_pattern_angle") << u"stroke_pattern_angle"_s << u"pattern stroke effect"_s;
 }
 

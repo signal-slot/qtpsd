@@ -101,6 +101,7 @@ protected:
     bool outputShapeItem(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     void outputVectorMaskDensity(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputVectorMaskFeather(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
+    void outputGradientStrokeEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     bool outputBrushStroke(const QPsdShapeLayerItem *shape, Element *element, ImportData *imports) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     // Reports the fills and vector strokes of a shape layer that Qt Quick
