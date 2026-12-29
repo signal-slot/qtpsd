@@ -201,11 +201,13 @@ void tst_PsdExporterRender::initTestCase()
 // Floors are percentages against the Photoshop-merged Image Data. The baseline
 // rows sit about 3 points below their measured scores; the baked c3 files
 // (blend modes, adjustments, masks, effects, hidden) measure 97-100 on Slint
-// (slint-viewer) and are floored at 90. LVGL (tools/lvgl_capture) no longer
-// bakes them (plan #584): what LVGL draws natively still measures 97-100 and
-// keeps the floor of 90; the rest leave the blend, adjustment or effect out
-// and report it, so their LVGL floors are the measured score (in the comment)
-// minus about 3 points, 0 where the omission leaves no pixel close enough.
+// (slint-viewer) and were floored at 90. Neither Slint (slint-viewer) nor
+// LVGL (tools/lvgl_capture, plan #584) bakes them any more (no-rasterization
+// policy of 2026-12-23, docs/export_policy.md): what an exporter draws
+// natively still measures 97-100 and keeps the floor of 90; the rest leave
+// the blend, adjustment or effect out and report it, so their floors are the
+// measured score (in the comment) minus about 3 points, 0 where the omission
+// leaves no pixel close enough.
 void tst_PsdExporterRender::addRows() const
 {
     QTest::addColumn<QString>("psd");
@@ -218,26 +220,26 @@ void tst_PsdExporterRender::addRows() const
     row("shape/rect_full.psd", 97, 97);
     row("mask/mask.psd", 90, 90);
     row("text/align_left.psd", 92, 85);
-    row("blend_mode/overlay.psd", 90, 0); // LVGL 0.0
-    row("blend_mode/screen.psd", 90, 0); // LVGL 0.0
-    row("blend_mode/hue.psd", 90, 0); // LVGL 0.0
-    row("blend_mode/lighten.psd", 90, 0); // LVGL 0.0
-    row("adjustment/invert.psd", 90, 90);
-    row("adjustment/threshold.psd", 90, 0); // LVGL 0.0
-    row("adjustment/exposure.psd", 90, 90);
-    row("adjustment/black_white.psd", 90, 7); // LVGL 9.8
-    row("adjustment/brightness_legacy.psd", 90, 90);
-    row("adjustment/posterize.psd", 90, 35); // LVGL 38.3
-    row("adjustment/levels_perchannel.psd", 90, 90);
-    row("mask/clipping_mask.psd", 90, 90);
-    row("mask/clipping_chain.psd", 90, 90);
+    row("blend_mode/overlay.psd", 0, 0); // Slint 0.0, LVGL 0.0
+    row("blend_mode/screen.psd", 0, 0); // Slint 0.0, LVGL 0.0
+    row("blend_mode/hue.psd", 0, 0); // Slint 0.0, LVGL 0.0
+    row("blend_mode/lighten.psd", 0, 0); // Slint 0.0, LVGL 0.0
+    row("adjustment/invert.psd", 0, 90); // Slint 0.0
+    row("adjustment/threshold.psd", 0, 0); // Slint 0.0, LVGL 0.0
+    row("adjustment/exposure.psd", 0, 90); // Slint 0.0
+    row("adjustment/black_white.psd", 7, 7); // Slint 9.8, LVGL 9.8
+    row("adjustment/brightness_legacy.psd", 0, 90); // Slint 0.0
+    row("adjustment/posterize.psd", 35, 35); // Slint 38.3, LVGL 38.3
+    row("adjustment/levels_perchannel.psd", 35, 90); // Slint 38.3
+    row("mask/clipping_mask.psd", 23, 90); // Slint 26.0
+    row("mask/clipping_chain.psd", 34, 90); // Slint 37.2
     row("mask/mask_inverted.psd", 90, 90);
     row("mask/multiple_layer_masks.psd", 90, 90);
     row("mask/feather.psd", 90, 90);
-    row("effect/satin.psd", 90, 10); // LVGL 12.9
-    row("effect/inner_glow_center.psd", 90, 12); // LVGL 15.3
-    row("effect/color_overlay_blendmode.psd", 90, 52); // LVGL 55.4
-    row("effect/multiple_effects.psd", 90, 90);
+    row("effect/satin.psd", 10, 10); // Slint 12.9, LVGL 12.9
+    row("effect/inner_glow_center.psd", 12, 12); // Slint 15.3, LVGL 15.3
+    row("effect/color_overlay_blendmode.psd", 52, 52); // Slint 55.4, LVGL 55.4
+    row("effect/multiple_effects.psd", 18, 90); // Slint 21.6
     row("layer/hidden.psd", 90, 90);
 }
 
