@@ -228,7 +228,7 @@ tst_QtQuickTextStyles::Export tst_QtQuickTextStyles::exportPsd(const QString &na
         return {};
     QFile file(ret.dir + "/MainWindow.ui.qml");
     if (file.open(QIODevice::ReadOnly))
-        ret.qml = QString::fromUtf8(file.readAll());
+        ret.qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     return ret;
 }
 

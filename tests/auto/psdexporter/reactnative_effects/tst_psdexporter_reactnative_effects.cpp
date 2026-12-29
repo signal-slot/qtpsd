@@ -142,7 +142,7 @@ static QString readComponents(const QString &exportDir)
     while (it.hasNext()) {
         QFile f(it.next());
         if (f.open(QIODevice::ReadOnly | QIODevice::Text))
-            all += QString::fromUtf8(f.readAll());
+            all += QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     }
     return all;
 }
@@ -292,7 +292,7 @@ void tst_ReactNativeEffects::componentShadow()
     QVERIFY(QPsdExporterPlugin::plugin("ReactNative")->exportTo(&model, out.path(), config));
     QFile component(out.filePath(u"components/ShadowComponent.tsx"_s));
     QVERIFY2(component.open(QIODevice::ReadOnly | QIODevice::Text), "no component written");
-    const QString tsx = QString::fromUtf8(component.readAll());
+    const QString tsx = QString::fromUtf8(component.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QVERIFY2(tsx.contains(u"boxShadow: [{"_s), "the component lost the drop shadow");
     QVERIFY2(tsx.contains(u"<Image"_s), "the component lost the image");
 }

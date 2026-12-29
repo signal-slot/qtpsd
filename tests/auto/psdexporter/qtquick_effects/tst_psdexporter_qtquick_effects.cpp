@@ -99,7 +99,7 @@ QString tst_QtQuickEffects::readQml(const QString &dir)
     QFile file(dir + "/MainWindow.ui.qml");
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(file.readAll());
+    return QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 double tst_QtQuickEffects::similarity(const QImage &a, const QImage &b)
@@ -130,7 +130,7 @@ void tst_QtQuickEffects::stripEffectsForSoftware(const QString &dir)
         || qEnvironmentVariable("QT_QUICK_BACKEND") == "software"_L1) {
         QFile file(dir + "/MainWindow.ui.qml");
         QVERIFY(file.open(QIODevice::ReadWrite));
-        QString qml = QString::fromUtf8(file.readAll());
+        QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
         qml.remove(QRegularExpression("layer\\.effect: MultiEffect \\{[^}]*\\}"));
         qml.remove(QRegularExpression("layer\\.enabled: true"));
         file.resize(0);
@@ -322,7 +322,7 @@ void tst_QtQuickEffects::checkShapeKept(const QString &name, const QPsdAbstractL
              qPrintable(reportedText()));
     QFile report(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     QVERIFY(report.open(QIODevice::ReadOnly));
-    QVERIFY(QString::fromUtf8(report.readAll()).contains(layer->name() + u'\t' + attribute + u'\n'));
+    QVERIFY(QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).contains(layer->name() + u'\t' + attribute + u'\n'));
 
     // Only the other (raster) layers have images; none is the shape's
     const QStringList pngs = QDir(dir + "/images").entryList({ u"*.png"_s }, QDir::Files);

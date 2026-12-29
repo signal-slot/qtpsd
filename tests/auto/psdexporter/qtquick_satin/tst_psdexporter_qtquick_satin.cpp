@@ -214,7 +214,7 @@ QString readFile(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(file.readAll());
+    return QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 // The value of "property <type> <name>: <value>" in every satin pass
@@ -385,7 +385,7 @@ void tst_QtQuickSatin::similarity()
     if (m_software) {
         QFile file(qmlPath);
         QVERIFY(file.open(QIODevice::ReadWrite));
-        QString qml = QString::fromUtf8(file.readAll());
+        QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
         qml.remove(QRegularExpression("layer\\.enabled: true"));
         file.resize(0);
         file.seek(0);

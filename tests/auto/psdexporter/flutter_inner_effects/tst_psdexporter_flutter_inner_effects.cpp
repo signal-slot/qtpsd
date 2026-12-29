@@ -171,7 +171,7 @@ bool tst_FlutterInnerEffects::exportPsd(const QString &file, bool satin, Export 
     QFile dartFile(out->dir + "/main_window.dart");
     if (!dartFile.open(QIODevice::ReadOnly))
         return false;
-    out->dart = QString::fromUtf8(dartFile.readAll());
+    out->dart = QString::fromUtf8(dartFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     // The children of the document Stack are painted bottom-up, the model's
     // rows top-down: the layer's Positioned is the (rowCount - 1 - row)-th

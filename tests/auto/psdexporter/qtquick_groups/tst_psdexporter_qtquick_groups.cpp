@@ -83,7 +83,7 @@ QString tst_QtQuickGroups::readQml(const QString &dir)
     QFile file(dir + "/MainWindow.ui.qml");
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(file.readAll());
+    return QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 // The body of the QML object whose id is \a id (between its braces)

@@ -166,7 +166,7 @@ bool tst_ReactNativeReportFallbacks::run(const QString &psd, Result *r)
     while (it.hasNext()) {
         QFile f(it.next());
         if (f.open(QIODevice::ReadOnly))
-            r->tsx += QString::fromUtf8(f.readAll());
+            r->tsx += QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     }
     return true;
 }
