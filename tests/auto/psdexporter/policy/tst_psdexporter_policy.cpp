@@ -263,8 +263,9 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // No exporter draws a diamond gradient natively (inventory: fills),
         // except LVGL for right angles (the fixture's 90 degrees): four
         // quadrant lv_obj with linear gradients, nothing to report; React
-        // Native draws it as SVG quadrants with LinearGradients
-        if (e != PA::LVGL && e != PA::ReactNative)
+        // Native draws it as SVG quadrants with LinearGradients; QtQuick
+        // (GPU) with a ShaderEffect (qtquick_gradient_diamond)
+        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick)
             add(e, PF::GradientDiamondId, u"diamond gradient fill"_s);
 
         // Flutter draws the outer glow, the stroke effect and Dissolve

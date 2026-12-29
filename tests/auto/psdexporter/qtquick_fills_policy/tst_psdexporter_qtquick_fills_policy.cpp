@@ -164,7 +164,7 @@ void tst_QtQuickFillsPolicy::fills_data()
     const QString gradientShape = QString::fromLatin1(PolicyFixtures::GradientShapeLayerName);
     const QList<Case> cases = {
         // Vector shape (rectangle vector mask) with a diamond gradient fill:
-        // Qt Quick has no diamond gradient
+        // no ShaderEffect in NoGPU and Qt for MCUs, so it is left out there
         { "fixture diamond", u"fixture:diamond"_s, gradientShape, u"diamond gradient fill"_s, {} },
         // The angle gradient is a native ConicalGradient: kept, not reported
         // (Qt for MCUs and NoGPU have no Shapes gradient either, but the
@@ -210,6 +210,12 @@ void tst_QtQuickFillsPolicy::fills()
     QFETCH(QString, nativeType);
     QFETCH(QString, key);
     QFETCH(int, effectMode);
+
+    // With a GPU scene graph (EffectMaker, Qt5Effects) the diamond gradient
+    // fill is drawn natively by a ShaderEffect: checked by
+    // tests/auto/psdexporter/qtquick_gradient_diamond
+    if (attribute == "diamond gradient fill"_L1 && effectMode > 0)
+        QSKIP("Drawn natively with a GPU scene graph (qtquick_gradient_diamond)");
 
     if (psd == "fixture:diamond"_L1) {
         psd = m_diamond;

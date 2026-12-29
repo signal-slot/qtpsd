@@ -189,6 +189,7 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
 
     ImportData imports;
     imports.insert("QtQuick");
+    m_diamondCounter = 0;
     ExportData exports;
 
     Element window;
@@ -3398,13 +3399,126 @@ static bool hasBevelEmboss(const QPsdAbstractLayerItem *item)
     return false;
 }
 
+// A diamond gradient fill (GdFl Type Dmnd) is drawn by a ShaderEffect of
+// diamond.frag.qsb outside NoGPU (no ShaderEffect there, nor in Qt for MCUs)
+bool QPsdQmlExporterPlugin::drawsDiamondFill(const QPsdShapeLayerItem *shape) const
+{
+    if (!shape || effectMode() == NoGPU || !hasDiamondTextureFill(shape) || effectiveGradient(shape))
+        return false;
+    const auto fill = shape->fillGradient();
+    return fill.type == "Dmnd" && fill.lut.size() >= 2 && fill.extent > 0;
+}
+
+// The ShaderEffect drawing the diamond gradient fill of the shape over an
+// item of docSize document pixels placed at the layer rect. It samples the
+// gradient's ramp (QPsdShapeLayerItem::FillGradient::lut: colour and
+// opacity stops, interpolation method and reverse applied) from a 1-D LUT
+// image; the geometry is the one qtpsd decodes (centre with the offset,
+// angle, extent with the scale), sampled like QPsdView's diamond brush. With
+// clipToSource the effect is a layer.effect and keeps the alpha of the item
+// it is applied to (a white fill-only shape of the layer's path).
+bool QPsdQmlExporterPlugin::diamondFillEffect(const QPsdShapeLayerItem *shape, const QSizeF &docSize,
+                                              bool clipToSource, Element *effect) const
+{
+    const auto fill = shape->fillGradient();
+    QImage lut(int(fill.lut.size()), 1, QImage::Format_ARGB32);
+    for (int i = 0; i < fill.lut.size(); ++i)
+        lut.setPixel(i, 0, fill.lut.at(i));
+    const QString file = imageStore.save(imageFileName(shape->name() + "_diamond_lut"_L1, "PNG"_L1), lut, "PNG");
+    if (file.isEmpty()) {
+        // Not drawn after all: left out and reported
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+        return false;
+    }
+
+    const int n = m_diamondCounter++;
+    effect->type = "ShaderEffect";
+    effect->properties.insert("fragmentShader", u"\"diamond.frag.qsb\""_s);
+    effect->properties.insert("property real docW", docSize.width());
+    effect->properties.insert("property real docH", docSize.height());
+    effect->properties.insert("property real centerX", fill.center.x());
+    effect->properties.insert("property real centerY", fill.center.y());
+    const qreal angle = qDegreesToRadians(fill.angle);
+    effect->properties.insert("property real cosA", std::cos(angle));
+    effect->properties.insert("property real sinA", std::sin(angle));
+    effect->properties.insert("property real extent", fill.extent);
+    effect->properties.insert("property real lutSize", lut.width());
+    effect->properties.insert("property real coverage", clipToSource ? 1.0 : 0.0);
+    bool dither = false;
+    const auto info = shape->record().additionalLayerInformation();
+    if (info.value("GdFl").canConvert<QPsdDescriptor>())
+        dither = info.value("GdFl").value<QPsdDescriptor>().data().value("Dthr").toBool();
+    effect->properties.insert("property real dither", dither ? 1.0 : 0.0);
+
+    Element lutImage;
+    lutImage.type = "Image";
+    lutImage.id = u"_diamond_%1_lut"_s.arg(n);
+    lutImage.properties.insert("source", u"\"images/%1\""_s.arg(file));
+    lutImage.properties.insert("smooth", false);
+    lutImage.properties.insert("visible", false);
+    effect->children.append(lutImage);
+    effect->properties.insert("property var lut", lutImage.id);
+    // Without a layer the 'source' sampler is unused but has to be bound
+    if (!clipToSource)
+        effect->properties.insert("property var source", lutImage.id);
+    m_needsDiamondShader = true;
+    return true;
+}
+
+// The diamond gradient fill of a shape layer with a path: a fill-only Shape
+// of the path, white, under the shape's own items (its stroke), with the
+// diamond ShaderEffect as its layer.effect. The software scene graph runs no
+// ShaderEffect; the Shape is hidden there (the fill is missing, as before).
+void QPsdQmlExporterPlugin::outputDiamondPathFill(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const
+{
+    const QPsdShapeLayerItem *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    const auto path = shape->pathInfo();
+    if (!drawsDiamondFill(shape) || path.type == QPsdAbstractLayerItem::PathInfo::None)
+        return;
+    QPainterPath area = path.path;
+    if (area.isEmpty()) {
+        if (path.type == QPsdAbstractLayerItem::PathInfo::RoundedRectangle)
+            area.addRoundedRect(path.rect, path.radius, path.radius);
+        else
+            area.addRect(path.rect);
+    }
+    const QSizeF docSize = shape->rect().size();
+    Element effect;
+    if (!diamondFillEffect(shape, docSize, true, &effect))
+        return;
+    imports->insert("QtQuick.Shapes");
+    Element fillShape;
+    fillShape.type = "Shape";
+    outputRect(QRectF(QPointF(0, 0), docSize), &fillShape);
+    fillShape.properties.insert("z", -1);
+    fillShape.properties.insert("visible", u"GraphicsInfo.api !== GraphicsInfo.Software"_s);
+    Element shapePath;
+    shapePath.type = "ShapePath";
+    shapePath.properties.insert("strokeWidth", -1);
+    shapePath.properties.insert("strokeColor", u"\"transparent\""_s);
+    shapePath.properties.insert("fillColor", u"\"white\""_s);
+    if (!outputPath(area, &shapePath)) {
+        reportUnsupported(shape, u"diamond gradient fill"_s);
+        return;
+    }
+    fillShape.children.append(shapePath);
+    fillShape.layers.append(effect);
+    // A feathered vector mask moved the shape's items into a blurred Item
+    // (outputVectorMaskFeather()): the fill goes there too
+    Element *parent = element;
+    if (!element->children.isEmpty() && element->children.last().layers.size() == 1
+        && element->children.last().layers.first().properties.contains("blurEnabled"_L1))
+        parent = &element->children.last();
+    parent->children.append(fillShape);
+}
+
 void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *shape) const
 {
     if (hasPatternPathFill(shape))
         reportUnsupported(shape, u"pattern fill"_s);
     if (hasPatternStroke(shape))
         reportUnsupported(shape, u"pattern stroke"_s);
-    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape))
+    if (hasDiamondTextureFill(shape) && !effectiveGradient(shape) && !drawsDiamondFill(shape))
         reportUnsupported(shape, u"diamond gradient fill"_s);
     if (shape->pen().style() != Qt::NoPen && shape->pen().brush().style() == Qt::TexturePattern)
         reportUnsupported(shape, u"diamond gradient stroke"_s);
@@ -3675,6 +3789,8 @@ bool QPsdQmlExporterPlugin::outputShape(const QModelIndex &shapeIndex, Element *
     if (!outputShapeItem(shapeIndex, element, imports))
         return false;
     outputVectorMaskFeather(shape, element, imports);
+    // A diamond gradient fill of a path is drawn natively under the shape
+    outputDiamondPathFill(shapeIndex, element, imports);
     outputVectorMaskDensity(shape, element);
     return outputBrushStroke(shape, element, imports);
 }
@@ -4009,11 +4125,19 @@ bool QPsdQmlExporterPlugin::outputShapeItem(const QModelIndex &shapeIndex, Eleme
             }
         } else if (shape->brush().style() == Qt::TexturePattern) {
             // Sampled fill without a QGradient equivalent (a diamond
-            // gradient): the fill layer stays an empty item, its fill is
-            // left out (reportUnsupportedFills())
+            // gradient): drawn by a ShaderEffect covering the layer
+            // (drawsDiamondFill()); otherwise the fill layer stays an empty
+            // item, its fill is left out (reportUnsupportedFills())
             element->type = "Item";
             if (!outputBase(shapeIndex, element, imports))
                 return false;
+            if (drawsDiamondFill(shape)) {
+                Element effect;
+                if (diamondFillEffect(shape, computeBaseRect(shapeIndex).size(), false, &effect)) {
+                    effect.properties.insert("anchors.fill", "parent");
+                    element->children.append(effect);
+                }
+            }
         } else if (shape->brush() != Qt::NoBrush) {
             element->type = "Rectangle";
             if (!outputBase(shapeIndex, element, imports))

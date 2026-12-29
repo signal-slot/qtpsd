@@ -109,6 +109,18 @@ protected:
     // items do not draw (pattern fill on a path, pattern or diamond gradient
     // stroke, diamond gradient fill); they are left out
     void reportUnsupportedFills(const QPsdShapeLayerItem *shape) const;
+    // Diamond gradient fill (GdFl Type Dmnd) drawn natively by a ShaderEffect
+    // running diamond.frag.qsb with the gradient's ramp as a 1-D LUT image.
+    // drawsDiamondFill() tells whether it is drawn (then it is not reported
+    // as left out); diamondFillEffect() makes the ShaderEffect, and
+    // outputDiamondPathFill() the fill-only Shape clipped to the layer's path
+    // that carries it as its layer.effect.
+    bool drawsDiamondFill(const QPsdShapeLayerItem *shape) const;
+    bool diamondFillEffect(const QPsdShapeLayerItem *shape, const QSizeF &docSize, bool clipToSource,
+                           Element *effect) const;
+    void outputDiamondPathFill(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
+    mutable bool m_needsDiamondShader = false;
+    mutable int m_diamondCounter = 0;
     // Reports the layer effects of an image or shape layer that Qt Quick
     // items do not draw in the current effect mode (they are left out)
     void reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const;

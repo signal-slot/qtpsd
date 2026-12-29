@@ -17,6 +17,7 @@ qt_internal_add_resource(QPsdExporterQtQuickPlugin "qtquick"
     PREFIX "/qtquick"
     FILES
         qtquick.png
+        diamond.frag.qsb
         blend.frag.qsb
         adjustment.frag.qsb
         cameraraw.frag.qsb
