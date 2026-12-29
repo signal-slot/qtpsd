@@ -108,12 +108,12 @@ void tst_FlutterFills::nativeFill()
         QVERIFY(reported.contains(QPsdExporterPlugin::UnsupportedAttribute{ name, attribute }));
         QFile report(out.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
         QVERIFY(report.open(QIODevice::ReadOnly));
-        QVERIFY(QString::fromUtf8(report.readAll()).split(u'\n').contains(name + u'\t' + attribute));
+        QVERIFY(QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n').contains(name + u'\t' + attribute));
     }
 
     QFile dart(out.path() + "/main_window.dart");
     QVERIFY(dart.open(QIODevice::ReadOnly));
-    const QString code = QString::fromUtf8(dart.readAll());
+    const QString code = QString::fromUtf8(dart.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     // Kept: the shape is a native decorated Container ...
     QVERIFY2(code.contains("BoxDecoration(") || code.contains("ShapeDecoration("), qPrintable(code));

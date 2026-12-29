@@ -76,7 +76,7 @@ static QString readComponents(const QString &exportDir)
     while (it.hasNext()) {
         QFile f(it.next());
         if (f.open(QIODevice::ReadOnly | QIODevice::Text))
-            all += QString::fromUtf8(f.readAll());
+            all += QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     }
     static const QRegularExpression space(u"\\s+"_s);
     return all.replace(space, u" "_s);

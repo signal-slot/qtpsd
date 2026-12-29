@@ -230,7 +230,7 @@ void tst_PsdExporterLvglGradientOverlay::gradientOverlay()
     QVERIFY(exporter->exportTo(&model, tmp.path(), config));
     QFile f(tmp.filePath(u"main_screen.c"_s));
     QVERIFY(f.open(QFile::ReadOnly));
-    const QString code = QString::fromUtf8(f.readAll());
+    const QString code = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     // The shape is the lv_obj after the background image
     const QString block = objectBlock(code, u"obj_1"_s);

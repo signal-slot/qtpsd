@@ -143,7 +143,7 @@ QString tst_FlutterTextVertical::exportFile(const QString &file, const QString &
     QFile dart(dir + "/main_window.dart");
     if (!dart.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(dart.readAll());
+    return QString::fromUtf8(dart.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 // text/vertical.psd is set with Photoshop's vertical type tool

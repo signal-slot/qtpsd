@@ -125,7 +125,7 @@ inline QList<UnsupportedEntry> readUnsupportedReport(const QString &dir)
     QFile file(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return parseUnsupportedText(file.readAll());
+    return parseUnsupportedText(file.readAll().replace("\r\n", "\n"));
 }
 
 // True if the report names the layer; with a non-empty attribute, that attribute too
@@ -151,7 +151,7 @@ inline QString readGeneratedCode(const QString &dir)
     while (it.hasNext()) {
         QFile f(it.next());
         if (f.open(QIODevice::ReadOnly))
-            code += QString::fromUtf8(f.readAll()) + u'\n';
+            code += QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")) + u'\n';
     }
     return code;
 }

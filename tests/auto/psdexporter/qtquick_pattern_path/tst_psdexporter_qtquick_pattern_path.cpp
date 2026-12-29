@@ -284,7 +284,7 @@ static QString readFile(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(file.readAll());
+    return QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 static QList<QPsdExporterPlugin::UnsupportedAttribute> patternReports(const QPsdExporterPlugin *exporter)

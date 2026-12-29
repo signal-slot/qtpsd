@@ -318,7 +318,7 @@ void tst_PsdExporterFigmaQtQuick::exportWithFolderIds()
     QStringList aliases;
     const QRegularExpression aliasLine(u"^\\s*property alias (\\w+):"_s,
                                        QRegularExpression::MultilineOption);
-    for (auto it = aliasLine.globalMatch(QString::fromUtf8(main.readAll())); it.hasNext();)
+    for (auto it = aliasLine.globalMatch(QString::fromUtf8(main.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"))); it.hasNext();)
         aliases.append(it.next().captured(1));
     QVERIFY(!aliases.isEmpty());
     QCOMPARE(QSet<QString>(aliases.cbegin(), aliases.cend()).size(), aliases.size());
@@ -367,7 +367,7 @@ const tst_PsdExporterFigmaQtQuick::Render &tst_PsdExporterFigmaQtQuick::render(b
             QFile file(QDir(r.dir).filePath(name));
             if (!file.open(QIODevice::ReadWrite))
                 continue;
-            QString qml = QString::fromUtf8(file.readAll());
+            QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
             qml.remove(QRegularExpression(u"layer\\.effect: MultiEffect \\{[^}]*\\}"_s));
             qml.remove(QRegularExpression(u"layer\\.enabled: true"_s));
             file.resize(0);
@@ -515,7 +515,7 @@ void tst_PsdExporterFigmaQtQuick::roundedClip()
     {
         QFile main(r.dir + "/MainWindow.ui.qml"_L1);
         QVERIFY(main.open(QIODevice::ReadOnly));
-        const QString qml = QString::fromUtf8(main.readAll());
+        const QString qml = QString::fromUtf8(main.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
         for (const auto &name : { u"Frame A"_s, u"Card"_s }) {
             const Node n = m_nodes.value(name);
             QVERIFY(n.clips);
@@ -726,7 +726,7 @@ static QString readQml(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    return QString::fromUtf8(file.readAll());
+    return QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 void tst_PsdExporterFigmaQtQuick::rotatedBar_data() { addHintRows(); }
@@ -1044,7 +1044,7 @@ void tst_PsdExporterFigmaQtQuick::canvasColor()
     QVERIFY(FigmaSynthetic::exportWith("QtQuick", &model, out.path()));
     QFile file(out.filePath(u"MainWindow.ui.qml"_s));
     QVERIFY(file.open(QIODevice::ReadOnly));
-    const QString qml = QString::fromUtf8(file.readAll());
+    const QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QVERIFY2(qml.contains(u"color: \"%1\""_s.arg(model.canvasColor().name(QColor::HexArgb))),
              qPrintable(qml.left(600)));
 
@@ -1085,7 +1085,7 @@ void tst_PsdExporterFigmaQtQuick::noCanvasColor()
     QVERIFY(FigmaSynthetic::exportWith("QtQuick", &model, out.path()));
     QFile file(out.filePath(u"MainWindow.ui.qml"_s));
     QVERIFY(file.open(QIODevice::ReadOnly));
-    const QString qml = QString::fromUtf8(file.readAll());
+    const QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QVERIFY(!qml.contains(u"#fff5f5f5"_s));
     QVERIFY(!qml.contains(u"#fff4f4f4"_s));
     const QString head = qml.left(qml.indexOf(u"Item {"_s) + 400);

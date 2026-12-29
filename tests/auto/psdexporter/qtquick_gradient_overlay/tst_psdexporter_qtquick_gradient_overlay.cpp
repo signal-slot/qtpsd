@@ -209,7 +209,7 @@ void tst_QtQuickGradientOverlay::rasterOverlay()
 
     QFile qmlFile(out.filePath(u"MainWindow.ui.qml"_s));
     QVERIFY(qmlFile.open(QIODevice::ReadOnly));
-    const QString qml = QString::fromUtf8(qmlFile.readAll());
+    const QString qml = QString::fromUtf8(qmlFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     // A hidden copy of the layer image is the mask source of a MultiEffect
     static const QRegularExpression maskImage(

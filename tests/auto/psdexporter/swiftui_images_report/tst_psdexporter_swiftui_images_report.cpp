@@ -82,14 +82,14 @@ bool tst_PsdExporterSwiftUIImagesReport::run(const char *pluginName, const QStri
     QFile report(QDir(out.path()).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     if (!report.open(QIODevice::ReadOnly | QIODevice::Text))
         return false; // the report must be written
-    for (const QString &line : QString::fromUtf8(report.readAll()).split(u'\n', Qt::SkipEmptyParts)) {
+    for (const QString &line : QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n', Qt::SkipEmptyParts)) {
         const auto fields = line.split(u'\t');
         if (fields.size() == 2 && fields.at(0) == layer)
             r->fileAttributes.append(fields.at(1));
     }
     QFile swift(QDir(out.path()).filePath(u"Views/MainView.swift"_s));
     if (swift.open(QIODevice::ReadOnly | QIODevice::Text))
-        r->swift = QString::fromUtf8(swift.readAll());
+        r->swift = QString::fromUtf8(swift.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QDirIterator it(out.path(), QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext())
         r->files.append(QDir(out.path()).relativeFilePath(it.next()));

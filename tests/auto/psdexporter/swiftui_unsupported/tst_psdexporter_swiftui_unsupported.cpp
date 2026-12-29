@@ -115,7 +115,7 @@ bool tst_PsdExporterSwiftUIUnsupported::exportFixture(const QString &psd, Export
     QFile swift(dir.filePath(u"Views/MainView.swift"_s));
     if (!swift.open(QIODevice::ReadOnly | QIODevice::Text))
         return false;
-    out->swift = QString::fromUtf8(swift.readAll());
+    out->swift = QString::fromUtf8(swift.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     const QDir images(dir.filePath(u"Assets.xcassets/Images"_s));
     for (const QString &set : images.entryList({ u"*.imageset"_s }, QDir::Dirs)) {
@@ -126,7 +126,7 @@ bool tst_PsdExporterSwiftUIUnsupported::exportFixture(const QString &psd, Export
 
     QFile report(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName()));
     if (report.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        for (const QString &line : QString::fromUtf8(report.readAll()).split(u'\n', Qt::SkipEmptyParts)) {
+        for (const QString &line : QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n', Qt::SkipEmptyParts)) {
             const auto fields = line.split(u'\t');
             if (fields.size() == 2)
                 out->file.append({ fields.at(0), fields.at(1) });

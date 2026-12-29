@@ -62,7 +62,7 @@ QList<tst_PsdExporterLvglVectorMask::Object> tst_PsdExporterLvglVectorMask::expo
     QFile source(dir->filePath(u"main_screen.c"_s));
     if (!source.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
-    const QString code = QString::fromUtf8(source.readAll());
+    const QString code = QString::fromUtf8(source.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
     static const QRegularExpression create(uR"re(lv_obj_t \* (\w+) = (lv_\w+)_create\((\w+)\);)re"_s);
     static const QRegularExpression pos(uR"re(lv_obj_set_pos\((\w+), (-?\d+), (-?\d+)\);)re"_s);

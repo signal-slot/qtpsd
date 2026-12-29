@@ -164,7 +164,7 @@ bool tst_FlutterGrain::exportPsd(const QString &file, Export *out)
     QFile dartFile(out->dir + "/main_window.dart");
     if (!dartFile.open(QIODevice::ReadOnly))
         return false;
-    out->dart = QString::fromUtf8(dartFile.readAll());
+    out->dart = QString::fromUtf8(dartFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     out->merged = guiModel.mergedImage().convertToFormat(QImage::Format_ARGB32);
     return !out->merged.isNull();
 }
@@ -211,7 +211,7 @@ void tst_FlutterGrain::exported()
     QFile report(e.dir + u'/' + QPsdExporterPlugin::unsupportedReportFileName());
     if (reported) {
         QVERIFY(report.open(QIODevice::ReadOnly));
-        QVERIFY(QString::fromUtf8(report.readAll()).split(u'\n').contains(g.name + "\tadjustment layer Grain"_L1));
+        QVERIFY(QString::fromUtf8(report.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n")).split(u'\n').contains(g.name + "\tadjustment layer Grain"_L1));
     }
 
     // No generated image: nothing baked, nothing named after the grain

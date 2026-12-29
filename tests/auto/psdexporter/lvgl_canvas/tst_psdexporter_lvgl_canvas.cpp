@@ -153,7 +153,7 @@ QString tst_PsdExporterLvglCanvas::exportFile(const QString &rel, const QDir &ou
     QFile f(out.filePath("main_screen.c"));
     if (!f.open(QFile::ReadOnly))
         return {};
-    return QString::fromUtf8(f.readAll());
+    return QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
 void tst_PsdExporterLvglCanvas::canvasText_data()

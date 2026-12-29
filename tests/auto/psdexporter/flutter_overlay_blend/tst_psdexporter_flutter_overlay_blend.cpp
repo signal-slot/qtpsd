@@ -77,7 +77,7 @@ bool tst_FlutterOverlayBlend::exportPsd()
     QFile dartFile(m_dir + "/main_window.dart");
     if (!dartFile.open(QIODevice::ReadOnly))
         return false;
-    m_dart = QString::fromUtf8(dartFile.readAll());
+    m_dart = QString::fromUtf8(dartFile.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
     m_merged = m_guiModel->mergedImage().convertToFormat(QImage::Format_ARGB32);
     return !m_merged.isNull();
 }
