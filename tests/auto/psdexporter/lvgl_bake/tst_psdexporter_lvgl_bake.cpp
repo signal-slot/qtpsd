@@ -17,7 +17,7 @@ using namespace Qt::StringLiterals;
 // checks that nothing is baked (owner, 2026-12-23: what LVGL cannot express
 // stays unsupported): blend modes other than Multiply, Linear Dodge,
 // Subtract and Difference and the exact multi-pass forms of Screen, Linear
-// Burn and Hard Light, other group blend modes, adjustment layers, clipping
+// Burn, Hard Light, Overlay, Darken and Lighten, other group blend modes, adjustment layers, clipping
 // to a base whose alpha is not its box and effects LVGL does not draw keep the layer's own native object, are
 // left out and reported as "layer name + attribute". No image is cut from
 // the Photoshop-merged composite (no *_baked.png, no merged.png), an
@@ -198,9 +198,9 @@ void tst_PsdExporterLvglBake::exportBaked_data()
     QTest::addColumn<QString>("reported");
 
     const char *blendModes[] = {
-        "color", "colorburn", "colordodge", "darken", "darkercolor", "dissolve", "divide",
-        "exclusion", "hardmix", "hue", "lighten", "lightercolor",
-        "linearlight", "luminosity", "opacity_fill_blend_combined", "overlay", "pinlight",
+        "color", "colorburn", "colordodge", "darkercolor", "dissolve", "divide",
+        "exclusion", "hardmix", "hue", "lightercolor",
+        "linearlight", "luminosity", "pinlight",
         "saturation", "softlight", "vividlight",
     };
     for (const char *mode : blendModes) {
@@ -223,8 +223,10 @@ void tst_PsdExporterLvglBake::exportBaked_data()
         const QString file = u"adjustment/%1.psd"_s.arg(QLatin1StringView(adjustment));
         QTest::newRow(qPrintable(file)) << file << QString();
     }
-    // Drawn exactly as LVGL blend-mode passes over the layer (appendBlendRecipe)
-    for (const char *mode : { "hardlight", "linearburn", "screen" }) {
+    // Drawn exactly as LVGL blend-mode passes over the layer (appendBlendRecipe),
+    // Overlay, Darken and Lighten over a copy of the backdrop
+    for (const char *mode : { "hardlight", "linearburn", "screen", "overlay", "opacity_fill_blend_combined",
+                              "darken", "lighten" }) {
         const QString file = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(mode));
         QTest::newRow(qPrintable(file)) << file << QString();
     }
