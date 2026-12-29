@@ -117,7 +117,9 @@ void tst_PsdExporterPolicyQtQuickEffects::effectsShape()
 
 void tst_PsdExporterPolicyQtQuickEffects::dissolve_data() { addVariants(); }
 
-// Dissolve has no Qt Quick blend: the layer composites Normal and is reported
+// Dissolve: QtQuick (EffectMaker) draws it with a ShaderEffect running
+// dissolve.frag.qsb; NoGPU has no shader, so there the layer composites
+// Normal and the blend is reported. Either way the layer's own image stays.
 void tst_PsdExporterPolicyQtQuickEffects::dissolve()
 {
     QFETCH(int, exporter);
@@ -128,7 +130,13 @@ void tst_PsdExporterPolicyQtQuickEffects::dissolve()
 
     const QString layer = QString::fromLatin1(PF::DissolveLayerName);
     QVERIFY(PA::codeMentionsLayer(r.code, layer));
-    QVERIFY(PA::isReported(r.unsupported, layer, u"blend mode Dissolve"_s));
+    if (exporter == PA::QtQuick) {
+        QVERIFY2(r.code.contains(u"fragmentShader: \"dissolve.frag.qsb\""_s), qPrintable(r.code));
+        QVERIFY(!PA::isReported(r.unsupported, layer, u"blend mode Dissolve"_s));
+    } else {
+        QVERIFY(!r.code.contains(u"dissolve.frag.qsb"_s));
+        QVERIFY(PA::isReported(r.unsupported, layer, u"blend mode Dissolve"_s));
+    }
     QCOMPARE(r.images, base.images);
 }
 

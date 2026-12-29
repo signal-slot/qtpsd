@@ -23,19 +23,36 @@
 
 using namespace Qt::StringLiterals;
 
-// Percent. With Dissolve left out the layer is drawn half transparent:
-// 67.79 measured (68.33 in measure_exporter_similarity.sh before the bake
-// that was removed). A floor against regressions, not a goal.
-static constexpr double minimumScore = 65.0;
+// The Dissolve blend mode in the QtQuick export. Photoshop's Dissolve shows
+// each pixel of the layer either fully opaque or not at all, chosen by a
+// random threshold against the pixel's alpha times the layer opacity. The
+// exporter draws it natively: a ShaderEffect running dissolve.frag.qsb is the
+// layer.effect of the layer's item, with the layer opacity as its
+// dissolveOpacity and a deterministic hash of the pixel position as the
+// threshold. Nothing is baked: the layer image keeps its own pixels and the
+// blend is not reported as left out. NoGPU (no ShaderEffect) still leaves it
+// out and reports it.
+//
+// Photoshop's noise pattern cannot be reproduced, so the render is judged by
+// statistics: the share of the layer's pixels that show the layer colour in
+// the render must match the share in the Photoshop-merged Image Data of the
+// Photoshop-authored psd-zoo file (decoded by qtpsd). The software scene
+// graph of offscreen in-process tests runs no ShaderEffect; there the layer
+// shows as a Normal layer with its own opacity and the statistics are
+// skipped. Run under a GL scene graph, e.g.
+//   QT_QPA_PLATFORM=xcb xvfb-run -a tst_psdexporter_qtquick_dissolve
+// with Mesa OpenGL, to check them.
 
-// The Dissolve blend mode in the QtQuick export, under the no-rasterization
-// policy (owner, 2026-12-23). Photoshop's Dissolve shows each pixel of the
-// layer either fully or not at all, with a random threshold against the
-// pixel's effective alpha. Qt Quick has no such blend, so the exporter
-// leaves the blend out and reports it: the layer is emitted with its own
-// pixels unchanged (no thresholded image is generated), its own opacity and
-// Normal blending. The Photoshop-authored psd-zoo file gives the facts; the
-// render is compared with its Photoshop-merged Image Data only as a floor.
+// Largest accepted gap between the opaque-pixel share of the render and of
+// the Photoshop composite (a fraction of the layer's pixels)
+static constexpr double maximumShareGap = 0.02;
+
+// Percent. Floor of the per-pixel score against the Photoshop composite.
+// Software scene graph (layer drawn Normal, half transparent): 67.79.
+// GL (Mesa, xvfb): 100.00 measured (the metric's 3x3 neighbourhood finds a
+// matching pixel in either noise pattern), floor at that minus 1.
+static constexpr double softwareMinimumScore = 66.7;
+static constexpr double glMinimumScore = 99.0;
 
 // Same metric as tests/auto/psdexporter/similarity (percent).
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -176,13 +193,14 @@ static double compareImages(const QImage &img1, const QImage &img2)
 }
 
 static void collectDissolveLayers(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
-                                  QList<const QPsdAbstractLayerItem *> *dissolve, int *imageLayers)
+                                  QList<const QPsdAbstractLayerItem *> *dissolve,
+                                  QList<const QPsdAbstractLayerItem *> *imageLayers)
 {
     for (int i = 0; i < model.rowCount(parent); ++i) {
         const QModelIndex index = model.index(i, 0, parent);
         if (const auto *item = model.layerItem(index)) {
             if (item->type() == QPsdAbstractLayerItem::Image)
-                ++*imageLayers;
+                imageLayers->append(item);
             if (item->record().blendMode() == QPsdBlend::Dissolve)
                 dissolve->append(item);
         }
@@ -207,15 +225,80 @@ static double cumulativeOpacity(const QQuickItem *item)
     return opacity;
 }
 
+static int colorDistance(QRgb a, QRgb b)
+{
+    return qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b)) + qAbs(qBlue(a) - qBlue(b));
+}
+
+// A composite pixel over white
+static QRgb overWhite(QRgb p, double opacity = 1.0)
+{
+    const double a = qAlpha(p) / 255.0 * opacity;
+    const auto mix = [a](int c) { return qRound(c * a + 255 * (1.0 - a)); };
+    return qRgb(mix(qRed(p)), mix(qGreen(p)), mix(qBlue(p)));
+}
+
+struct Share {
+    qint64 pixels = 0;   // layer pixels where the layer and what lies under it differ
+    qint64 opaque = 0;   // of those, the pixels that show the layer colour
+    double expected = 0; // sum of alpha * opacity over those pixels
+    double share() const { return pixels ? double(opaque) / pixels : 0.0; }
+};
+
+// The share of the Dissolve layer's pixels that show the layer colour in a
+// composite. A pixel of the layer rect with some alpha counts when the
+// layer colour and the background below differ clearly; it shows the layer
+// when it is nearer the layer colour than the background.
+static Share opaqueShare(const QImage &composite, const QImage &layerImage, const QPoint &layerPos,
+                         const QImage &below, double opacity)
+{
+    Share share;
+    for (int y = 0; y < layerImage.height(); ++y) {
+        const int cy = y + layerPos.y();
+        if (cy < 0 || cy >= composite.height())
+            continue;
+        for (int x = 0; x < layerImage.width(); ++x) {
+            const int cx = x + layerPos.x();
+            if (cx < 0 || cx >= composite.width())
+                continue;
+            const QRgb layerPixel = layerImage.pixel(x, y);
+            if (qAlpha(layerPixel) == 0)
+                continue;
+            const QRgb on = qRgb(qRed(layerPixel), qGreen(layerPixel), qBlue(layerPixel));
+            const QRgb off = below.pixel(cx, cy);
+            if (colorDistance(on, off) < 96)
+                continue;
+            const QRgb seen = composite.pixel(cx, cy);
+            ++share.pixels;
+            share.expected += qAlpha(layerPixel) / 255.0 * opacity;
+            if (colorDistance(seen, on) < colorDistance(seen, off))
+                ++share.opaque;
+        }
+    }
+    return share;
+}
+
+static QPsdExporterPlugin *exporter(int effectMode)
+{
+    QPsdExporterPlugin *plugin = QPsdExporterPlugin::plugin("QtQuick");
+    // effectMode: QPsdQmlExporterPlugin::EffectMode (NoGPU 0, Qt5Effects 1,
+    // EffectMaker 2). The plugin instance is shared: always set it.
+    if (plugin && !plugin->setProperty("effectMode", effectMode))
+        return nullptr;
+    return plugin;
+}
+
 class tst_QtQuickDissolve : public QObject
 {
     Q_OBJECT
 private slots:
     void initTestCase();
     void dissolve();
+    void noGpuReports();
 
 private:
     QString m_psd;
+    QTemporaryDir m_out;
 };
 
 void tst_QtQuickDissolve::initTestCase()
@@ -224,6 +307,7 @@ void tst_QtQuickDissolve::initTestCase()
     if (!QFileInfo::exists(m_psd))
         QSKIP("psd-zoo submodule is not checked out");
     QVERIFY(QPsdExporterPlugin::keys().contains("QtQuick"));
+    QVERIFY(m_out.isValid());
 }
 
 void tst_QtQuickDissolve::dissolve()
@@ -236,6 +320,7 @@ void tst_QtQuickDissolve::dissolve()
                                            parser.colorModeData(), parser.iccProfile());
     }
     QVERIFY2(!truth.isNull(), "Image Data could not be decoded");
+    truth = truth.convertToFormat(QImage::Format_ARGB32);
 
     QPsdGuiLayerTreeItemModel guiModel;
     QPsdExporterTreeItemModel model;
@@ -244,53 +329,90 @@ void tst_QtQuickDissolve::dissolve()
     QCOMPARE(model.size(), truth.size());
 
     // Facts decoded from the Photoshop-authored file: one raster layer in
-    // Dissolve mode above a background, at reduced opacity.
+    // Dissolve mode at reduced opacity above a Normal raster layer
     QList<const QPsdAbstractLayerItem *> dissolveLayers;
-    int imageLayers = 0;
+    QList<const QPsdAbstractLayerItem *> imageLayers;
     collectDissolveLayers(model, {}, &dissolveLayers, &imageLayers);
     QCOMPARE(dissolveLayers.size(), 1);
-    QCOMPARE(imageLayers, 2);
+    QCOMPARE(imageLayers.size(), 2);
     const QPsdAbstractLayerItem *layer = dissolveLayers.first();
     QCOMPARE(layer->type(), QPsdAbstractLayerItem::Image);
+    QVERIFY(layer->effects().isEmpty() && layer->dropShadow().isEmpty());
     const double effectiveOpacity = layer->opacity() * layer->fillOpacity();
     QVERIFY2(effectiveOpacity > 0.05 && effectiveOpacity < 0.95,
              qPrintable(QString::number(effectiveOpacity)));
+    const QPsdAbstractLayerItem *bottom = imageLayers.first() == layer ? imageLayers.last() : imageLayers.first();
+    QCOMPARE(bottom->record().blendMode(), QPsdBlend::Normal);
 
     const QImage layerImage = layer->image().convertToFormat(QImage::Format_ARGB32);
     QVERIFY(!layerImage.isNull());
     QCOMPARE(layerImage.size(), layer->rect().size());
 
+    // What lies under the Dissolve layer: the bottom layer over white
+    QImage below(truth.size(), QImage::Format_ARGB32);
+    below.fill(Qt::white);
+    {
+        const QImage bottomImage = bottom->image().convertToFormat(QImage::Format_ARGB32);
+        const double bottomOpacity = bottom->opacity() * bottom->fillOpacity();
+        for (int y = 0; y < bottomImage.height(); ++y) {
+            for (int x = 0; x < bottomImage.width(); ++x) {
+                const QPoint p = QPoint(x, y) + bottom->rect().topLeft();
+                if (below.rect().contains(p))
+                    below.setPixel(p, overWhite(bottomImage.pixel(x, y), bottomOpacity));
+            }
+        }
+    }
+
+    // In the Photoshop composite every layer pixel shows either the layer
+    // colour or what is below, in the share the alpha and opacity give
+    const Share truthShare = opaqueShare(truth, layerImage, layer->rect().topLeft(), below, effectiveOpacity);
+    QVERIFY2(truthShare.pixels > 1000, qPrintable(QString::number(truthShare.pixels)));
+    qInfo() << "Photoshop opaque share" << truthShare.share() << "of" << truthShare.pixels
+            << "pixels; alpha * opacity" << truthShare.expected / truthShare.pixels;
+    QVERIFY2(qAbs(truthShare.share() - truthShare.expected / truthShare.pixels) < maximumShareGap,
+             qPrintable(QString::number(truthShare.share())));
+
     // Export
-    QTemporaryDir out;
-    QVERIFY(out.isValid());
+    auto *plugin = exporter(2 /* EffectMaker */);
+    QVERIFY(plugin);
     QPsdExporterPlugin::ExportConfig config;
     config.targetSize = model.size();
-    auto exporter = QPsdExporterPlugin::plugin("QtQuick");
-    QVERIFY(exporter);
-    const QString dir = out.filePath("dissolve");
+    const QString dir = m_out.filePath(u"dissolve"_s);
     QDir().mkpath(dir);
-    QVERIFY(exporter->exportTo(&model, dir, config));
+    QVERIFY(plugin->exportTo(&model, dir, config));
 
-    // No Dissolve-dependent blending is left in the QML: no blend shader,
-    // no blend mode property
     QFile qmlFile(dir + "/MainWindow.ui.qml");
     QVERIFY(qmlFile.open(QIODevice::ReadOnly));
     const QString qml = QString::fromUtf8(qmlFile.readAll());
+
+    // The Dissolve shader is the layer.effect of the layer, with the layer's
+    // opacity; the item itself carries no opacity on a GPU scene graph
+    const QRegularExpression effect(
+        u"layer\\.effect: ShaderEffect \\{[^{}]*fragmentShader: \"dissolve\\.frag\\.qsb\"\\n"
+        "[^{}]*property real dissolveOpacity: ([0-9.]+)\\n"_s);
+    const auto effects = qml.count(effect);
+    QCOMPARE(effects, 1);
+    const double shaderOpacity = effect.match(qml).captured(1).toDouble();
+    QVERIFY2(qAbs(shaderOpacity - effectiveOpacity) < 0.001, qPrintable(qml));
+    QVERIFY2(qml.contains(u"opacity: GraphicsInfo.api === GraphicsInfo.Software ? %1 : 1"_s
+                              .arg(shaderOpacity)), qPrintable(qml));
+    QVERIFY2(qml.contains("layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software"_L1), qPrintable(qml));
+    // No blend shader or blend property stands in for it
     QVERIFY2(!qml.contains("blendMode"_L1), qPrintable(qml));
-    QVERIFY2(!qml.contains("ShaderEffect"_L1), qPrintable(qml));
     QVERIFY2(!qml.contains("\"dissolve\""_L1), qPrintable(qml));
+    // The shader is shipped with the export
+    QVERIFY(QFileInfo(dir + "/dissolve.frag.qsb").size() > 0);
 
-    // The omitted blend is reported with the layer name, and only that
-    using Unsupported = QPsdExporterPlugin::UnsupportedAttribute;
-    QCOMPARE(exporter->unsupportedAttributes(),
-             QList<Unsupported>({ Unsupported{layer->name(), u"blend mode Dissolve"_s} }));
+    // Nothing about Dissolve is reported
+    for (const auto &u : plugin->unsupportedAttributes())
+        QVERIFY2(!u.attribute.contains("Dissolve"_L1), qPrintable(u.layerName + ": "_L1 + u.attribute));
     QFile report(QDir(dir).filePath(QPsdExporterPlugin::unsupportedReportFileName()));
-    QVERIFY(report.open(QIODevice::ReadOnly));
-    QCOMPARE(QString::fromUtf8(report.readAll()), layer->name() + u"\tblend mode Dissolve\n"_s);
+    if (report.open(QIODevice::ReadOnly))
+        QVERIFY(!QString::fromUtf8(report.readAll()).contains("Dissolve"_L1));
 
-    // No image is generated for the blend: one image per raster layer
+    // Nothing is baked: one image per raster layer, the layer's own pixels
     const QStringList pngs = QDir(dir + "/images").entryList({ u"*.png"_s }, QDir::Files);
-    QCOMPARE(pngs.size(), imageLayers);
+    QCOMPARE(pngs.size(), imageLayers.size());
     for (const QString &png : pngs)
         QVERIFY2(!png.endsWith("_dissolve.png"_L1), qPrintable(png));
 
@@ -299,16 +421,22 @@ void tst_QtQuickDissolve::dissolve()
     if (view.status() != QQuickView::Ready)
         QSKIP("QML cannot be loaded in this environment");
     QVERIFY(view.rootObject());
+    view.setColor(Qt::white);
+    view.resize(truth.size());
+    view.show();
+    QTRY_VERIFY(view.isExposed());
+    const bool software = view.rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
 
     // The layers are emitted bottom to top; the dissolve layer is the top one
     QList<QQuickItem *> images;
     collectImages(view.rootObject(), &images);
-    QCOMPARE(images.size(), imageLayers);
+    QCOMPARE(images.size(), imageLayers.size());
     QQuickItem *dissolveItem = images.last();
     QCOMPARE(QRectF(dissolveItem->x(), dissolveItem->y(), dissolveItem->width(), dissolveItem->height()),
              QRectF(layer->rect()));
-    // The layer keeps its own opacity
-    QVERIFY2(qAbs(cumulativeOpacity(dissolveItem) - effectiveOpacity) < 0.01,
+    // The opacity is in the shader; the software scene graph, which runs no
+    // shader, draws the layer with its opacity instead
+    QVERIFY2(qAbs(cumulativeOpacity(dissolveItem) - (software ? effectiveOpacity : 1.0)) < 0.01,
              qPrintable(QString::number(cumulativeOpacity(dissolveItem))));
 
     // The image is the layer's own pixels: nothing dropped, no threshold
@@ -334,14 +462,9 @@ void tst_QtQuickDissolve::dissolve()
     }
 
     // Rendered export against the Photoshop-merged Image Data
-    view.setColor(Qt::white);
-    view.resize(truth.size());
-    view.show();
-    QTRY_VERIFY(view.isExposed());
     const QImage grabbed = view.grabWindow();
     if (grabbed.isNull())
         QSKIP("Cannot grab the QML window in this environment");
-
     QImage rendered(truth.size(), QImage::Format_ARGB32);
     rendered.fill(Qt::white);
     {
@@ -352,8 +475,69 @@ void tst_QtQuickDissolve::dissolve()
         rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/dissolve.png");
 
     const double score = compareImages(truth, rendered);
-    qInfo() << "dissolve score" << score;
-    QVERIFY2(score >= minimumScore, qPrintable(QStringLiteral("%1 < %2").arg(score).arg(minimumScore)));
+    qInfo() << "dissolve score" << score << (software ? "(software)" : "(GL)");
+    const double minimum = software ? softwareMinimumScore : glMinimumScore;
+    QVERIFY2(score >= minimum, qPrintable(QStringLiteral("%1 < %2").arg(score).arg(minimum)));
+
+    if (software)
+        QSKIP("The software scene graph runs no ShaderEffect: the opaque-pixel share is "
+              "checked under GL (QT_QPA_PLATFORM=xcb xvfb-run, Mesa)");
+
+    // The share of layer pixels drawn fully opaque matches Photoshop's
+    const Share renderShare = opaqueShare(rendered, layerImage, layer->rect().topLeft(), below, effectiveOpacity);
+    qInfo() << "render opaque share" << renderShare.share() << "of" << renderShare.pixels << "pixels";
+    QCOMPARE(renderShare.pixels, truthShare.pixels);
+    QVERIFY2(qAbs(renderShare.share() - truthShare.share()) < maximumShareGap,
+             qPrintable(u"%1 vs Photoshop %2"_s.arg(renderShare.share()).arg(truthShare.share())));
+    // ... and every pixel is either the layer colour or what is below
+    qint64 mixed = 0;
+    for (int y = 0; y < layerImage.height(); ++y) {
+        for (int x = 0; x < layerImage.width(); ++x) {
+            const QRgb l = layerImage.pixel(x, y);
+            if (qAlpha(l) != 255)
+                continue;
+            const QPoint c = QPoint(x, y) + layer->rect().topLeft();
+            if (!rendered.rect().contains(c))
+                continue;
+            const QRgb seen = rendered.pixel(c);
+            const QRgb on = qRgb(qRed(l), qGreen(l), qBlue(l));
+            if (colorDistance(seen, on) > 6 && colorDistance(seen, below.pixel(c)) > 6)
+                ++mixed;
+        }
+    }
+    QVERIFY2(mixed == 0, qPrintable(QString::number(mixed)));
+}
+
+// Without ShaderEffect (NoGPU) the blend is still left out and reported
+void tst_QtQuickDissolve::noGpuReports()
+{
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(m_psd);
+    QList<const QPsdAbstractLayerItem *> dissolveLayers;
+    QList<const QPsdAbstractLayerItem *> imageLayers;
+    collectDissolveLayers(model, {}, &dissolveLayers, &imageLayers);
+    QCOMPARE(dissolveLayers.size(), 1);
+
+    auto *plugin = exporter(0 /* NoGPU */);
+    QVERIFY(plugin);
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    const QString dir = m_out.filePath(u"nogpu"_s);
+    QDir().mkpath(dir);
+    const bool exported = plugin->exportTo(&model, dir, config);
+    const auto reported = plugin->unsupportedAttributes();
+    exporter(2);
+    QVERIFY(exported);
+
+    QFile qmlFile(dir + "/MainWindow.ui.qml");
+    QVERIFY(qmlFile.open(QIODevice::ReadOnly));
+    const QString qml = QString::fromUtf8(qmlFile.readAll());
+    QVERIFY2(!qml.contains("dissolve.frag.qsb"_L1), qPrintable(qml));
+    QVERIFY(!QFileInfo::exists(dir + "/dissolve.frag.qsb"));
+    using Unsupported = QPsdExporterPlugin::UnsupportedAttribute;
+    QVERIFY(reported.contains(Unsupported{dissolveLayers.first()->name(), u"blend mode Dissolve"_s}));
 }
 
 QTEST_MAIN(tst_QtQuickDissolve)

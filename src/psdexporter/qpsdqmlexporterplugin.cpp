@@ -5333,6 +5333,54 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
     return true;
 }
 
+// The Dissolve blend mode of a leaf layer, drawn by applyDissolve() outside
+// NoGPU (Qt for MCUs runs in NoGPU) on an element that is drawn itself (an
+// element without a type of its own carries no layer effect).
+bool QPsdQmlExporterPlugin::drawsDissolve(const QPsdAbstractLayerItem *item, const Element &element) const
+{
+    return item && effectMode() != NoGPU && item->type() != QPsdAbstractLayerItem::Folder
+        && item->record().blendMode() == QPsdBlend::Dissolve && !element.type.trimmed().isEmpty();
+}
+
+// Dissolve as the last layer.effect of the layer's element: a ShaderEffect
+// running dissolve.frag.qsb shows each pixel fully opaque when a
+// deterministic per-pixel threshold lies below its alpha times the layer
+// opacity, and not at all otherwise, as Photoshop does (its own noise
+// pattern cannot be reproduced; the share of opaque pixels is the same).
+// The layer opacity moves from the element into the shader. Nothing is
+// baked: the layer image keeps its own pixels. The software scene graph
+// runs no ShaderEffect: there, when the dissolve is the element's only
+// layer effect, the layer shows as a Normal layer with its own opacity.
+void QPsdQmlExporterPlugin::applyDissolve(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    if (!drawsDissolve(item, *element))
+        return;
+    const QVariant elementOpacity = element->properties.value(u"opacity"_s);
+    const bool numeric = elementOpacity.typeId() == QMetaType::Double
+        || elementOpacity.typeId() == QMetaType::Float || elementOpacity.typeId() == QMetaType::Int;
+    const qreal opacity = numeric ? std::clamp(elementOpacity.toDouble(), 0.0, 1.0) : 1.0;
+
+    Element effect;
+    effect.type = "ShaderEffect";
+    effect.properties.insert("fragmentShader", u"\"dissolve.frag.qsb\""_s);
+    effect.properties.insert("property real dissolveOpacity", opacity);
+    // The hash runs on texels of the layer texture, one per item pixel
+    effect.properties.insert("property real texW", u"width"_s);
+    effect.properties.insert("property real texH", u"height"_s);
+
+    const bool onlyEffect = element->layers.isEmpty() && !element->properties.contains(u"layer.enabled"_s);
+    element->layers.append(effect);
+    if (numeric)
+        element->properties.remove(u"opacity"_s);
+    if (onlyEffect) {
+        element->properties.insert("layer.enabled", innerGlowLayerEnabled);
+        if (numeric && opacity < 1.0)
+            element->properties.insert("opacity",
+                u"GraphicsInfo.api === GraphicsInfo.Software ? %1 : 1"_s.arg(opacity));
+    }
+    m_needsDissolveShader = true;
+}
+
 bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload, QPsdBlend::Mode groupBlendMode) const
 {
     const QPsdAbstractLayerItem *item = model()->layerItem(index);
@@ -5456,7 +5504,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             && item->layerMaskDensity() == 255 && item->layerMaskDefaultColor() == 0
             && !item->rect().isEmpty() && element.layers.isEmpty()
             && !isClipBase && !isClipped && id.isEmpty()
-            && !element.properties.contains(u"property string blendMode"_s)) {
+            && !element.properties.contains(u"property string blendMode"_s)
+            && !drawsDissolve(item, element)) {
             const auto isNumber = [](const QVariant &v) {
                 return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::Int;
             };
@@ -5638,9 +5687,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             // Leaf's own blend mode takes priority
             auto leafMode = item->record().blendMode();
             if (leafMode == QPsdBlend::Dissolve) {
-                // Qt Quick has no Dissolve blend: the layer composites like
-                // a Normal one, with its own opacity
-                reportUnsupported(item, u"blend mode Dissolve"_s);
+                // Drawn by a ShaderEffect where the scene graph runs one;
+                // otherwise left out: the layer composites like a Normal
+                // one, with its own opacity
+                if (drawsDissolve(item, element))
+                    applyDissolve(item, &element);
+                else
+                    reportUnsupported(item, u"blend mode Dissolve"_s);
                 leafMode = QPsdBlend::Normal;
             }
             if (leafMode != QPsdBlend::Normal && leafMode != QPsdBlend::PassThrough && leafMode != QPsdBlend::Invalid) {

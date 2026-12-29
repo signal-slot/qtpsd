@@ -146,7 +146,8 @@ void tst_QtQuickEffectsPolicy::effectsShape()
         QCOMPARE(u.layerName, layer);
 }
 
-// Pixel layer in Dissolve at 50 % opacity (fixture 4). Only QtQuick's
+// Pixel layer in Dissolve at 50 % opacity (fixture 4), drawn natively by a
+// shader (tests/auto/psdexporter/qtquick_dissolve). Only QtQuick's
 // default mode (EffectMaker): in NoGPU and on Qt for MCUs any blend mode still turns the
 // screen into the merged image (qml-merged-fallback).
 void tst_QtQuickEffectsPolicy::dissolve()
@@ -181,14 +182,18 @@ void tst_QtQuickEffectsPolicy::dissolve()
     }
     QCOMPARE(found, 1);
 
-    // The layer keeps its opacity and composites like a Normal one
-    QVERIFY2(out.qml.contains(QRegularExpression(u"opacity: 0\\.50?"_s)), qPrintable(out.qml));
+    // Dissolve is drawn natively: a ShaderEffect running dissolve.frag.qsb
+    // with the layer's opacity is the layer.effect of its element; no blend
+    // shader stands in for it and nothing is reported
+    QVERIFY2(out.qml.contains(QRegularExpression(
+                 u"layer\\.effect: ShaderEffect \\{[^{}]*fragmentShader: \"dissolve\\.frag\\.qsb\"\\n"
+                 "[^{}]*property real dissolveOpacity: 0\\.50?"_s)),
+             qPrintable(out.qml));
     QVERIFY2(!out.qml.contains("blendMode"_L1), qPrintable(out.qml));
-    QVERIFY2(!out.qml.contains("ShaderEffect"_L1), qPrintable(out.qml));
+    QVERIFY(QFileInfo::exists(QDir(out.dir).filePath(u"dissolve.frag.qsb"_s)));
 
-    const QString layer = QString::fromLatin1(PolicyFixtures::DissolveLayerName);
-    QCOMPARE(out.reported, QList<Unsupported>({ Unsupported{layer, u"blend mode Dissolve"_s} }));
-    QCOMPARE(out.reportFile, layer + u"\tblend mode Dissolve\n"_s);
+    QVERIFY2(out.reported.isEmpty(), qPrintable(out.reportFile));
+    QVERIFY(!out.reportFile.contains("Dissolve"_L1));
 }
 
 QTEST_MAIN(tst_QtQuickEffectsPolicy)

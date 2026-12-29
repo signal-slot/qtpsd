@@ -48,6 +48,16 @@ protected:
             }
             m_needsBlendShader = false;
         }
+        // The Dissolve blend mode shader
+        if (m_needsDissolveShader) {
+            QFile shader(":/qtquick/dissolve.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("dissolve.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsDissolveShader = false;
+        }
         if (m_needsAdjustmentShader) {
             QFile shader(":/qtquick/adjustment.frag.qsb"_L1);
             if (shader.open(QIODevice::ReadOnly)) {
