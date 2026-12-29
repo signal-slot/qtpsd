@@ -262,9 +262,11 @@ void tst_QtQuickEffects::colorOverlay()
     const QString dir = exportPsd("color_overlay", out);
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
-    // The overlay is a native colorization of the layer image
-    QCOMPARE(qml.count("colorization: 1"), 1);
-    QVERIFY2(qml.contains("colorizationColor: \"#ffff0080\""), qPrintable(qml));
+    // The overlay replaces the colour of the layer image with a shader
+    // (MultiEffect colorization would tint by luminance)
+    QVERIFY(!qml.contains("colorization"));
+    QCOMPARE(qml.count("fragmentShader: \"coloroverlay.frag.qsb\""), 1);
+    QVERIFY2(qml.contains("property color overlayColor: \"#ff0080\""), qPrintable(qml));
     QVERIFY(qml.contains("images/color_overlay_layer.png"));
     QVERIFY2(m_reported.isEmpty(), qPrintable(reportedText()));
 
@@ -275,8 +277,9 @@ void tst_QtQuickEffects::colorOverlay()
     const QPoint center(png.width() / 2, png.height() / 2);
     QCOMPARE(png.pixelColor(center).rgb(), layer->image().pixelColor(center).rgb());
     QVERIFY(png.pixelColor(center).rgb() != QColor(0xff, 0x00, 0x80).rgb());
-    // No render comparison: MultiEffect colorization is not Photoshop's color
-    // overlay, and the software backend cannot run MultiEffect at all.
+    // No render comparison: the software backend cannot run the shader (the
+    // score is measured by measure_exporter_similarity.sh and the structure
+    // by tst_psdexporter_qtquick_color_overlay).
 }
 
 void tst_QtQuickEffects::multipleEffects()
@@ -289,15 +292,15 @@ void tst_QtQuickEffects::multipleEffects()
     // Drop shadow, color overlay and solid stroke are all native
     QVERIFY2(m_reported.isEmpty(), qPrintable(reportedText()));
     // The stroke wrapper carries the shadow exactly once, the image inside
-    // it the colorization exactly once.
+    // it the colour overlay shader exactly once.
     QCOMPARE(qml.count("shadowEnabled: true"), 1);
-    QCOMPARE(qml.count("colorization: 1"), 1);
+    QCOMPARE(qml.count("fragmentShader: \"coloroverlay.frag.qsb\""), 1);
     const qsizetype wrapper = qml.indexOf("Rectangle {"_L1);
     const qsizetype image = qml.indexOf("source: \"images/multi_effect.png\""_L1);
     QVERIFY(wrapper >= 0 && image > wrapper);
     // layer.effect is written after the children: the colorization inside
     // the Image block, the shadow after it, in the wrapper's block
-    const qsizetype colorization = qml.indexOf("colorization: 1"_L1);
+    const qsizetype colorization = qml.indexOf("fragmentShader: \"coloroverlay.frag.qsb\""_L1);
     QVERIFY2(colorization > image && qml.indexOf("shadowEnabled: true"_L1) > colorization,
              qPrintable(qml));
     QVERIFY2(qml.indexOf("}"_L1, image) > colorization, qPrintable(qml));

@@ -66,6 +66,15 @@ protected:
             }
             m_needsCameraRawShader = false;
         }
+        if (m_needsColorOverlayShader) {
+            QFile shader(":/qtquick/coloroverlay.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("coloroverlay.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsColorOverlayShader = false;
+        }
         if (m_needsInnerGlowShader) {
             QFile shader(":/qtquick/innerglow.frag.qsb"_L1);
             if (shader.open(QIODevice::ReadOnly)) {

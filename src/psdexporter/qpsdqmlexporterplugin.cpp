@@ -148,6 +148,15 @@ QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
     return QString::fromLatin1(key).trimmed();
 }
 
+// The layer.effect of a Normal colour overlay (a MultiEffect colorization of
+// an older export, GE.ColorOverlay or the coloroverlay.frag shader)
+static bool isColorOverlayEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1
+        || (layer.type == "ShaderEffect"_L1
+            && layer.properties.value("fragmentShader"_L1).toString() == "\"coloroverlay.frag.qsb\""_L1);
+}
+
 // The layer.effect applyInnerGlow() adds (the final innerglow.frag pass)
 static bool isInnerGlowEffect(const QPsdQmlExporterPlugin::Element &layer)
 {
@@ -533,11 +542,15 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
                         colorize.properties.insert("color", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
                         colorize.properties.insert("opacity", sofi.opacity());
                     } else {
-                        imports->insert("QtQuick.Effects");
-                        colorize.type = "MultiEffect";
-                        colorize.properties.insert("colorization", 1.0);
-                        colorize.properties.insert("colorizationColor", u"\"%1\""_s.arg(color.name(QColor::HexArgb)));
-                        colorize.properties.insert("opacity", sofi.opacity());
+                        // MultiEffect.colorization would multiply the colour by
+                        // the luminance of the pixel; a shader replaces the RGB
+                        // and keeps the layer's alpha
+                        colorize.type = "ShaderEffect";
+                        colorize.properties.insert("fragmentShader", u"\"coloroverlay.frag.qsb\""_s);
+                        colorize.properties.insert("property var source", u"null"_s);
+                        colorize.properties.insert("property color overlayColor", u"\"%1\""_s.arg(color.name(QColor::HexRgb)));
+                        colorize.properties.insert("property real overlayOpacity", sofi.opacity());
+                        m_needsColorOverlayShader = true;
                     }
                     element->layers.append(colorize);
                     break; }
@@ -919,7 +932,7 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                 for (const auto &layer : std::as_const(element->layers)) {
                     if (layer.properties.contains("shadowEnabled"_L1) || layer.type == "GE.DropShadow"_L1)
                         reportUnsupported(item, u"drop shadow effect"_s);
-                    else if (layer.properties.contains("colorization"_L1) || layer.type == "GE.ColorOverlay"_L1)
+                    else if (isColorOverlayEffect(layer))
                         reportUnsupported(item, u"color overlay effect"_s);
                     else if (isInnerGlowEffect(layer))
                         reportUnsupported(item, u"inner glow effect"_s);
@@ -4926,7 +4939,7 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // the image as well would apply a drop shadow or opacity twice. The
         // color overlay colors the layer pixels only, not the stroke.
         const auto isColorOverlay = [](const Element &layer) {
-            return layer.properties.contains("colorization") || layer.type == "GE.ColorOverlay"
+            return isColorOverlayEffect(layer)
                 || isInnerGlowEffect(layer);
         };
         element->properties.remove("opacity");
