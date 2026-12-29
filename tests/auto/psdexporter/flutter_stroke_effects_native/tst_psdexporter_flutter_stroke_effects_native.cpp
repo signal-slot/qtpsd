@@ -32,10 +32,9 @@ using namespace Qt::StringLiterals;
 // A solid stroke is drawn by Flutter itself: a Border.all with the stroke's
 // colour, width and strokeAlign (inside, centre, outside) over the layer's
 // box. A gradient stroke is drawn by the QtPsdStroke widget (see
-// flutter_stroke_effects). A pattern stroke has no native Flutter counterpart:
-// the layer stays, the stroke is left out and reported as
-//   Flutter exporter: layer '<layer>': <attribute> is not supported and was omitted
-// No stroke is ever rasterized into an asset.
+// flutter_stroke_effects), and a pattern stroke by QtPsdStroke with the
+// pattern tile's ImageShader (see flutter_pattern_native). No stroke is ever
+// rasterized into an asset.
 //
 // The psd-zoo files are Photoshop-authored; every expected value (colour,
 // size, position, fill type) is what qtpsd decodes from them. psd-zoo has
@@ -54,8 +53,6 @@ private slots:
     void cleanupTestCase();
     void solidStroke_data();
     void solidStroke();
-    void unsupportedStroke_data();
-    void unsupportedStroke();
     void noStrokeAssets_data();
     void noStrokeAssets();
     void capture_data();
@@ -114,11 +111,6 @@ QString strokeAlign(QPsdBorder::Position position)
     case QPsdBorder::Inner: return u"BorderSide.strokeAlignInside"_s;
     }
     return {};
-}
-
-QString report(const QString &layer, const QString &attribute)
-{
-    return u"Flutter exporter: layer '%1': %2 is not supported and was omitted"_s.arg(layer, attribute);
 }
 
 // imageFileName() is protected; expose it to name the layer assets
@@ -282,43 +274,6 @@ void tst_FlutterStrokeEffectsNative::solidStroke()
                      qPrintable(w));
     }
     QVERIFY(checked > 0);
-}
-
-void tst_FlutterStrokeEffectsNative::unsupportedStroke_data()
-{
-    QTest::addColumn<QString>("file");
-    QTest::addColumn<int>("fillType");
-    QTest::addColumn<QString>("attribute");
-    QTest::newRow("pattern on an ellipse") << u"effect/stroke_pattern_angle.psd"_s
-                                           << int(QPsdBorder::Pattern) << u"pattern stroke effect"_s;
-}
-
-// A pattern stroke has no native Flutter counterpart (gradient strokes are
-// drawn by QtPsdStroke, see flutter_stroke_effects): the layer stays, the
-// stroke is omitted and reported
-void tst_FlutterStrokeEffectsNative::unsupportedStroke()
-{
-    QFETCH(QString, file);
-    QFETCH(int, fillType);
-    QFETCH(QString, attribute);
-    Doc doc;
-    const Result r = exportPsd(&doc, file);
-    QVERIFY2(r.ok, "Flutter export failed");
-    QVERIFY2(!r.stroked.isEmpty(), "no enabled stroke decoded from the Photoshop file");
-
-    for (const auto *item : r.stroked) {
-        const QPsdBorder *border = item->border();
-        QVERIFY(border);
-        QCOMPARE(int(border->fillType()), fillType);
-        QVERIFY2(std::any_of(r.warnings.cbegin(), r.warnings.cend(), [&](const QString &w) {
-                     return w.contains(report(item->name(), attribute)); }),
-                 qPrintable(u"not reported: %1\nwarnings: %2"_s.arg(report(item->name(), attribute), r.warnings.join(u'\n'))));
-    }
-    // Nothing is drawn for the stroke
-    QVERIFY2(!r.dart.contains("strokeAlign"), "an unsupported stroke was drawn as a solid border");
-    // The layers stay: every visible layer has its Positioned
-    QVERIFY2(r.dart.count("Positioned(") >= r.leaves.size(),
-             qPrintable(u"%1 visible layers but only %2 Positioned"_s.arg(r.leaves.size()).arg(r.dart.count("Positioned("))));
 }
 
 void tst_FlutterStrokeEffectsNative::noStrokeAssets_data()

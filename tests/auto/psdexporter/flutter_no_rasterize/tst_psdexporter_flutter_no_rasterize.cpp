@@ -111,22 +111,20 @@ void tst_PsdExporterFlutterNoRasterize::keepsElementsAndReports_data()
     // Fills and strokes Flutter cannot paint: the shape stays, the attribute is omitted
     QTest::newRow("gradient stroke") << u"shape/stroke_gradient.psd"_s
                                      << QStringList();
-    QTest::newRow("pattern stroke") << u"shape/stroke_pattern_angle.psd"_s
-                                    << QStringList{ u"Ellipse 1|pattern stroke"_s };
-    QTest::newRow("pattern fill shape") << u"shape/pattern_fill_angle.psd"_s
-                                        << QStringList{ u"Ellipse 1|pattern fill"_s };
+    // Patterns are drawn natively by QtPsdPattern from the tile (see
+    // flutter_pattern_native): nothing to report
+    QTest::newRow("pattern stroke") << u"shape/stroke_pattern_angle.psd"_s << QStringList();
+    QTest::newRow("pattern fill shape") << u"shape/pattern_fill_angle.psd"_s << QStringList();
     QTest::newRow("diamond gradient") << u"fill/gradient_diamond.psd"_s
                                       << QStringList{ u"Diamond Gradient|diamond gradient fill"_s };
-    QTest::newRow("pattern fill layer") << u"fill/pattern.psd"_s
-                                        << QStringList{ u"Pattern Fill|pattern fill"_s };
+    QTest::newRow("pattern fill layer") << u"fill/pattern.psd"_s << QStringList();
     QTest::newRow("gradient fill") << u"shape/gradient_fill.psd"_s << QStringList();
     QTest::newRow("no fill") << u"shape/no_fill.psd"_s << QStringList();
     // Layer effects
     QTest::newRow("satin") << u"effect/satin.psd"_s << QStringList{ u"Satin|satin effect"_s };
     QTest::newRow("inner glow") << u"effect/inner_glow.psd"_s
                                 << QStringList{ u"Inner Glow Layer|inner glow effect"_s };
-    QTest::newRow("pattern overlay") << u"effect/pattern_overlay_angle.psd"_s
-                                     << QStringList{ u"Rectangle 1|pattern overlay effect"_s };
+    QTest::newRow("pattern overlay") << u"effect/pattern_overlay_angle.psd"_s << QStringList();
     QTest::newRow("color overlay") << u"effect/color_overlay.psd"_s << QStringList();
     QTest::newRow("multiple effects") << u"effect/multiple_effects.psd"_s << QStringList();
     QTest::newRow("knockout shadow") << u"effect/drop_shadow_knockout.psd"_s << QStringList();

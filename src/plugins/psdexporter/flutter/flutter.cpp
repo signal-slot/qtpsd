@@ -128,6 +128,21 @@ private:
     void outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // The pattern image of the item's Pattern Overlay, null without one
     QImage patternOverlayImage(const QPsdAbstractLayerItem *item) const;
+    // A pattern painted natively by QtPsdPattern (qtpsd_pattern.dart): only
+    // the pattern tile is saved as an asset, and an ImageShader repeats it
+    // with the pattern scale, angle and phase, anchored at the document
+    // origin. outline (layer coordinates) is the area filled, or stroked
+    // when strokeWidth > 0; empty fills the layer box. Nullopt when the
+    // pattern is unknown.
+    std::optional<Element> patternElement(const QPsdAbstractLayerItem *item, const QString &patternId,
+                                          qreal scale, qreal angle, const QPointF &phase,
+                                          const QPainterPath &outline, qreal strokeWidth, int strokePosition,
+                                          qreal opacity, ImportData *imports, ExportData *exports) const;
+    // The pattern fill, pattern stroke and Pattern Overlay of a shape layer,
+    // drawn natively with patternElement() around the element outputShape()
+    // produced
+    void outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
+                             ImportData *imports, ExportData *exports) const;
     // Stroke layer effects (FrFX) drawn natively above the layer element:
     // a Border.all with the stroke's strokeAlign on rectangles and opaque
     // rectangular rasters, a QtPsdPathBorder stroke on other shapes. What
@@ -2020,9 +2035,11 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     // geometry (and whatever else it can draw natively); only the
     // attribute is left out and reported, never drawn from a raster.
     const Qt::BrushStyle brushStyle = shape->brush().style();
+    // A pattern fill is drawn by QtPsdPattern (outputShapePatterns())
+    const bool patternFill = !effectiveGradient(shape) && !shape->vscgPatternId().isEmpty();
     if (!effectiveGradient(shape)) {
-        if (!shape->vscgPatternId().isEmpty()) {
-            reportUnsupported(shape, u"pattern fill"_s);
+        if (patternFill) {
+            // Reported there when the pattern is unknown
         } else if (brushStyle == Qt::TexturePattern) {
             // The sampled brush PsdGui builds for Photoshop's diamond gradient
             reportUnsupported(shape, u"diamond gradient fill"_s);
@@ -2030,10 +2047,8 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             reportUnsupported(shape, u"fill"_s);
         }
     }
-    // A Pattern Overlay is composited over a layer raster only
-    // (outputPatternOverlay); a native shape has none
-    if (!patternOverlayImage(shape).isNull())
-        reportUnsupported(shape, u"pattern overlay effect"_s);
+    // A Pattern Overlay is drawn by QtPsdPattern too
+    // (outputShapePatterns())
 
     Element containerElement;
     if (!id.isEmpty()) {
@@ -2048,17 +2063,20 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     // texture or a pattern cannot be expressed. Keep the shape and omit the
     // stroke; never bake it (and never fall back to a black Border).
     QString unsupportedStrokeAttribute;
+    // A pattern stroke is drawn by QtPsdPattern over the shape
+    // (outputShapePatterns())
+    const bool patternStroke = shape->pen().style() != Qt::NoPen && !shape->strokePatternId().isEmpty();
     if (shape->pen().style() != Qt::NoPen) {
-        if (!shape->strokePatternId().isEmpty())
-            unsupportedStrokeAttribute = u"pattern stroke"_s;
-        else if (shape->pen().brush().style() == Qt::TexturePattern)
+        if (patternStroke) {
+            // Reported there when the pattern is unknown
+        } else if (shape->pen().brush().style() == Qt::TexturePattern)
             unsupportedStrokeAttribute = u"diamond gradient stroke"_s;
     }
     // A gradient stroke is drawn by QtPsdStroke over the shape instead of
     // a Border (see the end of this function)
     const bool gradientStroke = shape->pen().style() != Qt::NoPen
         && shape->strokePatternId().isEmpty() && shape->pen().brush().gradient();
-    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty() || gradientStroke;
+    const bool unsupportedStroke = !unsupportedStrokeAttribute.isEmpty() || gradientStroke || patternStroke;
     if (!unsupportedStrokeAttribute.isEmpty())
         reportUnsupported(shape, unsupportedStrokeAttribute);
 
@@ -2166,6 +2184,7 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
 
     if (gradientStroke)
         outputGradientStroke(shape, element, imports, exports);
+    outputShapePatterns(shape, patternFill, patternStroke, element, imports, exports);
 
     return true;
 }
@@ -2306,6 +2325,172 @@ QImage QPsdExporterFlutterPlugin::patternOverlayImage(const QPsdAbstractLayerIte
     return guiModel->patternImage(fill->patternID());
 }
 
+std::optional<QPsdExporterFlutterPlugin::Element> QPsdExporterFlutterPlugin::patternElement(
+    const QPsdAbstractLayerItem *item, const QString &patternId, qreal scale, qreal angle, const QPointF &phase,
+    const QPainterPath &outline, qreal strokeWidth, int strokePosition, qreal opacity,
+    ImportData *imports, ExportData *exports) const
+{
+    const auto *guiModel = model()->guiLayerTreeItemModel();
+    const QImage tile = guiModel && !patternId.isEmpty() ? guiModel->patternImage(patternId) : QImage();
+    if (tile.isNull())
+        return std::nullopt;
+    // Only the tile: the shader repeats it, nothing is rendered here
+    const QString name = imageStore.save(imageFileName(item->name() + "_pattern"_L1, "PNG"_L1), tile, "PNG");
+    if (name.isEmpty())
+        return std::nullopt;
+
+    // Tile pixels to the widget, as QPsdView paints a pattern: the tile
+    // scaled to the rounded size (QImage::scaled), then
+    // QPsdPatternFill::brushTransform (document origin, angle, phase), then
+    // the export's unit scale
+    qreal sx = 1;
+    qreal sy = 1;
+    if (scale > 0 && scale != 1.0) {
+        sx = qMax(1, qRound(tile.width() * scale)) / qreal(tile.width());
+        sy = qMax(1, qRound(tile.height() * scale)) / qreal(tile.height());
+    }
+    const QTransform m = QTransform::fromScale(sx, sy)
+        * QPsdPatternFill::brushTransform(angle, phase, -QPointF(item->rect().topLeft()))
+        * QTransform::fromScale(horizontalScale, verticalScale);
+    const auto num = [](qreal v) { return QString::number(qFuzzyIsNull(v) ? 0.0 : v, 'g', 10); };
+    // Column-major Matrix4
+    const QStringList matrix = {
+        num(m.m11()), num(m.m12()), u"0"_s, u"0"_s,
+        num(m.m21()), num(m.m22()), u"0"_s, u"0"_s,
+        u"0"_s, u"0"_s, u"1"_s, u"0"_s,
+        num(m.dx()), num(m.dy()), u"0"_s, u"1"_s,
+    };
+
+    Element widget;
+    widget.type = "QtPsdPattern"_L1;
+    widget.properties.insert("asset"_L1, u"\"%1\""_s.arg(imagePath(name)));
+    widget.properties.insert("matrix"_L1, u"const <double>[%1]"_s.arg(matrix.join(", "_L1)));
+    if (!outline.isEmpty())
+        outputPathProp(outline, &widget, imports, exports);
+    if (strokeWidth > 0) {
+        widget.properties.insert("strokeWidth"_L1, strokeWidth);
+        widget.properties.insert("strokePosition"_L1, strokePosition);
+    }
+    if (opacity < 1.0)
+        widget.properties.insert("opacity"_L1, std::clamp(opacity, 0.0, 1.0));
+    // Pixel for pixel when the tile is only moved by whole pixels; sampled
+    // (with mipmaps when it shrinks) otherwise
+    const bool pixelExact = m.type() <= QTransform::TxTranslate
+        && m.dx() == std::round(m.dx()) && m.dy() == std::round(m.dy());
+    widget.properties.insert("filterQuality"_L1, pixelExact ? u"FilterQuality.none"_s
+                             : (sx < 1 || sy < 1) ? u"FilterQuality.medium"_s : u"FilterQuality.low"_s);
+    saveStaticFile("qtpsd_stroke.dart"_L1);
+    saveStaticFile("qtpsd_pattern.dart"_L1);
+    imports->insert(u"./qtpsd_pattern.dart"_s);
+    return widget;
+}
+
+void QPsdExporterFlutterPlugin::outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
+                                                    ImportData *imports, ExportData *exports) const
+{
+    const QPsdPatternFill *overlay = patternOverlayImage(shape).isNull() ? nullptr : shape->patternFill();
+    if (!fill && !stroke && !overlay)
+        return;
+
+    // The shape's outline in layer coordinates; none for a fill layer
+    // without a vector mask (the whole box)
+    const auto path = shape->pathInfo();
+    QPainterPath outline;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None: break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle: outline.addRect(path.rect); break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: outline.addRoundedRect(path.rect, path.radius, path.radius); break;
+    case QPsdAbstractLayerItem::PathInfo::Path: outline = path.path; break;
+    }
+
+    const auto filled = [](const Element &child) {
+        Element positioned;
+        positioned.type = "Positioned.fill"_L1;
+        positioned.properties.insert("child"_L1, QVariant::fromValue(child));
+        return positioned;
+    };
+    QList<Element> layers;
+    if (fill) {
+        // Under the shape element (its Border, shadow and interaction)
+        const auto widget = patternElement(shape, shape->vscgPatternId(), shape->vscgPatternScale(),
+                                           shape->vscgPatternAngle(), QPointF(), outline, 0, 2, 1.0,
+                                           imports, exports);
+        if (widget)
+            layers.append(filled(*widget));
+        else
+            reportUnsupported(shape, u"pattern fill"_s);
+    }
+    layers.append(filled(*element));
+    if (stroke) {
+        const QPen pen = shape->pen();
+        QPainterPath strokeOutline = outline;
+        if (strokeOutline.isEmpty())
+            strokeOutline.addRect(QRectF(QPointF(0, 0), QSizeF(shape->rect().size())));
+        int position = 2;
+        switch (shape->strokeAlignment()) {
+        case QPsdShapeLayerItem::StrokeOutside: position = 0; break;
+        case QPsdShapeLayerItem::StrokeInside: position = 1; break;
+        default: break;
+        }
+        // The stroke opacity is in the pen colour's alpha (as QPsdView
+        // applies it to the pattern)
+        const auto widget = patternElement(shape, shape->strokePatternId(), shape->strokePatternScale(),
+                                           shape->strokePatternAngle(), shape->strokePatternPhase(),
+                                           strokeOutline, computeStrokeWidth(pen, unitScale), position,
+                                           pen.color().alphaF(), imports, exports);
+        if (widget) {
+            if (pen.style() != Qt::SolidLine)
+                reportUnsupported(shape, u"pattern stroke dash"_s);
+            layers.append(filled(*widget));
+        } else {
+            reportUnsupported(shape, u"pattern stroke"_s);
+        }
+    }
+    QString overlayBlend;
+    if (overlay) {
+        // Over the shape (fill and stroke), inside its outline, at the
+        // effect's opacity and blend mode
+        const auto widget = patternElement(shape, overlay->patternID(), overlay->scale() / 100.0,
+                                           overlay->angle(), overlay->phase(), outline, 0, 2, 1.0,
+                                           imports, exports);
+        if (widget) {
+            const QPsdBlend::Mode mode = overlay->blendMode();
+            if (mode != QPsdBlend::Normal && mode != QPsdBlend::Invalid) {
+                overlayBlend = flutterBlendMode(mode);
+                if (overlayBlend.isEmpty())
+                    reportUnsupported(shape, u"pattern overlay effect blend mode %1"_s.arg(flutterBlendName(mode)));  // drawn as normal
+            }
+            Element blend;
+            blend.type = "PsdNativeBlend"_L1;
+            blend.properties.insert("blendMode"_L1, overlayBlend.isEmpty() ? u"BlendMode.srcOver"_s : overlayBlend);
+            blend.properties.insert("opacity"_L1, std::clamp(overlay->opacity(), 0.0, 1.0));
+            blend.properties.insert("child"_L1, QVariant::fromValue(*widget));
+            layers.append(filled(blend));
+            m_needsBlendWidget = true;
+            imports->insert("package:flutter/rendering.dart"_L1);
+        } else {
+            reportUnsupported(shape, u"pattern overlay effect"_s);
+        }
+    }
+    if (layers.size() == 1)
+        return;
+
+    Element stack;
+    stack.type = "Stack"_L1;
+    stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+    stack.children = layers;
+    if (!overlayBlend.isEmpty()) {
+        // In a layer of its own, so the overlay blends with the shape only
+        Element isolated;
+        isolated.type = "PsdNativeBlend"_L1;
+        isolated.properties.insert("blendMode"_L1, "BlendMode.srcOver"_L1);
+        isolated.properties.insert("child"_L1, QVariant::fromValue(stack));
+        *element = isolated;
+    } else {
+        *element = stack;
+    }
+}
+
 void QPsdExporterFlutterPlugin::outputPatternOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
 {
     QImage pattern = patternOverlayImage(item);
@@ -2400,10 +2585,7 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
             report(u"diamond gradient stroke effect"_s);
             continue;
         }
-        if (border->fillType() == QPsdBorder::Pattern) {
-            report(u"pattern stroke effect"_s);
-            continue;
-        }
+        // A pattern stroke is drawn by QtPsdPattern (patternElement())
 
         QColor color = border->color();
         color.setAlphaF(color.alphaF() * std::clamp(border->opacity(), 0.0, 1.0));
@@ -2474,7 +2656,32 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
         }
 
         Element stroke;
-        if (border->fillType() == QPsdBorder::Gradient) {
+        if (border->fillType() == QPsdBorder::Pattern) {
+            // The outline stroked by QtPsdStroke with the pattern's
+            // ImageShader, tiled from the document origin
+            QPainterPath patternOutline = outline;
+            if (box) {
+                patternOutline = QPainterPath();
+                if (radius > 0)
+                    patternOutline.addRoundedRect(*box, radius, radius);
+                else
+                    patternOutline.addRect(*box);
+            }
+            const QPsdPatternFill *fill = border->patternFill();
+            const auto widget = fill && !patternOutline.isEmpty()
+                ? patternElement(item, fill->patternID(), fill->scale() / 100.0, fill->angle(), fill->phase(),
+                                 patternOutline, size * unitScale,
+                                 border->position() == QPsdBorder::Outer ? 0
+                                     : border->position() == QPsdBorder::Inner ? 1 : 2,
+                                 border->opacity(), imports, exports)
+                : std::nullopt;
+            if (!widget) {
+                report(u"pattern stroke effect"_s);
+                continue;
+            }
+            stroke.type = "Positioned.fill"_L1;
+            stroke.properties.insert("child"_L1, QVariant::fromValue(*widget));
+        } else if (border->fillType() == QPsdBorder::Gradient) {
             // Drawn by QtPsdStroke: the outline stroked with a Flutter
             // gradient
             QPainterPath gradientOutline = outline;
@@ -2987,7 +3194,8 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
         } else if (key == "FrFX") {
             drawn = type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image;
         } else if (key == "patternFill") {
-            drawn = type == QPsdAbstractLayerItem::Image;       // shapes report it in outputShape
+            // shapes: outputShapePatterns(), which reports an unknown pattern
+            drawn = type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape;
         } else if (key == "GrFl") {
             drawn = type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Image;
         } else if (key == "ChFX" || key == "IrGl") {
