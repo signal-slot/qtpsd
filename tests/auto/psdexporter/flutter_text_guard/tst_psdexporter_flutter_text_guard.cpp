@@ -97,7 +97,7 @@ static const Row rows[] = {
     {"text/align_center.psd", 92},
     {"text/align_justify.psd", 97},
     {"text/align_left.psd", 91},
-    {"text/align_right.psd", 90},
+    {"text/align_right.psd", 91.3}, // measured 91.59 after flutter-hscale-fontsize
     {"text/all_caps.psd", 96},
     {"text/anti_alias_crisp.psd", 97},
     {"text/anti_alias_none.psd", 98},
