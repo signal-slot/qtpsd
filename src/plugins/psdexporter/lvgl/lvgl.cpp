@@ -1199,7 +1199,7 @@ private:
         bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
         bool layerMask = false;    // outputNativeMasks clipped to the layer mask
         bool vectorMask = false;   // outputNativeMasks clipped to the vector mask
-        bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it
+        bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it, or outputPixelGradientOverlay drew it
         bool dropShadow = false;   // the drop shadow as the lv_obj box shadow (outputBoxShadow)
         bool outerGlow = false;    // the outer glow as the lv_obj box shadow (outputBoxShadow)
         bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
@@ -1210,6 +1210,17 @@ private:
     // alpha is its opaque, square-cornered box, as children of element that
     // cast LVGL box shadows into it
     void outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element) const;
+    // The gradient overlay of an opaque, unmasked pixel layer as a child of
+    // its lv_image with bg_grad (see the definition); null when it is not
+    // drawn, saveLayerImage then reporting it
+    struct PixelGradientOverlay {
+        const QGradient *gradient = nullptr;
+        int opa = 255;
+        QString blendMode; // an LVGL blend mode, empty for Normal
+    };
+    PixelGradientOverlay pixelGradientOverlay(const QPsdImageLayerItem *image) const;
+    void outputPixelGradientOverlay(const QPsdImageLayerItem *image, const PixelGradientOverlay &overlay,
+                                    Element *element) const;
     // The first enabled drop shadow, else the outer glow, of a box-shaped
     // shape layer as LVGL's box shadow (style_shadow_*)
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
@@ -4987,13 +4998,100 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
     element->children.append(children);
 }
 
+// Photoshop paints a gradient overlay over every pixel of the layer, under
+// its color overlay, inner glow, inner shadow and stroke. Over a layer whose
+// alpha is its box (every pixel opaque, no layer or vector mask, not a
+// placed layer) LVGL draws it as a full-size child of the lv_image with the
+// overlay's gradient as bg_grad (makeGradientDef: the geometry of
+// QPsdAbstractLayerItem::gradient(), as for shapes), its opacity as bg_opa
+// and its blend mode where LVGL has it exactly (lvglBlendForm Single: Normal,
+// Multiply, Linear Dodge, Subtract, Difference). It is not drawn, and
+// saveLayerImage reports it as "gradient overlay effect", for a diamond
+// overlay, one not aligned with the layer, several overlays, another blend
+// mode (or a non-Normal one over a fill opacity below 100%, which Photoshop
+// blends with the unfaded pixels), a layer blend mode other than Normal
+// (Photoshop blends layer and overlay together with it), a color overlay
+// (drawn as the image recolor, which would sit under the child) and scaled
+// images. Calibrated against the Photoshop composites of psd-zoo.
+QPsdExporterLvglPlugin::PixelGradientOverlay QPsdExporterLvglPlugin::pixelGradientOverlay(const QPsdImageLayerItem *image) const
+{
+    PixelGradientOverlay ret;
+    if (!image || imageScaling || !image->hasGradientOverlay() || !image->gradient())
+        return ret;
+    if (!image->layerMask().isNull() || image->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        || !image->linkedFile().type.isEmpty() || !lvglOpaqueImage(image->image()))
+        return ret;
+    if (!lvglIsPlainBlend(image->record().blendMode()))
+        return ret;
+    const auto overlays = lvglGradientOverlays(image);
+    if (overlays.size() != 1)
+        return ret;
+    const auto effects = lvglLayerEffects(image);
+    if (effects.contains(LvglEffect::ColorOverlay))
+        return ret;
+    const auto data = overlays.first();
+    if (data.value("Type").value<QPsdEnum>().value() == "Dmnd" || !data.value("Algn", true).toBool())
+        return ret;
+    const QByteArray mode = data.value("Md  ").value<QPsdEnum>().value();
+    const QPsdBlend::Mode blend = mode.isEmpty() ? QPsdBlend::Normal : QPsdBlend::from(mode);
+    if (blend != QPsdBlend::Normal && blend != QPsdBlend::Invalid) {
+        const BlendForm form = lvglBlendForm(blend);
+        if (form.recipe != BlendForm::Single || !form.exact || image->fillOpacity() < 1.0)
+            return ret;
+        ret.blendMode = form.mode;
+    }
+    ret.opa = qRound(qBound(0.0, lvglDescriptorNumber(data, "Opct", 100) / 100.0, 1.0) * 255);
+    if (ret.opa <= 0)
+        return ret;
+    ret.gradient = image->gradient();
+    return ret;
+}
+
+void QPsdExporterLvglPlugin::outputPixelGradientOverlay(const QPsdImageLayerItem *image, const PixelGradientOverlay &overlay,
+                                                        Element *element) const
+{
+    const int w = element->attributes.value("width").toInt();
+    const int h = element->attributes.value("height").toInt();
+    if (w <= 0 || h <= 0) {
+        reportUnsupported(image, lvglEffectName(LvglEffect::GradientOverlay));
+        return;
+    }
+    Element child;
+    child.type = "lv_obj";
+    outputRect(QRect(0, 0, w, h), &child);
+    const QString gradName = generateGradientName(image->name());
+    exportedGradients.append(makeGradientDef(gradName, overlay.gradient));
+    child.attributes.insert("style_bg_opa", QString::number(overlay.opa));
+    child.attributes.insert("style_bg_grad", gradName);
+    child.attributes.insert("style_border_width", "0");
+    child.attributes.insert("style_radius", "0");
+    child.attributes.insert("style_pad_all", "0");
+    if (!overlay.blendMode.isEmpty())
+        child.attributes.insert("blend_mode", overlay.blendMode);
+    // The layer opacity applies to the pixels and the overlay as a whole:
+    // style_opa would scale each of them; a stroke wraps the image and
+    // takes style_opa with it (wrapBorder), which scales both as well
+    const QPsdBorder *border = image->border();
+    if (element->attributes.contains("style_opa") && !(border && border->isEnable()))
+        element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("scrollable", "false");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->children.prepend(child);
+    drawn.gradientOverlay = true;
+}
+
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
     // The layer image with its layer mask, gradient and fill opacity; the
     // inner glow is drawn or reported here (outputInnerEffects, reportOmissions)
     imageStore = QPsdImageStore(dir, "images"_L1);
-    const QString name = saveLayerImage(image, LayerImageEffects::OmitEffectsCallerReportsInnerGlow);
+    // A gradient overlay drawn natively over the pixels is not reported
+    const PixelGradientOverlay overlay = pixelGradientOverlay(image);
+    const QString name = saveLayerImage(image, overlay.gradient
+                                                   ? LayerImageEffects::OmitEffectsCallerReportsInnerGlowAndGradientOverlay
+                                                   : LayerImageEffects::OmitEffectsCallerReportsInnerGlow);
     if (name.isEmpty()) {
         // No image file: an empty pixel layer (Photoshop gives it no bounds)
         // has nothing to show. The layer still keeps an object, an empty one
@@ -5044,6 +5142,11 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
             reportUnsupported(image, u"transform"_s);
         }
     }
+
+    // Photoshop draws the gradient overlay under the inner glow and the
+    // inner shadow: its child comes first
+    if (overlay.gradient)
+        outputPixelGradientOverlay(image, overlay, element);
 
     // The inner effects follow the layer's alpha: the image box when every
     // pixel is opaque and no mask cuts it

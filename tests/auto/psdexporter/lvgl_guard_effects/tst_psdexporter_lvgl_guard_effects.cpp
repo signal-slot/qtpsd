@@ -79,8 +79,8 @@ const Row rows[] = {
     { "effect/drop_shadow_noise.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/drop_shadow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/global_light.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/gradient_overlay.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
-    { "effect/gradient_overlay2.psd", 0, true }, // measured 0.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
+    { "effect/gradient_overlay.psd", 99.50, true }, // measured 100.00 (native bg_grad child on the opaque pixel layer; was 0.00), 2 image files, 0 omissions reported
+    { "effect/gradient_overlay2.psd", 99.50, true }, // measured 100.00 (native bg_grad child on the opaque pixel layer; was 0.00), 2 image files, 0 omissions reported
     { "effect/gradient_overlay_classic.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
     { "effect/gradient_overlay_linear.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
     { "effect/gradient_overlay_perceptual.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported

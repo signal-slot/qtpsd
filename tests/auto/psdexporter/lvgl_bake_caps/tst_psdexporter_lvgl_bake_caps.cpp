@@ -249,8 +249,7 @@ void tst_PsdExporterLvglBakeCaps::nativeOverlays_data()
     QTest::addColumn<QString>("file");
     QTest::addColumn<QString>("omitted");
     QTest::newRow("color_overlay") << u"effect/color_overlay.psd"_s << QString();
-    QTest::newRow("gradient_overlay") << u"effect/gradient_overlay.psd"_s
-                                      << u"gradient overlay effect"_s;
+    QTest::newRow("gradient_overlay") << u"effect/gradient_overlay.psd"_s << QString();
 }
 
 // A gradient overlay on a shape drawn as lv_obj is its native background
@@ -269,10 +268,11 @@ void tst_PsdExporterLvglBakeCaps::shapeGradientOverlay()
     QCOMPARE(plugin->unsupportedAttributes(), QList<QPsdExporterPlugin::UnsupportedAttribute>());
 }
 
-// A Normal color overlay is LVGL's image recolor and is not reported. LVGL
-// cannot draw a gradient overlay on an image, so the layer image keeps its
-// own pixels without it and "gradient overlay effect" is reported (policy of
-// 2026-12-23, docs/export_policy.md). Nothing is baked in either case.
+// A Normal color overlay is LVGL's image recolor and is not reported. A
+// gradient overlay on an opaque pixel layer is a full-size child of the
+// lv_image with the gradient as its bg_grad (outputPixelGradientOverlay):
+// the layer image keeps its own pixels and nothing is reported. Nothing is
+// baked in either case (policy of 2026-12-23, docs/export_policy.md).
 void tst_PsdExporterLvglBakeCaps::nativeOverlays()
 {
     QFETCH(QString, file);
@@ -304,6 +304,8 @@ void tst_PsdExporterLvglBakeCaps::nativeOverlays()
     }
     if (file.contains("color_overlay"_L1))
         QVERIFY(source.code.contains("lv_obj_set_style_image_recolor("_L1));
+    if (file.contains("gradient_overlay"_L1))
+        QVERIFY(source.code.contains("lv_obj_set_style_bg_grad("_L1));
     checkPngFiles(dir);
 }
 
