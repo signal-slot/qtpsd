@@ -10,6 +10,7 @@ qt_internal_add_plugin(QPsdExporterFlutterPlugin
         Qt::Core
         Qt::PsdExporter
         Qt::PsdGui
+        Qt::PsdGuiPrivate
 )
 
 qt_internal_add_resource(QPsdExporterFlutterPlugin "flutter"

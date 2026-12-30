@@ -52,7 +52,7 @@ struct Row { const char *file; double floor; };
 static const Row rows[] = {
     {"effect/color_overlay.psd", 98.5},
     {"effect/color_overlay_blendmode.psd", 98.5},
-    {"effect/combined_3.psd", 94.3},
+    {"effect/combined_3.psd", 95.2},
     {"effect/disabled.psd", 98.5},
     {"effect/drop_shadow.psd", 97.2},
     {"effect/drop_shadow_knockout.psd", 96.3},
@@ -69,7 +69,7 @@ static const Row rows[] = {
     {"effect/gradient_overlay_stripes.psd", 98.5},
     {"effect/inner_glow.psd", 98.5},
     {"effect/inner_glow_center.psd", 98.5},
-    {"effect/inner_shadow.psd", 93.2},
+    {"effect/inner_shadow.psd", 98.5},
     {"effect/knockout_deep.psd", 98.5},
     {"effect/knockout_shallow.psd", 98.5},
     {"effect/multiple_effects.psd", 98.2},
