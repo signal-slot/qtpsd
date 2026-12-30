@@ -15,6 +15,9 @@
 
 #include "lvglcapture.h"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace Qt::StringLiterals;
 
 // Scored guard for the LVGL export of every Photoshop-authored .psd in
@@ -44,6 +47,14 @@ private slots:
     void justification_data();
     void justification();
     void baselineShiftSpans();
+    void textGamma_data();
+    void textGamma();
+    void noGammaTable_data();
+    void noGammaTable();
+    void antiAliasNone();
+    void fauxItalicSlant();
+    void slantAndShiftInOneFont();
+    void missingFontFile();
     void listIndent();
     void allCapsSpacing();
     void dropShadow_data();
@@ -52,6 +63,14 @@ private slots:
 private:
     static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
                         int *textLayers, int *imageLayers);
+    // main_screen.c of the export in dir
+    static QString source(const QString &dir);
+    // The box of the glyph pixels darker than mid grey, of the whole image or
+    // of the rows from top to bottom
+    static QRect ink(const QString &png, int top = 0, int bottom = -1);
+    // The values of the glyph coverage table with the given comment; empty when
+    // the code has none
+    static QList<int> table(const QString &code, const QString &comment);
     QString m_zoo;
     QString m_root;
     bool m_report = false;
@@ -75,75 +94,80 @@ struct Row { const char *file; double floor; double builtinFloor; };
 // reported (the list marker) or
 // where LVGL's whole-pixel advances wrap a paragraph elsewhere, the sharper
 // glyphs overlap the composite less than the wider, blurrier Montserrat did,
-// and floor is below builtinFloor.
+// and floor is below builtinFloor. The text gamma (textGamma below) takes the
+// excess ink off the glyphs, which costs seven files with wrapped or indented
+// lines 0.4 to 1.4 points while the glyphs stand up to a few pixels off
+// (hyphenation, list_bullet_paragraph_box, list_nested,
+// list_numbered_paragraph_box, paragraph_box, paragraph_indent,
+// paragraph_spacing): their mean pixel difference is the same or smaller.
 static const Row rows[] = {
-    {"text/align_center.psd", 92.6, 90.2}, // 93.11, 90.73
-    {"text/align_justify.psd", 97.8, 96.9}, // 98.35, 97.46
-    {"text/align_left.psd", 90.7, 88.3}, // 91.22, 88.82
-    {"text/align_right.psd", 89.5, 90.0}, // 90.08, 90.58
-    {"text/all_caps.psd", 92.0, 83.2}, // 92.54, 83.77 (80.48, 83.77 before the capital spacing was drawn)
-    {"text/anti_alias_crisp.psd", 94.7, 78.6}, // 95.21, 79.11
-    {"text/anti_alias_none.psd", 99.4, 83.7}, // 99.91, 84.25
-    {"text/anti_alias_sharp.psd", 92.5, 79.8}, // 93.06, 80.39
-    {"text/anti_alias_smooth.psd", 97.9, 81.5}, // 98.46, 82.03
-    {"text/anti_alias_strong.psd", 96.8, 80.2}, // 97.33, 80.70
-    {"text/baseline_shift.psd", 96.4, 76.6}, // 96.97, 77.13 (79.64, 72.59 before the shift was drawn)
-    {"text/bold.psd", 96.6, 69.9}, // 97.15, 70.49 (86.55, 70.92 before the faux bold letter space)
+    {"text/align_center.psd", 97.2, 90.2}, // 97.71, 90.73 (93.11 before the text gamma)
+    {"text/align_justify.psd", 97.8, 96.9}, // 98.33, 97.46 (98.35 before the text gamma)
+    {"text/align_left.psd", 94.7, 88.3}, // 95.20, 88.82 (91.22 before the text gamma)
+    {"text/align_right.psd", 94.1, 90.0}, // 94.63, 90.58 (90.08 before the text gamma)
+    {"text/all_caps.psd", 92.6, 83.2}, // 93.18, 83.77 (80.48, 83.77 before the capital spacing was drawn; 92.54 before the text gamma)
+    {"text/anti_alias_crisp.psd", 98.7, 78.6}, // 99.22, 79.11 (95.21 before the text gamma)
+    {"text/anti_alias_none.psd", 99.5, 83.7}, // 100.00, 84.25 (99.91 before the text gamma)
+    {"text/anti_alias_sharp.psd", 98.8, 79.8}, // 99.33, 80.39 (93.06 before the text gamma)
+    {"text/anti_alias_smooth.psd", 98.2, 81.5}, // 98.75, 82.03 (98.46 before the text gamma)
+    {"text/anti_alias_strong.psd", 97.3, 80.2}, // 97.83, 80.70 (97.33 before the text gamma)
+    {"text/baseline_shift.psd", 99.1, 76.6}, // 99.64, 77.13 (79.64, 72.59 before the shift was drawn; 96.97 before the text gamma)
+    {"text/bold.psd", 99.1, 69.9}, // 99.64, 70.49 (86.55, 70.92 before the faux bold letter space; 97.15 before the text gamma)
     {"text/drop_shadow.psd", 99.4, 98.6}, // 99.97, 99.11
     {"text/emoji.psd", 39.5, 39.8}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
-    {"text/faux_bold.psd", 95.5, 79.1}, // 96.06, 79.67 (81.20, 78.34 before the faux bold letter space)
-    {"text/faux_italic.psd", 88.3, 86.4}, // 88.80, 86.90
-    {"text/horizontal_scale.psd", 95.9, 74.6}, // 96.48, 75.11
-    {"text/hyphenation.psd", 97.4, 97.0}, // 97.90, 97.51
-    {"text/indent_lr.psd", 97.6, 97.5}, // 98.17, 98.09
-    {"text/italic.psd", 89.4, 80.8}, // 89.99, 81.31
-    {"text/justify_all.psd", 98.1, 97.1}, // 98.60, 97.64
-    {"text/large_font.psd", 97.7, 56.1}, // 98.24, 56.64
-    {"text/leading.psd", 94.3, 91.9}, // 94.81, 92.45
-    {"text/list_alpha_lower.psd", 92.8, 93.0}, // 93.32, 93.59 (90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart)
-    {"text/list_alpha_upper.psd", 92.6, 92.9}, // 93.13, 93.44 (92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart)
-    {"text/list_bullet.psd", 93.5, 92.6}, // 94.00, 93.15 (92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart)
-    {"text/list_bullet_bold_font.psd", 95.3, 88.0}, // 95.88, 88.58 (79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart)
-    {"text/list_bullet_centered.psd", 89.3, 89.8}, // 89.80, 90.39 (Montserrat 89.10 before the list lines were kept apart)
-    {"text/list_bullet_colored.psd", 97.6, 91.1}, // 98.16, 91.67 (89.89, 91.54 before the list indent was drawn)
-    {"text/list_bullet_paragraph_box.psd", 97.3, 94.7}, // 97.82, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart)
-    {"text/list_bullet_three_tiers.psd", 94.3, 94.7}, // 94.82, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart)
-    {"text/list_bullet_with_effect.psd", 97.0, 85.1}, // 97.57, 85.64 (87.97, 82.62 before the drop shadow was drawn; 79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart)
-    {"text/list_mixed_with_plain.psd", 96.4, 95.9}, // 96.93, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart)
-    {"text/list_nested.psd", 96.0, 94.1}, // 96.55, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart)
-    {"text/list_numbered.psd", 92.3, 92.7}, // 92.84, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart)
-    {"text/list_numbered_long.psd", 95.1, 95.6}, // 95.67, 96.18 (92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart)
-    {"text/list_numbered_mixed_fonts.psd", 94.3, 89.9}, // 94.80, 90.46 (86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart)
-    {"text/list_numbered_nested_alpha.psd", 95.3, 94.9}, // 95.83, 95.49 (91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart)
-    {"text/list_numbered_paragraph_box.psd", 96.4, 93.8}, // 96.97, 94.35 (96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart)
-    {"text/list_numbered_zero_prefix.psd", 94.7, 93.3}, // 95.23, 93.81 (91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart)
-    {"text/list_roman_lower.psd", 91.9, 92.4}, // 92.44, 92.93 (91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart)
-    {"text/list_roman_upper.psd", 89.9, 91.0}, // 90.49, 91.56 (90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart)
-    {"text/list_two_layers.psd", 94.0, 92.8}, // 94.57, 93.39 (92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart)
-    {"text/long_content.psd", 97.9, 98.1}, // 98.43, 98.68
-    {"text/mixed_fonts.psd", 93.3, 89.1}, // 93.83, 89.69
-    {"text/mixed_styles.psd", 93.3, 91.5}, // 93.82, 92.02
-    {"text/multiline.psd", 94.8, 91.8}, // 95.34, 92.32
-    {"text/multiple_text_layers.psd", 95.5, 91.9}, // 96.07, 92.49
+    {"text/faux_bold.psd", 97.8, 79.1}, // 98.35, 79.67 (81.20, 78.34 before the faux bold letter space; 96.06 before the text gamma)
+    {"text/faux_italic.psd", 98.3, 86.4}, // 98.80, 86.90 (88.80 before the text gamma and the slant)
+    {"text/horizontal_scale.psd", 97.3, 74.6}, // 97.87, 75.11 (96.48 before the text gamma)
+    {"text/hyphenation.psd", 96.9, 97.0}, // 97.46, 97.51 (97.90 before the text gamma)
+    {"text/indent_lr.psd", 97.6, 97.5}, // 98.12, 98.09 (98.17 before the text gamma)
+    {"text/italic.psd", 99.2, 80.8}, // 99.73, 81.31 (89.99 before the text gamma and the slant)
+    {"text/justify_all.psd", 98.1, 97.1}, // 98.52, 97.64 (98.60 before the text gamma)
+    {"text/large_font.psd", 99.2, 56.1}, // 99.77, 56.64 (98.24 before the text gamma)
+    {"text/leading.psd", 98.2, 91.9}, // 98.79, 92.45 (94.81 before the text gamma)
+    {"text/list_alpha_lower.psd", 96.4, 93.0}, // 96.92, 93.59 (90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart; 93.32 before the text gamma)
+    {"text/list_alpha_upper.psd", 96.4, 92.9}, // 96.99, 93.44 (92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart; 93.13 before the text gamma)
+    {"text/list_bullet.psd", 97.5, 92.6}, // 98.08, 93.15 (92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart; 94.00 before the text gamma)
+    {"text/list_bullet_bold_font.psd", 96.1, 88.0}, // 96.66, 88.58 (79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart; 95.88 before the text gamma)
+    {"text/list_bullet_centered.psd", 91.4, 89.8}, // 91.91, 90.39 (Montserrat 89.10 before the list lines were kept apart; 89.80 before the text gamma)
+    {"text/list_bullet_colored.psd", 97.8, 91.1}, // 98.34, 91.67 (89.89, 91.54 before the list indent was drawn; 98.16 before the text gamma)
+    {"text/list_bullet_paragraph_box.psd", 96.6, 94.7}, // 97.12, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart; 97.82 before the text gamma)
+    {"text/list_bullet_three_tiers.psd", 94.8, 94.7}, // 95.34, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart; 94.82 before the text gamma)
+    {"text/list_bullet_with_effect.psd", 97.6, 85.1}, // 98.19, 85.64 (87.97, 82.62 before the drop shadow was drawn; 79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart; 97.57 before the text gamma)
+    {"text/list_mixed_with_plain.psd", 96.9, 95.9}, // 97.42, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart; 96.93 before the text gamma)
+    {"text/list_nested.psd", 94.7, 94.1}, // 95.28, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart; 96.55 before the text gamma)
+    {"text/list_numbered.psd", 95.9, 92.7}, // 96.48, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart; 92.84 before the text gamma)
+    {"text/list_numbered_long.psd", 97.3, 95.6}, // 97.85, 96.18 (92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart; 95.67 before the text gamma)
+    {"text/list_numbered_mixed_fonts.psd", 94.9, 89.9}, // 95.44, 90.46 (86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart; 94.80 before the text gamma)
+    {"text/list_numbered_nested_alpha.psd", 95.3, 94.9}, // 95.73, 95.49 (91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart; 95.83 before the text gamma)
+    {"text/list_numbered_paragraph_box.psd", 95.1, 93.8}, // 95.61, 94.35 (96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart; 96.97 before the text gamma)
+    {"text/list_numbered_zero_prefix.psd", 96.8, 93.3}, // 97.34, 93.81 (91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart; 95.23 before the text gamma)
+    {"text/list_roman_lower.psd", 95.5, 92.4}, // 96.02, 92.93 (91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart; 92.44 before the text gamma)
+    {"text/list_roman_upper.psd", 93.5, 91.0}, // 94.04, 91.56 (90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart; 90.49 before the text gamma)
+    {"text/list_two_layers.psd", 96.8, 92.8}, // 97.36, 93.39 (92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart; 94.57 before the text gamma)
+    {"text/long_content.psd", 98.0, 98.1}, // 98.54, 98.68 (98.43 before the text gamma)
+    {"text/mixed_fonts.psd", 97.3, 89.1}, // 97.80, 89.69 (93.83 before the text gamma)
+    {"text/mixed_styles.psd", 96.2, 91.5}, // 96.74, 92.02 (93.82 before the text gamma)
+    {"text/multiline.psd", 98.2, 91.8}, // 98.72, 92.32 (95.34 before the text gamma)
+    {"text/multiple_text_layers.psd", 97.9, 91.9}, // 98.48, 92.49 (96.07 before the text gamma)
     {"text/nobreak.psd", 99.5, 99.5}, // 100.00, 100.00
     {"text/on_shape.psd", 99.5, 99.1}, // 100.00, 99.61
-    {"text/paragraph_box.psd", 97.2, 97.3}, // 97.79, 97.81
-    {"text/paragraph_indent.psd", 96.6, 97.5}, // 97.17, 98.09
-    {"text/paragraph_spacing.psd", 96.8, 97.6}, // 97.38, 98.13
-    {"text/positioned.psd", 94.9, 91.7}, // 95.48, 92.29
+    {"text/paragraph_box.psd", 96.6, 97.3}, // 97.13, 97.81 (97.79 before the text gamma)
+    {"text/paragraph_indent.psd", 96.2, 97.5}, // 96.71, 98.09 (97.17 before the text gamma)
+    {"text/paragraph_spacing.psd", 96.1, 97.6}, // 96.64, 98.13 (97.38 before the text gamma)
+    {"text/positioned.psd", 96.0, 91.7}, // 96.57, 92.29 (95.48 before the text gamma)
     {"text/rasterized.psd", 99.5, 99.5}, // 100.00, 100.00
-    {"text/rotated.psd", 98.0, 85.3}, // 98.59, 85.84
-    {"text/single_text_layer.psd", 96.5, 92.9}, // 97.09, 93.47
-    {"text/small_caps.psd", 82.9, 81.2}, // 83.44, 81.71 (79.04, 80.42 before the small caps were drawn)
-    {"text/small_font.psd", 96.6, 97.9}, // 97.18, 98.41
-    {"text/strikethrough.psd", 97.1, 85.8}, // 97.69, 86.35
-    {"text/tracking.psd", 97.2, 76.3}, // 97.79, 76.81
-    {"text/underline.psd", 95.6, 78.2}, // 96.10, 78.75
-    {"text/vertical.psd", 89.3, 88.5}, // 89.89, 89.02
-    {"text/vertical_scale.psd", 98.4, 77.5}, // 98.93, 78.08
-    {"text/white_on_black.psd", 99.3, 98.1}, // 99.89, 98.68
+    {"text/rotated.psd", 98.2, 85.3}, // 98.77, 85.84 (98.59 before the text gamma)
+    {"text/single_text_layer.psd", 98.4, 92.9}, // 98.96, 93.47 (97.09 before the text gamma)
+    {"text/small_caps.psd", 84.6, 81.2}, // 85.10, 81.71 (79.04, 80.42 before the small caps were drawn; 83.44 before the text gamma)
+    {"text/small_font.psd", 96.6, 97.9}, // 97.14, 98.41 (97.18 before the text gamma)
+    {"text/strikethrough.psd", 98.2, 85.8}, // 98.71, 86.35 (97.69 before the text gamma)
+    {"text/tracking.psd", 99.2, 76.3}, // 99.74, 76.81 (97.79 before the text gamma)
+    {"text/underline.psd", 98.9, 78.2}, // 99.44, 78.75 (96.10 before the text gamma)
+    {"text/vertical.psd", 91.3, 88.5}, // 91.81, 89.02 (89.89 before the text gamma)
+    {"text/vertical_scale.psd", 99.1, 77.5}, // 99.62, 78.08 (98.93 before the text gamma)
+    {"text/white_on_black.psd", 99.4, 98.1}, // 99.99, 98.68 (99.89 before the text gamma)
     {"text/with_color.psd", 99.5, 98.9}, // 100.00, 99.42
-    {"text/with_effect.psd", 99.4, 82.3}, // 99.92, 82.82 (79.52, 68.70 before the drop shadow was drawn)
+    {"text/with_effect.psd", 99.4, 82.3}, // 99.89, 82.82 (79.52, 68.70 before the drop shadow was drawn; 99.92 before the text gamma)
 };
 
 void tst_LvglGuardText::initTestCase()
@@ -407,23 +431,279 @@ void tst_LvglGuardText::baselineShiftSpans()
     QVERIFY2(rp.ok, qPrintable(rp.log.right(2000)));
     const LvglCapture::Render rs = LvglCapture::render(shiftedDir, shiftedPng, m_root);
     QVERIFY2(rs.ok, qPrintable(rs.log.right(2000)));
-    // The box of the dark glyph pixels on the white background
-    const auto ink = [](const QString &png) {
-        const QImage image = QImage(png).convertToFormat(QImage::Format_Grayscale8);
-        QRect box;
-        for (int y = 0; y < image.height(); ++y) {
-            const uchar *line = image.constScanLine(y);
-            for (int x = 0; x < image.width(); ++x) {
-                if (line[x] < 128)
-                    box |= QRect(x, y, 1, 1);
-            }
-        }
-        return box;
-    };
     const QRect plainInk = ink(plainPng);
     const QRect shiftedInk = ink(shiftedPng);
     QVERIFY(!plainInk.isEmpty());
     QCOMPARE(shiftedInk, plainInk.translated(0, -6));
+}
+
+QString tst_LvglGuardText::source(const QString &dir)
+{
+    QFile c(dir + u"/main_screen.c"_s);
+    return c.open(QIODevice::ReadOnly) ? QString::fromUtf8(c.readAll()) : QString();
+}
+
+QRect tst_LvglGuardText::ink(const QString &png, int top, int bottom)
+{
+    const QImage image = QImage(png).convertToFormat(QImage::Format_Grayscale8);
+    QRect box;
+    for (int y = top; y <= (bottom < 0 ? image.height() - 1 : bottom); ++y) {
+        const uchar *line = image.constScanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            if (line[x] < 128)
+                box |= QRect(x, y, 1, 1);
+        }
+    }
+    return box;
+}
+
+QList<int> tst_LvglGuardText::table(const QString &code, const QString &comment)
+{
+    const QRegularExpression re(u"/\\* Glyph coverage: %1 \\*/\\nstatic const uint8_t \\w+\\[256\\] = \\{([^}]*)\\}"_s
+                                    .arg(QRegularExpression::escape(comment)));
+    QList<int> values;
+    const QStringList numbers = re.match(code).captured(1).split(u',', Qt::SkipEmptyParts);
+    for (const QString &n : numbers) {
+        if (!n.trimmed().isEmpty())
+            values.append(n.trimmed().toInt());
+    }
+    return values;
+}
+
+// Photoshop blends text at gamma 1.45: the glyphs of a font file go through a
+// table for the text color on the flat color beneath it
+void tst_LvglGuardText::textGamma_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("comment");
+    // 0: black on white, 1: white on black, -1: only that the table is there
+    QTest::addColumn<int>("whiteText");
+    QTest::newRow("black on white") << u"text/align_center.psd"_s << u"0x000000 on 0xffffff"_s << 0;
+    QTest::newRow("white on black") << u"text/white_on_black.psd"_s << u"0xffffff on 0x000000"_s << 1;
+    // The backdrop is the solid layer beneath the text
+    QTest::newRow("white on blue") << u"text/drop_shadow.psd"_s << QString() << -1;
+    // Three spans in three colors
+    QTest::newRow("spans") << u"text/list_bullet_colored.psd"_s << u"0x009600 on 0xffffff"_s << -1;
+}
+
+void tst_LvglGuardText::textGamma()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, comment);
+    QFETCH(int, whiteText);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(m_zoo + u"/"_s + file, tmp.path());
+    QVERIFY2(e.ok, qPrintable(e.error));
+    if (e.fonts.isEmpty())
+        QSKIP("the host has no file of the font: drawn with Montserrat, without a table");
+    const QString code = source(tmp.path());
+    if (comment.isEmpty()) {
+        // White text, but not on the black an unknown backdrop would give
+        static const QRegularExpression onFlat(u"text gamma for 0xffffff on 0x(?!000000)[0-9a-f]{6} "_s);
+        QVERIFY2(code.contains(onFlat), qPrintable(code.left(3000)));
+        return;
+    }
+    const QList<int> values = table(code, u"Photoshop's text gamma for "_s + comment);
+    QCOMPARE(values.size(), 256);
+    QCOMPARE(values.first(), 0);
+    QCOMPARE(values.last(), 255);
+    QVERIFY(std::is_sorted(values.cbegin(), values.cend()));
+    if (whiteText < 0)
+        return;
+    // With black and white one side of the blend is 0, so the color is the
+    // sRGB encoding of the other side's coverage to the power of 1.45
+    for (int c = 0; c < 256; ++c) {
+        const double light = std::pow((whiteText ? c : 255 - c) / 255.0, 1.45);
+        const double color = light <= 0.0031308 ? 12.92 * light : 1.055 * std::pow(light, 1 / 2.4) - 0.055;
+        QCOMPARE(values.at(c), qRound(255 * (whiteText ? color : 1 - color)));
+    }
+}
+
+// No table where the glyphs do not have Photoshop's ink to begin with
+void tst_LvglGuardText::noGammaTable_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<bool>("builtin");
+    QTest::newRow("built-in Montserrat") << u"text/align_center.psd"_s << true;
+    QTest::newRow("warped text") << u"text_warp/fish.psd"_s << false;
+    QTest::newRow("200 px") << u"document/resolution_600dpi.psd"_s << false;
+}
+
+void tst_LvglGuardText::noGammaTable()
+{
+    QFETCH(QString, file);
+    QFETCH(bool, builtin);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QByteArray before = qgetenv("QTPSD_LVGL_TTF_FONTS");
+    const bool wasSet = qEnvironmentVariableIsSet("QTPSD_LVGL_TTF_FONTS");
+    if (builtin)
+        qputenv("QTPSD_LVGL_TTF_FONTS", "0");
+    const LvglCapture::Export e = LvglCapture::exportLvgl(m_zoo + u"/"_s + file, tmp.path());
+    if (builtin) {
+        if (wasSet)
+            qputenv("QTPSD_LVGL_TTF_FONTS", before);
+        else
+            qunsetenv("QTPSD_LVGL_TTF_FONTS");
+    }
+    QVERIFY2(e.ok, qPrintable(e.error));
+    const QString code = source(tmp.path());
+    QVERIFY(code.contains(u"lv_obj_set_style_text_font("_s));
+    QVERIFY2(!code.contains(u"Glyph coverage"_s) && !code.contains(u"_shifted_font"_s), qPrintable(code.left(3000)));
+}
+
+// Anti-aliasing None: every pixel of the glyphs is either drawn or not
+void tst_LvglGuardText::antiAliasNone()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(m_zoo + u"/text/anti_alias_none.psd"_s, tmp.path());
+    QVERIFY2(e.ok, qPrintable(e.error));
+    if (e.fonts.isEmpty())
+        QSKIP("the host has no file of the font: drawn with Montserrat, without a table");
+    const QList<int> values = table(source(tmp.path()), u"anti-aliasing None"_s);
+    QCOMPARE(values, QList<int>(128, 0) + QList<int>(128, 255));
+
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(u"render part skipped: "_s + skip));
+    const QString png = tmp.path() + u"/render.png"_s;
+    const LvglCapture::Render r = LvglCapture::render(tmp.path(), png, m_root);
+    QVERIFY2(r.ok, qPrintable(r.log.right(2000)));
+    const QImage image = QImage(png).convertToFormat(QImage::Format_Grayscale8);
+    int drawn = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        const uchar *line = image.constScanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            QVERIFY2(line[x] == 0 || line[x] == 255, qPrintable(u"%1 at %2,%3"_s.arg(line[x]).arg(x).arg(y)));
+            drawn += line[x] == 0;
+        }
+    }
+    QVERIFY(drawn > 0);
+}
+
+// Faux italic is drawn, and not reported, with a font file; with the built-in
+// Montserrat it stays reported (tst_psdexporter_lvgl_text). In "Faux Italic"
+// the stem of the F leans as far as Photoshop's.
+void tst_LvglGuardText::fauxItalicSlant()
+{
+    const QString psd = m_zoo + u"/text/faux_italic.psd"_s;
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, tmp.path());
+    QVERIFY2(e.ok, qPrintable(e.error));
+    bool reported = false;
+    for (const auto &u : std::as_const(e.report))
+        reported = reported || u.attribute == "faux italic"_L1;
+    QCOMPARE(reported, e.fonts.isEmpty());
+    if (e.fonts.isEmpty())
+        QSKIP("the host has no file of the font: drawn upright with Montserrat");
+
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(u"render part skipped: "_s + skip));
+    const QString png = tmp.path() + u"/render.png"_s;
+    const QString truth = tmp.path() + u"/truth.png"_s;
+    const LvglCapture::Render r = LvglCapture::render(tmp.path(), png, m_root);
+    QVERIFY2(r.ok, qPrintable(r.log.right(2000)));
+    QVERIFY(LvglCapture::decodeImageData(psd).save(truth));
+    // The left edge of the text (the F's stem) in its top and bottom rows
+    const auto lean = [](const QString &file) {
+        const QRect all = ink(file);
+        return ink(file, all.top() + 1, all.top() + 1).left() - ink(file, all.bottom() - 1, all.bottom() - 1).left();
+    };
+    QVERIFY(lean(truth) >= 3);
+    QVERIFY2(qAbs(lean(png) - lean(truth)) <= 1, qPrintable(u"%1, Photoshop %2"_s.arg(lean(png)).arg(lean(truth))));
+}
+
+// Slant, baseline shift and coverage table are one font around the font
+// file's: a copy of text/small_caps.psd (spans) made faux italic, with and
+// without a baseline shift of 6 pt (see baselineShiftSpans), draws the same
+// glyphs 6 px apart
+void tst_LvglGuardText::slantAndShiftInOneFont()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QFile in(m_zoo + u"/text/small_caps.psd"_s);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray data = in.readAll();
+    const qsizetype caps = data.indexOf("/FontCaps 1");
+    QVERIFY(caps > 0);
+    const QByteArray italic = "/FauxItalic false";
+    const qsizetype at = data.lastIndexOf(italic, caps);
+    QVERIFY(at > 0 && caps - at < 256);
+    data.replace(at, italic.size(), "/FauxItalic true ");
+    const auto write = [&](const QString &name) {
+        QFile out(tmp.path() + u"/"_s + name);
+        return out.open(QIODevice::WriteOnly) && out.write(data) == data.size();
+    };
+    QVERIFY(write(u"italic.psd"_s));
+    const QByteArray shift = "/BaselineShift 0.0";
+    const qsizetype shiftAt = data.lastIndexOf(shift, caps);
+    QVERIFY(shiftAt > 0 && caps - shiftAt < 64);
+    data[shiftAt + shift.size() - 3] = '6';
+    QVERIFY(write(u"both.psd"_s));
+
+    const QString italicDir = tmp.path() + u"/italic"_s;
+    const QString bothDir = tmp.path() + u"/both"_s;
+    const LvglCapture::Export i = LvglCapture::exportLvgl(tmp.path() + u"/italic.psd"_s, italicDir);
+    const LvglCapture::Export b = LvglCapture::exportLvgl(tmp.path() + u"/both.psd"_s, bothDir);
+    QVERIFY2(i.ok && b.ok, qPrintable(i.error + b.error));
+    if (b.fonts.isEmpty())
+        QSKIP("the host has no file of the font: drawn upright with Montserrat");
+    for (const auto &u : std::as_const(b.report))
+        QVERIFY2(u.attribute != "faux italic"_L1 && u.attribute != "baseline shift"_L1, qPrintable(u.attribute));
+    // Every wrapper is around a font file's font and does all three
+    static const QRegularExpression call(u"main_screen_shifted_font\\(&\\w+, (\\w+), (\\w+), (\\w+), (-?\\d+)\\);"_s);
+    int wrappers = 0;
+    for (auto it = call.globalMatch(source(bothDir)); it.hasNext(); ++wrappers) {
+        const auto m = it.next();
+        QVERIFY2(m.captured(1).startsWith(u"font_"_s), qPrintable(m.captured()));
+        QCOMPARE(m.captured(2), u"main_screen_ink0"_s);
+        QCOMPARE(m.captured(3), u"true"_s);
+        QCOMPARE(m.captured(4), u"6"_s);
+    }
+    QCOMPARE(wrappers, 2); // full size and small capitals
+
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(u"render part skipped: "_s + skip));
+    const QString italicPng = tmp.path() + u"/italic.png"_s;
+    const QString bothPng = tmp.path() + u"/both.png"_s;
+    const LvglCapture::Render ri = LvglCapture::render(italicDir, italicPng, m_root);
+    QVERIFY2(ri.ok, qPrintable(ri.log.right(2000)));
+    const LvglCapture::Render rb = LvglCapture::render(bothDir, bothPng, m_root);
+    QVERIFY2(rb.ok, qPrintable(rb.log.right(2000)));
+    const QImage italicImage(italicPng);
+    const QImage bothImage(bothPng);
+    const QRect box = ink(italicPng);
+    QVERIFY(!box.isEmpty());
+    QCOMPARE(ink(bothPng), box.translated(0, -6));
+    QCOMPARE(bothImage.copy(box.translated(0, -6)), italicImage.copy(box));
+}
+
+// Without its font file the generated code falls back to the built-in
+// Montserrat at run time: the wrapper then leaves the glyphs upright
+void tst_LvglGuardText::missingFontFile()
+{
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(skip));
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(m_zoo + u"/text/faux_italic.psd"_s, tmp.path());
+    QVERIFY2(e.ok, qPrintable(e.error));
+    if (e.fonts.isEmpty())
+        QSKIP("the host has no file of the font");
+    QVERIFY(QDir(tmp.path() + u"/fonts"_s).removeRecursively());
+    const QString png = tmp.path() + u"/render.png"_s;
+    const LvglCapture::Render r = LvglCapture::render(tmp.path(), png, m_root);
+    QVERIFY2(r.ok, qPrintable(r.log.right(2000)));
+    const QRect all = ink(png);
+    QVERIFY(!all.isEmpty());
+    // The F's stem
+    QCOMPARE(ink(png, all.top() + 1, all.top() + 1).left(), ink(png, all.bottom() - 1, all.bottom() - 1).left());
 }
 
 // List items are drawn at Photoshop's indent (widest marker of the list plus
@@ -677,6 +957,22 @@ void tst_LvglGuardText::dropShadow()
         for (auto o = opa.globalMatch(code); o.hasNext();)
             clear *= 1 - o.next().captured(1).toInt() / 255.0;
         QVERIFY2(qAbs(1 - clear - 0.6) < 0.02, qPrintable(QString::number(1 - clear)));
+    }
+
+    // The text gamma is for the text's own colors: the copies are drawn with
+    // the same font without it
+    if (code.contains(u"text gamma"_s)) {
+        const auto fontOf = [&](const QString &object) {
+            static const QRegularExpression font(u"set(?:_style)?_text_font\\(\\w+, (shifted_\\w+|font_\\w+)"_s);
+            QStringList fonts;
+            for (auto it = font.globalMatch(object); it.hasNext();)
+                fonts << it.next().captured(1);
+            return fonts;
+        };
+        const QStringList copyFonts = fontOf(copy);
+        QVERIFY(!copyFonts.isEmpty());
+        QVERIFY2(copyFonts.filter(u"_ink"_s).isEmpty(), qPrintable(copyFonts.join(u", "_s)));
+        QVERIFY(!fontOf(code.mid(code.indexOf(u"lv_obj_t * %1 = "_s.arg(text)))).filter(u"_ink"_s).isEmpty());
     }
 
     // The layer opacity and the id are the container's
