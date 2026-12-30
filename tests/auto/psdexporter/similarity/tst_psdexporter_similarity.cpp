@@ -15,6 +15,8 @@
 #include <cmath>
 #include <tuple>
 
+using namespace Qt::StringLiterals;
+
 class tst_PsdExporterSimilarity : public QObject
 {
     Q_OBJECT
@@ -84,6 +86,12 @@ private:
         QString reactNativeDiffRel;
         // QPsdView details for QTPSD_SIMILARITY_DETAIL_TSV
         CompareStats psdViewStats;
+        // Exporter scores without the 3x3 search, for QTPSD_SIMILARITY_STRICT_DIR
+        CompareStats qtQuickStats;
+        CompareStats slintStats;
+        CompareStats flutterStats;
+        CompareStats lvglStats;
+        CompareStats reactNativeStats;
         int layerRecords = -1;     // -1 = not read
         bool noReference = false;  // the Image Data test left a <name>.noref marker
     };
@@ -112,6 +120,7 @@ private:
     QString formatFileSize(qint64 fileSize) const;
     double compareImages(const QImage &img1, const QImage &img2, CompareStats *stats = nullptr) const;
     void writeDetailTsv(const QList<Result> &results) const;
+    void writeStrictTsvs(const QList<Result> &results) const;
     QImage createDiffImage(const QImage &img1, const QImage &img2) const;
 
     bool runProcess(const QString &program,
@@ -164,6 +173,7 @@ private:
     QString m_psdRoot;
     QString m_reportPath;
     QString m_detailTsvPath;
+    QString m_strictDir;
 
     QString m_psdExporterBin;
     QString m_qmlCaptureScript;
@@ -1170,6 +1180,10 @@ void tst_PsdExporterSimilarity::initTestCase()
     // scripts/measure_qpsdview_similarity.sh; written only when set
     m_detailTsvPath = qEnvironmentVariable("QTPSD_SIMILARITY_DETAIL_TSV");
 
+    // Strict exporter scores for scripts/measure_exporter_similarity.sh; they
+    // never appear in the Markdown report. Written only when set
+    m_strictDir = qEnvironmentVariable("QTPSD_SIMILARITY_STRICT_DIR");
+
     m_runExport = qEnvironmentVariableIntValue("QTPSD_SIMILARITY_RUN_EXPORT") != 0;
     m_exportOnly = qEnvironmentVariableIntValue("QTPSD_SIMILARITY_EXPORT_ONLY") != 0;
     if (m_exportOnly) {
@@ -1382,7 +1396,7 @@ void tst_PsdExporterSimilarity::generateReport()
 
             result.hasQtQuick = !qtQuickImage.isNull();
             if (!m_exportOnly && result.hasImageData && result.hasQtQuick && imageDataImage.size() == qtQuickImage.size()) {
-                result.similarityImageDataVsQtQuick = compareImages(imageDataImage, qtQuickImage);
+                result.similarityImageDataVsQtQuick = compareImages(imageDataImage, qtQuickImage, &result.qtQuickStats);
                 result.passedImageDataVsQtQuick = result.similarityImageDataVsQtQuick > 50.0;
                 QDir().mkpath(QFileInfo(qtQuickDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, qtQuickImage).save(qtQuickDiffAbs);
@@ -1419,7 +1433,7 @@ void tst_PsdExporterSimilarity::generateReport()
 
             result.hasSlint = !slintImage.isNull();
             if (!m_exportOnly && result.hasImageData && result.hasSlint && imageDataImage.size() == slintImage.size()) {
-                result.similarityImageDataVsSlint = compareImages(imageDataImage, slintImage);
+                result.similarityImageDataVsSlint = compareImages(imageDataImage, slintImage, &result.slintStats);
                 result.passedImageDataVsSlint = result.similarityImageDataVsSlint > 50.0;
                 QDir().mkpath(QFileInfo(slintDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, slintImage).save(slintDiffAbs);
@@ -1456,7 +1470,7 @@ void tst_PsdExporterSimilarity::generateReport()
 
             result.hasFlutter = !flutterImage.isNull();
             if (!m_exportOnly && result.hasImageData && result.hasFlutter && imageDataImage.size() == flutterImage.size()) {
-                result.similarityImageDataVsFlutter = compareImages(imageDataImage, flutterImage);
+                result.similarityImageDataVsFlutter = compareImages(imageDataImage, flutterImage, &result.flutterStats);
                 result.passedImageDataVsFlutter = result.similarityImageDataVsFlutter > 50.0;
                 QDir().mkpath(QFileInfo(flutterDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, flutterImage).save(flutterDiffAbs);
@@ -1493,7 +1507,7 @@ void tst_PsdExporterSimilarity::generateReport()
 
             result.hasLvgl = !lvglImage.isNull();
             if (!m_exportOnly && result.hasImageData && result.hasLvgl && imageDataImage.size() == lvglImage.size()) {
-                result.similarityImageDataVsLvgl = compareImages(imageDataImage, lvglImage);
+                result.similarityImageDataVsLvgl = compareImages(imageDataImage, lvglImage, &result.lvglStats);
                 result.passedImageDataVsLvgl = result.similarityImageDataVsLvgl > 50.0;
                 QDir().mkpath(QFileInfo(lvglDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, lvglImage).save(lvglDiffAbs);
@@ -1528,7 +1542,7 @@ void tst_PsdExporterSimilarity::generateReport()
 
             result.hasReactNative = !reactNativeImage.isNull();
             if (!m_exportOnly && result.hasImageData && result.hasReactNative && imageDataImage.size() == reactNativeImage.size()) {
-                result.similarityImageDataVsReactNative = compareImages(imageDataImage, reactNativeImage);
+                result.similarityImageDataVsReactNative = compareImages(imageDataImage, reactNativeImage, &result.reactNativeStats);
                 result.passedImageDataVsReactNative = result.similarityImageDataVsReactNative > 50.0;
                 QDir().mkpath(QFileInfo(reactNativeDiffAbs).absolutePath());
                 createDiffImage(imageDataImage, reactNativeImage).save(reactNativeDiffAbs);
@@ -1545,9 +1559,42 @@ void tst_PsdExporterSimilarity::generateReport()
 
     writeReport(results);
     qInfo() << "Similarity report written to" << m_reportPath;
+    if (!m_strictDir.isEmpty()) {
+        writeStrictTsvs(results);
+    }
     if (!m_detailTsvPath.isEmpty()) {
         writeDetailTsv(results);
         qInfo() << "QPsdView details written to" << m_detailTsvPath;
+    }
+}
+
+// <exporter>_strict_report.tsv per rendered exporter, one line per file:
+// relative path, score of compareImages() without the 3x3 neighborhood search
+// in percent. FAIL wherever the Markdown report has no percentage.
+void tst_PsdExporterSimilarity::writeStrictTsvs(const QList<Result> &results) const
+{
+    const std::tuple<bool, const char *, Metric, CompareStats Result::*> exporters[] = {
+        {m_renderQtQuick, "qtquick", Metric::ImageDataVsQtQuick, &Result::qtQuickStats},
+        {m_renderSlint, "slint", Metric::ImageDataVsSlint, &Result::slintStats},
+        {m_renderFlutter, "flutter", Metric::ImageDataVsFlutter, &Result::flutterStats},
+        {m_renderLvgl, "lvgl", Metric::ImageDataVsLvgl, &Result::lvglStats},
+        {m_renderReactNative, "reactnative", Metric::ImageDataVsReactNative, &Result::reactNativeStats},
+    };
+    for (const auto &[enabled, name, metric, stats] : exporters) {
+        if (!enabled)
+            continue;
+        QFile file(m_strictDir + u'/' + QLatin1StringView(name) + "_strict_report.tsv"_L1);
+        QVERIFY2(file.open(QIODevice::WriteOnly | QIODevice::Text), qPrintable(file.fileName()));
+        QTextStream out(&file);
+        for (const auto &r : results) {
+            const bool scored = r.hasImageData && metricSourceExists(r, metric)
+                && metricOutputExists(r, metric);
+            // A size mismatch leaves compared unset; the official score is 0 then
+            const QString score = scored
+                ? QString::number((r.*stats).strict, 'f', 2)
+                : QStringLiteral("FAIL");
+            out << r.fileName << '\t' << score << '\n';
+        }
     }
 }
 

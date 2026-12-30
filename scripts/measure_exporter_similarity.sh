@@ -42,11 +42,17 @@ Measure options:
 Output (in --out):
   <exporter>_scores.tsv   relative path <TAB> score in percent | FAIL
                           (FAIL = no export, no capture, or no Image Data)
+  <exporter>_strict_scores.tsv
+                          same format; the same formula without the one-pixel neighbour
+                          tolerance of the official score, which accepts a pixel matching
+                          any neighbour in the Image Data and so can rate missing or
+                          misplaced thin text highly. Use it to judge such changes; it
+                          works with --compare and is not part of any report under docs/.
   <exporter>_bake.tsv     relative path <TAB> none | partial | baked
                           (partial = images/*_baked.*, baked = images/merged.png)
   exports/ images/ logs/  the exports, the captures (and diffs) and the logs
-The averages per exporter (FAIL counts as 0, as in the report) and the bake
-counts are printed at the end.
+The averages per exporter (official and strict; FAIL counts as 0, as in the
+report) and the bake counts are printed at the end.
 
 Compare options:
   --compare <old> <new>   Per-file deltas; exit 1 if any file dropped by more than --threshold
@@ -517,8 +523,10 @@ done
 
 # ---- Step 3: scores from the similarity test, report-only ------------------
 echo "== similarity scores =="
+for e in "${exp_list[@]}"; do rm -f "${out_dir}/${e}_strict_report.tsv"; done
 run_env 3600 env \
   QTPSD_SIMILARITY_OUTPUT_PATH="${out_dir}" \
+  QTPSD_SIMILARITY_STRICT_DIR="${out_dir}" \
   QTPSD_SIMILARITY_SOURCE="${source_id}" \
   QTPSD_SIMILARITY_RUN_EXPORT=0 \
   QTPSD_SIMILARITY_EXPORTERS="${exporters}" \
@@ -555,16 +563,13 @@ bake_state() {  # bake_state <exporter> <rel path without extension>
   else echo none; fi
 }
 
-summary=()
-for e in "${exp_list[@]}"; do
-  case "$e" in qtquick) col=3 ;; slint) col=4 ;; flutter) col=5 ;; lvgl) col=6 ;; reactnative) col=7 ;; esac
-  rtsv="${out_dir}/${e}_report.tsv"
-  report_to_tsv "${report}" "${col}" > "${rtsv}"
-  merged="${out_dir}/${e}_scores.tsv.new"
+# merge_scores <scores of this run> <tsv>: write <tsv> with one line per file of all_list
+# (FAIL when this run has no score); with --filter the unselected lines are kept from <tsv>.
+merge_scores() {
+  local scores="$1" tsv="$2" merged="$2.new"
   awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] { score[$1] = $2; next }
     { s = ($0 in score) ? score[$0] : "FAIL"
-      print $0, s }' "${rtsv}" "${all_list}" > "${merged}"
-  tsv="${out_dir}/${e}_scores.tsv"
+      print $0, s }' "${scores}" "${all_list}" > "${merged}"
   if [[ -n "${filter}" && -f "${tsv}" ]]; then
     awk -F'\t' -v OFS='\t' -v selfile="${selected}" '
       BEGIN { while ((getline l < selfile) > 0) sel[l] = 1 }
@@ -578,6 +583,19 @@ for e in "${exp_list[@]}"; do
   else
     mv "${merged}" "${tsv}"
   fi
+}
+
+summary=()
+for e in "${exp_list[@]}"; do
+  case "$e" in qtquick) col=3 ;; slint) col=4 ;; flutter) col=5 ;; lvgl) col=6 ;; reactnative) col=7 ;; esac
+  rtsv="${out_dir}/${e}_report.tsv"
+  report_to_tsv "${report}" "${col}" > "${rtsv}"
+  tsv="${out_dir}/${e}_scores.tsv"
+  merge_scores "${rtsv}" "${tsv}"
+  strict_rtsv="${out_dir}/${e}_strict_report.tsv"
+  [[ -f "${strict_rtsv}" ]] \
+    || { echo "no strict scores for ${e} (rebuild tst_psdexporter_similarity)" >&2; exit 1; }
+  merge_scores "${strict_rtsv}" "${out_dir}/${e}_strict_scores.tsv"
   # bake classification of the measured files
   btsv="${out_dir}/${e}_bake.tsv"
   while IFS=$'\t' read -r f _; do printf '%s\t%s\n' "${f}" "$(bake_state "$e" "${f%.*}")"; done < "${tsv}" > "${btsv}"
@@ -588,9 +606,12 @@ echo
 echo "== Results (${out_dir}) =="
 for item in "${summary[@]}"; do
   IFS='|' read -r e tsv btsv <<< "${item}"
+  # the strict TSV can list fewer files: a --filter run over results without earlier strict rows
   awk -F'\t' -v e="${e}" '
+    FILENAME == ARGV[1] { sn++; if ($2 ~ /^[0-9.]+$/) ssum += $2; next }
     { n++; if ($2 ~ /^[0-9.]+$/) { sum += $2; ok++ } else fail++; if ($2 ~ /^[0-9.]+$/ && $2 < 90) low++ }
-    END { printf "%-8s files %d, scored %d, FAIL %d, average %.2f%% (FAIL = 0), under 90%%: %d\n", e, n, ok, fail, n ? sum / n : 0, low }' "${tsv}"
+    END { of = (sn != n) ? sprintf(" over %d file(s)", sn) : ""
+      printf "%-8s files %d, scored %d, FAIL %d, average %.2f%%, strict %.2f%%%s (FAIL = 0), under 90%%: %d\n", e, n, ok, fail, n ? sum / n : 0, sn ? ssum / sn : 0, of, low }' "${out_dir}/${e}_strict_scores.tsv" "${tsv}"
   printf '         partially baked: %s, fully baked: %s\n' \
     "$(grep -c $'\tpartial$' "${btsv}" || true)" "$(grep -c $'\tbaked$' "${btsv}" || true)"
 done
