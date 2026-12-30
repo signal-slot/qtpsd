@@ -1922,6 +1922,8 @@ bool QPsdExporterFlutterPlugin::outputGradient(const QGradient *gradient, const 
             .arg((conical->center().y() * 2 - rect.height()) / rect.height()));
         element->properties.insert("startAngle", conical->angle() * M_PI / 180.0);
         element->properties.insert("endAngle", conical->angle() * M_PI / 180.0 + 2 * M_PI);
+        // Flutter clamps the directions outside the sweep to an end colour
+        element->properties.insert("tileMode", "TileMode.repeated"_L1);
         // Un-reverse stops (Qt CCW → Flutter CW)
         QVariantList stops;
         QVariantList colors;
@@ -3406,6 +3408,7 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
                     start += 2 * M_PI;
                 gradient.properties.insert("startAngle"_L1, start);
                 gradient.properties.insert("endAngle"_L1, start + 2 * M_PI);
+                gradient.properties.insert("tileMode"_L1, "TileMode.repeated"_L1);
                 QGradientStops reversed;
                 for (auto s = stops.crbegin(); s != stops.crend(); ++s)
                     reversed.append({ 1.0 - s->first, s->second });
