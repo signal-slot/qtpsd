@@ -1,4 +1,10 @@
-# React Native exporter, round 2 baseline (psd-zoo)
+# React Native exporter, round 2 (psd-zoo)
+
+Round 2 result: **90.18% -> 96.31%** average over all 445 psd-zoo files (FAIL = 0 in
+both). 77 files went up, 4 went down (all explained below) and 364 are identical. The
+baseline notes come first, the final measurement follows them.
+
+# Round 2 baseline
 
 Measurement note, not a docs/ report. Ground truth is only the Photoshop-merged
 composite (Image Data) stored in each psd-zoo file; scores are the project
@@ -59,3 +65,81 @@ All 71 files are covered: rows 1–9 hold 16 + 3 + 9 + 11 + 2 + 4 + 16 + 9 + 1 =
 - Round 2 start point is exactly round 1's final: 90.18%, 0 FAIL.
 - Rows 1–9 map onto the plan items rn-text-warp (1), rn-text-transform (2), rn-text-style (3), rn-overlays (4), rn-glow-satin (5), rn-gradients (6), rn-adjustments (7), rn-blend (8, 9).
 - Files in rows 4, 6, 7 are 0–40% where nothing is drawn, so they hold the biggest possible gains; row 8 is mostly not fixable natively.
+
+# Round 2 final
+
+Measurement note, not a docs/ report. Ground truth is only the Photoshop-merged
+composite (Image Data) stored in each psd-zoo file. Nothing from psd-tools or ag-psd was used.
+
+- Commit measured: `6ef0060d` (every round-2 item merged; last `reactnative/` change `69396c52`)
+- psd-zoo submodule: `4ac396b1e5d1c7ecfa247e98e66991dcd03a0e9a`
+- Setup and command as for the baseline, with `--out build/rn_round2_final`
+- Per-file scores: `round2_final_psd-zoo.tsv`
+- Compare: `scripts/measure_exporter_similarity.sh --compare tools/reactnative_capture/round2_baseline_psd-zoo.tsv tools/reactnative_capture/round2_final_psd-zoo.tsv`
+  (exit status 1: it lists 3 files down by more than the default 0.05)
+
+## Averages
+
+| | Files | Average (FAIL = 0) | FAIL | Under 90% |
+|---|---|---|---|---|
+| baseline | 445 | **90.18%** | 0 | 71 |
+| final | 445 | **96.31%** | 0 | 27 |
+
+The final average is above the baseline and no file FAILs. 15 files are "fully baked"
+(`merged.png`: PSDs without layers, allowed by policy), none partially.
+
+## Per category
+
+| Category | Files | Baseline | Final | Change | Under 90% before | after |
+|---|---|---|---|---|---|---|
+| text_warp | 17 | 68.50% | 78.71% | +10.21 | 16 | 12 |
+| effect | 37 | 72.95% | 99.91% | +26.95 | 13 | 0 |
+| adjustment | 41 | 74.82% | 81.66% | +6.84 | 15 | 11 |
+| blend_mode | 28 | 76.00% | 91.12% | +15.12 | 9 | 4 |
+| fill | 34 | 88.30% | 99.67% | +11.37 | 4 | 0 |
+| text | 67 | 91.92% | 96.47% | +4.55 | 12 | 0 |
+| psb | 19 | 94.20% | 99.59% | +5.39 | 1 | 0 |
+| group | 17 | 97.12% | 100.00% | +2.88 | 1 | 0 |
+| bevel | 8 | 98.40% | 99.90% | +1.50 | 0 | 0 |
+| canvas | 15 | 99.36% | 99.36% | 0 | 0 | 0 |
+| document | 34 | 99.72% | 99.72% | 0 | 0 | 0 |
+| misc | 3 | 99.93% | 99.93% | 0 | 0 | 0 |
+| channel, color_mode, filter, layer, layer_comp, mask, shape, smart | 4/16/9/44/5/18/20/9 | 100.00% | 100.00% | 0 | 0 | 0 |
+
+## Drop table (every file that went down)
+
+The first three are all that `--compare` lists at its default threshold. The fourth
+shows up only with `--threshold 0.0001`. "MAE" is the plain mean absolute error over
+the whole image against Image Data (`magick compare -metric MAE`, normalised; lower
+is closer). "Strict" is the project metric without its 3x3 neighbourhood search.
+"Baseline" values come from a rebuild of the baseline commit `ee656872` on the same
+machine, which reproduces its four scores exactly.
+
+| File | Score | Omitted (layer: attribute) | Strict | MAE | Cause |
+|---|---|---|---|---|---|
+| text/align_justify | 97.25 -> 94.48 (-2.77) | none reported | 25.27 -> 44.36 | 0.0175 -> 0.0086 | Metric artefact (see below). Change: box text is now set paragraph by paragraph with letter spacing instead of `textAlign: 'justify'`; both lines reach the box edges as in Photoshop, while the baseline spread only the word gaps of line 1 and left line 2 short (`24414bd4`, `fb0797a7`, `69396c52`). |
+| text/justify_all | 97.50 -> 94.37 (-3.13) | none reported | 24.95 -> 49.96 | 0.0176 -> 0.0075 | Metric artefact. Same change: the letter-spaced last line "l i n e  o f ..." now matches Photoshop; the baseline drew it unjustified, about half as wide. |
+| text/list_bullet_paragraph_box | 97.39 -> 93.99 (-3.40) | none reported | 21.28 -> 48.42 | 0.0404 -> 0.0133 | Metric artefact. Change: list layers are now rows with native bullets (`a161218b`). The baseline drew no bullets and started the text at the bullet's x; the final has Photoshop's bullets, indent and wrapping. |
+| adjustment/clarity_dehaze_max | 40.35 -> 40.33 (-0.02) | 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze (both runs) | 37.31 -> 37.27 | 0.2405 -> 0.2405 (slightly lower) | The only export change is that the circle is now an SVG `<Path>` instead of a `borderRadius` View (`ba7b3398`), which changes its antialiased edge. The low score itself is the omitted adjustment layer. |
+
+**Why the scores fell although the output is closer.** The project metric counts only
+non-white pixels and, where a pixel differs, takes the best match within one pixel in
+either direction. On small dense black text on white, that lets glyphs that are in the
+wrong place still match some neighbouring ink, so the baseline's wrong layouts scored
+about 97. Its score without the search is 21-25, against 44-50 for the final. The three
+text drops are this effect, not a worse export. Nothing was tuned to hide them; the
+guard floors and the metric are unchanged by this measurement.
+
+## Still under 90% (27 files)
+
+Each logs the omission that accounts for it.
+
+| Omitted attribute | Files (score %) |
+|---|---|
+| `adjustment layer <kind>` (11) | adjustment/exposure 0.00, threshold 0.00, gradient_map_perceptual 0.12, black_white 9.80, levels_perchannel 38.32, posterize 38.32, gradient_map_custom 40.21, clarity_dehaze_max 40.33, brightness 49.02, with_mask 69.47, gradient_map 86.45 |
+| `blend mode <mode>` (4) | blend_mode/lightercolor 15.15, vividlight 28.97, pinlight 38.32, dissolve 68.86 |
+| `text warp` / `text warp glyph shape` (12) | text_warp/shellupper 60.62, shelllower 63.78, inflate 64.80, vdistort 68.05, bulge 69.09, arcupper 71.04, squeeze 71.80, fisheye 71.92, arclower 73.57, twist 74.81, fish 85.35, hdistort 87.64 |
+
+The capture is react-native-web in Chromium, so scores show web behaviour. Some native
+drawing is platform-limited (for example `filter: invert` / `contrast` is documented as
+Android-only, and the arithmetic blend filters are web-only for some modes).
