@@ -101,7 +101,7 @@ const Row rows[] = {
     { "psb/tall_40000.psb", 99.50, true }, // measured 100.00, 1 image files, 0 omissions reported
     { "psb/text_and_effects.psb", 98.50, true }, // measured 99.03 (text shadow as 3x3 copies; was 88.63), 1 image files, 2 omissions reported (Large Document: font family Roboto-Regular; Large Document: drop shadow effect)
     { "psb/text_list.psb", 92.30, true }, // measured 92.84, 1 image files, 2 omissions reported (Apples Pears Plums: font family Roboto-Regular; Apples Pears Plums: list marker)
-    { "psb/wide_40000.psb", 57.20, true }, // measured 57.71, 1 image files, 0 omissions reported
+    { "psb/wide_40000.psb", 99.50, true }, // measured 100.00 (57.71 before the capture harness rendered it in tiles), 1 image files, 0 omissions reported
 };
 }
 
