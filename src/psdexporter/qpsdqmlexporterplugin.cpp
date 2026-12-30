@@ -3790,8 +3790,11 @@ void QPsdQmlExporterPlugin::reportOuterGlow(const QPsdAbstractLayerItem *item) c
 //   - the layer, in an Item that fills the parent: the passes read its
 //     coverage from there, with its masks and transform applied and without
 //     its opacity, which fades the layer, the glow and the shadow.
+// The fill opacity fades the layer's pixels only: a glow drawn here takes the
+// layer opacity and the coverage before that fade.
 // Nothing is baked. Not drawn and reported: the whole glow when its blend
-// mode has no shader counterpart (Dissolve) or it is coloured by a gradient;
+// mode has no shader counterpart (Dissolve), it is coloured by a gradient, or
+// the coverage is lost (fillFadedInImage below);
 // else noise, a contour other than linear and the technique Precise. On the
 // software scene graph no ShaderEffect runs: the layer shows without its glow.
 void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *item, Element element,
@@ -3807,9 +3810,14 @@ void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *ite
     }
     const ShadowGlowEffect &glow = *it;
     const int blendIndex = innerGlowBlendIndex(glow.blendMode);
+    // saveLayerImage() multiplies the fill opacity into the picture of an image
+    // layer that has a drop shadow, a stroke or an entry in effects(). The
+    // coverage the glow follows cannot be read back from that alpha.
+    const bool fillFadedInImage = item->type() == QPsdAbstractLayerItem::Image && item->fillOpacity() < 1.0
+        && (!item->dropShadow().isEmpty() || !item->effects().isEmpty() || item->border());
     // With "Transparency Shapes Layer" off the effect shape is the full
     // canvas, which leaves no room for a glow
-    if (!drawable || element.type.trimmed().isEmpty() || glow.gradient || !item->transparencyShapesLayer()
+    if (!drawable || fillFadedInImage || element.type.trimmed().isEmpty() || glow.gradient || !item->transparencyShapesLayer()
         || (blendIndex < 0 && glow.blendMode != QPsdBlend::Normal)) {
         reportUnsupported(item, u"outer glow effect"_s);
         parent->children.append(element);
@@ -3834,6 +3842,14 @@ void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *ite
         if (element.properties.contains(key))
             layer.properties.insert(key, element.properties.take(key));
     }
+    // The element in a touch area repeats the opacity of the touch area; left
+    // there it would fade the coverage
+    if (element.type == "MouseArea"_L1 && !element.children.isEmpty())
+        element.children.last().properties.remove(u"opacity"_s);
+    // The opacity of the layer's element may include the fill opacity
+    // (displayOpacity()), which the effects do not take
+    const QVariant effectsOpacity = item->fillOpacity() < 1.0
+        ? QVariant(item->opacity()) : QVariant(u"%1.opacity"_s.arg(prefix));
 
     // The part of the parent the effects cover: the layer's box, or all of
     // the parent for text, whose glyphs may be rotated and wider than the
@@ -3908,7 +3924,7 @@ void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *ite
         effect.type = "Item";
         effect.id = id;
         effect.properties.insert("anchors.fill", "parent");
-        effect.properties.insert("opacity", u"%1.opacity"_s.arg(prefix));
+        effect.properties.insert("opacity", effectsOpacity);
         effect.children.append(area);
         return effect;
     };
