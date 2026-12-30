@@ -124,7 +124,10 @@ void tst_PsdExporterLvglText::textIsLabel()
     // Every text layer is a label (or a span group), and no image is
     // generated for it: the images belong to the other layers (the
     // background)
-    QCOMPARE(source.count("lv_label_create("_L1) + source.count("lv_spangroup_create("_L1), textLayers.size());
+    // The copies that draw a drop shadow are commented as such
+    QCOMPARE(source.count("lv_label_create("_L1) + source.count("lv_spangroup_create("_L1)
+                 - source.count("/* drop shadow of the text */"_L1),
+             textLayers.size());
     const int imageObjects = source.count("lv_image_create("_L1);
     QVERIFY2(imageObjects <= otherLayers, qPrintable(u"%1 images for %2 other layers"_s.arg(imageObjects).arg(otherLayers)));
     const QDir images(tmp.filePath(u"images"_s));

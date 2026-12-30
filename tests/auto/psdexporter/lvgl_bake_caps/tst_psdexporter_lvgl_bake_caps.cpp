@@ -188,7 +188,7 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects_data()
     QTest::newRow("stroke_inside") << u"effect/stroke_inside.psd"_s << QString();
     QTest::newRow("stroke_outside") << u"effect/stroke_outside.psd"_s << QString();
     QTest::newRow("multiple_effects") << u"effect/multiple_effects.psd"_s << QString();
-    QTest::newRow("combined_3") << u"effect/combined_3.psd"_s << u"outer glow effect"_s;
+    QTest::newRow("combined_3") << u"effect/combined_3.psd"_s << QString();
     QTest::newRow("text/with_effect") << u"text/with_effect.psd"_s << u"drop shadow effect"_s;
     QTest::newRow("text/drop_shadow") << u"text/drop_shadow.psd"_s << u"drop shadow effect"_s;
 }

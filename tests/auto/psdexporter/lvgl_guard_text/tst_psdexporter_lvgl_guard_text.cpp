@@ -46,6 +46,8 @@ private slots:
     void baselineShiftSpans();
     void listIndent();
     void allCapsSpacing();
+    void dropShadow_data();
+    void dropShadow();
 
 private:
     static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
@@ -106,7 +108,7 @@ static const Row rows[] = {
     {"text/list_bullet_colored.psd", 97.6, 91.1}, // 98.16, 91.67 (89.89, 91.54 before the list indent was drawn)
     {"text/list_bullet_paragraph_box.psd", 97.3, 94.7}, // 97.82, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart)
     {"text/list_bullet_three_tiers.psd", 94.3, 94.7}, // 94.82, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart)
-    {"text/list_bullet_with_effect.psd", 87.4, 82.1}, // 87.97, 82.62 (79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart)
+    {"text/list_bullet_with_effect.psd", 97.0, 85.1}, // 97.57, 85.64 (87.97, 82.62 before the drop shadow was drawn; 79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart)
     {"text/list_mixed_with_plain.psd", 96.4, 95.9}, // 96.93, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart)
     {"text/list_nested.psd", 96.0, 94.1}, // 96.55, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart)
     {"text/list_numbered.psd", 92.3, 92.7}, // 92.84, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart)
@@ -141,7 +143,7 @@ static const Row rows[] = {
     {"text/vertical_scale.psd", 98.4, 77.5}, // 98.93, 78.08
     {"text/white_on_black.psd", 99.3, 98.1}, // 99.89, 98.68
     {"text/with_color.psd", 99.5, 98.9}, // 100.00, 99.42
-    {"text/with_effect.psd", 79.0, 68.2}, // 79.52, 68.70
+    {"text/with_effect.psd", 99.4, 82.3}, // 99.92, 82.82 (79.52, 68.70 before the drop shadow was drawn)
 };
 
 void tst_LvglGuardText::initTestCase()
@@ -237,7 +239,9 @@ void tst_LvglGuardText::text()
     QFile c(outDir + u"/main_screen.c"_s);
     QVERIFY(c.open(QIODevice::ReadOnly));
     const QString code = QString::fromUtf8(c.readAll());
-    const qsizetype labels = code.count(u"lv_label_create("_s) + code.count(u"lv_spangroup_create("_s);
+    // (without the copies that draw a drop shadow, commented as such)
+    const qsizetype labels = code.count(u"lv_label_create("_s) + code.count(u"lv_spangroup_create("_s)
+        - code.count(u"/* drop shadow of the text */"_s);
     QVERIFY2(labels >= textLayers,
              qPrintable(u"%1: %2 text layers, %3 lv_label or lv_spangroup"_s.arg(file).arg(textLayers).arg(labels)));
     // images/ holds only image layers (no baked text)
@@ -520,6 +524,165 @@ void tst_LvglGuardText::allCapsSpacing()
     }
     // Roboto's cpsp: about 1.1 px per character at 36 px
     QVERIFY2(code.contains(u"lv_obj_set_style_text_letter_space(obj_1, 1, 0);"_s), qPrintable(code));
+}
+
+// The drop shadow of a text is drawn as copies of its object in the shadow's
+// color behind it: one without a size, 3x3 for a size, which stays reported
+void tst_LvglGuardText::dropShadow_data()
+{
+    QTest::addColumn<QString>("file");
+    // Changes to a black Multiply shadow at 60%, 120 degrees, distance 10
+    // and size 0
+    QTest::addColumn<QVariantMap>("shadow");
+    // Changes to the layer: opacity, fillOpacity, blend, and to its export
+    // hint: id, interactive
+    QTest::addColumn<QVariantMap>("layer");
+    QTest::addColumn<int>("copies");
+    // The attributes with "shadow" in them reported for the layer
+    QTest::addColumn<QStringList>("reported");
+
+    const QString file = u"text/single_text_layer.psd"_s;
+    const QVariantMap none;
+    const QStringList whole { u"drop shadow effect"_s };
+    QTest::newRow("no size") << file << none << none << 1 << QStringList();
+    QTest::newRow("size") << file << QVariantMap { { u"size"_s, 5.0 } } << none << 9 << whole;
+    QTest::newRow("noise") << file << QVariantMap { { u"noise"_s, 0.2 } } << none << 1
+                           << QStringList { u"drop shadow effect noise"_s };
+    QTest::newRow("normal red") << file << QVariantMap { { u"mode"_s, u"Nrml"_s }, { u"color"_s, u"#ff0000"_s } } << none
+                                << 1 << QStringList();
+    // Multiply in a color is not Normal
+    QTest::newRow("multiply red") << file << QVariantMap { { u"color"_s, u"#ff0000"_s } } << none << 0 << whole;
+    QTest::newRow("spans") << u"text/mixed_styles.psd"_s << none << none << 1 << QStringList();
+    // One container with several labels
+    QTest::newRow("nested list") << u"text/list_nested.psd"_s << none << none << 1 << QStringList();
+    // Not drawn: transformed and vertical text
+    QTest::newRow("rotated") << u"text/rotated.psd"_s << none << none << 0 << whole;
+    QTest::newRow("vertical") << u"text/vertical.psd"_s << none << none << 0 << whole;
+    // The layer opacity fades the text and its shadow as a whole
+    QTest::newRow("opacity") << file << none << QVariantMap { { u"opacity"_s, 0.5 } } << 1 << QStringList();
+    // The shadow would show through the faded glyphs
+    QTest::newRow("fill opacity") << file << none << QVariantMap { { u"fillOpacity"_s, 0.5 } } << 0 << whole;
+    QTest::newRow("multiply layer") << file << none << QVariantMap { { u"blend"_s, u"mul "_s } } << 0 << whole;
+    QTest::newRow("id") << file << none << QVariantMap { { u"id"_s, u"probe"_s } } << 1 << QStringList();
+    // The touch area is the text's box and would clip the shadow
+    QTest::newRow("interactive") << file << none
+                                 << QVariantMap { { u"id"_s, u"probe"_s }, { u"interactive"_s, true } } << 0 << whole;
+}
+
+void tst_LvglGuardText::dropShadow()
+{
+    QFETCH(QString, file);
+    QFETCH(QVariantMap, shadow);
+    QFETCH(QVariantMap, layer);
+    QFETCH(int, copies);
+    QFETCH(QStringList, reported);
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(m_zoo + u"/"_s + file);
+    QPersistentModelIndex index;
+    for (int row = 0; row < model.rowCount({}) && !index.isValid(); ++row) {
+        const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(model.index(row, 0, {})));
+        if (text && !text->runs().isEmpty())
+            index = model.index(row, 0, {});
+    }
+    QVERIFY(index.isValid());
+    auto *item = const_cast<QPsdAbstractLayerItem *>(model.layerItem(index));
+    QCborMap map { { u"mode"_s, u"Mltp"_s }, { u"color"_s, u"#000000"_s }, { u"opacity"_s, 0.6 },
+                   { u"angle"_s, 120.0 }, { u"useGlobalLight"_s, false }, { u"distance"_s, 10.0 },
+                   { u"size"_s, 0.0 }, { u"spread"_s, 0.0 }, { u"noise"_s, 0.0 } };
+    for (auto it = shadow.constBegin(); it != shadow.constEnd(); ++it)
+        map.insert(it.key(), QCborValue::fromVariant(it.value()));
+    item->setDropShadow(map);
+    if (layer.contains(u"opacity"_s))
+        item->setOpacity(layer.value(u"opacity"_s).toDouble());
+    if (layer.contains(u"fillOpacity"_s))
+        item->setFillOpacity(layer.value(u"fillOpacity"_s).toDouble());
+    if (layer.contains(u"blend"_s)) {
+        QPsdLayerRecord record = item->record();
+        record.setBlendMode(QPsdBlend::from(layer.value(u"blend"_s).toString().toLatin1()));
+        item->setRecord(record);
+    }
+    if (layer.contains(u"id"_s)) {
+        auto hint = model.layerHint(index);
+        hint.id = layer.value(u"id"_s).toString();
+        hint.interactive = layer.value(u"interactive"_s).toBool();
+        hint.properties.insert(u"visible"_s);
+        model.setLayerHint(index, hint);
+    }
+
+    auto *exporter = QPsdExporterPlugin::plugin("LVGL");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    QFile f(tmp.filePath(u"main_screen.c"_s));
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString code = QString::fromUtf8(f.readAll());
+
+    QStringList attributes;
+    for (const auto &u : exporter->unsupportedAttributes()) {
+        if (u.layerName == item->name() && u.attribute.contains("shadow"_L1))
+            attributes << u.attribute;
+    }
+    QCOMPARE(attributes, reported);
+
+    // The objects behind the text and the text itself, siblings in this order
+    static const QRegularExpression shadowObject(
+        uR"(/\* drop shadow of the text \*/\n\s*lv_obj_t \* (obj_\d+) = (\w+)\((\w+)\);)"_s);
+    QStringList behind;
+    QString type, parent;
+    auto it = shadowObject.globalMatch(code);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        behind << m.captured(1);
+        type = m.captured(2);
+        parent = m.captured(3);
+    }
+    QCOMPARE(behind.size(), copies);
+    if (copies == 0)
+        return;
+    const QRegularExpression sibling(uR"(lv_obj_t \* (obj_\d+) = %1\(%2\);)"_s.arg(type, parent));
+    QString text;
+    for (auto s = sibling.globalMatch(code); s.hasNext();)
+        text = s.next().captured(1);
+    QVERIFY2(!text.isEmpty() && !behind.contains(text), qPrintable(code));
+
+    const auto pos = [&](const QString &var) {
+        const auto m = QRegularExpression(u"lv_obj_set_pos\\(%1, (-?\\d+), (-?\\d+)\\);"_s.arg(var)).match(code);
+        return QPointF(m.captured(1).toInt(), m.captured(2).toInt());
+    };
+    // Their middle lies 10 px from the text, away from the light at 120 degrees
+    QPointF middle;
+    for (const QString &var : std::as_const(behind))
+        middle += pos(var) / copies;
+    QCOMPARE(middle - pos(text), QPointF(5, 9));
+
+    // The shadow's color and nothing else, at its opacity where all overlap
+    const QString copy = code.mid(code.indexOf(u"lv_obj_t * %1 = "_s.arg(behind.last())),
+                                  code.indexOf(u"lv_obj_t * %1 = "_s.arg(text))
+                                      - code.indexOf(u"lv_obj_t * %1 = "_s.arg(behind.last())));
+    static const QRegularExpression color(u"text_color\\(\\w+, lv_color_hex\\((\\w+)\\)"_s);
+    int colors = 0;
+    for (auto c = color.globalMatch(copy); c.hasNext(); ++colors)
+        QCOMPARE(c.next().captured(1), u"0x"_s + QColor(map.value(u"color"_s).toString()).name().mid(1));
+    QVERIFY(colors > 0);
+    static const QRegularExpression opa(u"text_opa\\(\\w+, (\\d+)"_s);
+    qreal clear = 1;
+    if (copies == 1) {
+        QCOMPARE(opa.match(copy).captured(1).toInt(), 153);
+    } else {
+        for (auto o = opa.globalMatch(code); o.hasNext();)
+            clear *= 1 - o.next().captured(1).toInt() / 255.0;
+        QVERIFY2(qAbs(1 - clear - 0.6) < 0.02, qPrintable(QString::number(1 - clear)));
+    }
+
+    // The layer opacity and the id are the container's
+    QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(parent)), layer.contains(u"opacity"_s));
+    QVERIFY2(!code.contains(u"lv_obj_set_style_opa("_s), qPrintable(code));
+    QCOMPARE(code.contains(u"s_probe = %1;"_s.arg(parent)), layer.contains(u"id"_s));
 }
 
 QTEST_MAIN(tst_LvglGuardText)

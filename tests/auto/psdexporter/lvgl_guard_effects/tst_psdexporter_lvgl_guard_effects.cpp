@@ -44,6 +44,8 @@ private slots:
     void guard();
     void patternOverlay_data();
     void patternOverlay();
+    void shadowAndGlow_data();
+    void shadowAndGlow();
 
 private:
     QString m_zoo;
@@ -76,7 +78,7 @@ const Row rows[] = {
     { "bevel/texture.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
     { "effect/color_overlay.psd", 100, true }, // measured 100.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/color_overlay_blendmode.psd", 99.50, true }, // measured 100.00 (native recolor in the blended color of the flat layer; was 55.44), 2 image files, 0 omissions reported
-    { "effect/combined_3.psd", 97.40, true }, // measured 97.97 (native inner shadow and box shadow; was 94.11), 2 image files, 1 omission reported (the glow next to the shadow)
+    { "effect/combined_3.psd", 99.40, true }, // measured 99.99 (drop shadow and outer glow as two objects behind the layer; was 97.97), 2 image files, 0 omissions reported
     { "effect/disabled.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/drop_shadow.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
     { "effect/drop_shadow_knockout.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 91.62), 2 image files, 0 omissions reported
@@ -362,6 +364,102 @@ void tst_LvglGuardEffects::patternOverlay()
     }
     for (const QString &call : std::as_const(calls))
         QVERIFY2(code.contains(QRegularExpression(call)), qPrintable(call + u'\n' + code));
+}
+
+// A drop shadow and an outer glow on one layer (effect/combined_3.psd: a
+// Screen glow in 255, 255, 0) are two objects behind it, each with its box
+// shadow, the glow added where that is what Screen does
+void tst_LvglGuardEffects::shadowAndGlow_data()
+{
+    QTest::addColumn<QList<Edit>>("edits"); // of the glow's descriptor
+    QTest::addColumn<double>("opacity");    // of the layer
+    QTest::addColumn<bool>("split");
+    QTest::addColumn<bool>("additive");
+    const Edit green { "Grn doub"_ba + number(255), "Grn doub"_ba + number(128) };
+    const Edit normal { "Scrn"_ba, "Nrml"_ba };
+    QTest::newRow("file") << QList<Edit>() << 1.0 << true << true;
+    // Screen in 255, 128, 0 is not the sum
+    QTest::newRow("middle channel") << QList<Edit> { green } << 1.0 << false << false;
+    QTest::newRow("normal") << QList<Edit> { green, normal } << 1.0 << true << false;
+    // In the layer of a translucent object there is no backdrop to add to
+    QTest::newRow("opacity") << QList<Edit>() << 0.5 << false << false;
+    QTest::newRow("normal, opacity") << QList<Edit> { normal } << 0.5 << true << false;
+}
+
+void tst_LvglGuardEffects::shadowAndGlow()
+{
+    QFETCH(QList<Edit>, edits);
+    QFETCH(double, opacity);
+    QFETCH(bool, split);
+    QFETCH(bool, additive);
+    QFile in(m_zoo + u"/effect/combined_3.psd"_s);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray bytes = in.readAll();
+    const qsizetype glow = bytes.indexOf("OrGlObjc");
+    QVERIFY(glow > 0);
+    for (const Edit &edit : std::as_const(edits)) {
+        const qsizetype at = bytes.indexOf(edit.from, glow);
+        QVERIFY2(at > 0 && at < glow + 400, edit.from.constData());
+        bytes.replace(at, edit.to.size(), edit.to);
+    }
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString psd = tmp.filePath(u"glow.psd"_s);
+    QFile out(psd);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(bytes);
+    out.close();
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    for (int row = 0; row < model.rowCount({}); ++row) {
+        const auto *item = model.layerItem(model.index(row, 0, {}));
+        if (!item->dropShadow().isEmpty())
+            const_cast<QPsdAbstractLayerItem *>(item)->setOpacity(opacity);
+    }
+    auto *exporter = QPsdExporterPlugin::plugin("LVGL");
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    QFile c(tmp.filePath(u"main_screen.c"_s));
+    QVERIFY(c.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString code = QString::fromUtf8(c.readAll());
+
+    // Drawn or reported
+    bool reported = false;
+    for (const auto &u : exporter->unsupportedAttributes())
+        reported |= u.attribute == "outer glow effect"_L1;
+    QCOMPARE(reported, !split);
+    const qsizetype dropAt = code.indexOf(u"/* drop shadow */"_s);
+    const qsizetype glowAt = code.indexOf(u"/* outer glow */"_s);
+    QCOMPARE(dropAt > 0, split);
+    QCOMPARE(glowAt > 0, split);
+    if (!split) {
+        // The drop shadow stays on the layer
+        QVERIFY(code.contains(u"lv_obj_set_style_shadow_offset_y("_s));
+        return;
+    }
+    // The drop shadow, the glow over it, then the layer without a shadow
+    QVERIFY(dropAt < glowAt);
+    const QString drop = code.mid(dropAt, glowAt - dropAt);
+    const qsizetype end = code.indexOf(u'}', glowAt);
+    const QString light = code.mid(glowAt, end - glowAt);
+    QVERIFY(drop.contains(QRegularExpression(uR"(shadow_offset_y\(\w+, [1-9])"_s)));
+    QVERIFY(drop.contains(u"lv_color_hex(0x000000)"_s) && !drop.contains(u"blend_mode"_s));
+    QVERIFY(light.contains(edits.isEmpty() || edits.size() == 1 ? u"lv_color_hex(0xffff00)"_s
+                                                                 : u"lv_color_hex(0xff8000)"_s));
+    QVERIFY(!light.contains(u"shadow_offset"_s));
+    QCOMPARE(light.contains(u"LV_BLEND_MODE_ADDITIVE"_s), additive);
+    static const QRegularExpression shadow(uR"(style_shadow_width\(\w+, [1-9])"_s);
+    QVERIFY(drop.contains(shadow) && light.contains(shadow));
+    // (its children, the inner shadow, come after its own statements)
+    const qsizetype layer = code.indexOf(u"lv_image_create("_s, end);
+    QVERIFY(layer > 0);
+    QVERIFY(!code.mid(layer, code.indexOf(u'{', layer) - layer).contains(shadow));
+    // The layer opacity fades all three as a whole
+    QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered("_s), opacity < 1);
 }
 
 QTEST_MAIN(tst_LvglGuardEffects)
