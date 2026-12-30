@@ -150,7 +150,7 @@ private:
         QList<ParagraphBlock> blocks;
         QList<ParagraphLine> lines;
     };
-    std::optional<ParagraphColumn> paragraphColumn(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs, qreal width) const;
+    std::optional<ParagraphColumn> paragraphColumn(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs, qsizetype textStart, qreal width) const;
     static void applyParagraphColumn(const ParagraphColumn &column, const QList<QPsdTextLayerItem::Run> &runs, Element *element);
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     // Warped text on the warp's baseline curve (react-native-svg text);
@@ -1160,10 +1160,14 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         return false;
 
     // The runs, with the text as a whole trimmed (not each run: the spaces
-    // between runs are part of the text)
+    // between runs are part of the text). `textStart` counts the characters
+    // removed in front: the layer's softLineBreaks() count them too.
     auto runs = text->runs();
-    while (!runs.isEmpty() && runs.first().text.trimmed().isEmpty())
+    qsizetype textStart = 0;
+    while (!runs.isEmpty() && runs.first().text.trimmed().isEmpty()) {
+        textStart += runs.first().text.size();
         runs.removeFirst();
+    }
     while (!runs.isEmpty() && runs.last().text.trimmed().isEmpty())
         runs.removeLast();
     if (runs.isEmpty())
@@ -1178,6 +1182,7 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         while (i < first.size() && first.at(i).isSpace())
             ++i;
         first.remove(0, i);
+        textStart += i;
         auto &last = runs.last().text;
         qsizetype j = last.size();
         while (j > 0 && last.at(j - 1).isSpace())
@@ -1309,7 +1314,7 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     // Box text whose paragraphs one <Text> cannot hold: its layout per
     // paragraph, which the decoration bars follow and the finished <Text> is
     // made into at the end (vertical text lays its line out as one <Text>)
-    const std::optional<ParagraphColumn> column = verticalTextLine ? std::nullopt : paragraphColumn(text, runs, width);
+    const std::optional<ParagraphColumn> column = verticalTextLine ? std::nullopt : paragraphColumn(text, runs, textStart, width);
 
     element->type = "Text"_L1;
     element->styles.append({"position"_L1, "'absolute'"_L1});
@@ -1462,15 +1467,45 @@ QString lineTextAlign(Qt::Alignment alignment)
 // The layout of box text per paragraph. It is computed once, before the
 // layer's <Text> is built, and is the one source of both what
 // applyParagraphColumn() makes of that <Text> (the blocks) and where
-// outputTextDecorations() draws the decoration bars (the lines).
+// outputTextDecorations() draws the decoration bars (the lines). `textStart` is
+// where the text of `runs` starts in the text of the layer's own runs.
 std::optional<QPsdExporterReactNativePlugin::ParagraphColumn>
 QPsdExporterReactNativePlugin::paragraphColumn(const QPsdTextLayerItem *text,
-                                               const QList<QPsdTextLayerItem::Run> &runs, qreal width) const
+                                               const QList<QPsdTextLayerItem::Run> &runs,
+                                               qsizetype textStart, qreal width) const
 {
     if (!paragraphsDrawnNatively(text))
         return std::nullopt;
 
-    // The paragraphs, each the pieces of the runs between two line breaks;
+    // A forced line break (Shift+Enter) is a '\n' in the runs like a paragraph
+    // end; softLineBreaks() tells them apart. It stays inside its paragraph,
+    // as the line separator QTextLayout breaks a line at (one character as
+    // well, so that the offsets hold); no block's text gets that character.
+    const QList<qsizetype> softLineBreaks = text->softLineBreaks();
+    // Whether the text starts, and ends, with a paragraph: not when the last
+    // break of the blanks outputText() removed in front of it, or the first
+    // one of those behind it, is a forced one
+    bool textStartsParagraph = true;
+    bool textEndsParagraph = true;
+    {
+        qsizetype textEnd = textStart;
+        for (const auto &run : runs)
+            textEnd += run.text.size();
+        QString layerText;
+        for (const auto &run : text->runs())
+            layerText += run.text;
+        const auto isBreak = [&](qsizetype i) { return layerText.at(i) == u'\n' || layerText.at(i) == u'\r'; };
+        qsizetype before = textStart - 1;
+        while (before >= 0 && !isBreak(before))
+            --before;
+        textStartsParagraph = before < 0 || !softLineBreaks.contains(before);
+        qsizetype after = textEnd;
+        while (after < layerText.size() && !isBreak(after))
+            ++after;
+        textEndsParagraph = after >= layerText.size() || !softLineBreaks.contains(after);
+    }
+
+    // The paragraphs, each the pieces of the runs between two paragraph ends;
     // an empty paragraph keeps one empty piece (its line). `start` is the
     // paragraph's offset in the text of the runs put together (a line break
     // counts as its characters).
@@ -1487,7 +1522,12 @@ QPsdExporterReactNativePlugin::paragraphColumn(const QPsdTextLayerItem *text,
     QList<Paragraph> paragraphs(1);
     qsizetype runStart = 0;
     for (qsizetype ri = 0; ri < runs.size(); ++ri) {
-        const QString &t = runs.at(ri).text;
+        QString t = runs.at(ri).text;
+        for (const qsizetype soft : softLineBreaks) {
+            const qsizetype i = soft - textStart - runStart;
+            if (i >= 0 && i < t.size() && t.at(i) == u'\n')
+                t[i] = QChar::LineSeparator;
+        }
         qsizetype from = 0;
         for (qsizetype i = 0; i < t.size(); ++i) {
             if (t.at(i) != u'\n' && t.at(i) != u'\r')
@@ -1567,7 +1607,8 @@ QPsdExporterReactNativePlugin::paragraphColumn(const QPsdTextLayerItem *text,
         const bool justified = s.alignment & Qt::AlignJustify;
         const qreal startIndent = s.startIndent * horizontalScale;
         const qreal endIndent = s.endIndent * horizontalScale;
-        const qreal firstIndent = s.firstLineIndent * horizontalScale;
+        // The first line of the text may follow a forced break
+        const qreal firstIndent = p > 0 || textStartsParagraph ? s.firstLineIndent * horizontalScale : 0;
         // Photoshop adds the space after a paragraph and the space before the
         // next between them, nothing above the first one
         const qreal spaceAbove = p > 0 ? num((settingsOf(paragraphs.at(p - 1)).spaceAfter + s.spaceBefore) * verticalScale) : 0;
@@ -1639,16 +1680,27 @@ QPsdExporterReactNativePlugin::paragraphColumn(const QPsdTextLayerItem *text,
         layout.endLayout();
         if (breaks.isEmpty())
             breaks.append({ 0, all.size() });
+        // A forced break right before the paragraph's end leaves an empty
+        // line (QTextLayout makes one after a line separator at the end)
+        const bool endsWithEmptyLine = all.endsWith(QChar::LineSeparator);
 
         // The spans of the characters [from, to) of the paragraph, one per
-        // piece
+        // piece, for a <Text> the renderer wraps: a forced break is a '\n'
         const auto spansOf = [&](qsizetype from, qsizetype to) {
             QList<ParagraphSpan> spans;
             for (qsizetype i = 0; i < pieces.size(); ++i) {
                 const qsizetype ps = std::max(pieceStart.at(i), from);
                 const qsizetype pe = std::min(pieceStart.at(i) + pieces.at(i).text.size(), to);
                 if (pe > ps)
-                    spans.append({ pieces.at(i).run, all.mid(ps, pe - ps), 0 });
+                    spans.append({ pieces.at(i).run, all.mid(ps, pe - ps).replace(QChar::LineSeparator, u'\n'), 0 });
+            }
+            // A <Text> has no line after a '\n' at its end: the blank gives
+            // the empty last line its height
+            if (endsWithEmptyLine && to == all.size()) {
+                if (spans.isEmpty())
+                    spans.append({ pieces.last().run, u" "_s, 0 });
+                else
+                    spans.last().text += u' ';
             }
             return spans;
         };
@@ -1661,10 +1713,14 @@ QPsdExporterReactNativePlugin::paragraphColumn(const QPsdTextLayerItem *text,
             // structured bindings needs C++20)
             const qsizetype ls = breaks.at(li).first;
             qsizetype le = breaks.at(li).second;
+            const bool last = li + 1 == breaks.size();
+            // A line a forced break ends is not stretched, whatever the
+            // justification
+            const bool forcedBreak = (le > ls && all.at(le - 1) == QChar::LineSeparator)
+                || (last && p + 1 == paragraphs.size() && !textEndsParagraph);
             // The trailing blanks of a line hang over its edge
             while (le > ls && all.at(le - 1).isSpace())
                 --le;
-            const bool last = li + 1 == breaks.size();
             const qreal lineWidth = li == 0 ? firstWidth : otherWidth;
             const qreal indent = startIndent + (li == 0 ? firstIndent : 0);
             ParagraphLine line;
@@ -1715,9 +1771,10 @@ QPsdExporterReactNativePlugin::paragraphColumn(const QPsdTextLayerItem *text,
             // the last too for justify-all) gets Photoshop's spacing
             // (QPsdTextLayerItem::justifiedSpacing()): the word gaps widen
             // within the word spacing limit, else the letters spread evenly;
-            // the last line is aligned by the last-line alignment.
+            // the last line, and one a forced break ends, is aligned by the
+            // last-line alignment (at the left for justify-all).
             QPsdTextLayerItem::JustifiedSpacing spacing;
-            if (justified && (!last || s.justifyAll) && characters > 1) {
+            if (justified && !forcedBreak && (!last || s.justifyAll) && characters > 1) {
                 spacing = QPsdTextLayerItem::justifiedSpacing(lineWidth - naturalWidth, spaceWidth,
                                                               characters - 1, s.maxWordSpacing);
             }
