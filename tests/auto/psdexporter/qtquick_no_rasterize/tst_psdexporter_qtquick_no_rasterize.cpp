@@ -388,7 +388,7 @@ void tst_QtQuickNoRasterize::imagesAreAllowedKinds()
     }
     QVERIFY2(violations.isEmpty(), qPrintable(u"images with no allowed source: "_s + violations.join(u", "_s)));
     // The mask check above has something to check on this file
-    if (file == QLatin1StringView(maskImageFile))
+    if (!noGpu && file == QLatin1StringView(maskImageFile)) // NoGPU reports the mask
         QVERIFY2(!r.images.filter(u"_mask"_s).isEmpty(), "no mask image was written");
 
     // Masked image layers: the mask is in the PNG and only there

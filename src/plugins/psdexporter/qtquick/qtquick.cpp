@@ -77,6 +77,16 @@ protected:
             }
             m_needsAdjustmentShader = false;
         }
+        // The raster layer mask shader
+        if (m_needsLayerMaskShader) {
+            QFile shader(":/qtquick/layermask.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("layermask.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsLayerMaskShader = false;
+        }
         if (m_needsCameraRawShader) {
             QFile shader(":/qtquick/cameraraw.frag.qsb"_L1);
             if (shader.open(QIODevice::ReadOnly)) {

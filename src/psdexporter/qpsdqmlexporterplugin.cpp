@@ -6357,6 +6357,26 @@ static bool savedImageHasLayerMask(const QPsdAbstractLayerItem *item,
                                             : reader.read().hasAlphaChannel();
 }
 
+// Whether the raster mask hides any of the layer: not when every mask pixel
+// shows the layer, and so does the default colour or no part of the layer
+// rect lies outside the mask rect
+static bool layerMaskHidesPixels(const QPsdAbstractLayerItem *item)
+{
+    if (item->layerMaskDensity() == 0)
+        return false;
+    const QRect maskRect(item->layerMaskRect().topLeft(), item->layerMask().size());
+    if (item->layerMaskDefaultColor() < 255
+        && (item->rect().isEmpty() || !maskRect.contains(item->rect())))
+        return true;
+    const QImage mask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+    for (int y = 0; y < mask.height(); ++y) {
+        const uchar *line = mask.constScanLine(y);
+        if (std::any_of(line, line + mask.width(), [](uchar value) { return value < 255; }))
+            return true;
+    }
+    return false;
+}
+
 // The Dissolve blend mode of a leaf layer, drawn by applyDissolve() outside
 // NoGPU (Qt for MCUs runs in NoGPU) on an element that is drawn itself (an
 // element without a type of its own carries no layer effect).
@@ -6527,9 +6547,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         // shown outside its rect, full density) is a rectangular clip: the
         // layer goes into a clip: true Item at the mask rect, which every
         // scene graph backend draws (the software one and NoGPU run no
-        // MultiEffect). Only for a plain leaf layer: no layer effect,
+        // shader). Only for a plain leaf layer: no layer effect,
         // blend, clipping group, id or anchors that the wrapper would
-        // change; the others take the MultiEffect mask below.
+        // change; the others take the shader mask below.
         bool clippedToMaskRect = false;
         if (!item->layerMask().isNull() && !maskInImage
             && item->type() != QPsdAbstractLayerItem::Folder
@@ -6572,13 +6592,19 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             }
         }
 
-        // Apply raster layer mask via MultiEffect (all layer types, but not
-        // an image layer that has it in its picture)
-        if (!item->layerMask().isNull() && !maskInImage && !clippedToMaskRect) {
-            imports->insert("QtQuick.Effects");
+        // The raster layer mask multiplies the layer in a ShaderEffect
+        // running layermask.frag.qsb (all layer types, but not an image
+        // layer that has it in its picture). NoGPU (and Qt for MCUs) runs no
+        // shader: the layer is drawn unmasked, and a mask that hides any of
+        // it is reported.
+        const bool runtimeMask = !item->layerMask().isNull() && !maskInImage && !clippedToMaskRect;
+        if (runtimeMask && effectMode() == NoGPU) {
+            if (layerMaskHidesPixels(item))
+                reportUnsupported(item, u"layer mask"_s);
+        } else if (runtimeMask) {
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
-            // MultiEffect stretches its mask source over the masked item and
-            // masks with the source's alpha channel. The item covers the
+            // The shader stretches its mask source over the masked item and
+            // takes the source's alpha channel. The item covers the
             // layer rect; an item with an empty rect fills its parent.
             QRect frame = item->rect();
             for (QModelIndex up = index.parent(); frame.isEmpty(); up = up.parent()) {
@@ -6588,6 +6614,28 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                     break;
                 }
                 frame = upItem->rect();
+            }
+            // A Text has the box of its font, turned with the text, not the
+            // layer rect: the mask goes on an Item around it that covers the
+            // canvas from the parent's origin on. (Not for a text placed by
+            // anchors or a touch area, whose position is not known here.)
+            const bool touchArea = !id.isEmpty()
+                && (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea);
+            if (item->type() == QPsdAbstractLayerItem::Text && !touchArea
+                && element.properties.contains(u"x"_s) && element.properties.contains(u"y"_s)) {
+                const QPoint inParent = computeBaseRect(index).topLeft() + artboardChildOffset(index);
+                frame = QRect(item->rect().topLeft() - inParent, canvasSize());
+                Element wrapper;
+                wrapper.type = "Item";
+                wrapper.properties.insert("x", 0);
+                wrapper.properties.insert("y", 0);
+                wrapper.properties.insert("width", frame.width() * horizontalScale);
+                wrapper.properties.insert("height", frame.height() * verticalScale);
+                // The layers clipped to this one refer to the masked result
+                if (isClipBase)
+                    wrapper.id = std::exchange(element.id, QString());
+                wrapper.children.append(element);
+                element = wrapper;
             }
             // Photoshop's mask has its own rect; outside it the default
             // color applies. Density scales how much the mask hides. The
@@ -6667,10 +6715,15 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                 element.children.prepend(maskItem);
 
                 Element effect;
-                effect.type = "MultiEffect";
-                effect.properties.insert("maskEnabled", true);
-                effect.properties.insert("maskSource", maskId);
+                effect.type = "ShaderEffect";
+                effect.properties.insert("fragmentShader", u"\"layermask.frag.qsb\""_s);
+                effect.properties.insert("property var maskSource", maskId);
+                // The software scene graph runs no ShaderEffect: it shows the
+                // layer without its mask, as for the other shader effects
+                if (element.layers.isEmpty() && !element.properties.contains(u"layer.enabled"_s))
+                    element.properties.insert("layer.enabled", innerGlowLayerEnabled);
                 element.layers.append(effect);
+                m_needsLayerMaskShader = true;
             }
         }
 
