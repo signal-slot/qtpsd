@@ -6211,12 +6211,12 @@ bool QPsdExporterReactNativePlugin::outputImage(const QModelIndex &imageIndex, E
     // image of a Native Button (imageSource), is exported as its PNG
     const auto *image = model()->layerItem(imageIndex);
 
-    // Inner glows and satins drawn over the pixels are reported by
-    // outputInnerEffects(), not by saveLayerImage(); the image of a Native
-    // Button (isMergedSourceLayer()) has them baked by its export hint
+    // Gradient overlays, inner glows and satins are reported by
+    // reportUnsupported() (and outputInnerEffects()), which know which of
+    // them are drawn, not by saveLayerImage(); the image of a Native Button
+    // (isMergedSourceLayer()) has them baked by its export hint
     const bool innerEffects = drawsInnerEffects(image) && !isMergedSourceLayer(image);
-    QString name = saveLayerImage(image, innerEffects ? LayerImageEffects::OmitInnerEffectsDrawnNatively
-                                                      : LayerImageEffects::OmitEffects);
+    QString name = saveLayerImage(image, LayerImageEffects::OmitInnerEffectsAndGradientOverlayDrawnNatively);
     // An empty layer has no image to show (an empty require() breaks the bundle)
     if (name.isEmpty())
         return true;
