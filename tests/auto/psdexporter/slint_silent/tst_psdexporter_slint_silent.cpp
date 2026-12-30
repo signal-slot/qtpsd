@@ -218,7 +218,6 @@ void tst_PsdExporterSlintSilent::initTestCase()
     const QList<std::pair<QString, QString>> written = {
         { u"effects_shape"_s, PF::writeEffectsShape(dir, &error) },
         { u"text_stroke"_s, PF::writeTextStroke(dir, &error) },
-        { u"multiply"_s, PF::writeMultiplyBlend(dir, &error) },
         { u"dissolve"_s, PF::writeDissolve(dir, &error) },
         { u"levels"_s, PF::writeAdjustment(dir, &error) },
         { u"gradient_diamond"_s, PF::writeGradientShape(dir, PF::GradientKind::Diamond, &error) },
@@ -261,8 +260,6 @@ void tst_PsdExporterSlintSilent::reported_data()
                                    << u"Rectangle {"_s;
     QTest::newRow("text_stroke") << u"text_stroke"_s << QString::fromLatin1(PF::TextLayerName)
                                  << text << QStringList { u"stroke effect"_s } << policyText;
-    QTest::newRow("multiply") << u"multiply"_s << QString::fromLatin1(PF::MultiplyLayerName)
-                              << image << QStringList { u"blend mode Multiply"_s } << u"Image {"_s;
     QTest::newRow("dissolve") << u"dissolve"_s << QString::fromLatin1(PF::DissolveLayerName)
                               << image << QStringList { u"blend mode Dissolve"_s } << u"Image {"_s;
     // An adjustment layer has no element of its own
