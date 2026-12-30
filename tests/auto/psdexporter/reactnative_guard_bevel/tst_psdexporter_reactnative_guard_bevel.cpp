@@ -36,7 +36,7 @@ using ReactNativeGuard::Row;
 static const Row rows[] = {
     {"bevel/chisel_hard.psd", 96.3}, // 97.82; 2 image files; omits: 'ChiselHard': bevel and emboss effect
     {"bevel/chisel_soft.psd", 96.3}, // 97.82; 2 image files; omits: 'ChiselSoft': bevel and emboss effect
-    {"bevel/emboss.psd", 94.4}, // 95.93; 2 image files; omits: 'Bevel Layer': bevel and emboss effect
+    {"bevel/emboss.psd", 97.8}, // 99.82; 2 image files; omits: 'Bevel Layer': bevel and emboss effect approximation, 'Bevel Layer': bevel and emboss effect depth, 'Bevel Layer': bevel and emboss effect altitude
     {"bevel/emboss_style.psd", 97.1}, // 98.64; 2 image files; omits: 'Emboss': bevel and emboss effect
     {"bevel/outer.psd", 98.5}, // 100.00; 2 image files; omits: 'OuterBevel': bevel and emboss effect
     {"bevel/pillow.psd", 97.7}, // 99.17; 2 image files; omits: 'Pillow': bevel and emboss effect

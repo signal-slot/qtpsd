@@ -45,7 +45,7 @@ struct Row { const char *file; double floor; };
 // of a row: measured score, image files, omissions reported.
 static const Row rows[] = {
     {"effect/color_overlay.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
-    {"effect/color_overlay_blendmode.psd", 53.4}, // measured 55.44, images 2, omissions 1: layer 'ColorOverlayBlend': color overlay effect
+    {"effect/color_overlay_blendmode.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
     {"effect/combined_3.psd", 95.7}, // measured 97.70, images 2, omissions 1: layer 'Multi Effects': outer glow effect
     {"effect/disabled.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
     {"effect/drop_shadow.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
@@ -53,24 +53,24 @@ static const Row rows[] = {
     {"effect/drop_shadow_noise.psd", 98.0}, // measured 100.00, images 2, omissions 1: layer 'Noise': drop shadow effect noise
     {"effect/drop_shadow_spread.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
     {"effect/global_light.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
-    {"effect/gradient_overlay.psd", 0}, // measured 0.00, images 2, omissions 1: layer 'Gradient Overlay Target': gradient overlay effect
-    {"effect/gradient_overlay2.psd", 0}, // measured 0.00, images 2, omissions 1: layer 'GradOverlay': gradient overlay effect
-    {"effect/gradient_overlay_classic.psd", 31.9}, // measured 33.91, images 1, omissions 1: layer 'Rectangle 1': gradient overlay effect
-    {"effect/gradient_overlay_linear.psd", 31.9}, // measured 33.91, images 1, omissions 1: layer 'Rectangle 1': gradient overlay effect
-    {"effect/gradient_overlay_perceptual.psd", 31.9}, // measured 33.91, images 1, omissions 1: layer 'Rectangle 1': gradient overlay effect
-    {"effect/gradient_overlay_perceptual_radial.psd", 23.8}, // measured 25.80, images 1, omissions 1: layer 'Ellipse 1': gradient overlay effect
-    {"effect/gradient_overlay_smooth.psd", 31.9}, // measured 33.91, images 1, omissions 1: layer 'Rectangle 1': gradient overlay effect
-    {"effect/gradient_overlay_stripes.psd", 31.9}, // measured 33.91, images 1, omissions 1: layer 'Rectangle 1': gradient overlay effect
+    {"effect/gradient_overlay.psd", 98.0}, // measured 100.00, images 2, omissions 1: layer 'Gradient Overlay Target': gradient overlay effect
+    {"effect/gradient_overlay2.psd", 98.0}, // measured 100.00, images 2, omissions 1: layer 'GradOverlay': gradient overlay effect
+    {"effect/gradient_overlay_classic.psd", 98.0}, // measured 100.00, images 1, omissions 0: none
+    {"effect/gradient_overlay_linear.psd", 98.0}, // measured 100.00, images 1, omissions 0: none
+    {"effect/gradient_overlay_perceptual.psd", 98.0}, // measured 100.00, images 1, omissions 0: none
+    {"effect/gradient_overlay_perceptual_radial.psd", 97.8}, // measured 99.87, images 1, omissions 0: none
+    {"effect/gradient_overlay_smooth.psd", 98.0}, // measured 100.00, images 1, omissions 0: none
+    {"effect/gradient_overlay_stripes.psd", 98.0}, // measured 100.00, images 1, omissions 0: none
     {"effect/inner_glow.psd", 98.0}, // measured 99.83, images 2, omissions 0: none
     {"effect/inner_glow_center.psd", 98.0}, // measured 100.00, images 2, omissions 1: layer 'Inner Glow Center': inner glow effect range
     {"effect/inner_shadow.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
     {"effect/knockout_deep.psd", 98.0}, // measured 100.00, images 3, omissions 0: none
     {"effect/knockout_shallow.psd", 98.0}, // measured 100.00, images 3, omissions 0: none
-    {"effect/multiple_effects.psd", 25.9}, // measured 27.91, images 2, omissions 1: layer 'MultiEffect': color overlay effect
+    {"effect/multiple_effects.psd", 97.3}, // measured 99.30, images 2, omissions 0: none
     {"effect/multiple_styled_layers.psd", 98.0}, // measured 100.00, images 4, omissions 0: none
     {"effect/outer_glow.psd", 98.0}, // measured 100.00, images 2, omissions 1: layer 'Outer Glow Layer': outer glow effect
     {"effect/outer_glow_spread.psd", 98.0}, // measured 100.00, images 2, omissions 1: layer 'GlowSpread': outer glow effect
-    {"effect/pattern_overlay_angle.psd", 0}, // measured 1.36, images 1, omissions 1: layer 'Rectangle 1': pattern overlay effect
+    {"effect/pattern_overlay_angle.psd", 97.9}, // measured 99.96, images 1, omissions 0: none
     {"effect/satin.psd", 98.0}, // measured 99.98, images 2, omissions 0: none
     {"effect/scaled.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
     {"effect/stroke_center.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
