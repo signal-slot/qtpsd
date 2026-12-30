@@ -48,7 +48,7 @@ void tst_PsdExporterFlutterNative::colorOverlay()
     if (dart.isEmpty())
         QSKIP("psd-zoo submodule not available");
     // The overlay is a colour filter on the layer asset
-    const qsizetype c = dart.indexOf("ColorFiltered(");
+    const qsizetype c = dart.indexOf("PsdLayerEffect(");
     QVERIFY(c >= 0);
     QVERIFY(dart.indexOf("ColorFilter.mode(Color.fromARGB(255, 255, 0, 128), BlendMode.srcATop)", c) > c);
     QVERIFY(dart.indexOf("color_overlay_layer.png", c) > c);

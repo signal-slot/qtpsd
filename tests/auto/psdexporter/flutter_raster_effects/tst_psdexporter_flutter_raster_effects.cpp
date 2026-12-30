@@ -26,7 +26,7 @@ using namespace Qt::StringLiterals;
 // and the effect parameters qtpsd decodes from them.
 //
 // The layer asset (saveLayerImage) carries neither effect, so the Dart must
-// wrap it: a ColorFiltered for the overlay and a blurred, recoloured copy
+// wrap it: a PsdLayerEffect for the overlay and a blurred, recoloured copy
 // behind it for the shadow.
 //
 // The Dart is always asserted on (no Flutter SDK needed). When Flutter is
@@ -243,9 +243,9 @@ void tst_FlutterRasterEffects::colorOverlay()
     const qsizetype f = block.indexOf(filter);
     QVERIFY2(f >= 0, qPrintable(u"missing %1 in:\n%2"_s.arg(filter, block)));
     // The filter applies to the layer asset
-    const qsizetype filtered = block.lastIndexOf("ColorFiltered(", f);
+    const qsizetype filtered = block.lastIndexOf("PsdLayerEffect(", f);
     QVERIFY(filtered >= 0);
-    const QString child = block.mid(filtered, matchingBracket(block, filtered + 13) - filtered);
+    const QString child = block.mid(filtered, matchingBracket(block, filtered + 14) - filtered);
     QVERIFY2(child.contains(u"\"assets/images/%1\""_s.arg(e.asset)), qPrintable(child));
 
     if (sofi->blendMode() != QPsdBlend::Normal) {
@@ -376,7 +376,7 @@ void tst_FlutterRasterEffects::noShadowWithoutTransparencyShapes()
     Export e;
     QVERIFY(exportPsd(u"layer/transparency_shapes_layer"_s, &e));
     QVERIFY(!e.layer->dropShadow().isEmpty());
-    QVERIFY(!e.dart.contains("ImageFiltered("));
+    QVERIFY(!e.dart.contains("ImageFilter."));
     // Photoshop's merged image is the layer over the background, unshadowed:
     // below and right of the layer the background is untouched
     const QRect r = e.layer->rect();

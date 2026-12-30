@@ -44,7 +44,9 @@ class MainWindow extends StatelessWidget {
   }
 }
 
-// Composites its child against the backdrop with a Photoshop blend mode
+// Composites its child against the backdrop with a Photoshop blend mode. The
+// saveLayer has no bounds: they would crop what the child paints outside its
+// box, e.g. a drop shadow
 class PsdNativeBlend extends SingleChildRenderObjectWidget {
   const PsdNativeBlend({super.key, required this.blendMode, this.opacity = 1.0, super.child});
 
@@ -84,7 +86,7 @@ class _PsdNativeBlendRender extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()
+        .saveLayer(null, Paint()
           ..blendMode = _blendMode
           ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
