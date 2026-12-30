@@ -12,13 +12,31 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
     }
-    Image {
+    Rectangle {
         height: 120px;
-        image-fit: contain;
         opacity: 0.501961;
-        source: @image-url("images/knockout_shadow.png");
         width: 120px;
         x: 40px;
         y: 40px;
+        Rectangle {
+            background: #000000;
+            drop-shadow-blur: 12.78px;
+            drop-shadow-color: #000000bf;
+            drop-shadow-offset-x: 0px;
+            drop-shadow-offset-y: 15px;
+            drop-shadow-spread: 0px;
+            height: parent.height;
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
+        Image {
+            height: parent.height;
+            image-fit: contain;
+            source: @image-url("images/knockout_shadow.png");
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
     }
 }

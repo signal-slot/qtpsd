@@ -25,7 +25,11 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_pos(obj_1, 40, 40);
         lv_obj_set_size(obj_1, 120, 120);
         lv_image_set_src(obj_1, "A:images/knockout_shadow.png");
-        lv_obj_set_style_opa(obj_1, 128, 0);
+        lv_obj_set_style_opa_layered(obj_1, 128, 0);
+        lv_obj_set_style_shadow_color(obj_1, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_offset_y(obj_1, 15, 0);
+        lv_obj_set_style_shadow_opa(obj_1, 191, 0);
+        lv_obj_set_style_shadow_width(obj_1, 30, 0);
     }
     return root;
 }

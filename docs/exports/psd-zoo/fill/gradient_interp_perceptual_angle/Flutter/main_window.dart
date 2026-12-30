@@ -165,6 +165,7 @@ class MainWindow extends StatelessWidget {
                     0.984127,
                     1,
                   ],
+                  tileMode: TileMode.repeated,
                 ),
               ),
             ),

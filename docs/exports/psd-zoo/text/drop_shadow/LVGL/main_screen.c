@@ -43,14 +43,134 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_image_set_src(obj_1, "A:images/dark_bg.png");
     }
     {
-        lv_obj_t * obj_2 = lv_label_create(root);
-        lv_obj_set_pos(obj_2, 30, 87);
-        lv_obj_set_size(obj_2, LV_SIZE_CONTENT, 42);
-        lv_label_set_long_mode(obj_2, LV_LABEL_LONG_MODE_CLIP);
-        lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_color(obj_2, lv_color_hex(0xffffff), 0);
-        lv_obj_set_style_text_font(obj_2, font_roboto_bold_36, 0);
-        lv_label_set_text(obj_2, "Shadow");
+        lv_obj_t * obj_2 = lv_obj_create(root);
+        lv_obj_set_pos(obj_2, 27, 87);
+        lv_obj_set_size(obj_2, 264, 49);
+        lv_obj_remove_flag(obj_2, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(obj_2, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_2, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_style_bg_opa(obj_2, 0, 0);
+        lv_obj_set_style_border_width(obj_2, 0, 0);
+        lv_obj_set_style_pad_all(obj_2, 0, 0);
+        lv_obj_set_style_radius(obj_2, 0, 0);
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_3 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_3, 0, 1);
+            lv_obj_set_size(obj_3, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_3, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_3, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_3, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_3, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_3, 58, 0);
+            lv_label_set_text(obj_3, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_4 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_4, 3, 1);
+            lv_obj_set_size(obj_4, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_4, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_4, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_4, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_4, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_4, 58, 0);
+            lv_label_set_text(obj_4, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_5 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_5, 6, 1);
+            lv_obj_set_size(obj_5, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_5, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_5, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_5, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_5, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_5, 58, 0);
+            lv_label_set_text(obj_5, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_6 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_6, 0, 4);
+            lv_obj_set_size(obj_6, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_6, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_6, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_6, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_6, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_6, 58, 0);
+            lv_label_set_text(obj_6, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_7 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_7, 3, 4);
+            lv_obj_set_size(obj_7, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_7, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_7, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_7, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_7, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_7, 58, 0);
+            lv_label_set_text(obj_7, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_8 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_8, 6, 4);
+            lv_obj_set_size(obj_8, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_8, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_8, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_8, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_8, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_8, 58, 0);
+            lv_label_set_text(obj_8, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_9 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_9, 0, 7);
+            lv_obj_set_size(obj_9, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_9, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_9, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_9, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_9, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_9, 58, 0);
+            lv_label_set_text(obj_9, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_10 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_10, 3, 7);
+            lv_obj_set_size(obj_10, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_10, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_10, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_10, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_10, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_10, 58, 0);
+            lv_label_set_text(obj_10, "Shadow");
+        }
+        {
+            /* drop shadow of the text */
+            lv_obj_t * obj_11 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_11, 6, 7);
+            lv_obj_set_size(obj_11, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_11, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_11, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_11, lv_color_hex(0x000000), 0);
+            lv_obj_set_style_text_font(obj_11, font_roboto_bold_36, 0);
+            lv_obj_set_style_text_opa(obj_11, 58, 0);
+            lv_label_set_text(obj_11, "Shadow");
+        }
+        {
+            lv_obj_t * obj_12 = lv_label_create(obj_2);
+            lv_obj_set_pos(obj_12, 3, 0);
+            lv_obj_set_size(obj_12, LV_SIZE_CONTENT, 42);
+            lv_label_set_long_mode(obj_12, LV_LABEL_LONG_MODE_CLIP);
+            lv_obj_set_style_text_align(obj_12, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(obj_12, lv_color_hex(0xffffff), 0);
+            lv_obj_set_style_text_font(obj_12, font_roboto_bold_36, 0);
+            lv_label_set_text(obj_12, "Shadow");
+        }
     }
     return root;
 }

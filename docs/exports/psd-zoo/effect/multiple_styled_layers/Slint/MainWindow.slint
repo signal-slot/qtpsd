@@ -12,28 +12,82 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
     }
-    Image {
+    Rectangle {
         height: 140px;
-        image-fit: contain;
-        source: @image-url("images/styled_1.png");
         width: 80px;
         x: 10px;
         y: 30px;
+        Rectangle {
+            background: #000000;
+            drop-shadow-blur: 4.26px;
+            drop-shadow-color: #000000bf;
+            drop-shadow-offset-x: 0px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-spread: 0px;
+            height: parent.height;
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
+        Image {
+            height: parent.height;
+            image-fit: contain;
+            source: @image-url("images/styled_1.png");
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
     }
-    Image {
+    Rectangle {
         height: 140px;
-        image-fit: contain;
-        source: @image-url("images/styled_2.png");
         width: 80px;
         x: 100px;
         y: 30px;
+        Rectangle {
+            background: #000000;
+            drop-shadow-blur: 4.26px;
+            drop-shadow-color: #000000bf;
+            drop-shadow-offset-x: 0px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-spread: 0px;
+            height: parent.height;
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
+        Image {
+            height: parent.height;
+            image-fit: contain;
+            source: @image-url("images/styled_2.png");
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
     }
-    Image {
+    Rectangle {
         height: 140px;
-        image-fit: contain;
-        source: @image-url("images/styled_3.png");
         width: 80px;
         x: 190px;
         y: 30px;
+        Rectangle {
+            background: #000000;
+            drop-shadow-blur: 4.26px;
+            drop-shadow-color: #000000bf;
+            drop-shadow-offset-x: 0px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-spread: 0px;
+            height: parent.height;
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
+        Image {
+            height: parent.height;
+            image-fit: contain;
+            source: @image-url("images/styled_3.png");
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
     }
 }

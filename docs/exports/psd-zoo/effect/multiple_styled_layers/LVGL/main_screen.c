@@ -25,18 +25,30 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_pos(obj_1, 10, 30);
         lv_obj_set_size(obj_1, 80, 140);
         lv_image_set_src(obj_1, "A:images/styled_1.png");
+        lv_obj_set_style_shadow_color(obj_1, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_offset_y(obj_1, 3, 0);
+        lv_obj_set_style_shadow_opa(obj_1, 191, 0);
+        lv_obj_set_style_shadow_width(obj_1, 10, 0);
     }
     {
         lv_obj_t * obj_2 = lv_image_create(root);
         lv_obj_set_pos(obj_2, 100, 30);
         lv_obj_set_size(obj_2, 80, 140);
         lv_image_set_src(obj_2, "A:images/styled_2.png");
+        lv_obj_set_style_shadow_color(obj_2, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_offset_y(obj_2, 3, 0);
+        lv_obj_set_style_shadow_opa(obj_2, 191, 0);
+        lv_obj_set_style_shadow_width(obj_2, 10, 0);
     }
     {
         lv_obj_t * obj_3 = lv_image_create(root);
         lv_obj_set_pos(obj_3, 190, 30);
         lv_obj_set_size(obj_3, 80, 140);
         lv_image_set_src(obj_3, "A:images/styled_3.png");
+        lv_obj_set_style_shadow_color(obj_3, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_offset_y(obj_3, 3, 0);
+        lv_obj_set_style_shadow_opa(obj_3, 191, 0);
+        lv_obj_set_style_shadow_width(obj_3, 10, 0);
     }
     return root;
 }
