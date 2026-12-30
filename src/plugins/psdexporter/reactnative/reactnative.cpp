@@ -3060,11 +3060,11 @@ QString adjustmentKindName(const QByteArray &key)
 //   does) and brightness(1 / (1 - 2b)) contrast(1 - 2b) for b < 0 (the
 //   contrast clamps at 0 where v + b does). Opacity 100 % only: below that
 //   Photoshop mixes the clamped result with v, which no filter list does.
-// Threshold, Gradient Map, Levels, Curves, Exposure, Posterize and the modern
-// Brightness/Contrast are react-native-svg filters
-// (outputAdjustmentPrimitives()). The rest (Hue/Saturation and Black & White,
-// whose HSL formulas the luminance-based saturate(), hue-rotate() and
-// grayscale() do not reproduce, ...) has none.
+// Threshold, Gradient Map, Black & White, Levels, Curves, Exposure, Posterize
+// and the modern Brightness/Contrast are react-native-svg filters
+// (outputAdjustmentPrimitives()). The rest (Hue/Saturation, whose HSL formula
+// the luminance-based saturate() and hue-rotate() do not reproduce, ...) has
+// none.
 QString adjustmentFilter(const QPsdAdjustmentLayerItem *adjustment, qreal opacity)
 {
     const QByteArray key = adjustment->adjustmentKey();
@@ -6854,8 +6854,8 @@ std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const Q
 // image. A layer below that is anything else (text, a group, effects, a blend
 // mode, another adjustment) leaves the adjustment reported.
 //
-// The formulas are PsdGui's (applyAdjustmentToImage()), on the luminance
-// L = 0.299 R + 0.587 G + 0.114 B:
+// The formulas are PsdGui's (applyAdjustmentToImage()), but for Black & White.
+// On the luminance L = 0.299 R + 0.587 G + 0.114 B:
 //  - Threshold: white where L >= level - 0.5 (of 255), else black: one
 //    FeColorMatrix, L with a gain that makes the step a tenth of a level wide
 //  - Gradient Map: the colour of gradientMapLut() at L. The table is cut into
@@ -6876,6 +6876,16 @@ std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const Q
 //    segment: a FeColorMatrix, whose clamp stops the ramp at both ends, and an
 //    arithmetic FeComposite. The sum so far is the table up to the segment's
 //    end, so it never leaves 0..1.
+// Black & White: gray = min + (mid - min) * wS + (max - mid) * wP of the sorted
+// channels, with the layer's weight wP of the largest channel's colour (red,
+// green, blue) and wS of the two largest channels' (yellow, cyan, magenta);
+// see blackWhitePrimitives(). PsdGui's formula adds (mix - 0.5) * S to the
+// channel average, with the HSL saturation S = (max - min) / (1 - |max + min - 1|),
+// and no primitive divides two images on Android (FeBlend color-dodge is web
+// only). Both give exactly the Photoshop composite of psd-zoo
+// adjustment/black_white.psd, but that file has a single colour below the
+// layer (200, 150, 100 -> 150): it does not tell the two apart, and they differ
+// for other colours. The tint is not drawn but reported.
 // A layer mask: the layers are drawn twice in the Svg, plain and above that
 // filtered, the filtered ones through a Mask of the layer mask's own pixels
 // (outputLayerMask()). That is Photoshop's mix only where the layers below are
@@ -6888,16 +6898,12 @@ std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const Q
 //    (outputAdjustmentPrimitives()).
 //  - a reversed Gradient Map: gradientMapLut() has no reversal, and no
 //    Photoshop file here shows one
-//  - Black & White: PsdGui adds (mix - 0.5) * S to the channel average, with
-//    the HSL saturation S = (max - min) / (1 - |max + min - 1|). No primitive
-//    divides two images on Android (FeBlend color-dodge is web only) and
-//    arithmetic FeComposite only multiplies and adds, so min/max chains
-//    (FeBlend darken and lighten) do not give it.
 //
 // Only primitives react-native-svg implements natively are used
-// (FeColorMatrix, FeComposite, FeMerge; FeComponentTransfer is a stub that
-// draws nothing). Android computes them on sRGB values, as
-// colorInterpolationFilters="sRGB" makes the web do. iOS has no such prop:
+// (FeColorMatrix, FeComposite, FeMerge and FeBlend darken and lighten;
+// FeComponentTransfer is a stub that draws nothing). Android computes them on
+// sRGB values, as colorInterpolationFilters="sRGB" makes the web do. iOS has no
+// such prop:
 // its primitives run in a Core Image context with the default linear working
 // space, so the luminance and the colours would be others than Photoshop's.
 // The filter is therefore not set on iOS, and "adjustment layer <Kind> on
@@ -6977,6 +6983,87 @@ QList<QPsdExporterReactNativePlugin::Element> gradientMapPrimitives(const QList<
     }
     primitives.append(blendNode(u"FeMerge"_s, { { u"result"_s, u"adjusted"_s } }, nodes));
     return primitives;
+}
+
+// The weights of a Black & White layer, 1 for 100 %
+struct BlackWhiteWeights
+{
+    std::array<qreal, 3> primary;   // red, green, blue
+    std::array<qreal, 3> secondary; // cyan, magenta, yellow
+};
+
+// Nothing when the layer does not store all six
+std::optional<BlackWhiteWeights> blackWhiteWeights(const QHash<QByteArray, QVariant> &data)
+{
+    static const std::array<QByteArray, 6> keys = { "Rd  ", "Grn ", "Bl  ", "Cyn ", "Mgnt", "Yllw" };
+    BlackWhiteWeights weights;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        bool ok = false;
+        const qreal weight = data.value(keys[i]).toDouble(&ok) / 100.0;
+        if (!ok)
+            return std::nullopt;
+        (i < 3 ? weights.primary : weights.secondary)[i % 3] = weight;
+    }
+    return weights;
+}
+
+// Black & White without sorting the channels:
+//   min(R, G, B) + sum of primary[c] * P[c] + sum of secondary[c] * S[c]
+// where P[c] = max(0, c - larger other channel) and S[c] = max(0, smaller other
+// channel - c). At most one P and one S are not 0, so each sum stays between
+// the smallest and the largest of its weights (and 0). Each is stored in one
+// channel, mapped from that range to 0..1, and one FeColorMatrix, which clamps
+// its result only, adds them: weights below 0 or above 1 clip nothing on the
+// way.
+QList<QPsdExporterReactNativePlugin::Element> blackWhitePrimitives(const BlackWhiteWeights &weights)
+{
+    const auto matrix = [](const QString &in, const QString &values, const QString &result) {
+        return blendNode(u"FeColorMatrix"_s, { { u"in"_s, in }, { u"type"_s, u"matrix"_s },
+                                               { u"values"_s, values }, { u"result"_s, result } });
+    };
+    struct Range { qreal low, size; };
+    const auto range = [](const std::array<qreal, 3> &w) {
+        const qreal low = std::min({ 0.0, w[0], w[1], w[2] });
+        const qreal size = std::max({ 0.0, w[0], w[1], w[2] }) - low;
+        return Range { low, size > 0 ? size : 1.0 };
+    };
+    // The weighted sum of 1 - c, mapped from its range to 0..1
+    const auto row = [](const std::array<qreal, 3> &w, const Range &r) {
+        return u"%1 %2 %3 0 %4"_s.arg(filterNumber(0.0 - w[0] / r.size), filterNumber(0.0 - w[1] / r.size),
+                                      filterNumber(0.0 - w[2] / r.size),
+                                      filterNumber((w[0] + w[1] + w[2] - r.low) / r.size));
+    };
+    const Range primary = range(weights.primary);
+    const Range secondary = range(weights.secondary);
+    const QString none = u"0 0 0 0 0"_s;
+    const QString opaque = u"0 0 0 0 1"_s;
+    const QString gray = u"1 %1 %2 0 %3"_s.arg(filterNumber(primary.size), filterNumber(secondary.size),
+                                               filterNumber(primary.low + secondary.low));
+    const auto rows = [](const QString &r, const QString &g, const QString &b, const QString &a) {
+        return QStringList { r, g, b, a }.join(u' ');
+    };
+    const QVariantHash add = { { u"k2"_s, 1 }, { u"k3"_s, 1 } };
+    return {
+        // the larger and the smaller of the other two channels
+        matrix(u"source"_s, u"0 1 0 0 0 0 0 1 0 0 1 0 0 0 0 0 0 0 0 1"_s, u"next"_s),
+        matrix(u"source"_s, u"0 0 1 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 0 1"_s, u"previous"_s),
+        blendBlend(u"next"_s, u"previous"_s, u"lighten"_s, u"larger"_s),
+        blendBlend(u"next"_s, u"previous"_s, u"darken"_s, u"smaller"_s),
+        // 1 - P and 1 - S: these sums clamp at 1 (and keep the alpha at 1,
+        // which a difference would not)
+        blendChannelMatrix(u"source"_s, -1, 1, u"inverted"_s),
+        blendComposite(u"inverted"_s, u"larger"_s, u"arithmetic"_s, u"primary"_s, add),
+        blendChannelMatrix(u"smaller"_s, -1, 1, u"smallerInverted"_s),
+        blendComposite(u"source"_s, u"smallerInverted"_s, u"arithmetic"_s, u"secondary"_s, add),
+        // min in red, the primary sum in green, the secondary sum in blue
+        blendBlend(u"source"_s, u"smaller"_s, u"darken"_s, u"least"_s),
+        matrix(u"least"_s, rows(u"1 0 0 0 0"_s, none, none, opaque), u"leastTerm"_s),
+        matrix(u"primary"_s, rows(none, row(weights.primary, primary), none, opaque), u"primaryTerm"_s),
+        matrix(u"secondary"_s, rows(none, none, row(weights.secondary, secondary), opaque), u"secondaryTerm"_s),
+        blendBlend(u"leastTerm"_s, u"primaryTerm"_s, u"lighten"_s, u"twoTerms"_s),
+        blendBlend(u"twoTerms"_s, u"secondaryTerm"_s, u"lighten"_s, u"terms"_s),
+        matrix(u"terms"_s, rows(gray, gray, gray, opaque), u"adjusted"_s),
+    };
 }
 
 using ChannelCurves = std::array<QList<int>, 3>;
@@ -7279,6 +7366,7 @@ bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustm
     const QVariant data = adjustment->record().additionalLayerInformation().value(key);
     QList<Element> primitives;
     bool dither = false;
+    bool tint = false;
     if (key == "thrs") {
         const int level = data.toInt();
         primitives = thresholdPrimitives(level > 0 ? level : 128);
@@ -7288,6 +7376,13 @@ bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustm
             return false;
         dither = map.value(u"dither"_s).toBool();
         primitives = gradientMapPrimitives(QtPsdGui::gradientMapLut(map));
+    } else if (key == "blwh") {
+        const auto map = data.value<QPsdDescriptor>().data();
+        const auto weights = blackWhiteWeights(map);
+        if (!weights)
+            return false;
+        tint = map.value("useTint").toBool();
+        primitives = blackWhitePrimitives(*weights);
     } else {
         const ChannelCurves curves = channelCurves(adjustment);
         if (curves[0].isEmpty())
@@ -7309,6 +7404,8 @@ bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustm
         reportOmitted(adjustment, attribute + u" on iOS"_s);
         if (dither)
             reportOmitted(adjustment, attribute + u" dither"_s);
+        if (tint)
+            reportOmitted(adjustment, attribute + u" tint"_s);
     }
     return true;
 }

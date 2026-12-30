@@ -34,7 +34,7 @@ private slots:
 using ReactNativeGuard::Row;
 
 static const Row rows[] = {
-    {"adjustment/black_white.psd", 8.3}, // 9.80; 2 image files; omits layer 'Black & White 1': adjustment layer Black & White
+    {"adjustment/black_white.psd", 98.5}, // 100.00; 2 image files; omits layer 'Black & White 1': adjustment layer Black & White on iOS
     {"adjustment/brightness.psd", 98.5}, // 100.00; 2 image files; omits layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast on iOS
     {"adjustment/brightness_legacy.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"adjustment/clarity_clipped.psd", 98.5}, // 100.00; 1 image file; omits layer 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze
