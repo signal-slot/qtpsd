@@ -142,6 +142,10 @@ private:
 
     bool outputRect(const QRectF &rect, Element *element, bool skipEmpty = false) const;
     bool outputBase(const QModelIndex &index, Element *element, ImportData *imports, QRect rectBounds = {}) const;
+    // The colour and gradient overlays of an image layer: the colorize property
+    // of its Image and further Images of the same source (slintimage.cpp)
+    struct ImageOverlays;
+    void outputImageOverlays(const QPsdImageLayerItem *image, const ImageOverlays &overlays, const QString &name, Element *element) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
@@ -157,6 +161,8 @@ private:
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
+        bool colorOverlay = false;    // every colour overlay of an image layer
+        bool gradientOverlay = false; // every gradient overlay of an image layer
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip

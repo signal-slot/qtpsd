@@ -181,11 +181,11 @@ void tst_PsdExporterSlintBake::zoo_data()
     QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << u"inner glow effect"_s;
     // Slint draws no drop shadow on an Image
     QTest::newRow("effect/drop_shadow") << u"effect/drop_shadow.psd"_s << u"drop shadow effect"_s;
-    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << u"color overlay effect"_s;
     QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
     QTest::newRow("mask/vector_mask_density") << u"mask/vector_mask_density.psd"_s << u"vector mask density"_s;
     QTest::newRow("mask/vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"vector mask feather"_s;
     // What Slint draws natively is not reported
+    QTest::newRow("effect/color_overlay") << u"effect/color_overlay.psd"_s << QString();
     QTest::newRow("mask/mask") << u"mask/mask.psd"_s << QString();
     QTest::newRow("layer/hidden") << u"layer/hidden.psd"_s << QString();
     QTest::newRow("group/blend_normal") << u"group/blend_normal.psd"_s << QString();
