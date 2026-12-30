@@ -123,7 +123,7 @@ otherwise.
 | ID | Location | What is rasterized | Condition | Tests | Status | Attribute | Item |
 |---|---|---|---|---|---|---|---|
 | Q1 | QML `exportTo` :192-215 (`needsMergedFallback`) → `appendMergedImage` :173-190 | **The whole screen** becomes `merged.png`, the Photoshop composite; no layer is exported | `effectMode() == NoGPU` (always for Qt for MCUs; QtQuick only when set), a merged image exists, and any layer anywhere has a blend mode other than Normal/PassThrough/Invalid | No test exercises it. No test sets NoGPU, and the `blend_mode` regression goldens hold only Flutter. Regression goldens `simple/*.expects/QtForMCU` have no blend modes | **removed** (qml-merged-fallback): no image is written; the element is kept and the attribute is reported. `needsMergedFallback` is gone: NoGPU and Qt for MCUs export the layer tree, each such layer stays Normal and `blend mode <Name>` is reported (qtquick_unsupported, policy_merged_fallback) | `blend mode <Name>` on each layer | qml-merged-fallback |
-| Q2 | QML `exportTo` :226-228 | `merged.png` | No element was produced (`window.children.isEmpty()`) | regression goldens | kept (merged image of a PSD with no layers). Caveat: it also fires when layers exist but every one is skipped, hidden or empty | — | qml-merged-fallback (check only; may tighten the condition to "no layers") |
+| Q2 | QML `exportTo` :226-228 | `merged.png` | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`, and the window holds no element) | regression goldens, policy_merged_fallback | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | qml-merged-fallback (check only) |
 | Q3 | QML `traverseTree`, Embed, clipping branch :4693-4730 | The clipped layer's raster (any type: **text, shape** or image) cut by the base layer's alpha, saved as `<name>.png` and emitted as `Image` | Layer is clipped (`clippingMaskIndex` valid) and is not an adjustment. All modes. A clipped layer with a null image (e.g. a folder) is dropped silently | qtquick_misc, qtquick_mask_guard, qtquick_guard_adjust_blend (`*_clipped` rows), qtquick_effects | **removed** (qml-clip-composite): no image is written; the element is kept and the attribute is reported. the clipped-layer composite is gone (commits 11ee0d2b, 1f5af192, 74dd9658): the clipped layer keeps its own native element. QtQuick masks it natively by its base (ShaderEffectSource + MultiEffect); NoGPU, Qt for MCUs, or a base or layer without an element report `clipping mask`. A clipped folder, dropped silently before, is emitted too | `clipping mask` | qml-effects |
 | Q4 | QML `traverseTree` :4785-4800 | Layer mask written as an alpha PNG `<name>_mask.png`, used as the MultiEffect `maskSource` | Layer has a raster mask | qtquick_mask_guard, qtquick_groupmask_guard, qtquick_group_guard, qtquick_vectormask | **kept** (layer mask pixels from the PSD (source data, not a baked look)). Checked on `32646aa8` (`traverseTree`, the "Apply raster layer mask via MultiEffect" block): the bitmap is only `item->layerMask()` converted to alpha, each pixel mapped by the stored mask density (`255 - density * (255 - value) / 255`); the default colour outside the mask rect is drawn as native `Rectangle`s, not into the image. No vector mask, effect or other layer is drawn into it. It feeds the native MultiEffect `maskSource` | — | — |
 | Q5 | QML `outputFolder` :851-888 | A pattern fill layer (PtFl folder without children) tiled into a layer-size PNG | Folder with `PtFl` and no children | qtquick_pattern, qtquick_fills | kept (pattern fill image) | — | — |
@@ -166,7 +166,7 @@ Bake capabilities `slintBakeCapabilities()` (:46):
 | S7 | `outputShape` filled-rect path :1103-1116 | `saveLayerImage(shape)` (comment: "pattern fill — fall back to image") | Rectangle with no gradient and `NoBrush`. That is either a pattern fill (`vscgPatternId` set, see `qpsdshapelayeritem.cpp:666-678`) or no fill at all | none specific | **removed** (slint): no image is written; the element is kept and the attribute is reported | `pattern fill` (only when left out) | slint |
 | S8 | `outputImage` :1135-1161 | Normal color overlay painted into the saved image PNG (`img.save` :1160) | Image layer with a Normal color overlay | none Slint-specific | **removed** (slint): no image is written; the element is kept and the attribute is reported | `color overlay effect` | slint |
 | S9 | `outputSoftVectorMask` :1325-1449 (save :1432), used from :278/:282 | The shape fill, or the image layer's pixels, multiplied by a blurred/density mask into a new PNG | Vector mask with density < 255 or feather > 0, no effects, border or layer mask. For a shape: no pen and a fill brush/gradient | slint_vector_mask | **removed** (slint): no image is written; the element is kept and the attribute is reported | `vector mask feather`, `vector mask density` | slint |
-| S10 | `exportTo` :128-141 | `merged.png` | `window.children.isEmpty()` | slint_bake | kept (merged image of a PSD with no layers), with the same caveat as Q2 | — | — |
+| S10 | `exportTo` :128-141 | `merged.png` | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`) | slint_bake, policy_slint | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | — |
 | S11 | `outputImage` :1131 `saveLayerImage(image)` | Image layer pixels (+ B1/B2/B3) | Every image layer | regression goldens (`embed_link_images`) | **kept** (image layer). B1/B2 part **removed** (shared-layerimage), see B1/B2 | — | other (shared) |
 | S12 | `traverseTree` Native Button :388-416 | `saveLayerImage(i)` of an Image/Shape `imageSource` layer | Native Button with `imageSource` | — | kept (export hint) | — | — |
 
@@ -194,7 +194,7 @@ Text capabilities `lvglTextBakeCapabilities()` (:951) add satin and inner glow.
 | L5e | `outputShape` :892 → same | Same | Non-square ellipse (rounded rect with radius ≥ half the smaller side) | lvgl_shapes (ellipsesUseRaster) | **removed** (lvgl-paths): no image is written; the element is kept and the attribute is reported. `lv_obj` with the nearest radius | `ellipse geometry` | lvgl-paths |
 | L5f | `outputShape` :919 (PathInfo::Path / default) → same | Same | Any custom vector path | regression goldens `simple/path_with_border`, `simple/path_without_border` `.expects/LVGL/images` | **removed** (lvgl-paths): no image is written; the element is kept and the attribute is reported. the bounding `lv_obj` | `path geometry` | lvgl-paths |
 | L6 | `outputSoftVectorMask` :526-652 (save :637), from Embed :364/:368 and Native/Component :443/:447 | Shape fill or image pixels multiplied by a feathered/density mask (commit 20f3a0e3) | Vector mask with density < 255 or feather > 0 (plus the conditions in the code, as in S9) | lvgl_vector_mask, lvgl_native (masksAreBaked) | **removed** (lvgl-paths): no image is written; the element is kept and the attribute is reported. `outputSoftVectorMask` now only reports the density/feather (or `vector mask` on an image layer) and emits the native shape or image | `vector mask feather`, `vector mask density` | lvgl-paths |
-| L7 | `exportTo` :180-195 | `merged.png` | `view.children.isEmpty()` | lvgl_bake, lvgl_bake_caps, lvgl_depth16 | kept (merged image of a PSD with no layers), with the same caveat as Q2 | — | — |
+| L7 | `exportTo` :180-195 | `merged.png` | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`) | lvgl_bake, lvgl_bake_caps, lvgl_depth16, lvgl_image_policy | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | — |
 | L8 | `exportTo` :197-215 (`img.save` :213) | Already-exported 16-bit PNGs re-saved as 8-bit | Every PNG with 16-bit depth | lvgl_png_depth, lvgl_depth16 | **kept**: re-encodes, as 8-bit, PNGs this export already wrote under the kept entries (image layers, merged image); it draws nothing | — | — |
 | L9 | `outputImage` :1018 `saveLayerImage(image)` | Image layer pixels (+ B1/B2/B3) | Every image layer | regression goldens | **kept** (image layer). B1/B2 part **removed** (shared-layerimage), see B1/B2; the bake capabilities are gone with B5 | — | other (shared) |
 
@@ -214,7 +214,7 @@ Text capabilities `lvglTextBakeCapabilities()` (:951) add satin and inner glow.
 | F8 | `traverseTree` `shaderMode >= 0` :2215-2236 (`psd_blend.frag`, including Dissolve, mode 25) | No image; native siblings blended at run time | Non-native blend modes | flutter_blend, flutter_dissolve, flutter_overlay_blend | not a fallback: no image is written; native siblings are blended while the app runs. Listed so later items do not mistake it for one | — | — |
 | F9 | `outputImage` :1642-1698 `saveLayerImage(image)` | Image layer pixels (+ B1/B2/B3) | Every image layer | regression goldens, effects_raster | **kept** (image layer). B1/B2 part **removed** (shared-layerimage), see B1/B2. `outputRasterEffects` (color overlay, drop shadow) is native `ColorFiltered`/`ImageFiltered`, not an image | — | other (shared) |
 | F10 | `traverseTree` Native Button :2309-2329 | `saveLayerImage(i)` of an Image/Shape `imageSource` layer as the button's `Image.asset` | Native Button with `imageSource` | none | kept (export hint) | — | — |
-| F11 | `exportTo` :2540-2553 | `merged.png` | `container.children.isEmpty()` | similarity, flutter_empty_assets | kept (merged image of a PSD with no layers), with the same caveat as Q2 | — | — |
+| F11 | `exportTo` :2540-2553 | `merged.png` | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`) | similarity, flutter_empty_assets, policy_flutter | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | — |
 
 ## 6. React Native (`src/plugins/psdexporter/reactnative/reactnative.cpp`)
 
@@ -227,7 +227,7 @@ vector masks only.
 | R2 | Same path, text branch :642-658 via `reactNativeCannotExpressText` :174-207 | The whole text layer baked from the composite | Visible, non-Merged text that is warped, vertical, transformed, faux bold/italic, glyph-scaled, mixed baseline shift, a list item or has emoji | reactnative_text (bold, italic, vertical, emoji, vertical_scale, text_warp/*) | **removed** (reactnative): no image is written; the element is kept and the attribute is reported. the text stays `<Text>` | `text warp`, `vertical text`, `text transform`, `faux bold`, `faux italic`, `glyph scale`, `baseline shift`, `list marker`, `color emoji glyphs` | reactnative |
 | R3 | `outputImage` :608-631 `saveLayerImage(image)` | Image layer pixels (+ B1/B2/B3) | Every image layer | regression goldens | **kept** (image layer). B1/B2 part **removed** (shared-layerimage), see B1/B2 | — | other (shared) |
 | R4 | `traverseTree` Native Button :796-824 | Image sources go through `outputImage` (R3); shape sources are emitted natively | Native Button with `imageSource` | — | kept (export hint) | — | — |
-| R5 | `exportTo` :1177-1190 | `merged.png` | `root.children.isEmpty()` | reactnative_fallback (`document/flattened`) | kept (merged image of a PSD with no layers), with the same caveat as Q2 | — | — |
+| R5 | `exportTo` :1177-1190 | `merged.png` | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`) | reactnative_fallback (`document/flattened`), policy_reactnative | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | — |
 
 ## 7. SwiftUI, Figma, Images, JSON, tmpl
 
@@ -256,6 +256,7 @@ vector masks only.
 | W21 | `swiftui.cpp` `reportTextOmissions` :1182-1190 | Text warp, text on path, vertical text, text transform (rotation or scale/skew) | Text layer with such an attribute | swiftui_unsupported | reported | `text warp`, `text on path`, `vertical text`, `text transform rotation`, `text transform` | swiftui-audit |
 | W22 | `swiftui.cpp` `reportTextOmissions` :1193-1199 | Anti-aliasing None and Strong | Text layer with such a method | swiftui_unsupported | reported | `anti-aliasing None`, `anti-aliasing Strong` | swiftui-audit |
 | W23 | `swiftui.cpp` `reportTextOmissions` :1208-1220 | Glyph scale, baseline shift, leading, list marker, justification, alignment of several runs | Text runs with such attributes | swiftui_unsupported | reported | `glyph scale`, `baseline shift`, `leading`, `list marker`, `text justification`, `text alignment` | swiftui-audit |
+| W24 | `swiftui.cpp` `exportTo` (`saveImageAsset`) | The merged image, as the `merged` image asset | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`) | swiftui_kept, policy_swiftui | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | — |
 | G1 | `figma.cpp` `buildNode` :1010-1020 → `imageToBase64` :598 | Image layer pixels (linked image if available) embedded as base64 PNG | Every image layer | regression goldens `*.expects/figma`, figma_export_kept | kept (image layer / linked image) | — | — |
 | G2 | `figma.cpp` `reportOmissions` :1048, :1053 | Adjustment layer, or a layer kind with no node (nothing is emitted) | Adjustment layer / unknown layer type | figma_export_report | reported | `adjustment layer <Kind>`, `layer` | figma-audit |
 | G3 | `figma.cpp` `reportOmissions` :1060 | Blend modes Figma has no equivalent for (the node is kept) | Layer or group with such a blend mode | figma_export_report | reported | `blend mode <Name>`, `group blend mode <Name>` | figma-audit |
@@ -396,8 +397,6 @@ are not fallbacks and needed no removal:
   (see the table above). SwiftUI now emits it (swiftui_export_hint).
 - SwiftUI and Figma: what they cannot express is now reported by layer name and
   attribute (W4-W23, G2-G12); only `reportUnsupported` lines, no rasterization.
-- Q2, S10, L7, F11, R5: the "no layers" merged fallback also fires when layers
-  exist but none produced output (all hidden or skipped).
 
 ## Items that did the removals
 
@@ -419,7 +418,7 @@ are not fallbacks and needed no removal:
 
 Kept (allowed exceptions or not an image of a layer): B3, B4, Q2, Q4, Q5, Q6,
 Q12, Q15 (image), Q22, S10, S11 (image), S12, L7, L8, L9 (image), F6, F7,
-F9 (image), F10, F11, R3 (image), R4, R5, W1, G1, I1, T1, X1-X7.
+F9 (image), F10, F11, R3 (image), R4, R5, W1, W24, G1, I1, T1, X1-X7.
 
 ---
 
@@ -478,7 +477,7 @@ qml-clip-composite).
 | `reactnative.cpp` :2378 (`<name>_mask.png`, `outputLayerMask`) | X7 | kept | Layer mask pixels from the PSD (source data, not a baked look): `layerMask()` as grey, written unchanged; the default colour and the density are native SVG `Rect`s around it inside a react-native-svg `Mask` (rn-masks, commit 32646aa8). When the write fails, `layer mask` is reported |
 | `reactnative.cpp` :2449 (`saveLayerImage(image)`) | R3, R4 | kept | Image layer, and the image or shape layer a person marked as a Native Button's `imageSource` (hint-marked layer) |
 | `reactnative.cpp` :3194 (`merged.png`) | R5 | kept | Merged image of a PSD without layers |
-| `swiftui.cpp` :456 (`saveImageAsset`) | W1 | kept | Image layer / linked image |
+| `swiftui.cpp` :456 (`saveImageAsset`) | W1, W24 | kept | Image layer / linked image; merged image of a PSD without layers |
 | `figma.cpp` :426-427 (`imageToBase64`) | G1 | kept | Image layer pixels or linked image embedded in the Figma file |
 | `images.cpp` :166, :169, :174, :187 | I1 | kept | Image layers and linked images (the linked image, its PNG re-encode for unwritable formats, or the layer's own pixels), this exporter's purpose; the gradient overlay is left out and reported (I2) |
 | `tmpl/tmpl.cpp` :34 | T1 | kept | Template, not built |

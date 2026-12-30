@@ -1019,9 +1019,8 @@ void tst_PsdExporterSimilarity::writeReport(const QList<Result> &results) const
               "Scores are therefore lower than in reports made before this policy, "
               "and that is correct.\n\n";
     stream << "*baked* cells hold Photoshop's merged image as the whole document "
-              "(`merged.png`). That is the allowed exception for a PSD without layers; "
-              "the Slint, Flutter and LVGL exporters also write it when no layer produced "
-              "an element. Their similarity does not measure native feature support. "
+              "(`merged.png`). That is the allowed exception for a PSD without layers. "
+              "Their similarity does not measure native feature support. "
               "*partial* cells hold a `*_baked.*` image of single layers: no exporter should "
               "write one, so a non-zero count reveals a leftover fallback. "
               "QPsdView renders documents with adjustment layers or CMYK color from the "
