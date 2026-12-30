@@ -187,6 +187,9 @@ else
 fi
 echo "Report only:    ${report_only}"
 
+# A failed capture still gets a report, but the script exits non-zero
+capture_status=0
+
 if [[ "${report_only}" -eq 0 ]]; then
   echo "== Step 1/5: Host image generation (Image Data, QPsdView) =="
   run_cmd env -u QT_IM_MODULE "${qt_plugin_env[@]}" \
@@ -215,12 +218,14 @@ if [[ "${report_only}" -eq 0 ]]; then
   if [[ "${no_docker}" -eq 1 ]]; then
     echo "== Step 4/5: Local capture to PNG (QtQuick/Slint/Flutter/LVGL) =="
     build_lvgl_capture_harness
-    run_cmd "${repo_root}/docker/similarity/run_similarity.sh" "${source_id}" "${repo_root}"
+    run_cmd "${repo_root}/docker/similarity/run_similarity.sh" "${source_id}" "${repo_root}" \
+      || capture_status=$?
   else
     echo "== Step 4/5: Docker capture to PNG (QtQuick/Slint/Flutter/LVGL) =="
     ensure_docker_image
     run_cmd docker run --rm --user "$(id -u):$(id -g)" -v "${repo_root}:/workspace" "${docker_image}" \
-      /workspace/docker/similarity/run_similarity.sh "${source_id}" /workspace
+      /workspace/docker/similarity/run_similarity.sh "${source_id}" /workspace \
+      || capture_status=$?
   fi
 fi
 
@@ -234,3 +239,7 @@ run_cmd env -u QT_IM_MODULE "${qt_plugin_env[@]}" \
   "${similarity_test}" generateReport
 
 echo "Completed: ${docs_dir}/similarity_report_${source_id}.md"
+if [[ "${capture_status}" -ne 0 ]]; then
+  echo "Some captures failed (see FAILED lines above); the report is incomplete." >&2
+  exit "${capture_status}"
+fi

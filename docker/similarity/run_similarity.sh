@@ -111,6 +111,8 @@ capture_one() {
   local output="$2"
   local script="$3"
   mkdir -p "$(dirname "${output}")"
+  # An image left by an earlier run must not pass for this capture
+  rm -f "${output}"
   # timeout makes itself leader of a new process group (pgid == its pid) and
   # signals that group on expiry. Run it as a background job so its pid is
   # known, then SIGKILL the group afterwards: a child that ignores SIGTERM,
@@ -122,9 +124,10 @@ capture_one() {
   pid=$!
   wait "${pid}" || rc=$?
   kill -KILL -- "-${pid}" >/dev/null 2>&1 || true
-  if [[ "${rc}" -eq 0 ]]; then
+  if [[ "${rc}" -eq 0 && -s "${output}" ]]; then
     return 0
   fi
+  rm -f "${output}"
   if [[ "${rc}" -eq 124 || "${rc}" -eq 137 ]]; then
     echo "TIMEOUT: capture exceeded ${capture_timeout}s and was killed: ${input}" >&2
   fi
@@ -135,25 +138,41 @@ max_capture_jobs="${QTPSD_CAPTURE_JOBS:-8}"
 # Per-capture limit in seconds (timeout duration syntax is accepted too)
 capture_timeout="${QTPSD_CAPTURE_TIMEOUT:-120}"
 capture_kill_after="${QTPSD_CAPTURE_KILL_AFTER:-10}"
-fail_file="$(mktemp)"
-echo 0 > "${fail_file}"
-ok_file="$(mktemp)"
-echo 0 > "${ok_file}"
-orig_trap="$(trap -p EXIT | sed "s/^trap -- '//;s/' EXIT$//")"
-if [[ -n "${orig_trap}" ]]; then
-  trap "${orig_trap}; rm -f '${fail_file}' '${ok_file}'" EXIT
-else
-  trap "rm -f '${fail_file}' '${ok_file}'" EXIT
-fi
-
 run_capture() {
   local kind="$1" input="$2" output="$3" script="$4" rel="$5"
-  if capture_one "${input}" "${output}" "${script}"; then
-    flock "${ok_file}" bash -c "echo \$(( \$(cat '${ok_file}') + 1 )) > '${ok_file}'"
-  else
+  if ! capture_one "${input}" "${output}" "${script}"; then
     echo "FAILED: [${kind}] ${rel}" >&2
-    flock "${fail_file}" bash -c "echo \$(( \$(cat '${fail_file}') + 1 )) > '${fail_file}'"
+    return 1
   fi
+}
+
+# Captures are counted from the exit status of their own PIDs. A plain
+# `wait -n` also returns for other children (Xvfb, xcompmgr, the `find` of a
+# process substitution), which loses count of the captures.
+capture_pids=()
+total_ok=0
+total_fail=0
+
+# Reaps the finished captures, then returns once fewer than $1 are running
+wait_for_captures() {
+  local limit="$1" pid running
+  while :; do
+    running=()
+    for pid in ${capture_pids[@]+"${capture_pids[@]}"}; do
+      if kill -0 "${pid}" >/dev/null 2>&1; then
+        running+=("${pid}")
+      elif wait "${pid}"; then
+        total_ok=$((total_ok + 1))
+      else
+        total_fail=$((total_fail + 1))
+      fi
+    done
+    capture_pids=(${running[@]+"${running[@]}"})
+    if [[ "${#capture_pids[@]}" -lt "${limit}" ]]; then
+      return 0
+    fi
+    sleep 0.1
+  done
 }
 
 echo "Export root: ${export_root}"
@@ -169,15 +188,23 @@ export QML_VIEWER_BIN="${QML_VIEWER_BIN:-qml}"
 # Rasterize text natively: distance-field antialiasing differs visibly from
 # Photoshop's grayscale AA and dominates the diff on text-heavy designs
 export QML_DISABLE_DISTANCE_FIELD=1
-# ShaderEffect items show a stable placeholder frame until the shader is
-# compiled, which can fool the consecutive-identical-frame capture check
-# under load; wait it out before the first grab
+# qml2png.sh grabs only after a rendered frame; give async loading time to
+# settle before the first grab
 export QML_CAPTURE_DELAY=2
 # Enable Mesa software OpenGL (LLVMpipe) for ShaderEffect rendering in Xvfb
 export LIBGL_ALWAYS_SOFTWARE=1
 export QSG_RHI_BACKEND=opengl
 
-job_count=0
+# Create the Flutter template project before the parallel captures start:
+# otherwise they all wait for it inside their own per-capture timeout
+if [[ -n "$(find "${export_root}" -type f -path "*/Flutter/main_window.dart" -print -quit)" ]]; then
+  echo "Preparing the Flutter capture template"
+  if ! "${flutter_capture_script}" --prepare; then
+    echo "Failed to prepare the Flutter capture template" >&2
+    exit 1
+  fi
+fi
+
 for capture_args in \
   "QtQuick|MainWindow.ui.qml|${qtquick_output_root}|${qml_capture_script}" \
   "Slint|MainWindow.slint|${slint_output_root}|${slint_capture_script}" \
@@ -192,19 +219,14 @@ for capture_args in \
 
     echo "[${kind}] ${rel_no_ext}"
     run_capture "${kind}" "${input_path}" "${output_path}" "${script}" "${rel_no_ext}" &
-    job_count=$((job_count + 1))
-    if [[ "${job_count}" -ge "${max_capture_jobs}" ]]; then
-      wait -n 2>/dev/null || true
-      job_count=$((job_count - 1))
-    fi
+    capture_pids+=("$!")
+    wait_for_captures "${max_capture_jobs}"
   done < <(find "${export_root}" -type f -path "*/${kind}/${input_name}" | sort)
 done
-# Drain remaining capture jobs (don't use bare 'wait' — it blocks on Xvfb too)
-while [[ "${job_count}" -gt 0 ]]; do
-  wait -n 2>/dev/null || true
-  job_count=$((job_count - 1))
-done
+# Drain the remaining captures (not a bare 'wait': it blocks on Xvfb too)
+wait_for_captures 1
 
-total_ok="$(cat "${ok_file}")"
-total_fail="$(cat "${fail_file}")"
 echo "Captured ${total_ok} screenshots (${total_fail} failed)."
+if [[ "${total_fail}" -gt 0 ]]; then
+  exit 1
+fi
