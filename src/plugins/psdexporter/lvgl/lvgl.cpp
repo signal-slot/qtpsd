@@ -13,6 +13,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QHash>
 #include <QtCore/QProcess>
+#include <QtCore/QTemporaryDir>
 #include <QtCore/QTextStream>
 #include <QtCore/QtEndian>
 #include <QtCore/QtMath>
@@ -26,6 +27,7 @@
 #include <QtGui/QBrush>
 #include <QtGui/QConicalGradient>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QImageReader>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -1293,6 +1295,9 @@ private:
                           bool hasPen, bool isEllipse, Element *element) const;
     mutable bool usesVector = false; // LV_USE_VECTOR_GRAPHIC draws path shapes (saveHeader)
     bool outputImage(const QModelIndex &imageIndex, Element *element) const;
+    // An image too wide for one LVGL image as several lv_image tiles; false,
+    // leaving element untouched, when it is not split (see the definition)
+    bool outputImageTiles(const QModelIndex &imageIndex, const QPsdImageLayerItem *image, Element *element) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
     // The density and the feather of a flat shape's vector mask, composed
@@ -5921,12 +5926,113 @@ void QPsdExporterLvglPlugin::outputPixelBoxShadow(const QModelIndex &index, cons
         element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
 }
 
+// LVGL 9.4 keeps the row stride of an image in 16 bits: an ARGB8888 image
+// wider than this renders wrongly on any display
+static constexpr int lvglMaxImageWidth = 16383;
+
+// A wider image layer is cut into PNGs of at most lvglMaxImageWidth, each an
+// lv_image at its offset in a plain container at the layer's box: the same
+// pixels, only sliced. Not split, so left as outputImage() draws it and
+// reported as "image width over 16383 px": a rotated or scaled layer, and one
+// whose effects, vector mask, clipped layers, blur or multi-pass blend mode
+// need the layer as one object. A raster layer mask is already in the pixels.
+bool QPsdExporterLvglPlugin::outputImageTiles(const QModelIndex &imageIndex, const QPsdImageLayerItem *image,
+                                              Element *element) const
+{
+    // The size of the image saveLayerImage() writes
+    QSize size = image->image().size();
+    QSize source; // of the linked file of a placed layer
+    if (!image->linkedFile().type.isEmpty()) {
+        const QImage linked = image->linkedImage();
+        if (!linked.isNull())
+            size = source = linked.size();
+    }
+    if (imageScaling) {
+        size.scale(QSize(image->rect().width() * horizontalScale, image->rect().height() * verticalScale),
+                   Qt::KeepAspectRatio);
+    }
+    if (size.width() <= lvglMaxImageWidth)
+        return false;
+
+    const auto effects = lvglLayerEffects(image);
+    const bool oneColorOverlayAtMost = std::all_of(effects.cbegin(), effects.cend(), [](LvglEffect effect) {
+        return effect == LvglEffect::ColorOverlay; // image recolor, per pixel
+    });
+    const auto blend = nativeBlendMode(imageIndex).recipe;
+    // The tiles are placed pixel for pixel in the layer's box
+    const bool splittable = size == image->rect().size()
+        && (source.isEmpty() || !lvglPlacedTransform(image, source).placed)
+        && oneColorOverlayAtMost && !(image->border() && image->border()->isEnable())
+        && image->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None
+        && image->layerBlur() <= 0 && clippedLayers(imageIndex).isEmpty()
+        && (blend == BlendForm::None || blend == BlendForm::Single);
+
+    // The whole image goes to a scratch directory: only the tiles are exported
+    QImage whole;
+    QTemporaryDir scratch;
+    if (splittable && scratch.isValid()) {
+        imageStore = QPsdImageStore(QDir(scratch.path()), "images"_L1);
+        const QString name = saveLayerImage(image, LayerImageEffects::OmitInnerEffectsDrawnNatively);
+        // Qt refuses to read very large images by default
+        const int limit = QImageReader::allocationLimit();
+        QImageReader::setAllocationLimit(0);
+        if (!name.isEmpty())
+            whole.load(scratch.filePath("images/"_L1 + name));
+        QImageReader::setAllocationLimit(limit);
+        imageStore = QPsdImageStore(dir, "images"_L1);
+    }
+    if (whole.isNull()) {
+        reportUnsupported(image, u"image width over %1 px"_s.arg(lvglMaxImageWidth));
+        return false;
+    }
+
+    element->type = "lv_obj";
+    if (!outputBase(imageIndex, element))
+        return false;
+    Element tile;
+    tile.type = "lv_image";
+    // The layer opacity and color overlay go on each tile, which do not overlap
+    recolorImage(image, &tile);
+    if (element->attributes.contains("style_opa"))
+        tile.attributes.insert("style_opa", element->attributes.take("style_opa"));
+    element->attributes.insert("style_bg_opa", "0");
+    element->attributes.insert("style_border_width", "0");
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("style_radius", "0");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->attributes.insert("scrollable", "false");
+    element->attributes.insert("clickable", "false"); // as an lv_image
+
+    for (int x = 0; x < whole.width(); x += lvglMaxImageWidth) {
+        const int width = qMin(lvglMaxImageWidth, whole.width() - x);
+        // Equal names get the image store's _N suffix, equal tiles one file
+        const QString name = imageStore.save(imageFileName(image->name(), "PNG"_L1),
+                                             whole.copy(x, 0, width, whole.height()), "PNG");
+        if (name.isEmpty()) {
+            reportUnsupported(image, u"layer image"_s);
+            continue;
+        }
+        const QString imageName = QFileInfo(name).completeBaseName();
+        const bool known = std::any_of(exportedImages.cbegin(), exportedImages.cend(),
+                                       [&](const auto &pair) { return pair.first == imageName; });
+        if (!known)
+            exportedImages.append(qMakePair(imageName, name));
+        outputRect(QRect(x, 0, width, whole.height()), &tile);
+        tile.attributes.insert("src", imageName);
+        element->children.append(tile);
+    }
+    drawn.layerImage = true;
+    return true;
+}
+
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
     // The layer image with its layer mask, gradient and fill opacity; the satin
     // and inner glow are drawn or reported here (outputInnerEffects, reportOmissions)
     imageStore = QPsdImageStore(dir, "images"_L1);
+    if (outputImageTiles(imageIndex, image, element))
+        return true;
     // A gradient overlay drawn natively over the pixels is not reported
     const PixelGradientOverlay overlay = pixelGradientOverlay(image);
     const QString name = saveLayerImage(image, overlay.gradient
