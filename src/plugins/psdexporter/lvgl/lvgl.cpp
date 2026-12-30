@@ -1284,8 +1284,20 @@ private:
     bool outputTextParts(const QModelIndex &textIndex, const QList<int> &indents, Element *element) const;
     // Text whose runs differ in size, color, letter space or decoration:
     // an lv_spangroup with one span (child "lv_span") per run
-    void outputTextSpans(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
+    void outputTextSpans(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs,
                          const QRect &rect, Element *element) const;
+    // How far the slant of faux italic reaches out of the text's lines, px: to
+    // the left below the base line, to the right above it; 0 when none is drawn
+    struct SlantRoom {
+        int left = 0;
+        int right = 0;
+    };
+    SlantRoom slantRoom(const QList<QPsdTextLayerItem::Run> &runs) const;
+    // Shows what the slant draws beside the box of an lv_spangroup
+    void addSlantRoom(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
+                      Element *element) const;
+    // A box that shows nothing but its children, and those only inside it
+    void outputPlainBox(const QRect &rect, Element *element) const;
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     mutable bool usesWarpText = false; // the <base>_warp_text helper is emitted (saveSource)
     mutable QString sourceBaseName; // baseName of the source being written (saveSource)
@@ -1553,16 +1565,42 @@ private:
         FontMetrics metrics;
     };
     RunFont runFont(const QPsdTextLayerItem::Run &run) const;
-    // A span's font with Photoshop's baseline shift: a wrapper lv_font_t
-    // that draws the glyphs of base (a fontExpression value) shift px higher
-    // (saveSource); the style_text_font value "shifted <variable>"
+    // A run's font as Photoshop draws it: a wrapper lv_font_t around base (a
+    // fontExpression value) that passes the glyphs' coverage through a table
+    // (glyphTable), slants them (faux italic) and draws them shift px higher
+    // (baseline shift) (saveSource); the style_text_font value
+    // "shifted <variable>". One wrapper does all three: its glyphs carry the
+    // wrapper as their font, so a wrapper of a wrapper would not find its own.
     struct ShiftedFont {
         QString variable;   // C variable of the wrapper's lv_font_t pointer
         QString base;       // style_text_font value of the font it wraps
         int shift = 0;      // px, positive = up
+        bool slant = false; // Photoshop's faux italic
+        int table = -1;     // index in glyphTables, -1 for none
+        int right = 0;      // px the glyphs are moved to the right (addSlantRoom)
     };
     mutable QList<ShiftedFont> shiftedFonts;
-    QString shiftedFont(const QString &baseValue, int shift) const;
+    // baseValue itself when the wrapper would change nothing
+    QString shiftedFont(const QString &baseValue, int shift, bool slant, int table, int right = 0) const;
+    // fontValue with its glyphs moved right px to the right
+    QString movedFont(const QString &fontValue, int right) const;
+    // The font of a text's drop shadow copies: without the text gamma, which
+    // depends on the text's own colors
+    QString shadowFont(const QString &fontValue) const;
+    // Coverage tables (256 entries) of the wrapper fonts, one per different
+    // table
+    struct GlyphTable {
+        QByteArray values;
+        QString note;       // what it stands for, a comment in the C source
+        bool threshold = false; // anti-aliasing None, not the text gamma
+    };
+    mutable QList<GlyphTable> glyphTables;
+    // The table for the glyphs of run, drawn with font in color on backdrop;
+    // -1 when none applies (see the definition)
+    int glyphTable(const QPsdTextLayerItem *text, const QPsdTextLayerItem::Run &run, const RunFont &font,
+                   const QColor &color, const std::optional<QColor> &backdrop) const;
+    // The one opaque color beneath the whole text, nullopt when there is none
+    std::optional<QColor> flatBackdrop(const QModelIndex &textIndex) const;
     QString imageSourcePath(const QString &imageName) const;
     void emitGradient(QTextStream &out, const GradientDef &grad) const;
     void emitElement(QTextStream &out, const Element &element, const QString &parentVar,
@@ -1585,6 +1623,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
     shiftedFonts.clear();
+    glyphTables.clear();
 
     ExportData exports;
 
@@ -3712,8 +3751,63 @@ static int lvglBaselineShift(const QPsdTextLayerItem::Run &run)
     return qRound(run.baselineShift);
 }
 
-// Runs that differ in size, color, letter space, decoration or baseline
-// shift, and Small Caps runs with lower-case letters, need an lv_spangroup
+// Photoshop's text gamma. Photoshop does not blend the anti-aliased edges of
+// text linearly in the document's color space but at gamma 1.45: the color
+// for coverage c of the text color f on the backdrop b is
+//   enc((c * lin(f)^(1/1.45) + (1 - c) * lin(b)^(1/1.45))^1.45)
+// with the sRGB decoding lin and encoding enc. LVGL blends linearly,
+// b + a * (f - b), so the coverage a that gives this color is
+// (color - b) / (f - b), here the least squares fit over R, G and B. Dark
+// text on white becomes lighter by it. Measured on the Photoshop composites of
+// psd-zoo text/: align_center 93.11 to 97.71, anti_alias_sharp 93.06 to 99.33.
+static QByteArray lvglTextGammaTable(const QColor &text, const QColor &backdrop)
+{
+    constexpr double gamma = 1.45;
+    const auto lin = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    const auto enc = [](double v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055; };
+    const std::array<double, 3> f = { text.red() / 255.0, text.green() / 255.0, text.blue() / 255.0 };
+    const std::array<double, 3> b = { backdrop.red() / 255.0, backdrop.green() / 255.0, backdrop.blue() / 255.0 };
+    double norm = 0;
+    for (int i = 0; i < 3; ++i)
+        norm += (f[i] - b[i]) * (f[i] - b[i]);
+    QByteArray table(256, Qt::Uninitialized);
+    for (int c = 0; c < 256; ++c) {
+        const double coverage = c / 255.0;
+        double a = coverage;
+        if (norm > 0) {
+            double sum = 0;
+            for (int i = 0; i < 3; ++i) {
+                const double mixed = coverage * std::pow(lin(f[i]), 1 / gamma)
+                    + (1 - coverage) * std::pow(lin(b[i]), 1 / gamma);
+                sum += (enc(std::pow(mixed, gamma)) - b[i]) * (f[i] - b[i]);
+            }
+            a = sum / norm;
+        }
+        table[c] = char(qBound(0, qRound(a * 255), 255));
+    }
+    return table;
+}
+
+// A width, px, no line of the runs' text reaches, so that none is broken: the
+// box of the text is no measure for it where a rotation, a scale or the
+// vertical direction of the text is left out or drawn as a transform.
+static int lvglUnbrokenWidth(const QList<QPsdTextLayerItem::Run> &runs, bool ownFont)
+{
+    constexpr qreal widestGlyph = 1.25; // of the font size
+    qreal widest = 0;
+    qreal width = 0;
+    for (const auto &run : runs) {
+        const qreal advance = widestGlyph * run.font.pointSizeF() + qMax(0, lvglRunLetterSpace(run, ownFont));
+        for (const QChar c : run.text) {
+            width = c == u'\n' ? 0 : width + advance;
+            widest = qMax(widest, width);
+        }
+    }
+    return qCeil(widest);
+}
+
+// Runs that differ in size, color, letter space, decoration, baseline shift
+// or drawn slant, and Small Caps runs with lower-case letters, need an lv_spangroup
 // (LV_USE_SPAN) with one styled span per run; runs of one style are one
 // lv_label. Runs of white space alone (paragraph ends) do not count.
 static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs, bool ownFont)
@@ -3732,7 +3826,8 @@ static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs, bool ow
         }
         if (run.font.pointSizeF() != first->font.pointSizeF() || run.color != first->color
             || lvglRunLetterSpace(run, ownFont) != lvglRunLetterSpace(*first, ownFont)
-            || run.underline != first->underline || run.strikethrough != first->strikethrough) {
+            || run.underline != first->underline || run.strikethrough != first->strikethrough
+            || (ownFont && run.fauxItalic != first->fauxItalic)) {
             return true;
         }
     }
@@ -3803,9 +3898,9 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
             omit(u"font style italic"_s);
         if (run.fauxBold)
             omit(u"faux bold"_s);
-        // LVGL's software renderer does not draw skewed layers
-        // (style_transform_skew_x), so the slant is left out
-        if (run.fauxItalic)
+        // The glyphs of the run's own font file are slanted by the font
+        // wrapper (shiftedFont); a built-in Montserrat is not
+        if (run.fauxItalic && !face.isValid())
             omit(u"faux italic"_s);
         // Small caps are spans of capitals at lvglSmallCapsRatio of the size
         // (outputTextSpans), drawn at the nearest whole pixel size
@@ -3971,11 +4066,20 @@ static QList<int> lvglListIndents(const QPsdTextLayerItem *text, bool transforme
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    const auto hint = model()->layerHint(textIndex);
     // On every return: the element is finished, rotate and scale it
     struct TransformAtEnd {
         const QPsdExporterLvglPlugin *plugin; const QPsdTextLayerItem *text; Element *element;
-        ~TransformAtEnd() { plugin->applyTextTransform(text, element); }
-    } transformAtEnd { this, text, element };
+        bool room;
+        ~TransformAtEnd()
+        {
+            plugin->applyTextTransform(text, element);
+            if (room)
+                plugin->addSlantRoom(text, text->runs(), element);
+        }
+    // The touch area of an interactive layer takes the place of its text
+    // (traverseTree) and is exactly its box: no room beside it
+    } transformAtEnd { this, text, element, !(hint.interactive && !toSnakeCase(hint.id).isEmpty()) };
 
     reportTextOmissions(text);
 
@@ -4068,6 +4172,7 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
                 attrs.remove("style_opa"_L1);
                 attrs.insert("x", QString::number(attrs.value("x"_L1).toInt() + indents.at(start)));
                 attrs.insert("y", QString::number(attrs.value("y"_L1).toInt() + qRound(partOffset)));
+                addSlantRoom(text, partRuns, &part);
                 parts.append(part);
             }
         }
@@ -4075,7 +4180,8 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
     }
 
     // The container covers the parts: as wide as a centered label's box
-    // (outputText) from the text's left edge, as high as the parts reach
+    // (outputText) from the text's left edge, as high as the parts reach. It
+    // clips them: the slant of the first glyphs gets its room.
     const QRect rect = computeTextBounds(text);
     int top = rect.y();
     int bottom = rect.y() + rect.height();
@@ -4085,16 +4191,13 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
         bottom = qMax(bottom, y + part.attributes.value("height"_L1).toInt());
     }
     element->type = "lv_obj";
-    if (!outputBase(textIndex, element, QRect(rect.x(), top, rect.width() * 2, bottom - top)))
+    const int left = rect.x() - slantRoom(text->runs()).left;
+    const QRect box(left, top, rect.x() + rect.width() * 2 - left, bottom - top);
+    if (!outputBase(textIndex, element, box))
         return false;
-    element->attributes.insert("style_bg_opa", "0");
-    element->attributes.insert("style_border_width", "0");
-    element->attributes.insert("style_pad_all", "0");
-    element->attributes.insert("style_radius", "0");
-    element->attributes.insert("scrollbar_mode", "off");
-    element->attributes.insert("scrollable", "false");
+    outputPlainBox(box, element);
     for (Element &part : parts) {
-        part.attributes.insert("x", QString::number(part.attributes.value("x"_L1).toInt() - rect.x()));
+        part.attributes.insert("x", QString::number(part.attributes.value("x"_L1).toInt() - left));
         part.attributes.insert("y", QString::number(part.attributes.value("y"_L1).toInt() - top));
         element->children.append(part);
     }
@@ -4117,7 +4220,7 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
         const QRect rect = computeTextBounds(text);
         if (!outputBase(textIndex, element, rect))
             return false;
-        outputTextSpans(text, runs, rect, element);
+        outputTextSpans(textIndex, runs, rect, element);
         return true;
     }
 
@@ -4170,7 +4273,9 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
     }
 
     const RunFont labelFont = runFont(firstRun);
-    element->attributes.insert("style_text_font", labelFont.value);
+    element->attributes.insert("style_text_font",
+                               shiftedFont(labelFont.value, 0, firstRun.fauxItalic,
+                                           glyphTable(text, firstRun, labelFont, color, flatBackdrop(textIndex))));
 
     // Letter space in px, as Photoshop's tracking (and All Caps' capital
     // spacing, lvglCapsSpacing)
@@ -4201,13 +4306,20 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
     // so point text keeps its lines and gets room to grow on the side its
     // alignment leaves free.
     if (text->textType() != QPsdTextLayerItem::TextType::ParagraphText) {
-        element->attributes.insert("long_mode", "LV_LABEL_LONG_MODE_CLIP"_L1);
+        // A label clips at its box in this mode. The slant of faux italic
+        // reaches out of it on the sides where the box ends with the text:
+        // such a label wraps instead, which draws beyond the sides, and is
+        // wide enough for its lines.
+        const bool slanted = align != "center"_L1 && slantRoom(runs).right > 0;
+        element->attributes.insert("long_mode", slanted ? "LV_LABEL_LONG_MODE_WRAP"_L1 : "LV_LABEL_LONG_MODE_CLIP"_L1);
         if (align == "center"_L1) {
             element->attributes.insert("x", QString::number(rect.x() - rect.width() / 2));
             element->attributes.insert("width", QString::number(rect.width() * 2));
         } else if (align == "right"_L1) {
-            element->attributes.insert("x", QString::number(rect.x() - rect.width()));
-            element->attributes.insert("width", QString::number(rect.width() * 2));
+            const int width = slanted ? qMax(rect.width() * 2, lvglUnbrokenWidth(runs, ttfFace(firstRun.font).isValid()))
+                                      : rect.width() * 2;
+            element->attributes.insert("x", QString::number(rect.x() + rect.width() - width));
+            element->attributes.insert("width", QString::number(width));
         } else {
             element->attributes.insert("width", "LV_SIZE_CONTENT"_L1);
         }
@@ -4240,9 +4352,10 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
 // position and wrapping as outputText does for a label); every span carries
 // its run's color, Montserrat size, letter space and decoration. A span
 // keeps the line breaks of its run: the group does not break between spans.
-void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
+void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs,
                                              const QRect &rect, Element *element) const
 {
+    const auto *text = static_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     usesSpans = true;
 
     // The runs' text, without the white space before the first glyph and
@@ -4297,7 +4410,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
             color = QColor(mix(color.red(), overlayColor.red()), mix(color.green(), overlayColor.green()),
                            mix(color.blue(), overlayColor.blue()));
         }
-        return u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+        return color;
     };
 
     element->attributes.insert("style_text_font", groupFont.value);
@@ -4335,6 +4448,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
             start = end;
         }
     }
+    const std::optional<QColor> backdrop = flatBackdrop(textIndex);
     // Baseline shift: the span's glyphs drawn higher by a shifted font
     // (shiftedFont); the group gets room for them above and below its lines
     int shiftUp = 0;
@@ -4361,13 +4475,15 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         Element span;
         span.type = "lv_span";
         span.attributes.insert("text", piece);
-        span.attributes.insert("style_text_color", glyphColor(run.color));
+        const QColor color = glyphColor(run.color);
+        span.attributes.insert("style_text_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
         // A translucent run color: the span's own text opacity replaces
         // the group's
         if (run.color.alpha() < 255)
             span.attributes.insert("style_text_opa", QString::number(qRound(textAlpha * run.color.alpha())));
         const int shift = shiftDrawn ? lvglBaselineShift(run) : 0;
-        span.attributes.insert("style_text_font", shift != 0 ? shiftedFont(spanFont.value, shift) : spanFont.value);
+        span.attributes.insert("style_text_font", shiftedFont(spanFont.value, shift, run.fauxItalic,
+                                                              glyphTable(text, run, spanFont, color, backdrop)));
         shiftUp = qMax(shiftUp, shift);
         shiftDown = qMax(shiftDown, -shift);
         if (const int ls = lvglRunLetterSpace(run, ttfFace(run.font).isValid()); ls != 0)
@@ -4412,6 +4528,11 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         } else if (align == "right"_L1) {
             element->attributes.insert("x", QString::number(rect.x() - rect.width()));
             element->attributes.insert("width", QString::number(rect.width() * 2));
+        } else if (slantRoom(runs).right > 0) {
+            // The group clips at its width: room for the slant of the last
+            // glyph after the widest line
+            element->attributes.insert("width", QString::number(
+                qMax(rect.width() * 2, lvglUnbrokenWidth(runs, true) + slantRoom(runs).right)));
         } else {
             element->attributes.insert("width", "LV_SIZE_CONTENT"_L1);
         }
@@ -4436,6 +4557,102 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QPsdTextLayerItem *text, cons
         if (shiftDown > 0)
             attrs.insert("style_pad_bottom", QString::number(shiftDown));
     }
+}
+
+QPsdExporterLvglPlugin::SlantRoom QPsdExporterLvglPlugin::slantRoom(const QList<QPsdTextLayerItem::Run> &runs) const
+{
+    constexpr qreal slant = 0.17633; // as the generated <base>_slant()
+    SlantRoom room;
+    for (const auto &run : runs) {
+        if (!run.fauxItalic || run.text.trimmed().isEmpty())
+            continue;
+        const RunFont font = runFont(run);
+        if (!font.value.startsWith("ttf "_L1))
+            continue;
+        // One more pixel for the row's part of a pixel
+        room.left = qMax(room.left, qCeil(slant * font.metrics.baseLine) + 1);
+        room.right = qMax(room.right, qCeil(slant * (font.metrics.lineHeight - font.metrics.baseLine)) + 1);
+    }
+    return room;
+}
+
+void QPsdExporterLvglPlugin::outputPlainBox(const QRect &rect, Element *element) const
+{
+    element->type = "lv_obj";
+    outputRect(rect, element);
+    element->attributes.insert("style_bg_opa", "0");
+    element->attributes.insert("style_border_width", "0");
+    element->attributes.insert("style_pad_all", "0");
+    element->attributes.insert("style_radius", "0");
+    element->attributes.insert("scrollbar_mode", "off");
+    element->attributes.insert("scrollable", "false");
+}
+
+// An lv_spangroup clips its glyphs at the width it breaks its lines at, so it
+// cannot be given room for the slant without moving the text or its line
+// breaks. What the slant draws beside the group is shown by strips: a box as
+// wide as the slant reaches, next to the group's edge, that clips a copy of the
+// group. The copy lies inside the strip's side of the group with its glyphs
+// moved back by as much (movedFont), so that both draw the same text and each
+// pixel is drawn once. Only on the sides where the text can end at the group's
+// edge: both in paragraph text, the aligned one in point text (outputTextSpans).
+void QPsdExporterLvglPlugin::addSlantRoom(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs,
+                                          Element *element) const
+{
+    if (element->type != "lv_spangroup"_L1)
+        return;
+    SlantRoom room = slantRoom(runs);
+    if (text->textType() != QPsdTextLayerItem::TextType::ParagraphText) {
+        const QString align = element->attributes.value("style_text_align"_L1);
+        if (align == "center"_L1 || align == "right"_L1)
+            room.left = 0;
+        if (align != "right"_L1)
+            room.right = 0;
+    }
+    if (room.left == 0 && room.right == 0)
+        return;
+
+    const auto value = [&](QLatin1StringView key) { return element->attributes.value(key).toInt(); };
+    const QRect group(value("x"_L1), value("y"_L1), value("width"_L1), value("height"_L1));
+    Element container;
+    container.id = element->id;
+    element->id.clear();
+    outputPlainBox(group.adjusted(-room.left, 0, room.right, 0), &container);
+    container.attributes.insert("clickable", "false");
+    // The opacity and the transform are the whole text's
+    for (const QString &key : element->attributes.keys()) {
+        if (key.startsWith("style_opa"_L1) || key.startsWith("style_transform_"_L1))
+            container.attributes.insert(key, element->attributes.take(key));
+    }
+    if (container.attributes.contains("style_transform_pivot_x"_L1)) {
+        container.attributes.insert("style_transform_pivot_x",
+            QString::number(container.attributes.value("style_transform_pivot_x"_L1).toInt() + room.left));
+    }
+    element->attributes.insert("x", QString::number(room.left));
+    element->attributes.insert("y", "0");
+    container.children.append(*element);
+
+    // move: px from the group to its copy
+    const auto addStrip = [&](int x, int width, int move) {
+        Element strip;
+        outputPlainBox(QRect(x, 0, width, group.height()), &strip);
+        strip.attributes.insert("clickable", "false");
+        strip.note = u"the slant beside the span group"_s;
+        Element copy = *element;
+        copy.attributes.insert("x", QString::number(room.left + move - x));
+        for (Element &span : copy.children) {
+            span.attributes.insert("style_text_font", movedFont(span.attributes.value("style_text_font"_L1), -move));
+            // The lines are not slanted, the group shows them whole
+            span.attributes.remove("style_text_decor"_L1);
+        }
+        strip.children.append(copy);
+        container.children.append(strip);
+    };
+    if (room.left > 0)
+        addStrip(0, room.left, -room.left);
+    if (room.right > 0)
+        addStrip(room.left + group.width(), room.right, room.right);
+    *element = container;
 }
 
 // A shape layer is always a native lv_obj: a rectangle, a rounded rectangle
@@ -5252,6 +5469,11 @@ void QPsdExporterLvglPlugin::outputShadowObjects(const QModelIndex &index, Eleme
         // A stroke drawn as an outline lies around the box
         const int outline = qMax(0, value("style_outline_width"_L1) + value("style_outline_pad"_L1));
         box.adjust(-outline, -outline, outline, outline);
+        // The slant of a label's glyphs reaches out of its box
+        if (e.type == "lv_label"_L1) {
+            const SlantRoom room = slantRoom(static_cast<const QPsdTextLayerItem *>(item)->runs());
+            box.adjust(-room.left, 0, room.right, 0);
+        }
         if (!e.attributes.contains("style_shadow_width"_L1))
             return box;
         const int grow = value("style_shadow_width"_L1) / 2 + value("style_shadow_spread"_L1) + 1;
@@ -5337,6 +5559,8 @@ bool QPsdExporterLvglPlugin::textShadowObjects(const QPsdTextLayerItem *text, co
             e->attributes.insert("style_text_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
         if (e->type == "lv_label"_L1 || e->type == "lv_spangroup"_L1)
             e->attributes.insert("style_text_opa", QString::number(opa));
+        if (e->attributes.contains("style_text_font"_L1))
+            e->attributes.insert("style_text_font", shadowFont(e->attributes.value("style_text_font"_L1)));
         for (Element &child : e->children)
             recolor(&child);
     };
@@ -6769,7 +6993,7 @@ QString QPsdExporterLvglPlugin::fontExpression(const QString &fontValue)
     // "ttf <variable>": a font loaded by TinyTTF (runFont, saveSource)
     if (parts.size() == 2 && parts.at(0) == "ttf"_L1)
         return parts.at(1);
-    // "shifted <variable>": a font with a baseline shift (shiftedFont)
+    // "shifted <variable>": a wrapped font (shiftedFont)
     if (parts.size() == 2 && parts.at(0) == "shifted"_L1)
         return parts.at(1);
     int size = 14;
@@ -6929,14 +7153,27 @@ QPsdExporterLvglPlugin::RunFont QPsdExporterLvglPlugin::runFont(const QPsdTextLa
     return { "ttf "_L1 + variable, face.metrics(size) };
 }
 
-// LVGL lays the spans of a line out on one baseline (lv_span.c) and has no
-// per-span offset. The glyphs stand where the font's glyph descriptor puts
-// them (ofs_y), so a span is shifted by a font that wraps its own: the same
-// glyphs, bitmaps and advances, each one shift px higher (saveSource).
-QString QPsdExporterLvglPlugin::shiftedFont(const QString &baseValue, int shift) const
+// LVGL draws a glyph where the font's glyph descriptor puts it and with the
+// coverage of the font's bitmap, so what a style cannot say about the glyphs
+// is said by a font that wraps the run's own (saveSource):
+// - Photoshop's text gamma or, for anti-aliasing None, a threshold, as a
+//   table for the coverage of a font file's glyphs (glyphTable)
+// - faux italic: the rows of the bitmap moved sideways. Only for a font file
+//   (TinyTTF has a bitmap of its own to read from); a built-in Montserrat is
+//   written into the buffer LVGL draws from and stays upright, reported
+// - baseline shift of a span, which LVGL lays out on one baseline with the
+//   others of its line: the glyphs shift px higher
+// - the strips beside a slanted span group (addSlantRoom): the glyphs moved
+//   sideways
+QString QPsdExporterLvglPlugin::shiftedFont(const QString &baseValue, int shift, bool slant, int table,
+                                            int right) const
 {
+    slant = slant && baseValue.startsWith("ttf "_L1);
+    if (shift == 0 && !slant && table < 0 && right == 0)
+        return baseValue;
     for (const ShiftedFont &font : std::as_const(shiftedFonts)) {
-        if (font.base == baseValue && font.shift == shift)
+        if (font.base == baseValue && font.shift == shift && font.slant == slant && font.table == table
+            && font.right == right)
             return "shifted "_L1 + font.variable;
     }
     QString stem;
@@ -6944,12 +7181,101 @@ QString QPsdExporterLvglPlugin::shiftedFont(const QString &baseValue, int shift)
         stem += (c.unicode() < 128 && c.isLetterOrNumber()) ? c : QChar(u'_');
     while (stem.startsWith(u'_'))
         stem.remove(0, 1);
-    QString variable = u"shifted_%1_%2%3"_s.arg(stem, shift < 0 ? "down"_L1 : "up"_L1).arg(qAbs(shift));
+    QString variable = "shifted_"_L1 + stem;
+    if (shift != 0)
+        variable += u"_%1%2"_s.arg(shift < 0 ? "down"_L1 : "up"_L1).arg(qAbs(shift));
+    if (slant)
+        variable += "_slant"_L1;
+    if (table >= 0)
+        variable += u"_ink%1"_s.arg(table);
+    if (right != 0)
+        variable += u"_%1%2"_s.arg(right < 0 ? "left"_L1 : "right"_L1).arg(qAbs(right));
     while (std::any_of(shiftedFonts.cbegin(), shiftedFonts.cend(), [&](const ShiftedFont &font) {
                return font.variable == variable; }))
         variable += u'_';
-    shiftedFonts.append({ variable, baseValue, shift });
+    shiftedFonts.append({ variable, baseValue, shift, slant, table, right });
     return "shifted "_L1 + variable;
+}
+
+QString QPsdExporterLvglPlugin::movedFont(const QString &fontValue, int right) const
+{
+    for (const ShiftedFont &font : std::as_const(shiftedFonts)) {
+        if (fontValue == "shifted "_L1 + font.variable) {
+            const ShiftedFont f = font; // shiftedFont appends to the list
+            return shiftedFont(f.base, f.shift, f.slant, f.table, f.right + right);
+        }
+    }
+    return shiftedFont(fontValue, 0, false, -1, right);
+}
+
+QString QPsdExporterLvglPlugin::shadowFont(const QString &fontValue) const
+{
+    for (const ShiftedFont &font : std::as_const(shiftedFonts)) {
+        if (fontValue != "shifted "_L1 + font.variable)
+            continue;
+        if (font.table < 0 || glyphTables.at(font.table).threshold)
+            return fontValue;
+        const ShiftedFont f = font; // shiftedFont appends to the list
+        return shiftedFont(f.base, f.shift, f.slant, -1, f.right);
+    }
+    return fontValue;
+}
+
+// The table is for glyphs that otherwise have Photoshop's ink. It is left out,
+// measured on the Photoshop composites of psd-zoo, for
+// - the built-in Montserrat, whose glyphs are not Photoshop's: 12 of the 67
+//   text/ files lose more than 0.1 points by it (align_center 90.73 to 90.16)
+// - warped text, whose glyphs LVGL turns and scales one by one: that alone
+//   leaves it with 2 to 40 % less ink than Photoshop's (text_warp/fish 94.29,
+//   92.42 with the table)
+// - large glyphs, whose edges hardly count: LVGL's ink is 7 % over
+//   Photoshop's at 36 px, 3 % at 72 px and 2.5 % at 100 px, where the table
+//   removes it, but 1 % under it at 200 px (document/resolution_600dpi 99.72,
+//   99.55 with the table). No file has a size in between.
+int QPsdExporterLvglPlugin::glyphTable(const QPsdTextLayerItem *text, const QPsdTextLayerItem::Run &run,
+                                       const RunFont &font, const QColor &color,
+                                       const std::optional<QColor> &backdrop) const
+{
+    constexpr qreal largestGammaSize = 150;
+    if (!font.value.startsWith("ttf "_L1) || text->isWarped())
+        return -1;
+    GlyphTable table;
+    if (text->antiAliasMethod() == QPsdTextLayerItem::AntiAliasMethod::None) {
+        table.values = QByteArray(128, '\0') + QByteArray(128, '\xff');
+        table.note = u"anti-aliasing None"_s;
+        table.threshold = true;
+    } else if (run.font.pointSizeF() > largestGammaSize) {
+        return -1;
+    } else {
+        // An unknown backdrop is taken as the one the text is readable on
+        const QColor b = backdrop.value_or(qGray(color.rgb()) < 128 ? QColor(Qt::white) : QColor(Qt::black));
+        if ((b.rgb() & 0xFFFFFF) == (color.rgb() & 0xFFFFFF))
+            return -1;
+        table.values = lvglTextGammaTable(color, b);
+        table.note = u"Photoshop's text gamma for 0x%1 on 0x%2"_s
+                         .arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')).arg(b.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+    }
+    for (qsizetype i = 0; i < glyphTables.size(); ++i) {
+        if (glyphTables.at(i).values == table.values)
+            return int(i);
+    }
+    glyphTables.append(table);
+    return int(glyphTables.size()) - 1;
+}
+
+std::optional<QColor> QPsdExporterLvglPlugin::flatBackdrop(const QModelIndex &textIndex) const
+{
+    const auto *text = static_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    const QImage backdrop = backdropComposite(textIndex, computeTextBounds(text) & QRect(QPoint(0, 0), canvasSize()));
+    if (backdrop.isNull())
+        return std::nullopt;
+    const QRgb color = backdrop.pixel(0, 0);
+    for (int y = 0; y < backdrop.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(backdrop.constScanLine(y));
+        if (std::any_of(line, line + backdrop.width(), [&](QRgb p) { return p != color; }))
+            return std::nullopt;
+    }
+    return QColor(color);
 }
 
 QString QPsdExporterLvglPlugin::imageSourcePath(const QString &imageName) const
@@ -7343,34 +7669,127 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
         out << "    return fallback;\n";
         out << "}\n";
     }
+    for (qsizetype i = 0; i < glyphTables.size(); ++i) {
+        const GlyphTable &table = glyphTables.at(i);
+        out << "\n/* Glyph coverage: " << table.note << " */\n";
+        out << "static const uint8_t " << baseName << "_ink" << i << "[256] = {";
+        for (int c = 0; c < table.values.size(); ++c)
+            out << (c % 16 == 0 ? "\n    "_L1 : " "_L1) << int(uchar(table.values.at(c))) << ",";
+        out << "\n};\n";
+    }
     if (!shiftedFonts.isEmpty()) {
-        // Baseline shift of a span (shiftedFont): the base font's glyphs,
-        // each `shift` px higher (negative: lower)
-        out << "\n/* A font that draws the glyphs of `base` `shift` px above its base line\n";
-        out << " * (Photoshop's baseline shift of a span) */\n";
-        out << "typedef struct {\n";
-        out << "    lv_font_t font;\n";
-        out << "    const lv_font_t * base;\n";
-        out << "    int32_t shift;\n";
-        out << "} " << baseName << "_shifted_font_t;\n\n";
-        out << "static bool " << baseName << "_shifted_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * dsc,\n";
-        out << "                                  uint32_t letter, uint32_t letter_next)\n";
-        out << "{\n";
-        out << "    const " << baseName << "_shifted_font_t * shifted = (const " << baseName << "_shifted_font_t *)font;\n";
-        out << "    if (!shifted->base->get_glyph_dsc(shifted->base, dsc, letter, letter_next))\n";
-        out << "        return false;\n";
-        out << "    dsc->ofs_y = (int16_t)(dsc->ofs_y + shifted->shift);\n";
-        out << "    return true;\n";
-        out << "}\n\n";
-        out << "static const lv_font_t * " << baseName << "_shifted_font(" << baseName
-            << "_shifted_font_t * shifted, const lv_font_t * base, int32_t shift)\n";
-        out << "{\n";
-        out << "    shifted->font = *base;\n";
-        out << "    shifted->font.get_glyph_dsc = " << baseName << "_shifted_glyph_dsc;\n";
-        out << "    shifted->base = base;\n";
-        out << "    shifted->shift = shift;\n";
-        out << "    return &shifted->font;\n";
-        out << "}\n";
+        const QString n = baseName;
+        out << R"(
+/* A font that draws the glyphs of `base` as Photoshop does: their coverage
+ * through the table `ink` (NULL: as it is), slanted (faux italic), `shift` px
+ * above the base line (baseline shift) and `right` px to the right */
+typedef struct {
+    lv_font_t font;
+    const lv_font_t * base;
+    const uint8_t * ink;
+    bool slant;
+    int32_t shift;
+    int32_t right;
+} )" << n << R"(_shifted_font_t;
+
+/* How far the slant moves row `row` of a glyph to the right, in 1/256 px: 0.17633
+ * (10 degrees) of the height of the row's middle above the base line. The glyph
+ * bitmaps of TinyTTF have an empty row at the bottom that ofs_y does not count. */
+static int32_t )" << n << R"(_slant(int32_t ofs_y, int32_t box_h, int32_t row)
+{
+    return ((2 * (ofs_y + box_h - 1 - row) - 1) * 11556) >> 9;
+}
+
+static bool )" << n << R"(_shifted_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * dsc,
+                                  uint32_t letter, uint32_t letter_next)
+{
+    const )" << n << R"(_shifted_font_t * shifted = (const )" << n << R"(_shifted_font_t *)font;
+    if (!shifted->base->get_glyph_dsc(shifted->base, dsc, letter, letter_next))
+        return false;
+    if (shifted->slant && dsc->box_w > 0 && dsc->box_h > 0) {
+        /* Room for the lowest row on the left and the highest on the right */
+        const int32_t left = )" << n << R"(_slant(dsc->ofs_y, dsc->box_h, dsc->box_h - 1) >> 8;
+        const int32_t right = ()" << n << R"(_slant(dsc->ofs_y, dsc->box_h, 0) >> 8) + 1;
+        dsc->ofs_x = (int16_t)(dsc->ofs_x + left);
+        dsc->box_w = (uint16_t)(dsc->box_w + right - left);
+    }
+    dsc->ofs_x = (int16_t)(dsc->ofs_x + shifted->right);
+    dsc->ofs_y = (int16_t)(dsc->ofs_y + shifted->shift);
+    return true;
+}
+
+/* Writes the glyph into `draw_buf`; the bitmap of `base` may be a cached one
+ * that is not to be changed */
+static const void * )" << n << R"(_shifted_glyph_bitmap(lv_font_glyph_dsc_t * dsc, lv_draw_buf_t * draw_buf)
+{
+    const )" << n << R"(_shifted_font_t * shifted = (const )" << n << R"(_shifted_font_t *)dsc->resolved_font;
+    const lv_font_t * base = shifted->base;
+    if (draw_buf == NULL)
+        return NULL;
+    /* The glyph as `base` described it */
+    lv_font_glyph_dsc_t glyph = *dsc;
+    glyph.resolved_font = base;
+    glyph.entry = NULL;
+    glyph.ofs_x = (int16_t)(dsc->ofs_x - shifted->right);
+    glyph.ofs_y = (int16_t)(dsc->ofs_y - shifted->shift);
+    int32_t left = 0;
+    if (shifted->slant) {
+        left = )" << n << R"(_slant(glyph.ofs_y, glyph.box_h, glyph.box_h - 1) >> 8;
+        const int32_t right = ()" << n << R"(_slant(glyph.ofs_y, glyph.box_h, 0) >> 8) + 1;
+        glyph.ofs_x = (int16_t)(glyph.ofs_x - left);
+        glyph.box_w = (uint16_t)(dsc->box_w - (right - left));
+    }
+    const lv_draw_buf_t * bitmap = base->get_glyph_bitmap(&glyph, draw_buf);
+    if (bitmap == NULL)
+        return NULL;
+    const int32_t in_w = glyph.box_w;
+    for (int32_t y = 0; y < dsc->box_h; ++y) {
+        const uint8_t * in = bitmap->data + (uint32_t)y * bitmap->header.stride;
+        uint8_t * out = draw_buf->data + (uint32_t)y * draw_buf->header.stride;
+        int32_t offset = 0; /* of the row in the wider box, and the rest in 1/256 px */
+        int32_t part = 0;
+        if (shifted->slant) {
+            const int32_t slant = )" << n << R"(_slant(glyph.ofs_y, glyph.box_h, y);
+            offset = (slant >> 8) - left;
+            part = slant & 0xFF;
+        }
+        for (int32_t x = 0; x < dsc->box_w; ++x) {
+            int32_t coverage;
+            if (shifted->slant) {
+                const int32_t i = x - offset;
+                const int32_t here = i >= 0 && i < in_w ? in[i] : 0;
+                const int32_t before = i >= 1 && i <= in_w ? in[i - 1] : 0;
+                coverage = (here * (256 - part) + before * part + 128) >> 8;
+            } else {
+                coverage = in[x];
+            }
+            out[x] = shifted->ink != NULL ? shifted->ink[coverage] : (uint8_t)coverage;
+        }
+    }
+    if (base->release_glyph != NULL && glyph.entry != NULL)
+        base->release_glyph(base, &glyph);
+    lv_draw_buf_flush_cache(draw_buf, NULL);
+    return draw_buf;
+}
+
+static const lv_font_t * )" << n << R"(_shifted_font()" << n << R"(_shifted_font_t * shifted, const lv_font_t * base,
+                                  const uint8_t * ink, bool slant, int32_t shift, int32_t right)
+{
+    shifted->font = *base;
+    shifted->font.get_glyph_dsc = )" << n << R"(_shifted_glyph_dsc;
+    shifted->font.get_glyph_bitmap = )" << n << R"(_shifted_glyph_bitmap;
+    shifted->font.release_glyph = NULL; /* nothing of `base` is kept */
+    shifted->font.static_bitmap = 0;
+    shifted->base = base;
+    shifted->ink = ink;
+    /* A built-in font writes its bitmap into the draw buffer itself, at its own
+     * width: it stays upright */
+    shifted->slant = slant && base->get_glyph_bitmap != lv_font_get_bitmap_fmt_txt;
+    shifted->shift = shift;
+    shifted->right = right;
+    return &shifted->font;
+}
+)";
     }
     if (usesWarpText) {
         const QString n = baseName;
@@ -7658,7 +8077,9 @@ static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend
         out << "    static const lv_font_t * " << font.variable << ";\n";
         out << "    if (" << font.variable << " == NULL)\n";
         out << "        " << font.variable << " = " << baseName << "_shifted_font(&" << font.variable << "_dsc, "
-            << fontExpression(font.base) << ", " << font.shift << ");\n";
+            << fontExpression(font.base) << ", "
+            << (font.table >= 0 ? u"%1_ink%2"_s.arg(baseName).arg(font.table) : u"NULL"_s) << ", "
+            << (font.slant ? "true" : "false") << ", " << font.shift << ", " << font.right << ");\n";
     }
     if (!shiftedFonts.isEmpty())
         out << "\n";
