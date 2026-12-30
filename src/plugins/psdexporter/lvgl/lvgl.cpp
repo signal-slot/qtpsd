@@ -62,8 +62,9 @@ QT_BEGIN_NAMESPACE
 // no clipping masks, no masks on labels or groups and of the layer effects
 // only a stroke, a color overlay and, on box-shaped shapes and opaque pixel
 // layers, one drop shadow or outer glow as the object's box shadow
-// (outputBoxShadow, outputPixelBoxShadow) and one gradient overlay as its
-// background gradient (gradientOverlay). What
+// (outputBoxShadow, outputPixelBoxShadow; both together, and the drop shadow
+// of a text, as objects behind it, outputShadowObjects) and one gradient
+// overlay as its background gradient (gradientOverlay). What
 // it cannot draw stays unsupported: the layer keeps its native object, only
 // the attribute is left out and reported (reportUnsupported). Nothing is
 // baked from the Photoshop-merged composite.
@@ -1207,6 +1208,7 @@ private:
         // the plain lv_obj that stands in without LV_USE_VECTOR_GRAPHIC
         QStringList vector;
         QMap<QString, QString> fallback;
+        QString note; // a comment before the object in the generated code
     };
 
     mutable QList<QPair<QString, QString>> exportedImages; // name, filename
@@ -1345,6 +1347,11 @@ private:
     // The first enabled drop shadow, else the outer glow, of a box-shaped
     // shape layer as LVGL's box shadow (style_shadow_*)
     void outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const;
+    // The shadows a layer casts as objects of their own behind it: the drop
+    // shadow of a text, and the drop shadow and outer glow of a box
+    void outputShadowObjects(const QModelIndex &index, Element *element) const;
+    bool textShadowObjects(const QPsdTextLayerItem *text, const Element &element, QList<Element> *behind) const;
+    bool splitBoxShadows(const QModelIndex &index, Element *element, QList<Element> *behind) const;
     // The same for an opaque, unmasked pixel layer (see the definition)
     void outputPixelBoxShadow(const QModelIndex &index, const QPsdImageLayerItem *image, Element *element) const;
     // The single gradient overlay of a shape layer drawn as an lv_obj when
@@ -2518,6 +2525,8 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         // clipping parent would move
         if (item->type() != QPsdAbstractLayerItem::Folder && !(hint.interactive && !id.isEmpty()))
             outputNativeMasks(index, &element);
+        if (item->type() != QPsdAbstractLayerItem::Folder)
+            outputShadowObjects(index, &element);
 
         // What LVGL cannot draw of the layer is left out and reported; an
         // adjustment layer has no output at all
@@ -2661,6 +2670,8 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
 
         if (item->type() != QPsdAbstractLayerItem::Folder)
             outputNativeMasks(index, &element);
+        if (item->type() != QPsdAbstractLayerItem::Folder)
+            outputShadowObjects(index, &element);
 
         if (item->type() != QPsdAbstractLayerItem::Folder)
             reportOmissions(index);
@@ -5088,26 +5099,57 @@ bool QPsdExporterLvglPlugin::outputShapeImage(const QPsdShapeLayerItem *shape, c
     return true;
 }
 
+// Whether LVGL's Normal blending gives Photoshop's shadow or glow: Normal, or
+// Multiply in black, which is the same
+static bool lvglShadowIsNormal(const LvglShadow &s)
+{
+    if (s.gradientGlow)
+        return false;
+    if (s.blendMode == QPsdBlend::Normal || s.blendMode == QPsdBlend::Invalid)
+        return true;
+    return !s.glow && s.blendMode == QPsdBlend::Multiply && (s.color.rgb() & 0xFFFFFF) == 0;
+}
+
+// The offset of a drop shadow in whole px, away from the light
+static QPoint lvglShadowOffset(const LvglShadow &s, qreal unitScale)
+{
+    if (s.glow)
+        return {};
+    const qreal a = qDegreesToRadians(s.angle);
+    return { qRound(-std::cos(a) * s.distance * unitScale), qRound(std::sin(a) * s.distance * unitScale) };
+}
+
+// s as the box shadow of an object (style_shadow_*)
+static void lvglSetBoxShadow(const LvglShadow &s, qreal unitScale, QMap<QString, QString> *attrs)
+{
+    const QPoint offset = lvglShadowOffset(s, unitScale);
+    const int spread = qRound(s.size * s.spread * unitScale);
+    // LVGL blurs over the whole width, half of it outside the edge
+    const int width = qMax(1, qRound(lvglShadowBlurScale * s.size * (1 - s.spread) * unitScale));
+    attrs->insert("style_shadow_width", QString::number(width));
+    if (spread != 0)
+        attrs->insert("style_shadow_spread", QString::number(spread));
+    if (offset.x() != 0)
+        attrs->insert("style_shadow_offset_x", QString::number(offset.x()));
+    if (offset.y() != 0)
+        attrs->insert("style_shadow_offset_y", QString::number(offset.y()));
+    attrs->insert("style_shadow_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+    attrs->insert("style_shadow_opa", QString::number(qRound(s.opacity * 255)));
+}
+
 // LVGL draws one box shadow per object, cast by its box (with its radius):
 // the shadow rectangle is the box grown by style_shadow_spread and moved by
 // the offset, blurred over style_shadow_width centered on its edge.
 // Photoshop's shadow is the layer's alpha grown by size * spread and blurred
 // by the rest of the size. The first enabled drop shadow is drawn, else the
 // outer glow; what LVGL's box shadow cannot draw stays reported: further
-// drop shadows, the glow next to a drawn drop shadow, blend modes other than
-// Normal (Multiply in black is the same), gradient glows, and (drawn
-// without them) noise and a non-linear contour.
+// drop shadows, the glow next to a drawn drop shadow (where splitBoxShadows
+// does not give each its own object), blend modes other than Normal (Multiply
+// in black is the same), gradient glows, and (drawn without them) noise and a
+// non-linear contour.
 void QPsdExporterLvglPlugin::outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const
 {
     const qreal globalAngle = model()->guiLayerTreeItemModel()->globalLightAngle();
-    const auto drawable = [](const LvglShadow &s) {
-        if (s.gradientGlow)
-            return false;
-        if (s.blendMode == QPsdBlend::Normal || s.blendMode == QPsdBlend::Invalid)
-            return true;
-        return !s.glow && s.blendMode == QPsdBlend::Multiply && (s.color.rgb() & 0xFFFFFF) == 0;
-    };
-
     const auto drops = lvglShadows(item, false, globalAngle);
     std::optional<LvglShadow> shadow;
     if (!drops.isEmpty()) {
@@ -5116,7 +5158,7 @@ void QPsdExporterLvglPlugin::outputBoxShadow(const QPsdAbstractLayerItem *item, 
             // With Transparency Shapes Layer off the layer knocks its drop
             // shadow out everywhere: Photoshop draws none
             drawn.dropShadow = true;
-        } else if (drawable(first)) {
+        } else if (lvglShadowIsNormal(first)) {
             shadow = first;
             drawn.dropShadow = true;
         }
@@ -5125,7 +5167,7 @@ void QPsdExporterLvglPlugin::outputBoxShadow(const QPsdAbstractLayerItem *item, 
     }
     if (!shadow) {
         const auto glows = lvglShadows(item, true, globalAngle);
-        if (!glows.isEmpty() && drawable(glows.first())) {
+        if (!glows.isEmpty() && lvglShadowIsNormal(glows.first())) {
             shadow = glows.first();
             drawn.outerGlow = true;
         }
@@ -5140,21 +5182,224 @@ void QPsdExporterLvglPlugin::outputBoxShadow(const QPsdAbstractLayerItem *item, 
     if (!s.linearContour)
         reportUnsupported(item, u"%1 effect contour"_s.arg(name));
 
-    const qreal a = qDegreesToRadians(s.angle);
-    const int dx = s.glow ? 0 : qRound(-std::cos(a) * s.distance * unitScale);
-    const int dy = s.glow ? 0 : qRound(std::sin(a) * s.distance * unitScale);
-    const int spread = qRound(s.size * s.spread * unitScale);
-    // LVGL blurs over the whole width, half of it outside the edge
-    const int width = qMax(1, qRound(lvglShadowBlurScale * s.size * (1 - s.spread) * unitScale));
-    element->attributes.insert("style_shadow_width", QString::number(width));
-    if (spread != 0)
-        element->attributes.insert("style_shadow_spread", QString::number(spread));
-    if (dx != 0)
-        element->attributes.insert("style_shadow_offset_x", QString::number(dx));
-    if (dy != 0)
-        element->attributes.insert("style_shadow_offset_y", QString::number(dy));
-    element->attributes.insert("style_shadow_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
-    element->attributes.insert("style_shadow_opa", QString::number(qRound(s.opacity * 255)));
+    lvglSetBoxShadow(s, unitScale, &element->attributes);
+}
+
+// Shadows LVGL cannot put on the layer's own object are drawn as objects of
+// their own, behind it: element becomes a plain container that holds them and
+// then the layer. The container takes the layer's id, and its opacity as
+// style_opa_layered, so that both apply to the layer with its shadows as in
+// Photoshop. Not for an interactive layer, whose touch area (traverseTree) is
+// exactly its box and clips what is outside, and not for a layer blend mode
+// other than Normal, which LVGL would apply to the shadows too.
+void QPsdExporterLvglPlugin::outputShadowObjects(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    const auto hint = model()->layerHint(index);
+    if (element->type.isEmpty() || (hint.interactive && !toSnakeCase(hint.id).isEmpty())
+        || !lvglIsPlainBlend(item->record().blendMode()))
+        return;
+
+    QList<Element> behind;
+    if (item->type() == QPsdAbstractLayerItem::Text) {
+        if (!textShadowObjects(static_cast<const QPsdTextLayerItem *>(item), *element, &behind))
+            return;
+    } else if (!splitBoxShadows(index, element, &behind)) {
+        return;
+    }
+
+    // An object's box with the shadow around it. A label as wide as its text
+    // has room for twice the text's box, as a centered one (outputTextRuns).
+    const auto reach = [&](const Element &e) {
+        const auto value = [&](QLatin1StringView key) { return e.attributes.value(key).toInt(); };
+        bool fixedWidth = false;
+        int width = e.attributes.value("width"_L1).toInt(&fixedWidth);
+        if (!fixedWidth)
+            width = 2 * computeTextBounds(static_cast<const QPsdTextLayerItem *>(item)).width();
+        QRect box(value("x"_L1), value("y"_L1), width, value("height"_L1));
+        // A stroke drawn as an outline lies around the box
+        const int outline = qMax(0, value("style_outline_width"_L1) + value("style_outline_pad"_L1));
+        box.adjust(-outline, -outline, outline, outline);
+        if (!e.attributes.contains("style_shadow_width"_L1))
+            return box;
+        const int grow = value("style_shadow_width"_L1) / 2 + value("style_shadow_spread"_L1) + 1;
+        return box.united(box.adjusted(-grow, -grow, grow, grow)
+                              .translated(value("style_shadow_offset_x"_L1), value("style_shadow_offset_y"_L1)));
+    };
+    QRect bounds = reach(*element);
+    for (const Element &e : std::as_const(behind))
+        bounds = bounds.united(reach(e));
+
+    Element container;
+    container.type = "lv_obj";
+    container.id = element->id;
+    element->id.clear();
+    outputRect(bounds, &container);
+    container.attributes.insert("style_bg_opa", "0");
+    container.attributes.insert("style_border_width", "0");
+    container.attributes.insert("style_pad_all", "0");
+    container.attributes.insert("style_radius", "0");
+    container.attributes.insert("scrollbar_mode", "off");
+    container.attributes.insert("scrollable", "false");
+    // A label takes no clicks; neither does what is added around a layer
+    container.attributes.insert("clickable", "false");
+    for (const char *key : { "style_opa", "style_opa_layered" }) {
+        if (element->attributes.contains(QLatin1StringView(key)))
+            container.attributes.insert("style_opa_layered", element->attributes.take(QLatin1StringView(key)));
+    }
+    behind.append(*element);
+    for (Element &e : behind) {
+        e.attributes.insert("x", QString::number(e.attributes.value("x"_L1).toInt() - bounds.x()));
+        e.attributes.insert("y", QString::number(e.attributes.value("y"_L1).toInt() - bounds.y()));
+        container.children.append(e);
+    }
+    *element = container;
+}
+
+// Distance of the 3x3 copies that stand in for the blur of a text shadow, per
+// pixel of its size. Measured on the Photoshop composites of psd-zoo
+// text/with_effect (size 5), psb/text_and_effects (4) and
+// text/list_bullet_with_effect (3): 0.3 to 0.4 scores 99.92, 98.84 to 99.03
+// and 97.57, one copy 94.51, 96.04 and 95.06, no shadow 79.52, 88.63 and
+// 87.97. 5x5 copies at the same distances are at most 0.4 better, for 25
+// labels.
+static constexpr qreal lvglTextShadowPitch = 0.35;
+
+// The first enabled drop shadow of a text: copies of its label, span group or
+// list container in the shadow's color, moved by the angle and distance.
+// Without a size (blur) that is one copy, Photoshop's shadow. LVGL cannot blur
+// glyphs: a size is drawn as a grid of 3x3 copies whose opacities add up to
+// the shadow's, and stays reported (reportOmissions), as do the text's
+// further drop shadows. Only for a text drawn where Photoshop puts it (no
+// warp, path, transform or vertical text), without masks, and with opaque
+// glyphs, under which Photoshop's knocked out shadow is not seen.
+bool QPsdExporterLvglPlugin::textShadowObjects(const QPsdTextLayerItem *text, const Element &element,
+                                               QList<Element> *behind) const
+{
+    const auto drops = lvglShadows(text, false, model()->guiLayerTreeItemModel()->globalLightAngle());
+    if (drops.isEmpty())
+        return false;
+    const LvglShadow &s = drops.first();
+    if (!lvglShadowIsNormal(s) || (s.knockout && !text->transparencyShapesLayer()))
+        return false;
+    const LvglTextTransform transform = lvglTextTransform(text);
+    if (text->isWarped() || !text->textPath().isEmpty() || text->orientation() != Qt::Horizontal || transform.drawn
+        || transform.rotationOmitted || transform.transformOmitted || transform.glyphScaleOmitted)
+        return false;
+    if (!text->layerMask().isNull() || text->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        || text->fillOpacity() < 1.0)
+        return false;
+    const auto runs = text->runs();
+    if (runs.isEmpty() || std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.color.alpha() < 255; }))
+        return false;
+
+    const qreal size = s.size * unitScale;
+    const bool blurred = size > 0.001;
+    const int n = blurred ? 1 : 0;
+    const int pitch = blurred ? qMax(1, qRound(lvglTextShadowPitch * size)) : 0;
+    const int copies = (2 * n + 1) * (2 * n + 1);
+    // Drawn over each other, all copies give the shadow's opacity
+    const int opa = qRound(255 * (1 - std::pow(1 - s.opacity, 1.0 / copies)));
+    const std::function<void(Element *)> recolor = [&](Element *e) {
+        if (e->attributes.contains("style_text_color"_L1))
+            e->attributes.insert("style_text_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+        if (e->type == "lv_label"_L1 || e->type == "lv_spangroup"_L1)
+            e->attributes.insert("style_text_opa", QString::number(opa));
+        for (Element &child : e->children)
+            recolor(&child);
+    };
+    const QPoint offset = lvglShadowOffset(s, unitScale);
+    Element shadow = element;
+    shadow.id.clear();
+    shadow.attributes.remove("style_opa"_L1); // the container's
+    shadow.note = u"drop shadow of the text"_s;
+    recolor(&shadow);
+    const QPoint origin(shadow.attributes.value("x"_L1).toInt() + offset.x(),
+                        shadow.attributes.value("y"_L1).toInt() + offset.y());
+    for (int row = -n; row <= n; ++row) {
+        for (int column = -n; column <= n; ++column) {
+            shadow.attributes.insert("x", QString::number(origin.x() + column * pitch));
+            shadow.attributes.insert("y", QString::number(origin.y() + row * pitch));
+            behind->append(shadow);
+        }
+    }
+
+    // The stroke, which a label leaves out, would cast the shadow too
+    if (!blurred && !lvglLayerEffects(text).contains(LvglEffect::Stroke)) {
+        drawn.dropShadow = true;
+        if (s.noise > 0)
+            reportUnsupported(text, u"drop shadow effect noise"_s);
+        if (!s.linearContour)
+            reportUnsupported(text, u"drop shadow effect contour"_s);
+        if (drops.size() > 1)
+            reportUnsupported(text, lvglEffectName(LvglEffect::DropShadow));
+    }
+    return true;
+}
+
+// The outer glow of a layer whose drop shadow outputBoxShadow drew on its
+// object: LVGL has one box shadow per object, so the drop shadow and, over it
+// as in Photoshop, the glow each move to an object of the layer's box that
+// shows nothing else. A glow in Photoshop's default Screen mode is drawn
+// where LV_BLEND_MODE_ADDITIVE is the same: in a color whose channels are 0
+// or 255 (Screen leaves the backdrop b, or gives b + (255 - b) at the glow's
+// alpha, and so does the clamped sum), and onto the screen itself, not into
+// the layer of an isolated or translucent group or of a translucent layer,
+// where the backdrop is not in what LVGL blends with.
+bool QPsdExporterLvglPlugin::splitBoxShadows(const QModelIndex &index, Element *element, QList<Element> *behind) const
+{
+    const auto *item = model()->layerItem(index);
+    auto &attrs = element->attributes;
+    if (!drawn.dropShadow || drawn.outerGlow || !attrs.contains("style_shadow_width"_L1) || !item->layerMask().isNull())
+        return false;
+    const auto glows = lvglShadows(item, true, model()->guiLayerTreeItemModel()->globalLightAngle());
+    if (glows.isEmpty())
+        return false;
+    const LvglShadow &glow = glows.first();
+    bool additive = false;
+    if (!lvglShadowIsNormal(glow)) {
+        const auto extreme = [](int channel) { return channel == 0 || channel == 255; };
+        if (glow.gradientGlow || glow.blendMode != QPsdBlend::Screen || !extreme(glow.color.red())
+            || !extreme(glow.color.green()) || !extreme(glow.color.blue())
+            || attrs.contains("style_opa"_L1) || attrs.contains("style_opa_layered"_L1))
+            return false;
+        for (QModelIndex p = index.parent(); p.isValid(); p = p.parent()) {
+            const auto *group = model()->layerItem(p);
+            if (!group || lvglGroupBlendMode(group) != QPsdBlend::PassThrough || displayOpacity(group))
+                return false;
+        }
+        additive = true;
+    }
+
+    // The layer's box, with nothing but a shadow
+    Element drop;
+    drop.type = "lv_obj";
+    for (const char *key : { "x", "y", "width", "height" })
+        drop.attributes.insert(QLatin1StringView(key), attrs.value(QLatin1StringView(key)));
+    drop.attributes.insert("style_radius", attrs.value("style_radius"_L1, u"0"_s));
+    drop.attributes.insert("style_bg_opa", "0");
+    drop.attributes.insert("style_border_width", "0");
+    drop.attributes.insert("clickable", "false");
+    Element light = drop;
+    for (const char *key : { "style_shadow_width", "style_shadow_spread", "style_shadow_offset_x",
+                             "style_shadow_offset_y", "style_shadow_color", "style_shadow_opa" }) {
+        if (attrs.contains(QLatin1StringView(key)))
+            drop.attributes.insert(QLatin1StringView(key), attrs.take(QLatin1StringView(key)));
+    }
+    drop.note = u"drop shadow"_s;
+    lvglSetBoxShadow(glow, unitScale, &light.attributes);
+    if (additive)
+        light.attributes.insert("blend_mode", "LV_BLEND_MODE_ADDITIVE");
+    light.note = u"outer glow"_s;
+    behind->append(drop);
+    behind->append(light);
+
+    drawn.outerGlow = true;
+    if (glow.noise > 0)
+        reportUnsupported(item, u"outer glow effect noise"_s);
+    if (!glow.linearContour)
+        reportUnsupported(item, u"outer glow effect contour"_s);
+    return true;
 }
 
 // How a placed (smart object) layer puts its source image on the canvas.
@@ -6643,6 +6888,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
 
     out << pad << "{\n";
     const QString ipad = pad + "    "_L1;
+    if (!element.note.isEmpty())
+        out << ipad << "/* " << element.note << " */\n";
     // A vector-drawn path (outputVectorPath) is an lv_canvas when LVGL has
     // vector drawing, else a plain lv_obj with the fallback styles
     const bool isVector = element.type == "lv_canvas"_L1;
@@ -6692,6 +6939,9 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         } else if (key == "scrollable"_L1) {
             if (value == "false"_L1)
                 out << ipad << "lv_obj_remove_flag(" << var << ", LV_OBJ_FLAG_SCROLLABLE);\n";
+        } else if (key == "clickable"_L1) {
+            if (value == "false"_L1)
+                out << ipad << "lv_obj_remove_flag(" << var << ", LV_OBJ_FLAG_CLICKABLE);\n";
         } else if (key == "style_pad_all"_L1) {
             out << ipad << "lv_obj_set_style_pad_all(" << var << ", " << value << ", 0);\n";
         } else if (key == "style_pad_top"_L1) {

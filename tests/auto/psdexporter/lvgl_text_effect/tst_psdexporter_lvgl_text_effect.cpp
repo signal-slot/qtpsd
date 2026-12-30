@@ -134,8 +134,9 @@ void checkText(const QPsdExporterTreeItemModel &model, const TextLayer &text, co
     QVERIFY(exportLvgl(model, &ex));
     const QDir dir(ex.tmp.path());
 
-    // The text is an lv_label; no image shows it
-    QCOMPARE(ex.code.count("lv_label_create("_L1), 1);
+    // The text is an lv_label; no image shows it. The other labels are the
+    // copies that draw its drop shadow, commented as such.
+    QCOMPARE(ex.code.count("lv_label_create("_L1) - ex.code.count("/* drop shadow of the text */"_L1), 1);
     QVERIFY(ex.code.contains(u"lv_label_set_text("_s));
     QVERIFY(!ex.code.contains("_baked"_L1));
     for (const Obj &o : ex.objs) {

@@ -218,10 +218,9 @@ void tst_PsdExporterLvglInnerEffects::innerEffects_data()
     // shadow and one background child in the blended color
     QTest::newRow("image center glow") << u"effect/inner_glow_center.psd"_s << u"Inner Glow Center"_s << u"none"_s
                                        << QVariantMap() << u"center"_s << QStringList();
-    // The drop shadow is the image's box shadow, which leaves none for the glow
+    // The drop shadow and the outer glow are objects behind the image
     QTest::newRow("image combined") << u"effect/combined_3.psd"_s << u"Multi Effects"_s << u"none"_s << QVariantMap()
-                                    << u"shadow"_s
-                                    << QStringList { u"outer glow effect"_s };
+                                    << u"shadow"_s << QStringList();
 
     // Shape layers with Photoshop's effects
     QTest::newRow("rectangle inner shadow") << u"shape/rect_small.psd"_s << QString() << u"shadow"_s << QVariantMap()
@@ -337,14 +336,23 @@ void tst_PsdExporterLvglInnerEffects::innerEffects()
         return;
     }
 
-    // The layer's object: the one created at the layer's position
+    // The layer's object: the one created at the layer's position. With a drop
+    // shadow and an outer glow it is the last of its size in a container that
+    // holds those, at a position relative to the container.
     const QRect rect = item->rect();
-    const QRegularExpression layerObject(u"lv_obj_t \\* (obj_\\d+) = lv_(?:obj|image)_create\\(\\w+\\);\\s*"
-                                         "lv_obj_set_pos\\(\\1, %1, %2\\);\\s*lv_obj_set_size\\(\\1, %3, %4\\);"_s
-                                             .arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height()));
-    const auto lm = layerObject.match(code);
-    QVERIFY2(lm.hasMatch(), qPrintable(code));
-    const QString var = lm.captured(1);
+    static const QRegularExpression object(u"lv_obj_t \\* (obj_\\d+) = lv_(?:obj|image)_create\\((\\w+)\\);\\s*"
+                                           "lv_obj_set_pos\\(\\1, (-?\\d+), (-?\\d+)\\);\\s*"
+                                           "lv_obj_set_size\\(\\1, (\\d+), (\\d+)\\);"_s);
+    QHash<QString, QPoint> origins;
+    QString var;
+    for (auto it = object.globalMatch(code); it.hasNext();) {
+        const auto m = it.next();
+        const QPoint pos = origins.value(m.captured(2)) + QPoint(m.captured(3).toInt(), m.captured(4).toInt());
+        origins.insert(m.captured(1), pos);
+        if (QRect(pos, QSize(m.captured(5).toInt(), m.captured(6).toInt())) == rect)
+            var = m.captured(1);
+    }
+    QVERIFY2(!var.isEmpty(), qPrintable(code));
     const QList<Child> strips = childObjects(code, var);
     if (drawn == "center"_L1) {
         // Size 30, 80 %: inset by the size, the shadow spread back over it;
