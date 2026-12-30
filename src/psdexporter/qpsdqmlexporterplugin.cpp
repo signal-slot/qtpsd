@@ -169,6 +169,13 @@ static bool isInnerGlowEffect(const QPsdQmlExporterPlugin::Element &layer)
         && layer.properties.value("fragmentShader"_L1).toString() == "\"innerglow.frag.qsb\""_L1;
 }
 
+// A layer.effect applyInnerShadows() adds (the last innershadow.frag pass)
+static bool isInnerShadowEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.type == "ShaderEffect"_L1
+        && layer.properties.value("fragmentShader"_L1).toString() == "\"innershadow.frag.qsb\""_L1;
+}
+
 static const QString innerGlowLayerEnabled = u"GraphicsInfo.api !== GraphicsInfo.Software"_s;
 
 void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
@@ -176,9 +183,13 @@ void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
     // Layer effects are stored in element.layers during tree construction,
     // later converted to children in saveTo(). Clear the layers list and
     // remove the layer.enabled property that was only there to support them.
+    // An inner shadow stays: it draws inside a blend source too.
     if (!element.layers.isEmpty()) {
-        element.layers.clear();
-        element.properties.remove(u"layer.enabled"_s);
+        element.layers.removeIf([](const Element &layer) { return !isInnerShadowEffect(layer); });
+        if (element.layers.isEmpty())
+            element.properties.remove(u"layer.enabled"_s);
+        else
+            element.properties.insert(u"layer.enabled"_s, innerGlowLayerEnabled);
     }
     for (auto &child : element.children)
         stripLayerEffects(child);
@@ -199,6 +210,8 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_needsAdjustmentShader = false;
     m_usedControls = false;
     m_innerGlowCounter = 0;
+    m_innerShadowCounter = 0;
+    m_needsInnerShadowShader = false;
 
     onBeforeExport(config);
 
@@ -579,6 +592,10 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         if (drawsSatin(item))
             element->layers.append(satinEffect(item));
 
+        // The inner shadow is the topmost of the effects on the layer's
+        // pixels: above the inner glow, satin and overlays
+        applyInnerShadows(item, element);
+
         // Shape layers: vmsk defines both pathInfo() and vectorMask() from the same data,
         // so the Shape element already clips to the path — skip the redundant mask.
         const bool isShapeLayer = dynamic_cast<const QPsdShapeLayerItem *>(item) != nullptr;
@@ -950,6 +967,8 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                         reportUnsupported(item, u"color overlay effect"_s);
                     else if (isInnerGlowEffect(layer))
                         reportUnsupported(item, u"inner glow effect"_s);
+                    else if (isInnerShadowEffect(layer))
+                        reportUnsupported(item, u"inner shadow effect"_s);
                 }
                 element->layers.clear();
             }
@@ -2027,11 +2046,12 @@ QHash<QByteArray, QVariant> satinDescriptor(const QPsdAbstractLayerItem *item)
     return {};
 }
 
-// True when the satin's contour (MpgS) maps the field to itself: Photoshop's
+// True when the effect's contour maps the field to itself: Photoshop's
 // "Linear" contour, the curve (0, 0) - (255, 255). No contour is linear too.
-bool satinContourIsLinear(const QHash<QByteArray, QVariant> &satin)
+// (key MpgS for satin, TrnS for the shadows)
+bool contourIsLinear(const QHash<QByteArray, QVariant> &effect, const QByteArray &key)
 {
-    const QVariant mpgs = satin.value("MpgS");
+    const QVariant mpgs = effect.value(key);
     if (!mpgs.canConvert<QPsdDescriptor>())
         return true;
     const auto curve = mpgs.value<QPsdDescriptor>().data().value("Crv ").toList();
@@ -2135,7 +2155,7 @@ QPsdQmlExporterPlugin::Element QPsdQmlExporterPlugin::satinEffect(const QPsdAbst
 
     if (mode == QPsdBlend::Mode::Dissolve)
         reportUnsupported(item, u"satin blend mode Dissolve"_s);
-    if (!satinContourIsLinear(satinDescriptor(item)))
+    if (!contourIsLinear(satinDescriptor(item), "MpgS"))
         reportUnsupported(item, u"satin contour"_s);
 
     Element effect;
@@ -3277,8 +3297,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
 
 namespace {
 // Inner shadow (IrSh) and outer glow (OrGl) of a layer, decoded as QPsdView
-// does (src/psdwidget/qpsdabstractitem.cpp). Qt Quick has no item for
-// either: the exporter reports them as left out.
+// does (src/psdwidget/qpsdabstractitem.cpp). applyInnerShadows() draws the
+// inner shadow; the outer glow is reported as left out.
 struct ShadowGlowEffect
 {
     enum Kind { InnerShadow, OuterGlow };
@@ -3292,6 +3312,8 @@ struct ShadowGlowEffect
     qreal spread = 0.0;     // spread / choke, 0-1
     qreal range = 1.0;      // glow contour range, 0-1
     bool useGlobalLight = false;
+    bool noise = false;         // has a noise the export does not draw
+    bool linearContour = true;
 };
 
 qreal fxUnitValue(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue = 0.0)
@@ -3388,6 +3410,8 @@ QList<ShadowGlowEffect> shadowGlowEffects(const QPsdAbstractLayerItem *item, qre
                 e.spread = fxUnitValue(data, "Ckmt") / 100.0;
                 if (glow)
                     e.range = fxUnitValue(data, "Inpr", 50.0) / 100.0;
+                e.noise = fxUnitValue(data, "Nose") > 0.0;
+                e.linearContour = contourIsLinear(data, "TrnS");
                 effects.append(e);
             }
         }
@@ -3597,6 +3621,97 @@ void QPsdQmlExporterPlugin::applyInnerGlow(const QPsdAbstractLayerItem *item, El
     // No ShaderEffect on the software scene graph: show the layer as is
     element->properties.insert("layer.enabled", innerGlowLayerEnabled);
     m_needsInnerGlowShader = true;
+}
+
+// Inner Shadow (IrSh) as ShaderEffect passes of innershadow.frag.qsb with
+// QPsdView's maths (QPsdAbstractItem::applyEffectsInside(); its softening was
+// fitted to the Photoshop composites of psd-zoo effect/inner_shadow.psd and
+// combined_3.psd): the inverted layer alpha, grown by the choke, moved away
+// from the light by whole pixels and softened by a box of the remaining
+// size applied twice, tinted and blended into the layer with the effect's
+// blend mode and opacity, within the layer's coverage. Each shadow is one
+// layer.effect whose hidden child passes render into float
+// ShaderEffectSource textures. Nothing is baked. Noise, a contour other than
+// linear and the Dissolve blend mode are not drawn and are reported. As for
+// the inner glow, the layer.effect is off on the software scene graph.
+void QPsdQmlExporterPlugin::applyInnerShadows(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    if (!item || effectMode() == NoGPU)
+        return;
+    const auto *guiModel = model()->guiLayerTreeItemModel();
+    const auto effects = shadowGlowEffects(item, guiModel ? guiModel->globalLightAngle() : 120.0);
+    // The descriptor lists the topmost shadow first: draw from the last
+    for (auto it = effects.crbegin(); it != effects.crend(); ++it) {
+        const ShadowGlowEffect &e = *it;
+        if (e.kind != ShadowGlowEffect::InnerShadow || e.opacity <= 0.0)
+            continue;
+        if (e.blendMode == QPsdBlend::Dissolve)
+            reportUnsupported(item, u"inner shadow blend mode Dissolve"_s);
+        if (e.noise)
+            reportUnsupported(item, u"inner shadow noise"_s);
+        if (!e.linearContour)
+            reportUnsupported(item, u"inner shadow contour"_s);
+
+        // The shadow falls away from the light and Photoshop moves it by
+        // whole pixels, a half away from zero. cos(120 deg) is a hair short
+        // of one half in floating point: the grain takes that error out.
+        const auto wholePixels = [](qreal v) {
+            constexpr qreal grain = 1048576.0;
+            return qRound(std::round(v * grain) / grain);
+        };
+        const qreal rad = qDegreesToRadians(e.angle);
+        const int dx = qRound(wholePixels(-qCos(rad) * e.distance) * horizontalScale);
+        const int dy = qRound(wholePixels(qSin(rad) * e.distance) * verticalScale);
+        const qreal choke = e.size * e.spread * unitScale;
+        const qreal blur = e.size * (1.0 - e.spread) * unitScale;
+
+        const QString prefix = u"_is_%1"_s.arg(m_innerShadowCounter++);
+        const auto addPass = [&](Element *effect, int pass, const QString &image) {
+            effect->type = "ShaderEffect";
+            effect->properties.insert("fragmentShader", u"\"innershadow.frag.qsb\""_s);
+            effect->properties.insert("property var image", image);
+            effect->properties.insert("property int isPass", pass);
+            // Distances are in texels of the layer texture, one per item pixel
+            effect->properties.insert("property real choke", choke);
+            effect->properties.insert("property real blur", blur);
+            effect->properties.insert("property real texW", u"width"_s);
+            effect->properties.insert("property real texH", u"height"_s);
+            effect->properties.insert("property vector2d offset", u"Qt.vector2d(%1, %2)"_s.arg(dx).arg(dy));
+            effect->properties.insert("property color shadowColor", u"\"%1\""_s.arg(e.color.name(QColor::HexRgb)));
+            effect->properties.insert("property real shadowOpacity", e.opacity);
+            effect->properties.insert("property int blendMode", innerGlowBlendIndex(e.blendMode));
+        };
+
+        Element effect;
+        QString image = u"parent.source"_s;
+        // Passes 0 and 1 grow the shadow by the choke
+        for (int pass = choke > 0.0 ? 0 : 2; pass < 3; ++pass) {
+            Element shader;
+            shader.id = u"%1_p%2"_s.arg(prefix).arg(pass);
+            addPass(&shader, pass, image);
+            shader.properties.insert("anchors.fill", "parent");
+            shader.properties.insert("blending", false);
+            shader.properties.insert("property var source", u"parent.source"_s);
+            Element texture;
+            texture.type = "ShaderEffectSource";
+            texture.id = shader.id + "_tex"_L1;
+            texture.properties.insert("anchors.fill", "parent");
+            texture.properties.insert("sourceItem", shader.id);
+            texture.properties.insert("hideSource", true);
+            texture.properties.insert("visible", false);
+            texture.properties.insert("format", u"ShaderEffectSource.RGBA32F"_s);
+            texture.properties.insert("textureSize", u"Qt.size(width, height)"_s);
+            effect.children.append(shader);
+            effect.children.append(texture);
+            image = texture.id;
+        }
+        addPass(&effect, 3, image);
+        effect.properties.insert("property var source", u"null"_s);
+        element->layers.append(effect);
+        // No ShaderEffect on the software scene graph: show the layer as is
+        element->properties.insert("layer.enabled", innerGlowLayerEnabled);
+        m_needsInnerShadowShader = true;
+    }
 }
 
 // The area a gradient stroke effect (FrFX) paints, in layer coordinates: the
@@ -3906,8 +4021,9 @@ void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *sha
 // docs/export_policy.md). Natively drawn: color overlay (Normal) and drop
 // shadow as MultiEffect / Qt5Compat effects outside NoGPU, the top-most
 // solid stroke of an image layer as a Rectangle border, a gradient
-// overlay of a shape layer as its fill gradient, and satin on image and
-// shape layers as satin.frag passes (drawsSatin()).
+// overlay of a shape layer as its fill gradient, satin on image and shape
+// layers as satin.frag passes (drawsSatin()), and the inner shadow as
+// innershadow.frag passes (applyInnerShadows()).
 void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const
 {
     if (!item)
@@ -3941,7 +4057,8 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     const auto *guiModel = static_cast<const QPsdExporterTreeItemModel *>(model())->guiLayerTreeItemModel();
     const QList<ShadowGlowEffect> shadowGlows =
         shadowGlowEffects(item, guiModel ? guiModel->globalLightAngle() : 120.0);
-    if (hasShadowGlow(shadowGlows, ShadowGlowEffect::InnerShadow))
+    // Outside NoGPU applyInnerShadows() draws the inner shadow
+    if (effectMode() == NoGPU && hasShadowGlow(shadowGlows, ShadowGlowEffect::InnerShadow))
         reportUnsupported(item, u"inner shadow effect"_s);
     if (hasShadowGlow(shadowGlows, ShadowGlowEffect::OuterGlow))
         reportUnsupported(item, u"outer glow effect"_s);
@@ -5811,7 +5928,7 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         reportUnsupported(image, u"inner glow effect"_s);
 
     // The layer image is exported as it is: effects Qt Quick items do not
-    // draw (inner shadow, outer glow, gradient and pattern strokes, ...) and
+    // draw (outer glow, gradient and pattern strokes, ...) and
     // Dissolve are left out and reported, not painted into the image
     reportUnsupportedEffects(image);
 
@@ -5886,12 +6003,13 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         const auto isColorOverlay = [](const Element &layer) {
             return isColorOverlayEffect(layer)
                 || isInnerGlowEffect(layer)
+                || isInnerShadowEffect(layer)
                 || layer.id.startsWith("_satin_"_L1); // satin, as the overlay, is on the pixels
         };
         element->properties.remove("opacity");
         element->layers.removeIf([&](const Element &layer) { return !isColorOverlay(layer); });
         wrapper.layers.removeIf(isColorOverlay);
-        // (the inner glow stays on the image, which sets its own layer.enabled)
+        // (the inner glow or shadow stays on the image, which sets its own layer.enabled)
         if (wrapper.layers.isEmpty()
             && wrapper.properties.value("layer.enabled"_L1).toString() == innerGlowLayerEnabled)
             wrapper.properties.remove("layer.enabled"_L1);
@@ -6632,7 +6750,7 @@ bool QPsdQmlExporterPlugin::saveTo(const QString &baseName, Element *element, co
                 }
             }
             layer.type = "layer.effect: " + layer.type;
-            // (a binding set by applyInnerGlow() stays)
+            // (a binding set by applyInnerGlow() or applyInnerShadows() stays)
             if (!parent->properties.contains("layer.enabled"_L1))
                 parent->properties.insert("layer.enabled", true);
             apply(&layer);
