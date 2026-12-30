@@ -77,31 +77,37 @@ QList<Options> optionRows()
 {
     const QColor green(0, 160, 40);
     const QColor half(250, 200, 0, 128);
+    // No designated initializers: they need C++20 and Qt builds as C++17
+    const auto row = [](const auto &set) {
+        Options options;
+        set(options);
+        return options;
+    };
     return {
-        { .name = "reverse", .reverse = true },
-        { .name = "angle 0", .angle = 0 },
-        { .name = "angle 30", .angle = 30 },
-        { .name = "angle -120", .angle = -120 },
-        { .name = "scale 50", .angle = 45, .scale = 50 },
-        { .name = "scale 150", .scale = 150 },
-        { .name = "offset", .angle = 20, .offset = { 20, -15 } },
-        { .name = "aligned with the canvas", .angle = 60, .aligned = false },
-        { .name = "reflected", .type = "Rflc", .angle = 30, .offset = { 10, 0 } },
-        { .name = "radial", .type = "Rdl " },
-        { .name = "radial scale and offset", .type = "Rdl ", .scale = 70, .offset = { -20, 25 } },
-        { .name = "angle gradient", .type = "Angl", .angle = 0 },
-        { .name = "angle gradient offset", .type = "Angl", .angle = 130, .offset = { 15, 10 } },
-        { .name = "opacity 40", .opacity = 40, .images = 2 },
-        { .name = "transparent stop", .lastStopOpacity = 0, .images = 2 },
-        { .name = "colour over gradient", .colors = { half }, .images = 2 },
-        { .name = "opaque colour hides gradient", .opacity = 50, .colors = { green } },
-        { .name = "two colours", .gradient = false, .colors = { half, green }, .images = 2 },
-        { .name = "alpha, opaque overlay", .alphaRamp = true },
-        { .name = "alpha, opaque colour, fill 0", .gradient = false, .colors = { green }, .fill = 0, .alphaRamp = true },
-        { .name = "fill 30", .opacity = 40, .fill = 0.3, .images = 2 },
-        { .name = "fill 30 interior as group", .opacity = 40, .fill = 0.3, .interiorAsGroup = true, .images = 2 },
-        { .name = "layer opacity", .gradient = false, .colors = { half }, .layerOpacity = 0.5, .images = 2 },
-        { .name = "layer opacity and fill", .gradient = false, .colors = { half }, .fill = 0.5, .layerOpacity = 0.5, .images = 2 },
+        row([&](Options &o) { o.name = "reverse"; o.reverse = true; }),
+        row([&](Options &o) { o.name = "angle 0"; o.angle = 0; }),
+        row([&](Options &o) { o.name = "angle 30"; o.angle = 30; }),
+        row([&](Options &o) { o.name = "angle -120"; o.angle = -120; }),
+        row([&](Options &o) { o.name = "scale 50"; o.angle = 45; o.scale = 50; }),
+        row([&](Options &o) { o.name = "scale 150"; o.scale = 150; }),
+        row([&](Options &o) { o.name = "offset"; o.angle = 20; o.offset = { 20, -15 }; }),
+        row([&](Options &o) { o.name = "aligned with the canvas"; o.angle = 60; o.aligned = false; }),
+        row([&](Options &o) { o.name = "reflected"; o.type = "Rflc"; o.angle = 30; o.offset = { 10, 0 }; }),
+        row([&](Options &o) { o.name = "radial"; o.type = "Rdl "; }),
+        row([&](Options &o) { o.name = "radial scale and offset"; o.type = "Rdl "; o.scale = 70; o.offset = { -20, 25 }; }),
+        row([&](Options &o) { o.name = "angle gradient"; o.type = "Angl"; o.angle = 0; }),
+        row([&](Options &o) { o.name = "angle gradient offset"; o.type = "Angl"; o.angle = 130; o.offset = { 15, 10 }; }),
+        row([&](Options &o) { o.name = "opacity 40"; o.opacity = 40; o.images = 2; }),
+        row([&](Options &o) { o.name = "transparent stop"; o.lastStopOpacity = 0; o.images = 2; }),
+        row([&](Options &o) { o.name = "colour over gradient"; o.colors = { half }; o.images = 2; }),
+        row([&](Options &o) { o.name = "opaque colour hides gradient"; o.opacity = 50; o.colors = { green }; }),
+        row([&](Options &o) { o.name = "two colours"; o.gradient = false; o.colors = { half, green }; o.images = 2; }),
+        row([&](Options &o) { o.name = "alpha, opaque overlay"; o.alphaRamp = true; }),
+        row([&](Options &o) { o.name = "alpha, opaque colour, fill 0"; o.gradient = false; o.colors = { green }; o.fill = 0; o.alphaRamp = true; }),
+        row([&](Options &o) { o.name = "fill 30"; o.opacity = 40; o.fill = 0.3; o.images = 2; }),
+        row([&](Options &o) { o.name = "fill 30 interior as group"; o.opacity = 40; o.fill = 0.3; o.interiorAsGroup = true; o.images = 2; }),
+        row([&](Options &o) { o.name = "layer opacity"; o.gradient = false; o.colors = { half }; o.layerOpacity = 0.5; o.images = 2; }),
+        row([&](Options &o) { o.name = "layer opacity and fill"; o.gradient = false; o.colors = { half }; o.fill = 0.5; o.layerOpacity = 0.5; o.images = 2; }),
     };
 }
 
