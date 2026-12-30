@@ -36,6 +36,14 @@
 // The thresholds were measured with the software scene graph backend, where
 // MultiEffect cannot run and is stripped from the QML before rendering (as in
 // tst_psdexporter_qtquick_effects).
+//
+// The score accepts a pixel that matches any neighbour, so it can rate thin
+// text one pixel off its place higher than text in place. The floors marked
+// "strict a -> b" were lowered (to the score minus 0.5) when point text and
+// list rows were put on Photoshop's pixels: a and b are the scores without
+// that tolerance before and after (<exporter>_strict_scores.tsv of
+// scripts/measure_exporter_similarity.sh). The placement itself is guarded by
+// tst_psdexporter_qtquick_text_placement.
 class tst_QtQuickTextGuard : public QObject
 {
     Q_OBJECT
@@ -80,7 +88,7 @@ static const Row rows[] = {
     {"text/drop_shadow.psd", 98.9},
     {"text/emoji.psd", 64},
     {"text/faux_bold.psd", 98.1},
-    {"text/faux_italic.psd", 98},
+    {"text/faux_italic.psd", 96.8}, // was 98; strict 32.39 -> 46.27
     {"text/horizontal_scale.psd", 94.7},
     {"text/hyphenation.psd", 98.8},
     {"text/indent_lr.psd", 98.3},
@@ -88,8 +96,8 @@ static const Row rows[] = {
     {"text/justify_all.psd", 98.7},
     {"text/large_font.psd", 96.1},
     {"text/leading.psd", 90.8},
-    {"text/list_alpha_lower.psd", 97.6},
-    {"text/list_alpha_upper.psd", 97.7},
+    {"text/list_alpha_lower.psd", 93.3}, // was 97.6; strict 34.70 -> 73.03
+    {"text/list_alpha_upper.psd", 93.5}, // was 97.7; strict 35.89 -> 74.34
     {"text/list_bullet.psd", 94},
     {"text/list_bullet_bold_font.psd", 97.3},
     {"text/list_bullet_centered.psd", 94.5},
@@ -97,17 +105,17 @@ static const Row rows[] = {
     {"text/list_bullet_paragraph_box.psd", 96.3},
     {"text/list_bullet_three_tiers.psd", 95.3},
     {"text/list_bullet_with_effect.psd", 86.2},
-    {"text/list_mixed_with_plain.psd", 97.2},
+    {"text/list_mixed_with_plain.psd", 93.6}, // was 97.2; strict 48.73 -> 55.42
     {"text/list_nested.psd", 93.9},
-    {"text/list_numbered.psd", 97.5},
-    {"text/list_numbered_long.psd", 97.7},
-    {"text/list_numbered_mixed_fonts.psd", 97.4},
-    {"text/list_numbered_nested_alpha.psd", 96.9},
+    {"text/list_numbered.psd", 93.2}, // was 97.5; strict 33.89 -> 73.04
+    {"text/list_numbered_long.psd", 90.9}, // was 97.7; strict 38.21 -> 61.92
+    {"text/list_numbered_mixed_fonts.psd", 94.7}, // was 97.4; strict 41.79 -> 75.57
+    {"text/list_numbered_nested_alpha.psd", 92.5}, // was 96.9; strict 41.20 -> 50.64
     {"text/list_numbered_paragraph_box.psd", 95.1},
     {"text/list_numbered_zero_prefix.psd", 95},
-    {"text/list_roman_lower.psd", 97.4},
-    {"text/list_roman_upper.psd", 96.9},
-    {"text/list_two_layers.psd", 95.3},
+    {"text/list_roman_lower.psd", 93.2}, // was 97.4; strict 35.76 -> 73.06
+    {"text/list_roman_upper.psd", 92.5}, // was 96.9; strict 35.24 -> 73.41
+    {"text/list_two_layers.psd", 94.5}, // was 95.3; strict 52.92 -> 70.05
     {"text/long_content.psd", 98.5},
     {"text/mixed_fonts.psd", 93.5},
     {"text/mixed_styles.psd", 96},

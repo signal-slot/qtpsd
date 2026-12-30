@@ -33,8 +33,8 @@ using namespace Qt::Literals::StringLiterals;
 // QT_QPA_PLATFORM=xcb xvfb-run with Mesa OpenGL minus 1 point. The offscreen
 // software scene graph ignores ShaderEffect, so gradient_and_adjustment is
 // skipped there and asserted only on a real scene graph.
-// text_list rose from about 90.4 to 98.5 with the centered/right-aligned point
-// list layout. The software floors of layer_mask and text_and_effects stay low
+// text_list scores 93.72 in both modes with its rows on Photoshop's pixels
+// (98.66 one pixel off). The software floors of layer_mask and text_and_effects stay low
 // because the software scene graph cannot draw those effects; the scores are
 // 100 and 99.2 on GL.
 // Left out: tall_40000 and wide_40000 (too large for a unit test). cmyk scores
@@ -65,7 +65,8 @@ static const Guard guards[] = {
     {"pattern_fill", 99.0, 99.0},
     {"smart_object", 99.0, 99.0},
     {"text_and_effects", 85.9, 98.2},
-    {"text_list", 97.5, 97.6},
+    // was 97.5, 97.6: text one pixel off its place; strict 33.89 -> 73.04
+    {"text_list", 93.2, 93.2},
 };
 
 // Removes every MultiEffect block (with its "layer.effect:" prefix, if any)

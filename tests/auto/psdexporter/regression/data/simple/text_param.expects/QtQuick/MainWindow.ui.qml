@@ -28,7 +28,7 @@ Item {
             style: Text.Raised
             styleColor: "transparent"
             text: ""
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
         }
         Item {
             height: 100
@@ -68,7 +68,7 @@ Item {
             style: Text.Raised
             styleColor: "transparent"
             text: "shooting"
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 239
             x: 30
             y: 6

@@ -28,7 +28,7 @@ Item {
             style: Text.Raised
             styleColor: "transparent"
             text: "12pt"
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 120
             x: 30
             y: 16
@@ -45,7 +45,7 @@ Item {
             style: Text.Raised
             styleColor: "transparent"
             text: "150px"
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 478
             x: 150
             y: 19

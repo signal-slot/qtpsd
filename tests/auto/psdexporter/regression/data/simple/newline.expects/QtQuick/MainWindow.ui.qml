@@ -28,7 +28,7 @@ Item {
             style: Text.Raised
             styleColor: "transparent"
             text: ""
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
         }
         Text {
             color: "#ffeac3c3"
@@ -92,7 +92,7 @@ Item {
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: 52.5
+                y: 53
                 Text {
                     color: "#ffeac3c3"
                     font.family: "Koz Go Pr6N"

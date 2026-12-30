@@ -2953,7 +2953,10 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     rect.setLeft(rect.center().x() - width / 2);
                 rect.setWidth(width);
             }
-            rect.translate(0, -run.baselineShift);
+            // The Text is top aligned: it draws its first baseline one ascent,
+            // to the nearest pixel, below the top of the box, whatever the
+            // height of the box
+            rect.moveTop(text->textOrigin().y() - std::round(fm.fm.ascent()) - run.baselineShift);
 
             element->type = "Text";
             if (!outputBase(textIndex, element, imports, rect.toRect()))
@@ -2964,12 +2967,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             if (lineCount > 1) {
                 element->properties.insert("lineHeightMode", "Text.FixedHeight"_L1);
                 element->properties.insert("lineHeight", leading * fontScaleFactor);
-                element->properties.insert("verticalAlignment", "Text.AlignTop"_L1);
-            } else {
-                const auto vAlign = verticalAlignmentString(run.alignment, {"Text.AlignTop"_L1, "Text.AlignBottom"_L1, "Text.AlignVCenter"_L1});
-                if (!vAlign.isEmpty())
-                    element->properties.insert("verticalAlignment", vAlign);
             }
+            element->properties.insert("verticalAlignment", "Text.AlignTop"_L1);
             qreal originX = 0;
             if (hAlign == Qt::AlignRight)
                 originX = rect.width();
@@ -3040,6 +3039,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         if (importedRotation)
             applyImportedTextRotation(element, *importedRotation, rect.topLeft() - rect.toRect().topLeft());
 
+        // The Item sits at whole pixels: what that leaves of the text origin
+        const qreal itemFractionY = importedRotation ? 0.0 : rect.y() - rect.toRect().y();
         for (qsizetype i = 0; i < lines.size(); ++i) {
             const auto &line = lines.at(i);
             if (line.spans.isEmpty())
@@ -3057,8 +3058,12 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             default:
                 break;
             }
-            if (baselines.at(i) != 0)
-                row.properties.insert("y", baselines.at(i) * verticalScale);
+            // Photoshop's baselines lie on whole pixels. Qt rounds the
+            // position of a Text and its ascent separately, which moves the
+            // baseline of a fractional row by a pixel.
+            const qreal rowY = std::floor((baselines.at(i) + itemFractionY) * verticalScale + 0.5);
+            if (rowY != 0)
+                row.properties.insert("y", rowY);
             // Every line of a list item starts at the text after the marker
             const auto &listRun = line.spans.first().run;
             const ListGeometry listGeometry = pointList && listRun.listId >= 0
@@ -3066,18 +3071,21 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             // Where the marker goes, relative to the start of the line's text
             qreal markerOffset = 0;
             if (lineAlign == Qt::AlignHCenter || lineAlign == Qt::AlignRight) {
-                // Photoshop aligns the whole item line, the marker column
-                // and the gap included: a centred line's text moves right
-                // by half the text column, a right-aligned line's text keeps
-                // its right edge. The marker keeps its place before the text.
-                const qreal listTextX = listGeometry.textX * horizontalScale;
-                if (lineAlign == Qt::AlignHCenter && listTextX > 0)
-                    row.properties.insert("anchors.horizontalCenterOffset", listTextX / 2);
+                // Photoshop centres a list item's text on the text origin and
+                // moves it right by the text column; a right-aligned line's
+                // text keeps its right edge. The marker keeps its place
+                // before the text.
+                if (lineAlign == Qt::AlignHCenter && listGeometry.textX > 0) {
+                    // Measured from the left edge of the Item: Qt rounds the
+                    // centre of an Item with an odd width
+                    row.properties.insert("anchors.horizontalCenter", "parent.left"_L1);
+                    row.properties.insert("anchors.alignWhenCentered", false);
+                    row.properties.insert("anchors.horizontalCenterOffset",
+                        (text->textOrigin().x() + listGeometry.textX - rect.toRect().x()) * horizontalScale);
+                }
                 markerOffset = (listGeometry.markerX - listGeometry.textX) * horizontalScale;
             } else {
-                // Native text rounds a fractional x to the nearest pixel, which
-                // lands it right of Photoshop's unhinted glyphs
-                const qreal listTextX = std::floor(listGeometry.textX * horizontalScale);
+                const qreal listTextX = std::round(listGeometry.textX * horizontalScale);
                 if (listTextX > 0)
                     row.properties.insert("x", listTextX);
                 markerOffset = std::round(listGeometry.markerX * horizontalScale) - listTextX;
