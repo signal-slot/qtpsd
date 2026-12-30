@@ -13,7 +13,7 @@
 //   strokes, strokes in another blend mode, a centred gradient, other
 //   gradient placements, an inside stroke over the shape's own stroke, the
 //   stroke of a vector path (a non-circular ellipse), a gradient stroke on an image layer
-//   (an LVGL border is one solid colour), the colour overlay of a shape.
+//   (an LVGL border is one solid colour).
 // Nothing is drawn into an image. The score part renders the psd-zoo
 // gradient stroke files with tools/lvgl_capture and compares them with the
 // Photoshop-merged Image Data they store; it skips without a capture build.

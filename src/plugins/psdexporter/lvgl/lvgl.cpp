@@ -352,8 +352,9 @@ struct LvglInnerEffect {
     qreal size = 0;      // px
     qreal choke = 0;     // 0..1
     qreal noise = 0;     // 0..1
-    bool linearContour = true; // a linear contour (and, for a glow, range 50%)
+    bool linearContour = true; // a linear contour (and, for a glow, the calibrated range)
     bool center = false; // inner glow source: center (SrcC) instead of edge
+    bool softer = true;  // inner glow technique: Softer (SfBL) instead of Precise
     bool gradientGlow = false;
 };
 
@@ -404,9 +405,12 @@ QList<LvglInnerEffect> lvglInnerEffects(const QPsdAbstractLayerItem *item, bool 
         e.size = std::clamp(lvglDescriptorNumber(data, "blur"), 0.0, 250.0);
         e.choke = std::clamp(lvglDescriptorNumber(data, "Ckmt") / 100, 0.0, 1.0);
         e.noise = std::clamp(lvglDescriptorNumber(data, "Nose") / 100, 0.0, 1.0);
-        e.linearContour = lvglLinearContour(data)
-                          && (!glow || qAbs(lvglDescriptorNumber(data, "Inpr", 50) - 50) < 0.5);
         e.center = glow && data.value("glwS").value<QPsdEnum>().value() == "SrcC";
+        // The ranges the two sources are calibrated with: effect/inner_glow
+        // stores 50%, effect/inner_glow_center 100%
+        e.linearContour = lvglLinearContour(data)
+                          && (!glow || qAbs(lvglDescriptorNumber(data, "Inpr", 50) - (e.center ? 100 : 50)) < 0.5);
+        e.softer = data.value("GlwT").value<QPsdEnum>().value() != "PrBL";
         e.gradientGlow = glow && data.contains("Grad") && !data.contains("Clr ");
         ret.append(e);
     }
@@ -452,6 +456,70 @@ bool lvglOpaqueImage(const QImage &image)
         }
     }
     return true;
+}
+
+// The one color of an image whose visible pixels are all opaque and equal;
+// none for any other image
+std::optional<QColor> lvglFlatImageColor(const QImage &image)
+{
+    if (image.isNull())
+        return std::nullopt;
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    std::optional<QRgb> flat;
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            if (qAlpha(line[x]) == 0)
+                continue;
+            if (qAlpha(line[x]) < 255 || line[x] != flat.value_or(line[x]))
+                return std::nullopt;
+            flat = line[x];
+        }
+    }
+    return flat ? std::make_optional(QColor(*flat)) : std::nullopt;
+}
+
+// Photoshop's blend of color over base, both opaque: painted in Normal mode
+// at an opacity, the result looks like color painted over base in the blend
+// mode at that opacity. The modes that Photoshop fades in their own way (Color
+// Burn, Linear Burn, Color Dodge, Linear Dodge, Difference) have it at full
+// opacity only. None for the modes without a formula known to be Photoshop's
+// (Soft Light, Vivid Light, Linear Light, Hard Mix, Dissolve and the modes
+// that mix the channels): they stay reported.
+std::optional<QColor> lvglBlendedColor(const QColor &base, const QColor &color, QPsdBlend::Mode mode, bool fullOpacity)
+{
+    switch (mode) {
+    case QPsdBlend::Normal:
+    case QPsdBlend::Invalid:
+        return color;
+    case QPsdBlend::Darken:
+    case QPsdBlend::Multiply:
+    case QPsdBlend::Lighten:
+    case QPsdBlend::Screen:
+    case QPsdBlend::Overlay:
+    case QPsdBlend::HardLight:
+    case QPsdBlend::PinLight:
+    case QPsdBlend::Exclusion:
+    case QPsdBlend::Subtract:
+    case QPsdBlend::Divide:
+        break;
+    case QPsdBlend::ColorBurn:
+    case QPsdBlend::LinearBurn:
+    case QPsdBlend::ColorDodge:
+    case QPsdBlend::LinearDodge:
+    case QPsdBlend::Difference:
+        if (!fullOpacity)
+            return std::nullopt;
+        break;
+    default:
+        return std::nullopt;
+    }
+    QImage result(1, 1, QImage::Format_ARGB32_Premultiplied);
+    result.fill(base);
+    QImage source(1, 1, QImage::Format_ARGB32_Premultiplied);
+    source.fill(color);
+    QtPsdGui::customBlend(result, source, mode, 1.0);
+    return result.pixelColor(0, 0);
 }
 
 // The enabled gradient overlays (GrFl, gradientFillMulti) of the layer's
@@ -1236,7 +1304,10 @@ private:
     // reset by traverseTree() for every layer it emits
     struct Drawn {
         bool layerImage = false;   // saveLayerImage wrote the layer's own pixels as an image
-        bool colorOverlay = false; // the Normal color overlay as recolor or text color
+        bool colorOverlay = false; // the color overlay as recolor, text color or a flat shape's bg_color
+        // The one color of a flat layer with its color overlay, as long as
+        // nothing else is painted on it (flatColorOverlay)
+        std::optional<QColor> flatColor;
         bool stroke = false;       // the stroke effect as a border, outline or bg_grad container (wrapBorder, outputStrokeEffect)
         bool softVectorMask = false; // outputSoftVectorMask drew the vector mask
         bool layerMask = false;    // outputNativeMasks clipped to the layer mask
@@ -1285,7 +1356,14 @@ private:
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
     // Rotation and scale of a finished point text element (lvglTextTransform)
     void applyTextTransform(const QPsdTextLayerItem *text, Element *element) const;
-    // The Normal color overlay of a layer image as LVGL's image recolor
+    // Sets drawn.flatColor for a layer whose visible pixels have the one
+    // opaque color base (see the definition); true when that includes its
+    // color overlay
+    bool flatColorOverlay(const QPsdAbstractLayerItem *item, const QColor &base) const;
+    // The same for a solid shape drawn as an lv_obj, in its style_bg_color
+    void outputFlatShapeOverlay(const QPsdShapeLayerItem *shape, Element *element) const;
+    // The color overlay of a layer image as LVGL's image recolor: a Normal
+    // one, or one in another blend mode over a flat color
     void recolorImage(const QPsdAbstractLayerItem *item, Element *element) const;
     void wrapBorder(const QPsdBorder *border, Element *element) const;
     // The top-most stroke effect of a box-shaped shape layer (element is its
@@ -4604,6 +4682,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         if (!outputBase(shapeIndex, element))
             return false;
         outputGradientOrSolid(element, shape->rect());
+        outputFlatShapeOverlay(shape, element);
         patternOverlay();
         boxShadow();
         innerEffects();
@@ -4624,6 +4703,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             return false;
 
         outputGradientOrSolid(element, outer.isEmpty() ? shape->rect() : outer);
+        outputFlatShapeOverlay(shape, element);
 
         const qreal radius = isEllipse ? qMin(path.rect.width(), path.rect.height()) / 2 : path.radius;
         if (radius > 0) {
@@ -5172,12 +5252,19 @@ static LvglPlacedTransform lvglPlacedTransform(const QPsdImageLayerItem *image, 
 // effect color as background and box shadow (style_shadow_width = 2 * blur),
 // and the layer box clips them. The edge-source inner glow is the same strips
 // without offset and a shadow spread of blur / 2; the center-source glow is
-// one child inset by the blur, its shadow spread over the blur. LVGL blends
+// one child inset by the blur, its shadow spread over the blur (and, when
+// translucent, a second one for the background inside it). LVGL blends
 // them as Normal: the effect is drawn when that is Photoshop's result
 // (Normal, Multiply in black, Screen in white) and stays reported otherwise,
 // as do a gradient glow, further inner shadows and (drawn without them) noise
 // and a non-linear contour or glow range. Calibrated against the Photoshop
 // composites of psd-zoo effect/inner_shadow and effect/inner_glow.
+// Over a layer of one flat color (Drawn::flatColor) a center glow in another
+// color or blend mode is Normal too, in the glow color already blended with
+// the flat one (lvglBlendedColor). Calibrated against psd-zoo
+// effect/inner_glow_center (Softer, no choke, range 100%): a Precise or
+// choked one, one above a satin and one on a stroked translucent layer stay
+// reported.
 //
 // Photoshop's inverted satin colours the pixels where the layer's alpha moved
 // by +offset and by -offset agree, blurred by the size. In a box that is the
@@ -5218,7 +5305,7 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         return u"0x%1"_s.arg(c.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
     };
     QList<Element> children;
-    // A child with the effect color as background and box shadow
+    // A child with the effect color as background and (width > 0) box shadow
     const auto addChild = [&](const LvglInnerEffect &e, const QRect &r, int width, int spread) {
         if (r.width() <= 0 || r.height() <= 0)
             return;
@@ -5231,11 +5318,13 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         child.attributes.insert("style_border_width", "0");
         child.attributes.insert("style_radius", "0");
         child.attributes.insert("style_pad_all", "0");
-        child.attributes.insert("style_shadow_width", QString::number(width));
-        if (spread != 0)
-            child.attributes.insert("style_shadow_spread", QString::number(spread));
-        child.attributes.insert("style_shadow_color", hex(e.color));
-        child.attributes.insert("style_shadow_opa", opa);
+        if (width > 0) {
+            child.attributes.insert("style_shadow_width", QString::number(width));
+            if (spread != 0)
+                child.attributes.insert("style_shadow_spread", QString::number(spread));
+            child.attributes.insert("style_shadow_color", hex(e.color));
+            child.attributes.insert("style_shadow_opa", opa);
+        }
         children.append(child);
     };
     // Four strips covering everything outside inner (element coordinates)
@@ -5276,7 +5365,22 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
     }
 
     // The inner glow before the inner shadow, which Photoshop draws above it
-    const auto glows = lvglInnerEffects(item, true, globalAngle);
+    auto glows = lvglInnerEffects(item, true, globalAngle);
+    bool blendedGlow = false;
+    if (!glows.isEmpty() && !drawable(glows.first()) && drawn.flatColor) {
+        LvglInnerEffect &e = glows.first();
+        const bool strokedTranslucent = element->attributes.contains("style_opa")
+            && lvglLayerEffects(item).contains(LvglEffect::Stroke);
+        if (e.center && e.softer && qFuzzyIsNull(e.choke) && !e.gradientGlow && !strokedTranslucent
+            && !lvglLayerEffects(item).contains(LvglEffect::Satin)) {
+            // Its field fades to the edge: never at full opacity throughout
+            if (const auto color = lvglBlendedColor(*drawn.flatColor, e.color, e.blendMode, false)) {
+                e.color = *color;
+                e.blendMode = QPsdBlend::Normal;
+                blendedGlow = true;
+            }
+        }
+    }
     if (!glows.isEmpty() && drawable(glows.first())) {
         const LvglInnerEffect &e = glows.first();
         const int choke = qRound(e.size * e.choke * unitScale);
@@ -5285,7 +5389,15 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         if (e.center) {
             const int inset = qRound(blur);
             if (w > 2 * inset && h > 2 * inset) {
-                addChild(e, QRect(inset, inset, w - 2 * inset, h - 2 * inset), width, inset);
+                const QRect core(inset, inset, w - 2 * inset, h - 2 * inset);
+                addChild(e, core, width, inset);
+                // LVGL cuts the shadow out 1 px inside the object: under a
+                // translucent background that pixel would show twice, so the
+                // background is an object of its own that fills the cut-out
+                if (e.opacity < 1) {
+                    children.last().attributes.insert("style_bg_opa", "0");
+                    addChild(e, core.adjusted(1, 1, -1, -1), 0, 0);
+                }
                 drawn.innerGlow = true;
             }
         } else if (w > 2 * choke && h > 2 * choke) {
@@ -5315,11 +5427,12 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
 
     if (children.isEmpty())
         return;
-    // The layer opacity applies to the layer and its satin as a whole:
+    // The layer opacity applies to the layer and its satin or glow as a whole:
     // style_opa would scale each of them. A stroke wraps the object and takes
     // style_opa with it (wrapBorder, outputStrokeEffect)
     const QPsdBorder *border = item->border();
-    if (drawn.satin && element->attributes.contains("style_opa") && !(border && border->isEnable()))
+    if ((drawn.satin || (blendedGlow && drawn.innerGlow)) && element->attributes.contains("style_opa")
+        && !(border && border->isEnable()))
         element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
     // The strips stand outside the box: keep it from scrolling to them
     element->attributes.insert("style_pad_all", "0");
@@ -5632,18 +5745,77 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
     return true;
 }
 
+// Photoshop's color overlay in another blend mode than Normal has no LVGL form
+// over any pixels, but over one flat color its result is one color as well:
+// the overlay color blended with the flat one, mixed into it at the overlay's
+// opacity. That needs the layer's own pixels right beneath the
+// overlay, unfaded and blended in RGB as LVGL has them: no gradient or pattern
+// overlay, no fill opacity, no layer blend mode (Photoshop blends layer and
+// overlay together with it), an 8 or 16 bit RGB document. The inner glow
+// above it (outputInnerEffects) blends with the resulting drawn.flatColor.
+bool QPsdExporterLvglPlugin::flatColorOverlay(const QPsdAbstractLayerItem *item, const QColor &base) const
+{
+    const auto effects = lvglLayerEffects(item);
+    if (effects.contains(LvglEffect::GradientOverlay) || effects.contains(LvglEffect::PatternOverlay)
+        || item->fillOpacity() < 1.0 || !lvglIsPlainBlend(item->record().blendMode())
+        || model()->guiLayerTreeItemModel()->colorMode() != QPsdFileHeader::RGB
+        || item->record().imageData().header().depth() == 32)
+        return false;
+    const auto overlays = lvglColorOverlays(item);
+    if (overlays.isEmpty())
+        drawn.flatColor = base;
+    if (overlays.size() != 1)
+        return false;
+    const QPsdSofiEffect &overlay = overlays.first();
+    const qreal a = qBound(0.0, overlay.opacity(), 1.0);
+    const auto color = lvglBlendedColor(base, QColor(overlay.nativeColor()), overlay.blendMode(), a >= 1.0);
+    if (!color)
+        return false;
+    drawn.flatColor = QColor(qRound(base.red() * (1 - a) + color->red() * a),
+                             qRound(base.green() * (1 - a) + color->green() * a),
+                             qRound(base.blue() * (1 - a) + color->blue() * a));
+    return true;
+}
+
+// The color overlay of a shape drawn as an lv_obj with one opaque bg_color
+// and without a stroke of its own, which Photoshop would paint over too
+void QPsdExporterLvglPlugin::outputFlatShapeOverlay(const QPsdShapeLayerItem *shape, Element *element) const
+{
+    auto &attrs = element->attributes;
+    if (shape->brush().style() != Qt::SolidPattern || shape->brush().color().alpha() < 255
+        || attrs.contains("style_bg_grad") || attrs.value("style_border_width") != "0"_L1)
+        return;
+    if (!flatColorOverlay(shape, shape->brush().color()))
+        return;
+    attrs.insert("style_bg_color", u"0x%1"_s.arg(drawn.flatColor->rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+    drawn.colorOverlay = true;
+}
+
 // Photoshop's Normal Color Overlay over a layer image is LVGL's image
 // recolor: every pixel's color mixed with the overlay color at its opacity,
-// the alpha kept
+// the alpha kept. One in another blend mode is drawn over a flat color only
+// (flatColorOverlay)
 void QPsdExporterLvglPlugin::recolorImage(const QPsdAbstractLayerItem *item, Element *element) const
 {
-    const auto overlay = lvglNormalColorOverlay(item);
-    if (!overlay)
+    std::optional<QColor> color;
+    qreal opacity = 1;
+    if (const auto normal = lvglNormalColorOverlay(item)) {
+        color = QColor(normal->nativeColor());
+        opacity = normal->opacity();
+    }
+    // A linked image is drawn from its source, not from these pixels
+    const auto *image = dynamic_cast<const QPsdImageLayerItem *>(item);
+    if (image && image->linkedFile().type.isEmpty()
+        && (!lvglColorOverlays(item).isEmpty() || lvglLayerEffects(item).contains(LvglEffect::InnerGlow))) {
+        const auto flat = lvglFlatImageColor(image->image());
+        if (flat && flatColorOverlay(item, *flat) && !color)
+            color = drawn.flatColor;
+    }
+    if (!color)
         return;
-    const QColor color(overlay->nativeColor());
-    element->attributes.insert("style_image_recolor", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+    element->attributes.insert("style_image_recolor", u"0x%1"_s.arg(color->rgb() & 0xFFFFFF, 6, 16, QChar('0')));
     element->attributes.insert("style_image_recolor_opa",
-                               QString::number(qRound(qBound(0.0, overlay->opacity(), 1.0) * 255)));
+                               QString::number(qRound(qBound(0.0, opacity, 1.0) * 255)));
     drawn.colorOverlay = true;
 }
 
