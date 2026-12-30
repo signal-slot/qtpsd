@@ -221,6 +221,11 @@ void tst_ReactNativeTextWarpGlyphs::placement()
     const auto warped = [&](const QPointF &p) { return toDocument.map(warp.map(p)); };
     constexpr int samples = 2000;
     const qreal fontSize = text->runs().first().font.pointSizeF();
+    // Without the layer's font (a host with no fonts at all, as the Windows CI
+    // under the offscreen platform) the exporter places the glyphs by a nominal
+    // advance of half the size: the cells are not those of the letters, and the
+    // fit of a strongly bent one (Shell) lies further off its baseline.
+    const qreal tolerance = fontSize * (QFontDatabase::hasFamily(family) ? 0.2 : 0.3);
     qreal previousX = box.left() - 1;
     bool differ = false;
     for (qsizetype i = 0; i < matrices.size(); ++i) {
@@ -240,7 +245,7 @@ void tst_ReactNativeTextWarpGlyphs::placement()
                 bestX = x;
             }
         }
-        QVERIFY2(best < fontSize * 0.2, qPrintable(u"glyph %1 is %2 px off the warped baseline"_s.arg(i).arg(best)));
+        QVERIFY2(best < tolerance, qPrintable(u"glyph %1 is %2 px off the warped baseline"_s.arg(i).arg(best)));
         // ... in reading order
         QVERIFY2(bestX > previousX, qPrintable(u"glyph %1 is not after glyph %2 on the baseline"_s.arg(i).arg(i - 1)));
         previousX = bestX;
