@@ -133,10 +133,12 @@ void tst_PsdExporterPolicyReportFormat::report_data()
     // gradient fill. Each exporter must report at least the first one of its list.
     for (const PA::Exporter e : PA::allExporters()) {
         // Flutter paints the outer glow natively and reports nothing: no row.
+        // QtQuick (GPU) draws it too (qtquick_outer_glow) but not the stroke
+        // effect of the same shape.
         if (e != PA::Flutter) {
             QTest::addRow("%s effects shape", PA::label(e)) << int(e)
                 << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
-                << QStringList{ u"outer glow effect"_s };
+                << QStringList{ e == PA::QtQuick ? u"stroke effect"_s : u"outer glow effect"_s };
         }
         // LVGL draws the fixture's right-angle diamond natively: no row
         // React Native draws it as SVG geometry (reactnative_gradients): no row

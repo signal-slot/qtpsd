@@ -216,6 +216,26 @@ protected:
     mutable bool m_needsInnerShadowShader = false;
     mutable int m_innerShadowCounter = 0;
 
+    // Outer Glow (OrGl) drawn natively outside NoGPU: ShaderEffect passes
+    // running outerglow.frag.qsb in an element of its own right behind the
+    // layer, blended with what lies below by applyBlendModes().
+    // appendWithOuterGlow() appends a layer's element, and its glow, to
+    // `parent`; without `drawable`, or when the glow cannot be expressed, the
+    // glow is reported as left out.
+    void appendWithOuterGlow(const QPsdAbstractLayerItem *item, Element element, bool drawable,
+                             Element *parent) const;
+    void reportOuterGlow(const QPsdAbstractLayerItem *item) const;
+    // Blends the glows among the children of the Item of `folder` (invalid:
+    // the document) with the children below them, or leaves them out where
+    // that Item does not hold the backdrop
+    void resolveOuterGlows(const QModelIndex &folder, Element *element, ImportData *imports) const;
+    // applyBlendModes() for a glow: `accumulated` is what lies below it
+    void blendOuterGlow(const Element &glow, QList<Element> *accumulated) const;
+    struct OuterGlowBlend { const QPsdAbstractLayerItem *item; int mode; };
+    mutable QHash<QString, OuterGlowBlend> m_outerGlowBlends; // by element id
+    mutable bool m_needsOuterGlowShader = false;
+    mutable int m_outerGlowCounter = 0;
+
     // ---------- Shared mutable state ---------------------------------------
 
     mutable int m_blendCounter = 0;
