@@ -33,6 +33,7 @@
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtPsdGui/qpsdadjustments.h>
+#include <QtPsdGui/qpsdcolorlookup.h>
 #include <QtPsdGui/qpsdgradientsampler.h>
 
 QT_BEGIN_NAMESPACE
@@ -1510,15 +1511,9 @@ bool QPsdExporterFlutterPlugin::outputText(const QModelIndex &textIndex, Element
         QList<Span> spans;
     };
     // List items get a Text each: the marker and the indent are those of
-    // the paragraph
-    // Only for point text: in a paragraph box Flutter's glyphs, a few percent
-    // wider than Photoshop's, make the indented wrapped lines score below the
-    // plain text (list_bullet_paragraph_box 97.87 -> 97.58), so the markers
-    // and indents of a list in a paragraph box stay unsupported
-    const bool hasList = std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listId >= 0; });
-    const bool listed = hasList && !isParagraph;
-    if (hasList && isParagraph)
-        reportUnsupported(text, u"list marker"_s);
+    // the paragraph. In a paragraph box the lines of an item wrap in the
+    // width left of the indent.
+    const bool listed = std::any_of(runs.cbegin(), runs.cend(), [](const auto &run) { return run.listId >= 0; });
     const QHash<int, ListGeometry> geometries = listed ? listGeometries(runs) : QHash<int, ListGeometry>();
     QList<Group> groups;
     bool paragraphStart = true;
@@ -3786,6 +3781,36 @@ QString flutterAdjustmentName(const QByteArray &key)
     return it != names.constEnd() ? *it : QString::fromLatin1(key).trimmed();
 }
 
+// Whether the adjustment layer provably leaves the layers below as they are,
+// so leaving it out loses nothing: a Selective Color with every stored value
+// zero, or a Color Lookup with no table selected, in normal blend mode
+// (another mode would blend the unchanged colours onto themselves)
+bool isIdentityAdjustment(const QPsdAdjustmentLayerItem *adj)
+{
+    if (!adj || adj->record().blendMode() != QPsdBlend::Normal)
+        return false;
+    const QByteArray key = adj->adjustmentKey();
+    const QVariant value = adj->record().additionalLayerInformation().value(key);
+    if (key == "clrL") {
+        return QtPsdGui::ColorLookup::fromLayerInformation(value).status()
+            == QtPsdGui::ColorLookup::Status::NoTable;
+    }
+    if (key == "selc") {
+        const QVariantMap data = value.toMap();
+        for (const auto &range : { "reds", "yellows", "greens", "cyans", "blues",
+                                   "magentas", "whites", "neutrals", "blacks" }) {
+            const QVariantMap cmyk = data.value(QLatin1StringView(range)).toMap();
+            for (const auto &ink : { "c", "m", "y", "k" }) {
+                const QVariant v = cmyk.value(QLatin1StringView(ink));
+                if (!v.isValid() || v.toInt() != 0)
+                    return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 // One enabled layer effect (lfx2 / lmfx descriptor key) and its attribute name
 struct FlutterEffect {
     const char *key;
@@ -4033,6 +4058,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             }
             const auto params = QtPsdGui::adjustmentShaderParams(adj);
             if (params.type < 0) {
+                if (isIdentityAdjustment(adj))
+                    return true;
                 reportUnsupported(item, u"adjustment layer %1"_s.arg(flutterAdjustmentName(adj ? adj->adjustmentKey() : QByteArray())));
                 return true;
             }

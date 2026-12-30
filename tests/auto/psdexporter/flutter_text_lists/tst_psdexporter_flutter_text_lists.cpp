@@ -70,14 +70,15 @@ private:
     bool m_report = false;
 };
 
-struct Row { const char *file; double floor; bool paragraph = false; };
+struct Row { const char *file; double floor; };
 
 // Every text/list_*.psd of psd-zoo, with the floor of the Flutter capture:
 // the score measured against the Photoshop Image Data minus about two
 // points (every one above the score before the markers and indents were
-// exported). The two paragraph-box files keep the score they had before
-// (97.87 and 96.57): their markers and indents are not exported, see
-// `paragraph`. Measured with Flutter 3.50.2 (stable) on Linux through
+// exported, except the bullet paragraph box: 97.58 with its markers against
+// 97.87 without them, where Flutter's wider glyphs on the indented lines
+// cost more than the markers gain). Measured with Flutter 3.50.2 (stable) on
+// Linux through
 // scripts/flutter2png.sh.
 static const Row rows[] = {
     {"text/list_alpha_lower.psd", 96},
@@ -86,7 +87,7 @@ static const Row rows[] = {
     {"text/list_bullet_bold_font.psd", 95},
     {"text/list_bullet_centered.psd", 92},
     {"text/list_bullet_colored.psd", 97},
-    {"text/list_bullet_paragraph_box.psd", 97.8, true},
+    {"text/list_bullet_paragraph_box.psd", 97},
     {"text/list_bullet_three_tiers.psd", 94},
     {"text/list_bullet_with_effect.psd", 97},
     {"text/list_mixed_with_plain.psd", 94},
@@ -95,7 +96,7 @@ static const Row rows[] = {
     {"text/list_numbered_long.psd", 93},
     {"text/list_numbered_mixed_fonts.psd", 94},
     {"text/list_numbered_nested_alpha.psd", 93},
-    {"text/list_numbered_paragraph_box.psd", 96.5, true},
+    {"text/list_numbered_paragraph_box.psd", 96.5},
     {"text/list_numbered_zero_prefix.psd", 93},
     {"text/list_roman_lower.psd", 96},
     {"text/list_roman_upper.psd", 94},
@@ -190,9 +191,6 @@ void tst_FlutterTextLists::structure()
     QList<Item> items;
     collectItems(model, QModelIndex(), &items);
     QVERIFY2(!items.isEmpty(), "the file decodes no list marker");
-    const bool paragraph = std::any_of(std::begin(rows), std::end(rows), [&](const Row &r) {
-        return file == QLatin1String(r.file) && r.paragraph;
-    });
 
     QPsdExporterPlugin::ExportConfig config;
     config.targetSize = model.size();
@@ -216,13 +214,6 @@ void tst_FlutterTextLists::structure()
         const auto m = it.next();
         widths.append(m.captured(1).toDouble());
         markers.append(m.captured(3).isEmpty() ? unescapeDart(m.captured(2)) : QString());
-    }
-    if (paragraph) {
-        // Paragraph text: no marker, no indent (unsupported, warned about)
-        QCOMPARE_EQ(markers.size(), 0);
-        for (const Item &item : items)
-            QVERIFY2(!dart.contains(u'\'' + item.marker + u'\''), qPrintable(file + ": marker exported"));
-        return;
     }
     QCOMPARE_EQ(markers.size(), items.size());
     for (qsizetype i = 0; i < items.size(); ++i) {
