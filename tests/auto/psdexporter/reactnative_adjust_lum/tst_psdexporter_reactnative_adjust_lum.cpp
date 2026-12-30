@@ -11,19 +11,21 @@
 using namespace Qt::StringLiterals;
 
 // Guard of the React Native exporter's adjustment layers drawn with
-// react-native-svg filters: Threshold and Gradient Map. The layers below the
-// adjustment (image layers and plain shape fills) are elements of one Svg, in
-// a G with a Filter of FeColorMatrix, FeMerge and FeComposite. Nothing is
+// react-native-svg filters: Threshold, Gradient Map and Black & White. The
+// layers below the adjustment (image layers and plain shape fills) are elements
+// of one Svg, in a G with a Filter of FeColorMatrix, FeMerge, FeComposite and
+// FeBlend (darken and lighten). Nothing is
 // rendered into an image. react-native-svg computes filters in linear light on
 // iOS, so the filter is not set there and "adjustment layer <Kind> on iOS" is
-// reported. A backdrop that cannot go into the Svg, a blend mode, a reversed
-// Gradient Map and Black & White (its formula divides) stay reported as
-// "adjustment layer <Kind>".
+// reported. A backdrop that cannot go into the Svg, a blend mode and a reversed
+// Gradient Map stay reported as "adjustment layer <Kind>"; the tint of a
+// Black & White layer is reported as "adjustment layer Black & White tint".
 //
 // psdZoo() checks the export of the psd-zoo files; render() scores them
 // against the file's Photoshop Image Data (the only ground truth) and QSKIPs
 // without the capture toolchain. The floors are the measured scores minus two
-// points; threshold, gradient_map and gradient_map_custom are one colour each,
+// points; threshold, gradient_map, gradient_map_custom and black_white are one
+// colour each,
 // gradient_map_perceptual is a ramp over the whole range. The fixtures
 // (generated PSDs) check structure only.
 // QTPSD_REACTNATIVE_REPORT=1 prints the scores instead of asserting.
@@ -44,6 +46,24 @@ namespace {
 const QString sourceMatrix = u"<FeColorMatrix in=\"SourceGraphic\" result=\"source\" type=\"matrix\" values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1\" />"_s;
 // White where 0.299 R + 0.587 G + 0.114 B >= 127.5 / 255
 const QString thresholdMatrix = u"<FeColorMatrix in=\"source\" result=\"adjusted\" type=\"matrix\" values=\"762.45 1496.85 290.7 0 -1274.5 762.45 1496.85 290.7 0 -1274.5 762.45 1496.85 290.7 0 -1274.5 0 0 0 0 1\" />"_s;
+
+// Black & White: min + the weighted primary and secondary parts, whose last
+// matrix adds them (red: min, green: primary part, blue: secondary part)
+QStringList blackWhitePrimitives(const QString &primaryRow, const QString &secondaryRow, const QString &sumRow)
+{
+    return {
+        u"<FeColorMatrix in=\"source\" result=\"next\" type=\"matrix\" values=\"0 1 0 0 0 0 0 1 0 0 1 0 0 0 0 0 0 0 0 1\" />"_s,
+        u"<FeColorMatrix in=\"source\" result=\"previous\" type=\"matrix\" values=\"0 0 1 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 0 1\" />"_s,
+        u"<FeBlend in=\"next\" in2=\"previous\" mode=\"lighten\" result=\"larger\" />"_s,
+        u"<FeBlend in=\"next\" in2=\"previous\" mode=\"darken\" result=\"smaller\" />"_s,
+        u"<FeComposite in=\"inverted\" in2=\"larger\" k2={1} k3={1} operator=\"arithmetic\" result=\"primary\" />"_s,
+        u"<FeComposite in=\"source\" in2=\"smallerInverted\" k2={1} k3={1} operator=\"arithmetic\" result=\"secondary\" />"_s,
+        u"<FeBlend in=\"source\" in2=\"smaller\" mode=\"darken\" result=\"least\" />"_s,
+        u"<FeColorMatrix in=\"primary\" result=\"primaryTerm\" type=\"matrix\" values=\"0 0 0 0 0 %1 0 0 0 0 0 0 0 0 0 1\" />"_s.arg(primaryRow),
+        u"<FeColorMatrix in=\"secondary\" result=\"secondaryTerm\" type=\"matrix\" values=\"0 0 0 0 0 0 0 0 0 0 %1 0 0 0 0 1\" />"_s.arg(secondaryRow),
+        u"<FeColorMatrix in=\"terms\" result=\"adjusted\" type=\"matrix\" values=\"%1 %1 %1 0 0 0 0 1\" />"_s.arg(sumRow),
+    };
+}
 
 // The exporter writes its sources in text mode: CRLF on Windows
 PolicyAssert::ExportResult exportReactNative(const QString &psd, QTemporaryDir *out)
@@ -109,14 +129,12 @@ void tst_ReactNativeAdjustLum::psdZoo()
     QCOMPARE(r.unsupported.size(), 1);
 
     const QString attribute = u"adjustment layer "_s + kind;
-    if (kind == "Black & White"_L1) {
-        QVERIFY2(!r.code.contains(u"<Filter "_s), qPrintable(r.code));
-        QVERIFY(PolicyAssert::isReported(r.unsupported, layer, attribute));
-        return;
-    }
     QVERIFY(PolicyAssert::isReported(r.unsupported, layer, attribute + u" on iOS"_s));
     if (kind == "Threshold"_L1) {
         verifyFilter(r.code, { thresholdMatrix });
+    } else if (kind == "Black & White"_L1) {
+        // red 40, green 40, blue 20; cyan 60, magenta 80, yellow 60
+        verifyFilter(r.code, blackWhitePrimitives(u"-1 -1 -0.5 0 2.5"_s, u"-0.75 -1 -0.75 0 2.5"_s, u"1 0.4 0.8 0 0"_s));
     } else {
         // the first colour, a ramp per segment of the table, merged in order
         verifyFilter(r.code, { u"result=\"stop0\""_s, u"result=\"stop1\""_s, u"<FeMerge result=\"adjusted\">"_s,
@@ -135,6 +153,7 @@ void tst_ReactNativeAdjustLum::render_data()
         QTest::newRow(file) << QString::fromLatin1(file) << floorScore;
     };
     // measured with the filter (before: the adjustment left out)
+    row("adjustment/black_white.psd", 98.0);             // 100.00 (9.80)
     row("adjustment/threshold.psd", 98.0);               // 100.00 (0.00)
     row("adjustment/gradient_map.psd", 98.0);            // 100.00 (86.45)
     row("adjustment/gradient_map_custom.psd", 98.0);     // 100.00 (40.21)
@@ -171,7 +190,7 @@ void tst_ReactNativeAdjustLum::render()
 void tst_ReactNativeAdjustLum::fixtures_data()
 {
     QTest::addColumn<QString>("kind");
-    QTest::addColumn<bool>("gradientMap");
+    QTest::addColumn<bool>("gradientMap"); // else Threshold, or Black & White for the bw kinds
     QTest::addColumn<bool>("drawn");
     QTest::newRow("threshold at 50 % opacity") << u"opacity"_s << false << true;
     QTest::newRow("hidden layer below") << u"hiddenBelow"_s << false << true;
@@ -183,6 +202,10 @@ void tst_ReactNativeAdjustLum::fixtures_data()
     QTest::newRow("blended layer below") << u"blendedBelow"_s << false << false;
     QTest::newRow("shape with a stroke effect below") << u"strokedBelow"_s << false << false;
     QTest::newRow("adjustment with a blend mode") << u"blended"_s << false << false;
+    QTest::newRow("black & white, weights below 0 and above 100 %") << u"bwRange"_s << false << true;
+    QTest::newRow("black & white, all weights 0") << u"bwZero"_s << false << true;
+    QTest::newRow("black & white with a tint") << u"bwTint"_s << false << true;
+    QTest::newRow("black & white without weights") << u"bwEmpty"_s << false << false;
     QTest::newRow("hidden adjustment") << u"hidden"_s << false << false;
 }
 
@@ -218,6 +241,7 @@ void tst_ReactNativeAdjustLum::fixtures()
         layers.append(makeLayer("Shape", FeatureRect, QColor(), shape));
     }
 
+    const bool blackWhite = kind.startsWith("bw"_L1);
     QHash<QByteArray, QVariant> ali = { { "lyid", layerId(FeatureLayerId) } };
     if (gradientMap) {
         const auto stop = [](int location, const QByteArray &rgb16) {
@@ -230,6 +254,17 @@ void tst_ReactNativeAdjustLum::fixtures()
             { u"reverse"_s, kind == "reverse"_L1 }, { u"dither"_s, kind == "dither"_L1 },
             { u"colorStops"_s, QVariantList { stop(0, u16(0xffff) + u16(0) + u16(0)), stop(4096, u16(0) + u16(0) + u16(0xffff)) } },
         });
+    } else if (kind == "bwEmpty"_L1) {
+        ali.insert("blwh", var(descriptor("null", {})));
+    } else if (blackWhite) {
+        const bool range = kind == "bwRange"_L1;
+        const bool zero = kind == "bwZero"_L1;
+        ali.insert("blwh", var(descriptor("null", {
+            { "Rd  ", range ? 300 : zero ? 0 : 40 }, { "Yllw", range ? -200 : zero ? 0 : 60 },
+            { "Grn ", range ? -100 : zero ? 0 : 40 }, { "Cyn ", range ? 200 : zero ? 0 : 60 },
+            { "Bl  ", range ? 100 : zero ? 0 : 20 }, { "Mgnt", range ? 0 : zero ? 0 : 80 },
+            { "useTint", kind == "bwTint"_L1 }, { "tintColor", rgb(QColor(225, 211, 179)) },
+        })));
     } else {
         ali.insert("thrs", QVariant::fromValue<quint16>(128));
     }
@@ -248,10 +283,11 @@ void tst_ReactNativeAdjustLum::fixtures()
     const PolicyAssert::ExportResult r = exportReactNative(psd, &out);
     QVERIFY2(r.ok, qPrintable(r.error));
 
-    const QString attribute = u"adjustment layer "_s + (gradientMap ? u"Gradient Map"_s : u"Threshold"_s);
+    const QString attribute = u"adjustment layer "_s + (gradientMap ? u"Gradient Map"_s : blackWhite ? u"Black & White"_s : u"Threshold"_s);
     QCOMPARE(PolicyAssert::isReported(r.unsupported, u"Adjust"_s, attribute), !drawn);
     QCOMPARE(PolicyAssert::isReported(r.unsupported, u"Adjust"_s, attribute + u" on iOS"_s), drawn);
     QCOMPARE(PolicyAssert::isReported(r.unsupported, u"Adjust"_s, attribute + u" dither"_s), kind == "dither"_L1);
+    QCOMPARE(PolicyAssert::isReported(r.unsupported, u"Adjust"_s, attribute + u" tint"_s), kind == "bwTint"_L1);
     if (!drawn) {
         QVERIFY2(!r.code.contains(u"<Filter "_s), qPrintable(r.code));
         return;
@@ -260,6 +296,14 @@ void tst_ReactNativeAdjustLum::fixtures()
         verifyFilter(r.code, { thresholdMatrix,
                                u"<FeComposite in=\"adjusted\" in2=\"source\" k2={0.502} k3={0.498} operator=\"arithmetic\" result=\"mixed\" />"_s },
                      u"mixed"_s);
+    } else if (kind == "bwRange"_L1) {
+        // the parts go from -1 to 3 and from -2 to 2: only the sum is clamped
+        verifyFilter(r.code, blackWhitePrimitives(u"-0.75 0.25 -0.25 0 1"_s, u"-0.5 0 0.5 0 0.5"_s, u"1 4 4 0 -3"_s));
+    } else if (kind == "bwZero"_L1) {
+        // gray = min
+        verifyFilter(r.code, blackWhitePrimitives(u"0 0 0 0 0"_s, u"0 0 0 0 0"_s, u"1 1 1 0 0"_s));
+    } else if (blackWhite) {
+        verifyFilter(r.code, blackWhitePrimitives(u"-1 -1 -0.5 0 2.5"_s, u"-0.75 -1 -0.75 0 2.5"_s, u"1 0.4 0.8 0 0"_s));
     } else if (gradientMap) {
         verifyFilter(r.code, { u"<FeColorMatrix in=\"source\" result=\"adjusted\" type=\"matrix\" values=\"-0.299 -0.587 -0.114 0 1 0 0 0 0 0 0.299 0.587 0.114 0 0 0 0 0 0 1\" />"_s });
     } else {
