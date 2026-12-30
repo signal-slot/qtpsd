@@ -72,26 +72,26 @@ static const Row rows[] = {
     {"text/justify_all.psd", 92.3}, // measured 94.37, images 1, omissions 0: none (see align_justify)
     {"text/large_font.psd", 94.3}, // measured 96.38, images 1, omissions 0: none
     {"text/leading.psd", 92.2}, // measured 94.26, images 1, omissions 0: none
-    {"text/list_alpha_lower.psd", 89.9}, // measured 91.93, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_alpha_upper.psd", 91.3}, // measured 93.30, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_bullet.psd", 91.0}, // measured 93.07, images 1, omissions 1: layer 'Apples Pears Plums': list marker
+    {"text/list_alpha_lower.psd", 91.9}, // measured 93.91, images 1, omissions 0: none
+    {"text/list_alpha_upper.psd", 93.0}, // measured 94.97, images 1, omissions 0: none
+    {"text/list_bullet.psd", 93.5}, // measured 95.45, images 1, omissions 0: none
     {"text/list_bullet_bold_font.psd", 93.8}, // measured 95.85, images 1, omissions 0: none
     {"text/list_bullet_centered.psd", 96.3}, // measured 98.35, images 1, omissions 0: none
     {"text/list_bullet_colored.psd", 97.0}, // measured 99.09, images 1, omissions 0: none
     {"text/list_bullet_paragraph_box.psd", 91.9}, // measured 93.99 with native list markers (97.39 when they were omitted; see reactnative_text_style), images 1, omissions 0: none
-    {"text/list_bullet_three_tiers.psd", 89.9}, // measured 91.95, images 1, omissions 1: layer 'Food Fruit Apples Pears Bread': list marker
+    {"text/list_bullet_three_tiers.psd", 92.8}, // measured 94.82, images 1, omissions 0: none
     {"text/list_bullet_with_effect.psd", 97.0}, // measured 99.04, images 1, omissions 0: none
-    {"text/list_mixed_with_plain.psd", 91.8}, // measured 93.85, images 1, omissions 1: layer 'Steps Mix Bake Serve': list marker
-    {"text/list_nested.psd", 91.4}, // measured 93.44, images 1, omissions 1: layer 'Fruit Apples Pears Bread': list marker
-    {"text/list_numbered.psd", 89.3}, // measured 91.34, images 1, omissions 1: layer 'Apples Pears Plums': list marker
+    {"text/list_mixed_with_plain.psd", 94.5}, // measured 96.45, images 1, omissions 0: none
+    {"text/list_nested.psd", 92.2}, // measured 94.23, images 1, omissions 0: none
+    {"text/list_numbered.psd", 91.9}, // measured 93.85, images 1, omissions 0: none
     {"text/list_numbered_long.psd", 96.0}, // measured 98.09, images 1, omissions 0: none
     {"text/list_numbered_mixed_fonts.psd", 93.6}, // measured 95.69, images 1, omissions 0: none
     {"text/list_numbered_nested_alpha.psd", 94.1}, // measured 96.12, images 1, omissions 0: none
-    {"text/list_numbered_paragraph_box.psd", 93.8}, // measured 95.88, images 1, omissions 1: layer 'Measure the flour and sugar into a bowl Stir until everything i': list marker
-    {"text/list_numbered_zero_prefix.psd", 90.4}, // measured 92.40, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_roman_lower.psd", 90.4}, // measured 92.43, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_roman_upper.psd", 89.1}, // measured 91.15, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_two_layers.psd", 91.8}, // measured 93.82, images 1, omissions 2: layer 'Apples Pears': list marker, layer 'First Second': list marker
+    {"text/list_numbered_paragraph_box.psd", 94.2}, // measured 96.19, images 1, omissions 0: none
+    {"text/list_numbered_zero_prefix.psd", 92.8}, // measured 94.78, images 1, omissions 0: none
+    {"text/list_roman_lower.psd", 91.4}, // measured 93.39, images 1, omissions 0: none
+    {"text/list_roman_upper.psd", 90.4}, // measured 92.44, images 1, omissions 0: none
+    {"text/list_two_layers.psd", 93.6}, // measured 95.56, images 1, omissions 0: none
     {"text/long_content.psd", 94.3}, // measured 96.30, images 1, omissions 0: none
     {"text/mixed_fonts.psd", 92.6}, // measured 94.63, images 1, omissions 0: none
     {"text/mixed_styles.psd", 93.8}, // measured 95.84, images 1, omissions 0: none
@@ -108,9 +108,9 @@ static const Row rows[] = {
     {"text/single_text_layer.psd", 89.2}, // measured 91.20, images 1, omissions 0: none
     {"text/small_caps.psd", 94.2}, // measured 96.22, images 1, omissions 0: none
     {"text/small_font.psd", 95.8}, // measured 97.82, images 1, omissions 0: none
-    {"text/strikethrough.psd", 91.3}, // measured 93.33, images 1, omissions 0: none
+    {"text/strikethrough.psd", 93.5}, // measured 95.48, images 1, omissions 0: none
     {"text/tracking.psd", 94.8}, // measured 96.85, images 1, omissions 0: none
-    {"text/underline.psd", 88.0}, // measured 90.00, images 1, omissions 0: none
+    {"text/underline.psd", 90.4}, // measured 92.35, images 1, omissions 0: none
     {"text/vertical.psd", 93.9}, // measured 95.91, images 1, omissions 0: none
     {"text/vertical_scale.psd", 95.2}, // measured 97.29, images 1, omissions 0: none
     {"text/white_on_black.psd", 97.9}, // measured 99.95, images 0, omissions 0: none

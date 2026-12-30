@@ -1,7 +1,7 @@
 # React Native exporter, round 2 (psd-zoo)
 
-Round 2 result: **90.18% -> 96.31%** average over all 445 psd-zoo files (FAIL = 0 in
-both). 77 files went up, 4 went down (all explained below) and 364 are identical. The
+Round 2 result: **90.18% -> 98.77%** average over all 445 psd-zoo files (FAIL = 0 in
+both). 99 files went up, 4 went down (all explained below) and 342 are identical. The
 baseline notes come first, the final measurement follows them.
 
 # Round 2 baseline
@@ -71,49 +71,53 @@ All 71 files are covered: rows 1–9 hold 16 + 3 + 9 + 11 + 2 + 4 + 16 + 9 + 1 =
 Measurement note, not a docs/ report. Ground truth is only the Photoshop-merged
 composite (Image Data) stored in each psd-zoo file. Nothing from psd-tools or ag-psd was used.
 
-- Commit measured: `6ef0060d` (every round-2 item merged; last `reactnative/` change `69396c52`)
+- Commit measured: `9bfea194` (main, with the later React Native items: Pin Light, Vivid Light and Lighter Color, SVG-filter adjustments, per-glyph warped text and the corrected overlay report; last `reactnative/` change `cae1d415`). It replaces the earlier final at `6ef0060d` (96.31%).
 - psd-zoo submodule: `4ac396b1e5d1c7ecfa247e98e66991dcd03a0e9a`
-- Setup and command as for the baseline, with `--out build/rn_round2_final`
+- Setup and command as for the baseline, with the default `--out` (`build/check/similarity/psd-zoo-exporters`)
 - Per-file scores: `round2_final_psd-zoo.tsv`
 - Compare: `scripts/measure_exporter_similarity.sh --compare tools/reactnative_capture/round2_baseline_psd-zoo.tsv tools/reactnative_capture/round2_final_psd-zoo.tsv`
-  (exit status 1: it lists 3 files down by more than the default 0.05)
+  (exit status 1: it lists 3 files down by more than the default 0.05; 4 with `--threshold 0.0001`)
+- Against the earlier final (`6ef0060d`): 29 files up, **none down** (also at `--threshold 0.0001`), 416 identical.
 
 ## Averages
 
 | | Files | Average (FAIL = 0) | FAIL | Under 90% |
 |---|---|---|---|---|
 | baseline | 445 | **90.18%** | 0 | 71 |
-| final | 445 | **96.31%** | 0 | 27 |
+| earlier final (`6ef0060d`) | 445 | 96.31% | 0 | 27 |
+| final | 445 | **98.77%** | 0 | 4 |
 
-The final average is above the baseline and no file FAILs. 15 files are "fully baked"
-(`merged.png`: PSDs without layers, allowed by policy), none partially.
+The final average is above both earlier ones and no file FAILs. 15 files are "fully
+baked" (`merged.png`: PSDs without layers, allowed by policy), none partially. The
+strict score (no 3x3 neighbourhood search) of the final is 92.81%.
 
 ## Per category
 
-| Category | Files | Baseline | Final | Change | Under 90% before | after |
-|---|---|---|---|---|---|---|
-| text_warp | 17 | 68.50% | 78.71% | +10.21 | 16 | 12 |
-| effect | 37 | 72.95% | 99.91% | +26.95 | 13 | 0 |
-| adjustment | 41 | 74.82% | 81.66% | +6.84 | 15 | 11 |
-| blend_mode | 28 | 76.00% | 91.12% | +15.12 | 9 | 4 |
-| fill | 34 | 88.30% | 99.67% | +11.37 | 4 | 0 |
-| text | 67 | 91.92% | 96.47% | +4.55 | 12 | 0 |
-| psb | 19 | 94.20% | 99.59% | +5.39 | 1 | 0 |
-| group | 17 | 97.12% | 100.00% | +2.88 | 1 | 0 |
-| bevel | 8 | 98.40% | 99.90% | +1.50 | 0 | 0 |
-| canvas | 15 | 99.36% | 99.36% | 0 | 0 | 0 |
-| document | 34 | 99.72% | 99.72% | 0 | 0 | 0 |
-| misc | 3 | 99.93% | 99.93% | 0 | 0 | 0 |
-| channel, color_mode, filter, layer, layer_comp, mask, shape, smart | 4/16/9/44/5/18/20/9 | 100.00% | 100.00% | 0 | 0 | 0 |
+| Category | Files | Baseline | Earlier final | Final | Change from baseline | Under 90% baseline | final |
+|---|---|---|---|---|---|---|---|
+| text_warp | 17 | 68.50% | 78.71% | 95.79% | +27.29 | 16 | 1 |
+| effect | 37 | 72.95% | 99.91% | 99.91% | +26.95 | 13 | 0 |
+| adjustment | 41 | 74.82% | 81.66% | 96.00% | +21.18 | 15 | 2 |
+| blend_mode | 28 | 76.00% | 91.12% | 98.89% | +22.89 | 9 | 1 |
+| fill | 34 | 88.30% | 99.67% | 99.67% | +11.37 | 4 | 0 |
+| text | 67 | 91.92% | 96.47% | 96.47% | +4.55 | 12 | 0 |
+| psb | 19 | 94.20% | 99.59% | 99.59% | +5.39 | 1 | 0 |
+| group | 17 | 97.12% | 100.00% | 100.00% | +2.88 | 1 | 0 |
+| bevel | 8 | 98.40% | 99.90% | 99.90% | +1.50 | 0 | 0 |
+| canvas | 15 | 99.36% | 99.36% | 99.36% | 0 | 0 | 0 |
+| document | 34 | 99.72% | 99.72% | 99.72% | 0 | 0 | 0 |
+| misc | 3 | 99.93% | 99.93% | 99.93% | 0 | 0 | 0 |
+| channel, color_mode, filter, layer, layer_comp, mask, shape, smart | 4/16/9/44/5/18/20/9 | 100.00% | 100.00% | 100.00% | 0 | 0 | 0 |
 
-## Drop table (every file that went down)
+## Drop table (every file that went down from the baseline)
 
 The first three are all that `--compare` lists at its default threshold. The fourth
 shows up only with `--threshold 0.0001`. "MAE" is the plain mean absolute error over
 the whole image against Image Data (`magick compare -metric MAE`, normalised; lower
 is closer). "Strict" is the project metric without its 3x3 neighbourhood search.
-"Baseline" values come from a rebuild of the baseline commit `ee656872` on the same
-machine, which reproduces its four scores exactly.
+"Baseline" values come from a rebuild of the baseline commit `ee656872` made for the
+earlier final, which reproduced its four scores exactly; the final values were measured
+again on `9bfea194` and equal the earlier final's.
 
 | File | Score | Omitted (layer: attribute) | Strict | MAE | Cause |
 |---|---|---|---|---|---|
@@ -128,18 +132,21 @@ either direction. On small dense black text on white, that lets glyphs that are 
 wrong place still match some neighbouring ink, so the baseline's wrong layouts scored
 about 97. Its score without the search is 21-25, against 44-50 for the final. The three
 text drops are this effect, not a worse export. Nothing was tuned to hide them; the
-guard floors and the metric are unchanged by this measurement.
+metric is unchanged, and no guard floor was lowered.
 
-## Still under 90% (27 files)
+## Still under 90% (4 files)
 
 Each logs the omission that accounts for it.
 
-| Omitted attribute | Files (score %) |
-|---|---|
-| `adjustment layer <kind>` (11) | adjustment/exposure 0.00, threshold 0.00, gradient_map_perceptual 0.12, black_white 9.80, levels_perchannel 38.32, posterize 38.32, gradient_map_custom 40.21, clarity_dehaze_max 40.33, brightness 49.02, with_mask 69.47, gradient_map 86.45 |
-| `blend mode <mode>` (4) | blend_mode/lightercolor 15.15, vividlight 28.97, pinlight 38.32, dissolve 68.86 |
-| `text warp` / `text warp glyph shape` (12) | text_warp/shellupper 60.62, shelllower 63.78, inflate 64.80, vdistort 68.05, bulge 69.09, arcupper 71.04, squeeze 71.80, fisheye 71.92, arclower 73.57, twist 74.81, fish 85.35, hdistort 87.64 |
+| File | Score | Omitted (layer: attribute) |
+|---|---|---|
+| adjustment/black_white | 9.80 | 'Black & White 1': adjustment layer Black & White |
+| adjustment/clarity_dehaze_max | 40.33 | 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze |
+| text_warp/vdistort | 68.05 | 'VDISTORT': text warp |
+| blend_mode/dissolve | 68.86 | 'Dissolve Layer': blend mode Dissolve |
 
 The capture is react-native-web in Chromium, so scores show web behaviour. Some native
-drawing is platform-limited (for example `filter: invert` / `contrast` is documented as
-Android-only, and the arithmetic blend filters are web-only for some modes).
+drawing is platform-limited, and several files that score 100 here report it: the
+SVG-filter adjustments are omitted on iOS (`adjustment layer <kind> on iOS`), Vivid
+Light and Divide on iOS and Android, and `filter: invert` / `contrast` is documented as
+Android-only.

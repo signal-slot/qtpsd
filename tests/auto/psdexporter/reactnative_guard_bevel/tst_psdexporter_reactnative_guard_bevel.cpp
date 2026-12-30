@@ -34,14 +34,14 @@ private slots:
 using ReactNativeGuard::Row;
 
 static const Row rows[] = {
-    {"bevel/chisel_hard.psd", 96.3}, // 97.82; 2 image files; omits: 'ChiselHard': bevel and emboss effect
-    {"bevel/chisel_soft.psd", 96.3}, // 97.82; 2 image files; omits: 'ChiselSoft': bevel and emboss effect
+    {"bevel/chisel_hard.psd", 98.3}, // 99.80; 2 image files; omits: 'ChiselHard': bevel and emboss effect approximation, 'ChiselHard': bevel and emboss effect depth, 'ChiselHard': bevel and emboss effect altitude
+    {"bevel/chisel_soft.psd", 98.3}, // 99.80; 2 image files; omits: 'ChiselSoft': bevel and emboss effect approximation, 'ChiselSoft': bevel and emboss effect depth, 'ChiselSoft': bevel and emboss effect altitude
     {"bevel/emboss.psd", 97.8}, // 99.82; 2 image files; omits: 'Bevel Layer': bevel and emboss effect approximation, 'Bevel Layer': bevel and emboss effect depth, 'Bevel Layer': bevel and emboss effect altitude
-    {"bevel/emboss_style.psd", 97.1}, // 98.64; 2 image files; omits: 'Emboss': bevel and emboss effect
+    {"bevel/emboss_style.psd", 98.5}, // 100.00; 2 image files; omits: 'Emboss': bevel and emboss effect emboss outer half, 'Emboss': bevel and emboss effect approximation, 'Emboss': bevel and emboss effect depth, 'Emboss': bevel and emboss effect altitude
     {"bevel/outer.psd", 98.5}, // 100.00; 2 image files; omits: 'OuterBevel': bevel and emboss effect
-    {"bevel/pillow.psd", 97.7}, // 99.17; 2 image files; omits: 'Pillow': bevel and emboss effect
+    {"bevel/pillow.psd", 98.5}, // 100.00; 2 image files; omits: 'Pillow': bevel and emboss effect pillow emboss outer half, 'Pillow': bevel and emboss effect approximation, 'Pillow': bevel and emboss effect depth, 'Pillow': bevel and emboss effect altitude
     {"bevel/stroke_emboss.psd", 98.5}, // 100.00; 2 image files; omits: 'StrokeEmboss': bevel and emboss effect
-    {"bevel/texture.psd", 96.3}, // 97.82; 2 image files; omits: 'BevelTexture': bevel and emboss effect
+    {"bevel/texture.psd", 98.3}, // 99.80; 2 image files; omits: 'BevelTexture': bevel and emboss effect approximation, 'BevelTexture': bevel and emboss effect depth, 'BevelTexture': bevel and emboss effect altitude
 };
 
 void tst_ReactNativeGuardBevel::coverage()

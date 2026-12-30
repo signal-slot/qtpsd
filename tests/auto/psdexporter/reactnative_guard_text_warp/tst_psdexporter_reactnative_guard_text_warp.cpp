@@ -44,23 +44,23 @@ struct Row { const char *file; double floor; };
 // scripts/reactnative2png.sh, headless); 0 is a smoke-only row. The comment
 // of a row: measured score, image files, omissions reported.
 static const Row rows[] = {
-    {"text_warp/arc.psd", 95.5}, // measured 97.57, images 1, omissions 1: layer 'WarpArc': text warp glyph shape
-    {"text_warp/arclower.psd", 71.5}, // measured 73.57, images 1, omissions 1: layer 'ARCLOWER': text warp glyph shape
-    {"text_warp/arcupper.psd", 69.0}, // measured 71.04, images 1, omissions 1: layer 'ARCUPPER': text warp glyph shape
-    {"text_warp/bulge.psd", 67.0}, // measured 69.09, images 1, omissions 1: layer 'BULGE': text warp
-    {"text_warp/fish.psd", 83.3}, // measured 85.35, images 1, omissions 1: layer 'FISH': text warp
-    {"text_warp/fisheye.psd", 69.9}, // measured 71.92, images 1, omissions 1: layer 'FISHEYE': text warp
-    {"text_warp/flag.psd", 91.5}, // measured 93.56, images 1, omissions 1: layer 'WarpFlag': text warp glyph shape
-    {"text_warp/hdistort.psd", 85.6}, // measured 87.64, images 1, omissions 1: layer 'DISTORT': text warp glyph shape
-    {"text_warp/inflate.psd", 62.8}, // measured 64.80, images 1, omissions 1: layer 'INFLATE': text warp
-    {"text_warp/negative.psd", 96.6}, // measured 98.62, images 1, omissions 1: layer 'NEGATIVE': text warp glyph shape
-    {"text_warp/rise.psd", 91.1}, // measured 93.15, images 1, omissions 1: layer 'RISE': text warp glyph shape
-    {"text_warp/shelllower.psd", 61.7}, // measured 63.78, images 1, omissions 1: layer 'SHELLLOWER': text warp
-    {"text_warp/shellupper.psd", 58.6}, // measured 60.62, images 1, omissions 1: layer 'SHELLUPPER': text warp
-    {"text_warp/squeeze.psd", 69.8}, // measured 71.80, images 1, omissions 1: layer 'SQUEEZE': text warp
-    {"text_warp/twist.psd", 72.8}, // measured 74.81, images 1, omissions 1: layer 'TWIST': text warp
+    {"text_warp/arc.psd", 96.7}, // measured 98.65, images 1, omissions 1: layer 'WarpArc': text warp glyph shape
+    {"text_warp/arclower.psd", 96.3}, // measured 98.29, images 1, omissions 1: layer 'ARCLOWER': text warp glyph shape
+    {"text_warp/arcupper.psd", 97.1}, // measured 99.07, images 1, omissions 1: layer 'ARCUPPER': text warp glyph shape
+    {"text_warp/bulge.psd", 95.2}, // measured 97.18, images 1, omissions 1: layer 'BULGE': text warp glyph shape
+    {"text_warp/fish.psd", 95.5}, // measured 97.52, images 1, omissions 1: layer 'FISH': text warp glyph shape
+    {"text_warp/fisheye.psd", 95.5}, // measured 97.54, images 1, omissions 1: layer 'FISHEYE': text warp glyph shape
+    {"text_warp/flag.psd", 95.7}, // measured 97.68, images 1, omissions 1: layer 'WarpFlag': text warp glyph shape
+    {"text_warp/hdistort.psd", 96.7}, // measured 98.67, images 1, omissions 1: layer 'DISTORT': text warp glyph shape
+    {"text_warp/inflate.psd", 94.4}, // measured 96.41, images 1, omissions 1: layer 'INFLATE': text warp glyph shape
+    {"text_warp/negative.psd", 96.8}, // measured 98.82, images 1, omissions 1: layer 'NEGATIVE': text warp glyph shape
+    {"text_warp/rise.psd", 97.2}, // measured 99.18, images 1, omissions 1: layer 'RISE': text warp glyph shape
+    {"text_warp/shelllower.psd", 92.7}, // measured 94.72, images 1, omissions 1: layer 'SHELLLOWER': text warp glyph shape
+    {"text_warp/shellupper.psd", 91.1}, // measured 93.14, images 1, omissions 1: layer 'SHELLUPPER': text warp glyph shape
+    {"text_warp/squeeze.psd", 95.4}, // measured 97.39, images 1, omissions 1: layer 'SQUEEZE': text warp glyph shape
+    {"text_warp/twist.psd", 96.1}, // measured 98.08, images 1, omissions 1: layer 'TWIST': text warp glyph shape
     {"text_warp/vdistort.psd", 66.0}, // measured 68.05, images 1, omissions 1: layer 'VDISTORT': text warp
-    {"text_warp/wave.psd", 90.7}, // measured 92.76, images 1, omissions 1: layer 'WarpWave': text warp
+    {"text_warp/wave.psd", 96.1}, // measured 98.09, images 1, omissions 1: layer 'WarpWave': text warp glyph shape
 };
 
 // Renders an export directory with scripts/reactnative2png.sh. (The shared

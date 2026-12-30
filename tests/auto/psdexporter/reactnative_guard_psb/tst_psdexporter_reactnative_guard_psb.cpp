@@ -61,7 +61,7 @@ static const Row rows[] = {
     {"psb/smart_object.psb", 98.0}, // measured 100.00
     {"psb/tall_40000.psb", 98.0}, // measured 100.00
     {"psb/text_and_effects.psb", 96.6}, // measured 98.56
-    {"psb/text_list.psb", 89.3}, // measured 91.34
+    {"psb/text_list.psb", 91.9}, // measured 93.85
     {"psb/wide_40000.psb", 98.0}, // measured 100.00
 };
 
