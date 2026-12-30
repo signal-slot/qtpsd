@@ -104,6 +104,15 @@ protected:
             }
             m_needsInnerGlowShader = false;
         }
+        if (m_needsInnerShadowShader) {
+            QFile shader(":/qtquick/innershadow.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("innershadow.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsInnerShadowShader = false;
+        }
         if (m_needsSatinShader) {
             QFile shader(":/qtquick/satin.frag.qsb"_L1);
             if (shader.open(QIODevice::ReadOnly)) {
