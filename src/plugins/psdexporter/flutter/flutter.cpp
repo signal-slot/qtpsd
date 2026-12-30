@@ -183,6 +183,8 @@ private:
     // draws (reportUnsupported); the element itself stays
     void reportOmissions(const QModelIndex &index) const;
 
+    // reportUnsupported() for a layer that gets no element, unless hidden
+    void reportNoElement(const QModelIndex &index, const QString &attribute) const;
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt) const;
 
     // Photoshop blend modes Flutter's BlendMode covers natively
@@ -3936,6 +3938,14 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"vector mask feather"_s);
 }
 
+void QPsdExporterFlutterPlugin::reportNoElement(const QModelIndex &index, const QString &attribute) const
+{
+    const auto *item = model()->layerItem(index);
+    // A hidden layer would not have painted anyway
+    if (model()->layerHint(index).visible && item->isVisible())
+        reportUnsupported(item, attribute);
+}
+
 bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
 {
     const auto *item = model()->layerItem(index);
@@ -3977,8 +3987,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputImage(index, &element, imports))
+            if (!outputImage(index, &element, imports)) {
+                reportNoElement(index, u"layer image"_s);
                 return true;
+            }
             outputPatternOverlay(item, &element, imports);
             // Above the pattern overlay and below the colour overlay, as
             // Photoshop stacks them; outputImage() has already drawn it
@@ -4027,8 +4039,12 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                     if (it.key() != "clarity"_L1 && it.key() != "dehaze"_L1)
                         reportUnsupported(item, u"Camera Raw %1"_s.arg(it.key()));
                 }
-                if (hiddenAdjustment || parent->children.isEmpty() || (clarity <= 0.0 && dehaze == 0.0))
+                if (hiddenAdjustment || (clarity <= 0.0 && dehaze == 0.0))
                     return true;
+                if (parent->children.isEmpty()) {
+                    reportUnsupported(item, u"adjustment layer %1"_s.arg(flutterAdjustmentName(adj->adjustmentKey())));
+                    return true;
+                }
 
                 Element cameraRaw;
                 cameraRaw.type = "PsdCameraRaw"_L1;
@@ -4065,8 +4081,13 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             }
             if (hiddenAdjustment)
                 return true;
-            if (parent->children.isEmpty())
+            // PsdAdjustment filters the siblings below; without one the
+            // layer has no element
+            if (parent->children.isEmpty()) {
+                if (!isIdentityAdjustment(adj))
+                    reportUnsupported(item, u"adjustment layer %1"_s.arg(flutterAdjustmentName(adj ? adj->adjustmentKey() : QByteArray())));
                 return true;
+            }
 
             const auto *guiModel = model()->guiLayerTreeItemModel();
             const QModelIndex sourceIndex = model()->mapToSource(index);
@@ -4320,8 +4341,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                     case QPsdAbstractLayerItem::Image:
                     case QPsdAbstractLayerItem::Shape: {
                         const QString name = saveLayerImage(i);
-                        if (name.isEmpty())
+                        if (name.isEmpty()) {
+                            reportNoElement(mergedIndex, u"layer image"_s);
                             break;      // empty raster: nothing to paint
+                        }
                         Element imageElem;
                         imageElem.type = "Image.asset"_L1;
                         imageElem.noNamedParam = u"\"%1\""_s.arg(imagePath(name));
@@ -4384,8 +4407,10 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         case QPsdAbstractLayerItem::Image: {
-            if (!outputImage(index, &component, &i))
+            if (!outputImage(index, &component, &i)) {
+                reportNoElement(index, u"layer image"_s);
                 return true;
+            }
             // Drawn by outputImage() under satin or an inner glow
             if (item->satin().isEmpty() && item->innerGlow().isEmpty())
                 outputGradientOverlay(item, &component, &i);
@@ -4475,6 +4500,9 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         break;
     }
     case QPsdExporterTreeItemModel::ExportHint::Merged:
+        // No element names this layer as its source (isMergedSource() above)
+        reportNoElement(index, u"merged export hint"_s);
+        return true;
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }
@@ -4562,8 +4590,9 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
             dst.write(src.readAll());
     }
 
-    // Flattened PSD fallback: if no layers were produced, use the merged image
-    if (container.children.isEmpty()) {
+    // Flattened PSD: the merged image stands for the screen only when the
+    // document has no layers. Layers that produced nothing leave it empty.
+    if (model->rowCount(QModelIndex {}) == 0) {
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (!merged.isNull()) {
             imageStore = QPsdImageStore(dir, "assets/images"_L1);
