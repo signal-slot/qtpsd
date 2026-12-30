@@ -16,7 +16,9 @@
 // unsupported_attributes.txt. Export only; slint-viewer is not needed.
 
 #include "policyassert.h"
+#include "policyfixtures.h"
 
+#include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdImageLayerItem>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
@@ -26,7 +28,12 @@
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <functional>
+
 using namespace Qt::StringLiterals;
+
+namespace PA = PolicyAssert;
+namespace PF = PolicyFixtures;
 
 namespace {
 
@@ -147,6 +154,10 @@ private slots:
     void extraImageIsRejected();
     void exports_data();
     void exports();
+    void noMergedImageWhenNoLayerDraws_data();
+    void noMergedImageWhenNoLayerDraws();
+    void mergedImageWithoutLayers();
+    void patternStrokeReported();
 };
 
 void tst_SlintImagePolicy::initTestCase()
@@ -215,11 +226,124 @@ void tst_SlintImagePolicy::exports()
     if (!allowed.hasLayers)
         allowed.add(u"merged.png"_s);
 
+    // Every vector pattern stroke and pattern stroke effect is reported
+    // (Slint names the latter "stroke effect" where it draws no border)
+    std::function<void(const QModelIndex &)> strokes = [&](const QModelIndex &parent) {
+        for (int i = 0; i < model.rowCount(parent); ++i) {
+            const QModelIndex index = model.index(i, 0, parent);
+            strokes(index);
+            const auto *item = model.layerItem(index);
+            const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+            if (shape && shape->pen().style() != Qt::NoPen && !shape->strokePatternId().isEmpty()) {
+                QVERIFY2(PA::isReported(r.unsupported, item->name(), u"pattern stroke"_s),
+                         qPrintable(u"pattern stroke not reported: "_s + item->name()));
+            }
+            for (const auto *border : item->borders()) {
+                if (!border->isEnable() || border->fillType() != QPsdBorder::Pattern)
+                    continue;
+                QVERIFY2(PA::isReported(r.unsupported, item->name(), u"pattern stroke effect"_s)
+                             || PA::isReported(r.unsupported, item->name(), u"stroke effect"_s),
+                         qPrintable(u"pattern stroke effect not reported: "_s + item->name()));
+            }
+        }
+    };
+    strokes({});
+
     const QStringList found = violations(r.images, allowed.names);
     // A row that fails here is a bake bug in the Slint exporter: mark it with
     // QEXPECT_FAIL and the layer name rather than loosening the check.
     QVERIFY2(found.isEmpty(),
              qPrintable(u"images written for no allowed case: "_s + found.join(u", "_s)));
+}
+
+void tst_SlintImagePolicy::noMergedImageWhenNoLayerDraws_data()
+{
+    QTest::addColumn<QString>("kind");
+    QTest::addColumn<QString>("layer");
+    QTest::addColumn<QString>("attribute"); // empty: nothing to report
+    QTest::newRow("adjustment only") << u"adjustment"_s << u"Policy Levels"_s
+                                     << u"adjustment layer Levels"_s;
+    QTest::newRow("empty pixel layer") << u"empty"_s << u"Policy Empty"_s << u"layer image"_s;
+    QTest::newRow("skipped layer") << u"skip"_s << u"Policy Pixel"_s << QString();
+}
+
+void tst_SlintImagePolicy::noMergedImageWhenNoLayerDraws()
+{
+    using namespace PF::detail;
+    QFETCH(QString, kind);
+    QFETCH(QString, layer);
+    QFETCH(QString, attribute);
+
+    Layer only = pixelLayer();
+    if (kind == u"adjustment"_s) {
+        only = makeLayer(PF::LevelsLayerName, QRect(), QColor(),
+                         { { "lyid", layerId(PF::FeatureLayerId) }, { "levl", QVariantMap() } });
+    } else if (kind == u"empty"_s) {
+        only = makeLayer("Policy Empty", QRect(), QColor(), { { "lyid", layerId(PF::FeatureLayerId) } });
+    }
+    QTemporaryDir dir;
+    QString error;
+    const QString psd = write(dir.path(), u"nothing.psd"_s, { only },
+                              mergedImage(PF::FeatureRect, PF::NoLayersSquareColor), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QCOMPARE(model.rowCount(), 1);
+    QVERIFY(!guiModel.mergedImage().isNull());
+    if (kind == u"skip"_s) {
+        const QModelIndex index = model.index(0, 0);
+        auto hint = model.layerHint(index);
+        hint.type = QPsdExporterTreeItemModel::ExportHint::Skip;
+        model.setLayerHint(index, hint);
+    }
+
+    auto *plugin = QPsdExporterPlugin::plugin("Slint");
+    QTemporaryDir out;
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(plugin->exportTo(&model, out.path(), config));
+
+    QVERIFY(!QFileInfo::exists(out.filePath(u"images/merged.png"_s)));
+    QFile file(out.filePath(u"MainWindow.slint"_s));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray code = file.readAll();
+    QVERIFY2(!code.contains("Image {"), code.constData());
+
+    QList<QPsdExporterPlugin::UnsupportedAttribute> expected;
+    if (!attribute.isEmpty())
+        expected.append({ layer, attribute });
+    QCOMPARE(plugin->unsupportedAttributes(), expected);
+}
+
+void tst_SlintImagePolicy::mergedImageWithoutLayers()
+{
+    QTemporaryDir dir;
+    QString error;
+    const QString psd = PF::writeNoLayers(dir.path(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+    QTemporaryDir out;
+    const PA::ExportResult r = PA::exportWith(PA::Slint, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images, QStringList { u"images/merged.png"_s });
+    QVERIFY2(r.code.contains(u"images/merged.png"_s), qPrintable(r.code));
+}
+
+// The vector stroke of "Ellipse 1" is a pattern: the ellipse (a rounded Rectangle) keeps its fill,
+// no stroke is drawn in its place and the pattern stroke is reported
+void tst_SlintImagePolicy::patternStrokeReported()
+{
+    QTemporaryDir out;
+    const PA::ExportResult r
+        = PA::exportWith(PA::Slint, m_zoo + u"/shape/stroke_pattern_angle.psd"_s, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY2(PA::isReported(r.unsupported, u"Ellipse 1"_s, u"pattern stroke"_s),
+             "pattern stroke not reported");
+    QVERIFY2(r.code.contains(u"background: #ffffff;"_s), qPrintable(r.code));
+    QVERIFY2(r.code.contains(u"border-radius: 70px;"_s), qPrintable(r.code));
+    QVERIFY2(!r.code.contains(u"border-width"_s), qPrintable(r.code));
 }
 
 QTEST_MAIN(tst_SlintImagePolicy)
