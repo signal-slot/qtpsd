@@ -113,6 +113,15 @@ protected:
             }
             m_needsSatinShader = false;
         }
+        if (m_needsBevelShader) {
+            QFile shader(":/qtquick/bevel.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("bevel.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsBevelShader = false;
+        }
     }
 
 private:

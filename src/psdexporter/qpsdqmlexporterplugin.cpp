@@ -194,6 +194,7 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     m_maskCounter = 0;
     m_adjustmentCounter = 0;
     m_satinCounter = 0;
+    m_bevelCounter = 0;
     m_clipBaseIds.clear();
     m_needsBlendShader = false;
     m_needsAdjustmentShader = false;
@@ -583,6 +584,9 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
         // so the Shape element already clips to the path — skip the redundant mask.
         const bool isShapeLayer = dynamic_cast<const QPsdShapeLayerItem *>(item) != nullptr;
         const auto mask = item->vectorMask();
+        // Bevel and emboss shades the layer's pixels above its other effects
+        // and under the masks and the drop shadow
+        applyBevel(item, element);
         if (mask.type != QPsdAbstractLayerItem::PathInfo::None && !isShapeLayer) {
             // The mask of a layer other than a shape is a hard clip: its
             // feather is not drawn
@@ -3775,6 +3779,232 @@ static bool hasBevelEmboss(const QPsdAbstractLayerItem *item)
     return false;
 }
 
+// The layer.effect applyBevel() adds (the final bevel.frag pass)
+static bool isBevelEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.type == "ShaderEffect"_L1
+        && layer.properties.value("fragmentShader"_L1).toString() == "\"bevel.frag.qsb\""_L1;
+}
+
+namespace {
+// The enabled ebbl descriptor of the layer's lmfx / lfx2 effects; empty when
+// the layer has none or the effects are switched off. A legacy lrFX bevel is
+// not decoded here: it stays reported as a whole.
+QHash<QByteArray, QVariant> bevelDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    for (const QByteArray &key : { "lmfx"_ba, "lfx2"_ba }) {
+        if (!info.contains(key))
+            continue;
+        const QVariant v = info.value(key);
+        if (!v.canConvert<QPsdDescriptor>())
+            return {};
+        const auto fx = v.value<QPsdDescriptor>().data();
+        if (!fx.value("masterFXSwitch", true).toBool() || !fx.value("ebbl").canConvert<QPsdDescriptor>())
+            return {};
+        const auto ebbl = fx.value("ebbl").value<QPsdDescriptor>().data();
+        return ebbl.value("enab", false).toBool() ? ebbl : QHash<QByteArray, QVariant>();
+    }
+    return {};
+}
+
+QByteArray bevelEnum(const QHash<QByteArray, QVariant> &ebbl, const QByteArray &key)
+{
+    const auto it = ebbl.constFind(key);
+    if (it == ebbl.constEnd() || it->metaType() != QMetaType::fromType<QPsdEnum>())
+        return {};
+    return it->value<QPsdEnum>().value();
+}
+
+// True when the curve under `key` (TrnS: the gloss contour) maps a value to
+// itself: Photoshop's "Linear" contour, (0, 0) - (255, 255), or no curve
+bool bevelCurveIsLinear(const QHash<QByteArray, QVariant> &ebbl, const QByteArray &key)
+{
+    const QVariant contour = ebbl.value(key);
+    if (!contour.canConvert<QPsdDescriptor>())
+        return true;
+    const auto curve = contour.value<QPsdDescriptor>().data().value("Crv ").toList();
+    if (curve.isEmpty())
+        return true;
+    if (curve.size() != 2)
+        return false;
+    const auto point = [&](int i, const QByteArray &axis) {
+        return fxUnitValue(curve.at(i).value<QPsdDescriptor>().data(), axis, -1.0);
+    };
+    return qFuzzyIsNull(point(0, "Hrzn")) && qFuzzyIsNull(point(0, "Vrtc"))
+        && qFuzzyCompare(point(1, "Hrzn"), 255.0) && qFuzzyCompare(point(1, "Vrtc"), 255.0);
+}
+
+// The bevel size bevel.frag softens the layer alpha by, in document pixels:
+// the size of an inner bevel; the half inside the layer of an emboss or a
+// pillow emboss (a half rounds up). 0 for the styles that are not drawn.
+qreal bevelRadius(const QHash<QByteArray, QVariant> &ebbl)
+{
+    const qreal size = fxBounded(fxUnitValue(ebbl, "blur"), 0.0, 250.0, 0.0);
+    const QByteArray style = bevelEnum(ebbl, "bvlS");
+    if (style == "InrB")
+        return size;
+    if (style == "Embs" || style == "PlEb")
+        return std::floor((size + 1.0) / 2.0);
+    return 0.0; // Outer Bevel (OtrB), Stroke Emboss (strokeEmboss)
+}
+} // namespace
+
+// Bevel and emboss is drawn on the layers whose item carries its own
+// layer.effect chain (image and shape layers) whenever the effect mode can
+// run shaders, for what was checked against Photoshop's composites: the
+// technique Smooth of the styles Inner Bevel, Emboss and Pillow Emboss (of
+// the last two the half inside the layer). Everything else keeps the report
+// of the whole effect (reportUnsupportedEffects()): Outer Bevel and Stroke
+// Emboss, the techniques Chisel Hard and Chisel Soft, a size under one
+// pixel, a legacy (lrFX) bevel, text and group layers and NoGPU.
+bool QPsdQmlExporterPlugin::drawsBevel(const QPsdAbstractLayerItem *item) const
+{
+    if (!item || effectMode() == NoGPU)
+        return false;
+    if (item->type() != QPsdAbstractLayerItem::Image && item->type() != QPsdAbstractLayerItem::Shape)
+        return false;
+    // The image a Native Button's export hint names is saved with its
+    // effects (saveLayerImage())
+    if (isMergedSourceLayer(item))
+        return false;
+    const auto ebbl = bevelDescriptor(item);
+    if (ebbl.isEmpty() || bevelEnum(ebbl, "bvlT") != "SfBL")
+        return false;
+    return bevelRadius(ebbl) >= 1.0;
+}
+
+// Bevel and Emboss (ebbl) as two ShaderEffect passes of bevel.frag.qsb. The
+// model was fitted to Photoshop's composites of psd-zoo bevel/*.psd, which
+// it reproduces within a few levels: the layer alpha is softened by a box of
+// the size applied twice, along x and y; the gradient of that field times
+// size * depth is the slope of the bevelled surface, lit by a light at the
+// effect's (or the document's global) angle and altitude; where the surface
+// is lighter than the flat layer the highlight colour is blended in, where
+// it is darker the shadow colour, each with its blend mode and opacity,
+// inside the layer's coverage. The final pass is a layer.effect of the
+// element; a hidden child pass renders the row half of the separable field
+// into a float ShaderEffectSource. Nothing is baked or precomputed.
+// Not drawn and reported: the half of an Emboss or Pillow Emboss outside the
+// layer, Soften, a gloss contour other than linear, the Contour and Texture
+// sub-effects and the Dissolve blend mode. As for the inner glow, the
+// layer.effect is off on the software scene graph, which runs no
+// ShaderEffect.
+void QPsdQmlExporterPlugin::applyBevel(const QPsdAbstractLayerItem *item, Element *element) const
+{
+    if (!drawsBevel(item))
+        return;
+    const auto ebbl = bevelDescriptor(item);
+    const QByteArray style = bevelEnum(ebbl, "bvlS");
+    const bool down = bevelEnum(ebbl, "bvlD") == "Out ";
+    const qreal size = fxBounded(fxUnitValue(ebbl, "blur"), 0.0, 250.0, 0.0);
+    const qreal depth = fxBounded(fxUnitValue(ebbl, "srgR", 100.0) / 100.0, 0.01, 10.0, 1.0);
+    qreal angle = fxUnitValue(ebbl, "lagl", 120.0);
+    qreal altitude = fxUnitValue(ebbl, "Lald", 30.0);
+    if (ebbl.value("uglg", false).toBool()) {
+        if (const auto *guiModel = model()->guiLayerTreeItemModel()) {
+            angle = guiModel->globalLightAngle();
+            altitude = guiModel->globalLightAltitude();
+        }
+    }
+    angle = qIsFinite(angle) ? std::fmod(angle, 360.0) : 120.0;
+    altitude = fxBounded(altitude, 0.0, 90.0, 30.0);
+
+    const auto color = [&](const QByteArray &key, const QColor &fallback) {
+        const QColor c = QtPsdGui::descriptorColor(ebbl.value(key));
+        return c.isValid() ? c : fallback;
+    };
+    const auto blendMode = [&](const QByteArray &key, QPsdBlend::Mode fallback, const QString &what) {
+        const QByteArray mode = bevelEnum(ebbl, key);
+        QPsdBlend::Mode ret = mode.isEmpty() ? fallback : QPsdBlend::from(mode);
+        if (ret == QPsdBlend::Dissolve) {
+            reportUnsupported(item, u"bevel and emboss effect %1 blend mode Dissolve"_s.arg(what));
+            ret = QPsdBlend::Normal;
+        }
+        return ret;
+    };
+    const QColor highlightColor = color("hglC", Qt::white);
+    const QColor shadowColor = color("sdwC", Qt::black);
+    const QPsdBlend::Mode highlightMode = blendMode("hglM", QPsdBlend::Screen, u"highlight"_s);
+    const QPsdBlend::Mode shadowMode = blendMode("sdwM", QPsdBlend::Multiply, u"shadow"_s);
+    const qreal highlightOpacity = fxBounded(fxUnitValue(ebbl, "hglO", 75.0) / 100.0, 0.0, 1.0, 0.75);
+    const qreal shadowOpacity = fxBounded(fxUnitValue(ebbl, "sdwO", 75.0) / 100.0, 0.0, 1.0, 0.75);
+
+    if (style == "Embs")
+        reportUnsupported(item, u"bevel and emboss effect emboss outer half"_s);
+    else if (style == "PlEb")
+        reportUnsupported(item, u"bevel and emboss effect pillow emboss outer half"_s);
+    if (fxUnitValue(ebbl, "Sftn") > 0.0)
+        reportUnsupported(item, u"bevel and emboss effect soften"_s);
+    if (!bevelCurveIsLinear(ebbl, "TrnS"))
+        reportUnsupported(item, u"bevel and emboss effect gloss contour"_s);
+    if (ebbl.value("useShape", false).toBool())
+        reportUnsupported(item, u"bevel and emboss effect contour"_s);
+    if (ebbl.value("useTexture", false).toBool())
+        reportUnsupported(item, u"bevel and emboss effect texture"_s);
+
+    // Distances are in texels of the layer texture, one per item pixel
+    const qreal radius = qMin(250.0, bevelRadius(ebbl) * unitScale);
+    const qreal slope = radius * depth * (down ? -1.0 : 1.0);
+    // The unit vector to the light: x right, y down, z towards the viewer
+    const qreal a = qDegreesToRadians(angle);
+    const qreal alt = qDegreesToRadians(altitude);
+    const QString light = u"Qt.vector3d(%1, %2, %3)"_s
+        .arg(qCos(alt) * qCos(a), 0, 'f', 6).arg(-qCos(alt) * qSin(a), 0, 'f', 6).arg(qSin(alt), 0, 'f', 6);
+
+    const QString prefix = u"_bevel_%1"_s.arg(m_bevelCounter++);
+    const auto addPass = [&](Element *effect, int pass, const QString &image) {
+        effect->type = "ShaderEffect";
+        effect->properties.insert("fragmentShader", u"\"bevel.frag.qsb\""_s);
+        effect->properties.insert("property var image", image);
+        effect->properties.insert("property int bevelPass", pass);
+        effect->properties.insert("property real radius", radius);
+        effect->properties.insert("property real slope", slope);
+        effect->properties.insert("property real texW", u"width"_s);
+        effect->properties.insert("property real texH", u"height"_s);
+        effect->properties.insert("property vector3d light", light);
+        effect->properties.insert("property color highlightColor", u"\"%1\""_s.arg(highlightColor.name(QColor::HexRgb)));
+        effect->properties.insert("property color shadowColor", u"\"%1\""_s.arg(shadowColor.name(QColor::HexRgb)));
+        effect->properties.insert("property real highlightOpacity", highlightOpacity);
+        effect->properties.insert("property real shadowOpacity", shadowOpacity);
+        effect->properties.insert("property int highlightMode", innerGlowBlendIndex(highlightMode));
+        effect->properties.insert("property int shadowMode", innerGlowBlendIndex(shadowMode));
+    };
+
+    Element effect;
+    Element shader;
+    shader.id = prefix + "_p0"_L1;
+    addPass(&shader, 0, u"parent.source"_s);
+    shader.properties.insert("anchors.fill", "parent");
+    shader.properties.insert("blending", false);
+    shader.properties.insert("property var source", u"parent.source"_s);
+    Element texture;
+    texture.type = "ShaderEffectSource";
+    texture.id = shader.id + "_tex"_L1;
+    texture.properties.insert("anchors.fill", "parent");
+    texture.properties.insert("sourceItem", shader.id);
+    texture.properties.insert("hideSource", true);
+    texture.properties.insert("visible", false);
+    // The derivative is signed
+    texture.properties.insert("format", u"ShaderEffectSource.RGBA32F"_s);
+    texture.properties.insert("textureSize", u"Qt.size(width, height)"_s);
+    effect.children.append(shader);
+    effect.children.append(texture);
+    addPass(&effect, 1, texture.id);
+    effect.properties.insert("property var source", u"null"_s);
+    // Not uniforms: the decoded parameters, for readers of the QML
+    effect.properties.insert("property string bevelStyle", u"\"%1\""_s.arg(QString::fromLatin1(style)));
+    effect.properties.insert("property real bevelSize", size);
+    effect.properties.insert("property real bevelDepth", depth * 100.0);
+    effect.properties.insert("property real bevelAngle", angle);
+    effect.properties.insert("property real bevelAltitude", altitude);
+    effect.properties.insert("property bool bevelDown", down);
+    element->layers.append(effect);
+    // No ShaderEffect on the software scene graph: show the layer as is
+    element->properties.insert("layer.enabled", innerGlowLayerEnabled);
+    m_needsBevelShader = true;
+}
+
 // A diamond gradient fill (GdFl Type Dmnd) is drawn by a ShaderEffect of
 // diamond.frag.qsb outside NoGPU (no ShaderEffect there, nor in Qt for MCUs)
 bool QPsdQmlExporterPlugin::drawsDiamondFill(const QPsdShapeLayerItem *shape) const
@@ -3985,7 +4215,8 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
         && item->hasGradientOverlay())
         reportUnsupported(item, u"gradient overlay effect"_s);
 
-    if (hasBevelEmboss(item))
+    // applyBevel() draws the styles and techniques bevel.frag covers
+    if (hasBevelEmboss(item) && !drawsBevel(item))
         reportUnsupported(item, u"bevel and emboss effect"_s);
 }
 
@@ -5884,7 +6115,7 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         // the image as well would apply a drop shadow or opacity twice. The
         // color overlay colors the layer pixels only, not the stroke.
         const auto isColorOverlay = [](const Element &layer) {
-            return isColorOverlayEffect(layer)
+            return isColorOverlayEffect(layer) || isBevelEffect(layer)
                 || isInnerGlowEffect(layer)
                 || layer.id.startsWith("_satin_"_L1); // satin, as the overlay, is on the pixels
         };

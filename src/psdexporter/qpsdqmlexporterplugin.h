@@ -178,6 +178,15 @@ protected:
     mutable bool m_needsSatinShader = false;
     mutable int m_satinCounter = 0;
 
+    // Bevel and Emboss (ebbl): the technique Smooth of Inner Bevel, Emboss
+    // and Pillow Emboss is drawn natively on image and shape layers outside
+    // NoGPU as two ShaderEffect passes running bevel.frag.qsb (see
+    // applyBevel() in the .cpp); reported otherwise.
+    bool drawsBevel(const QPsdAbstractLayerItem *item) const;
+    void applyBevel(const QPsdAbstractLayerItem *item, Element *element) const;
+    mutable bool m_needsBevelShader = false;
+    mutable int m_bevelCounter = 0;
+
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 
     // Camera Raw filter adjustment (clrd: Clarity and Dehaze), a chain of
