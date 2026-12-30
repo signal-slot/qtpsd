@@ -228,7 +228,11 @@ void tst_ReactNativeTextWarpGlyphs::placement()
     // engine, which has no font tables and whose every glyph is a full em
     // wide: up to 0.263 em (text_warp/shellupper.psd).
     const bool boxEngine = QRawFont::fromFont(text->runs().first().font).fontTable("name").isEmpty();
-    const qreal tolerance = fontSize * (boxEngine ? 0.3 : 0.2);
+    // Without the layer's font the cells are not those of its letters either
+    // (a substitute's, or a nominal advance of half the size), and the fit of
+    // a strongly bent one (Shell) may lie further off its baseline.
+    const bool layerFont = QFontDatabase::hasFamily(family);
+    const qreal tolerance = fontSize * (boxEngine || !layerFont ? 0.3 : 0.2);
     qreal previousX = box.left() - 1;
     bool differ = false;
     for (qsizetype i = 0; i < matrices.size(); ++i) {
