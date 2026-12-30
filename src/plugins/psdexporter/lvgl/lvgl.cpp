@@ -1587,8 +1587,9 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     if (!traverseChildren(QModelIndex {}, &view, &exports))
         return false;
 
-    // Flattened PSD fallback: if no layers were produced, use the merged image
-    if (view.children.isEmpty()) {
+    // Flattened PSD: the merged image stands for the screen only when the
+    // document has no layers. Layers that produced nothing leave it empty.
+    if (model->rowCount(QModelIndex {}) == 0) {
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (!merged.isNull()) {
             imageStore = QPsdImageStore(dir, "images"_L1);
@@ -2462,6 +2463,14 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
     if (isMergedSource(index))
         return true;
 
+    // A layer that gets no element is reported, unless hidden: it would not
+    // have painted anyway
+    const auto reportNoElement = [this](const QModelIndex &i, const QString &attribute) {
+        const auto *layer = model()->layerItem(i);
+        if (model()->layerHint(i).visible && layer->isVisible())
+            reportUnsupported(layer, attribute);
+    };
+
     // An adjustment layer: blend-mode overlays where it has a native form
     if (item->type() == QPsdAbstractLayerItem::Adjustment
         && type != QPsdExporterTreeItemModel::ExportHint::Merged
@@ -2524,8 +2533,11 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (item->type() != QPsdAbstractLayerItem::Folder)
             reportOmissions(index);
 
-        if (element.type.isEmpty())
+        if (element.type.isEmpty()) {
+            if (item->type() == QPsdAbstractLayerItem::Text)
+                reportNoElement(index, u"text"_s); // no text runs
             return true;
+        }
 
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
@@ -2603,13 +2615,22 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
             const auto mergedLayers = indexMergeMap.values(index);
             for (const auto &mergedIndex : mergedLayers) {
                 const auto *source = model()->layerItem(mergedIndex);
-                if (!source || (source->type() != QPsdAbstractLayerItem::Image
-                                && source->type() != QPsdAbstractLayerItem::Shape))
+                if (!source)
                     continue;
+                // The button takes only an image from its sources: a text
+                // source, or a group, is consumed without an element
+                if (source->type() != QPsdAbstractLayerItem::Image
+                    && source->type() != QPsdAbstractLayerItem::Shape) {
+                    reportNoElement(mergedIndex, source->type() == QPsdAbstractLayerItem::Text
+                                                 ? u"button text source"_s : u"button image source"_s);
+                    continue;
+                }
                 imageStore = QPsdImageStore(dir, "images"_L1);
                 const QString name = saveLayerImage(source);
-                if (name.isEmpty())
+                if (name.isEmpty()) {
+                    reportNoElement(mergedIndex, u"layer image"_s);
                     continue;
+                }
                 const QString imageName = QFileInfo(name).completeBaseName();
                 exportedImages.append(qMakePair(imageName, name));
                 Element img;
@@ -2665,8 +2686,11 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (item->type() != QPsdAbstractLayerItem::Folder)
             reportOmissions(index);
 
-        if (element.type.isEmpty())
+        if (element.type.isEmpty()) {
+            if (item->type() == QPsdAbstractLayerItem::Text)
+                reportNoElement(index, u"text"_s); // no text runs
             return true;
+        }
 
         if (!hint.visible || !item->isVisible())
             element.attributes.insert("hidden", "true");
@@ -2679,6 +2703,9 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         parent->children.append(element);
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Merged:
+        // No element names this layer as its source (isMergedSource() above)
+        reportNoElement(index, u"merged export hint"_s);
+        return true;
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }

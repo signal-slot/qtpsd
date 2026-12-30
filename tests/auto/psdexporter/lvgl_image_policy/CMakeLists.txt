@@ -8,6 +8,7 @@ qt_internal_add_test(tst_psdexporter_lvgl_image_policy
         ../shared
     LIBRARIES
         Qt::Gui
+        Qt::PsdWriter
         Qt::PsdCore
         Qt::PsdGui
         Qt::PsdExporter
