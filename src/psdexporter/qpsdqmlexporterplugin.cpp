@@ -20,6 +20,7 @@
 #include <QtGui/QBrush>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QImageReader>
 #include <QtGui/QPainter>
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
@@ -6055,6 +6056,36 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
     return true;
 }
 
+// Whether the picture outputImage() wrote for an image layer has the layer's
+// raster mask in its alpha, at the right place. saveLayerImage() multiplies
+// the mask in pixel by pixel at the layer rect's size, so a file without an
+// alpha channel (a linked JPEG) lost it, and in a picture of another size (a
+// scaled linked file, imageScaling) it is misplaced; those need the mask at
+// runtime. An element without a picture has nothing to mask.
+static bool savedImageHasLayerMask(const QPsdAbstractLayerItem *item,
+                                   const QPsdQmlExporterPlugin::Element &element, const QDir &dir)
+{
+    using Element = QPsdQmlExporterPlugin::Element;
+    // A solid stroke wraps the Image in a Rectangle
+    const Element *image = &element;
+    if (image->type != "Image"_L1) {
+        const auto it = std::find_if(element.children.cbegin(), element.children.cend(),
+                                     [](const Element &child) { return child.type == "Image"_L1; });
+        if (it == element.children.cend())
+            return true;
+        image = &*it;
+    }
+    // "images/name.png", quoted as in the QML
+    const QString source = image->properties.value(u"source"_s).toString();
+    QImageReader reader(dir.absoluteFilePath(source.mid(1, source.size() - 2)));
+    if (reader.size() != item->rect().size())
+        return false;
+    // The format comes from the header; not every handler tells it
+    const QImage::Format format = reader.imageFormat();
+    return format != QImage::Format_Invalid ? QImage::toPixelFormat(format).alphaUsage() == QPixelFormat::UsesAlpha
+                                            : reader.read().hasAlphaChannel();
+}
+
 // The Dissolve blend mode of a leaf layer, drawn by applyDissolve() outside
 // NoGPU (Qt for MCUs runs in NoGPU) on an element that is drawn itself (an
 // element without a type of its own carries no layer effect).
@@ -6214,6 +6245,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (!generated)
             return false;
 
+        // An image layer whose saved picture already has the raster mask in
+        // its alpha gets no mask or clip on top: it would add nothing, cut
+        // off the layer's drop shadow, and keep the layer from being drawn
+        // where MultiEffect does not run (software scene graph, NoGPU).
+        const bool maskInImage = !item->layerMask().isNull() && item->type() == QPsdAbstractLayerItem::Image
+            && savedImageHasLayerMask(item, element, dir);
+
         // A hard rectangular layer mask (every mask pixel opaque, nothing
         // shown outside its rect, full density) is a rectangular clip: the
         // layer goes into a clip: true Item at the mask rect, which every
@@ -6222,7 +6260,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         // blend, clipping group, id or anchors that the wrapper would
         // change; the others take the MultiEffect mask below.
         bool clippedToMaskRect = false;
-        if (!item->layerMask().isNull() && item->type() != QPsdAbstractLayerItem::Folder
+        if (!item->layerMask().isNull() && !maskInImage
+            && item->type() != QPsdAbstractLayerItem::Folder
             && item->layerMaskDensity() == 255 && item->layerMaskDefaultColor() == 0
             && !item->rect().isEmpty() && element.layers.isEmpty()
             && !isClipBase && !isClipped && id.isEmpty()
@@ -6262,8 +6301,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             }
         }
 
-        // Apply raster layer mask via MultiEffect (all layer types)
-        if (!item->layerMask().isNull() && !clippedToMaskRect) {
+        // Apply raster layer mask via MultiEffect (all layer types, but not
+        // an image layer that has it in its picture)
+        if (!item->layerMask().isNull() && !maskInImage && !clippedToMaskRect) {
             imports->insert("QtQuick.Effects");
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
             // MultiEffect stretches its mask source over the masked item and

@@ -23,24 +23,25 @@ using namespace Qt::StringLiterals;
 // Raster layer masks in the QtQuick export, on the Photoshop-authored
 // psd-zoo files that carry them.
 //
-// A layer mask is the file's own pixel data. The export keeps the masked
-// layer native and expresses the mask natively:
+// A layer mask is the file's own pixel data. An image layer has it in the
+// alpha of its PNG and nowhere else. The export keeps any other masked layer
+// native and expresses the mask natively:
 // - a hard rectangular mask (every mask pixel opaque, default color 0, full
 //   density) as a clip: true Item at the mask rect, which every scene graph
 //   backend draws, the software one included;
 // - any other mask as a MultiEffect whose maskSource (_rmask_N) holds the
 //   mask pixels as alpha at the mask rect and the default coverage around.
-// The masked layer, shape or group itself is never drawn into an image.
+// The masked shape or group itself is never drawn into an image.
 //
 // Each file is exported, the QML must have one mask source per layer mask
-// decoded by qtpsd, and the render is compared with the Photoshop-merged
-// Image Data of the same file (metric of tst_psdexporter_similarity).
+// decoded by qtpsd on a layer other than an image layer, and the render is
+// compared with the Photoshop-merged Image Data of the same file (metric of
+// tst_psdexporter_similarity).
 //
 // The floors are the scores measured on Linux offscreen (software scene
-// graph, where MultiEffect cannot run and is stripped before rendering as in
-// tst_psdexporter_qtquick_mask_guard) minus 1.5. Every file scores 100 there
-// and with an OpenGL backend (Xvfb). QTPSD_LAYER_MASKS_REPORT=1 prints
-// "SCORE <file> <score>" instead of asserting.
+// graph) minus 1.5; the exports are rendered as written. Every file scores
+// 100 there and with an OpenGL backend (Xvfb). QTPSD_LAYER_MASKS_REPORT=1
+// prints "SCORE <file> <score>" instead of asserting.
 class tst_QtQuickLayerMasks : public QObject
 {
     Q_OBJECT
@@ -159,23 +160,8 @@ QImage tst_QtQuickLayerMasks::imageData(const QString &file) const
 
 QImage tst_QtQuickLayerMasks::render(const QString &dir, const QSize &size) const
 {
-    const QString qmlPath = dir + "/MainWindow.ui.qml"_L1;
-    // The software scene graph cannot run MultiEffect (it drops the item
-    // it is attached to): render without the effects there
-    if (m_software) {
-        QFile file(qmlPath);
-        if (!file.open(QIODevice::ReadWrite))
-            return {};
-        QString qml = QString::fromUtf8(file.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
-        qml.remove(QRegularExpression("layer\\.effect: MultiEffect \\{[^}]*\\}"_L1));
-        qml.remove(QRegularExpression("layer\\.enabled: true"_L1));
-        file.resize(0);
-        file.seek(0);
-        file.write(qml.toUtf8());
-    }
-
     QQuickView view;
-    view.setSource(QUrl::fromLocalFile(qmlPath));
+    view.setSource(QUrl::fromLocalFile(dir + "/MainWindow.ui.qml"_L1));
     if (view.status() != QQuickView::Ready)
         return {};
     view.setColor(Qt::white);
@@ -215,8 +201,8 @@ void tst_QtQuickLayerMasks::layerMasks()
     const QString qml = readQml(dir);
     QVERIFY(!qml.isEmpty());
 
-    // One mask source per layer mask: a MultiEffect mask source or a clip
-    // at the mask rect
+    // One mask source per layer mask, a MultiEffect mask source or a clip at
+    // the mask rect, except on image layers: their PNG has the mask
     static const QRegularExpression rmaskId("id: (_rmask_\\d+)\n"_L1);
     int sources = 0;
     for (const auto &m : rmaskId.globalMatch(qml)) {
@@ -224,13 +210,18 @@ void tst_QtQuickLayerMasks::layerMasks()
         ++sources;
     }
     QList<QRect> clips = clipRects(qml);
+    int expected = 0;
     for (const auto *layer : layers) {
+        if (layer->type() == QPsdAbstractLayerItem::Image)
+            continue;
+        ++expected;
         const QRect maskRect(layer->layerMaskRect().topLeft(), layer->layerMask().size());
         if (clips.removeOne(maskRect))
             ++sources;
     }
-    QVERIFY2(sources == masks, qPrintable(u"%1 mask sources for %2 layer masks\n%3"_s
-                                              .arg(sources).arg(masks).arg(qml)));
+    QVERIFY2(sources == expected, qPrintable(u"%1 mask sources for %2 masks at runtime\n%3"_s
+                                                 .arg(sources).arg(expected).arg(qml)));
+    QVERIFY2(clips.isEmpty(), qPrintable(u"clip without a masked layer\n"_s + qml));
 
     // The masked layers are not drawn into images
     const QStringList images = QDir(dir + "/images"_L1).entryList(QDir::Files);
