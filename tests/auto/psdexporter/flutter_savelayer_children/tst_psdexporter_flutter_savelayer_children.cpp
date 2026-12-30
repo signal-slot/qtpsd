@@ -152,6 +152,7 @@ static Nesting nesting(const QString &tree)
     static const QStringList saveLayer = {
         u"PsdNativeBlend"_s, u"PsdLayerEffect"_s, u"PsdClipGroup"_s,
         u"PsdClipped"_s, u"PsdMaskGroup"_s, u"PsdMaskApply"_s,
+        u"PsdAdjustment"_s, u"PsdBlend"_s, u"PsdCameraRaw"_s,
     };
     static const QStringList compositing = {
         u"Opacity"_s, u"ColorFiltered"_s, u"ImageFiltered"_s,

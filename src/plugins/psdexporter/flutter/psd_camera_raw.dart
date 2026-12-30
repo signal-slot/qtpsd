@@ -329,9 +329,8 @@ typedef _PsdCameraRawBuilder = void Function(
     ui.Image image, Size size, Canvas canvas);
 
 // Rasterizes its child into a ui.Image every time it repaints and lets the
-// builder paint the processed result instead (the technique of
-// psd_adjustment.dart's _PsdSampler and package flutter_shaders'
-// AnimatedSampler).
+// builder paint the processed result on the canvas instead (as
+// psd_adjustment.dart's _PsdSampler).
 class _PsdCameraRawSampler extends SingleChildRenderObjectWidget {
   const _PsdCameraRawSampler(this.builder, {required Widget child})
       : super(child: child);
@@ -362,7 +361,7 @@ class _RenderPsdCameraRawSampler extends RenderProxyBox {
       return;
     }
     _builder = value;
-    markNeedsCompositedLayerUpdate();
+    markNeedsPaint();
   }
 
   double _devicePixelRatio;
@@ -371,69 +370,49 @@ class _RenderPsdCameraRawSampler extends RenderProxyBox {
       return;
     }
     _devicePixelRatio = value;
-    markNeedsCompositedLayerUpdate();
+    markNeedsPaint();
   }
 
   @override
-  bool get alwaysNeedsCompositing => true;
-
-  @override
-  bool get isRepaintBoundary => true;
-
-  @override
-  OffsetLayer updateCompositedLayer(
-      {required covariant _PsdCameraRawLayer? oldLayer}) {
-    final layer = oldLayer ?? _PsdCameraRawLayer(_builder);
-    layer
-      ..callback = _builder
-      ..size = size
-      ..devicePixelRatio = _devicePixelRatio;
-    return layer;
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null || size.isEmpty) {
+      return;
+    }
+    final image = _CaptureContext.capture(child, size, _devicePixelRatio);
+    // The builder draws at the origin, where its shader's coordinates start
+    final canvas = context.canvas;
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    try {
+      _builder(image, size, canvas);
+    } finally {
+      canvas.restore();
+      image.dispose();
+    }
   }
 }
 
-class _PsdCameraRawLayer extends OffsetLayer {
-  _PsdCameraRawLayer(this._callback);
+// Paints a render object into an image of its own instead of on the canvas.
+// It is called from paint(), so the result can be drawn on the same canvas as
+// everything around it, and a saveLayer opened by an enclosing widget (a group
+// with a blend mode, an opacity, a clip or a mask) keeps it. A repaint
+// boundary with a layer of its own would end that canvas and escape the
+// saveLayer. For the same reason nothing below may be a repaint boundary: it
+// would be captured, but could not make this widget repaint. The exporter
+// writes PsdLayerEffect instead of Opacity there.
+class _CaptureContext extends PaintingContext {
+  _CaptureContext(super.containerLayer, super.estimatedBounds);
 
-  Size size = Size.zero;
-  double devicePixelRatio = 1.0;
-
-  _PsdCameraRawBuilder _callback;
-  _PsdCameraRawBuilder get callback => _callback;
-  set callback(_PsdCameraRawBuilder value) {
-    if (identical(value, _callback)) {
-      return;
-    }
-    _callback = value;
-    markNeedsAddToScene();
-  }
-
-  ui.Image _buildChildScene(Rect rect, double pixelRatio) {
-    final builder = ui.SceneBuilder();
-    final transform = Matrix4.diagonal3Values(pixelRatio, pixelRatio, 1);
-    builder.pushTransform(transform.storage);
-    addChildrenToScene(builder);
-    builder.pop();
-    return builder.build().toImageSync(
-          (pixelRatio * rect.width).ceil(),
-          (pixelRatio * rect.height).ceil(),
-        );
-  }
-
-  @override
-  void addToScene(ui.SceneBuilder builder) {
-    if (size.isEmpty) {
-      return;
-    }
-    final image = _buildChildScene(offset & size, devicePixelRatio);
-    final pictureRecorder = ui.PictureRecorder();
-    final canvas = Canvas(pictureRecorder);
-    try {
-      callback(image, size, canvas);
-    } finally {
-      image.dispose();
-    }
-    final picture = pictureRecorder.endRecording();
-    builder.addPicture(offset, picture);
+  static ui.Image capture(RenderBox child, Size size, double pixelRatio) {
+    final handle = LayerHandle<OffsetLayer>(OffsetLayer());
+    final layer = handle.layer!;
+    final bounds = Offset.zero & size;
+    _CaptureContext(layer, bounds)
+      ..paintChild(child, Offset.zero)
+      ..stopRecordingIfNeeded();
+    final image = layer.toImageSync(bounds, pixelRatio: pixelRatio);
+    handle.layer = null;
+    return image;
   }
 }
