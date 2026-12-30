@@ -264,8 +264,9 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // except LVGL for right angles (the fixture's 90 degrees): four
         // quadrant lv_obj with linear gradients, nothing to report; React
         // Native draws it as SVG quadrants with LinearGradients; QtQuick
-        // (GPU) with a ShaderEffect (qtquick_gradient_diamond)
-        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick)
+        // (GPU) with a ShaderEffect (qtquick_gradient_diamond), Flutter with
+        // a FragmentProgram (flutter_diamond_native)
+        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick && e != PA::Flutter)
             add(e, PF::GradientDiamondId, u"diamond gradient fill"_s);
 
         // Flutter draws the outer glow, the stroke effect and Dissolve
