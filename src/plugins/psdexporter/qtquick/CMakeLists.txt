@@ -18,6 +18,7 @@ qt_internal_add_resource(QPsdExporterQtQuickPlugin "qtquick"
     FILES
         qtquick.png
         diamond.frag.qsb
+        bevel.frag.qsb
         blend.frag.qsb
         adjustment.frag.qsb
         dissolve.frag.qsb
