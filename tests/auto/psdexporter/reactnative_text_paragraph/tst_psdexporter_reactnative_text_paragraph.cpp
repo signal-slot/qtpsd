@@ -30,6 +30,10 @@ namespace PF = PolicyFixtures;
 //  - left and right indents are the paddings of the paragraph's <Text>, the
 //    first-line indent the margin of a first line set on its own, the space
 //    before / after a paragraph the top margin of the next one;
+//  - a forced line break (Shift+Enter, U+0003 in the engine data) stays
+//    inside its paragraph, as the repository's renderer has it: the line
+//    after it has neither the first-line indent nor the paragraph spacing,
+//    and the line it ends is never stretched;
 //  - box text without any of that stays one <Text>, and so does point text
 //    (its paragraph settings stay reported);
 //  - the column is made of the layer's finished <Text>: its <Text>s keep
@@ -63,6 +67,14 @@ private slots:
     void boxDecorationsFollowParagraphs();
     void boxJustifiedDecorationSpansLine();
     void boxColumnKeepsTextStyles();
+    void forcedBreakStaysInParagraph_data();
+    void forcedBreakStaysInParagraph();
+    void forcedBreakJustifyAll_data();
+    void forcedBreakJustifyAll();
+    void forcedBreakJustifyLastRight();
+    void forcedBreakDecorations();
+    void forcedBreakAloneStaysOneText();
+    void allCapsDecorationOffsets();
     void pointTextKeepsReporting();
 };
 
@@ -151,12 +163,92 @@ const ZooRow zooRows[] = {
     { "text/long_content.psd", false, 0, "", 94.8, false },                           // 96.30
 };
 
+// The <Text>s of the layer's paragraph column: their style block, their text
+// as written in the TSX (the spans put together) and the style blocks of
+// their spans
+struct ColumnText {
+    QString style;
+    QString text;
+    QStringList spanStyles;
+};
+
+QList<ColumnText> columnContent(const QString &tsx)
+{
+    QList<ColumnText> ret;
+    static const QRegularExpression textRe(u"<Text style=\\{styles\\.(\\w+)\\}>"_s);
+    static const QRegularExpression stringRe(u"\\{'((?:[^'\\\\]|\\\\.)*)'\\}"_s);
+    const QStringList names = columnTexts(tsx);
+    for (const QString &name : names) {
+        const qsizetype start = tsx.indexOf(u"<Text style={styles."_s + name + u"}>"_s);
+        // Up to the closing tag at the <Text>'s own nesting level
+        qsizetype end = start;
+        int depth = 0;
+        do {
+            const qsizetype open = tsx.indexOf(u"<Text"_s, end);
+            const qsizetype close = tsx.indexOf(u"</Text>"_s, end);
+            if (close < 0)
+                return {};
+            const bool opens = open >= 0 && open < close;
+            depth += opens ? 1 : -1;
+            end = (opens ? open : close) + 5;
+        } while (depth > 0);
+        const QString element = tsx.mid(start, end - start);
+        ColumnText t;
+        t.style = styleBlock(tsx, name);
+        for (auto it = stringRe.globalMatch(element); it.hasNext();)
+            t.text += it.next().captured(1);
+        auto it = textRe.globalMatch(element);
+        it.next(); // the <Text> itself
+        while (it.hasNext())
+            t.spanStyles << styleBlock(tsx, it.next().captured(1));
+        ret << t;
+    }
+    return ret;
+}
+
+// Whether the generated code holds the line separator the layout uses
+// inside, as a character or as an escape
+bool hasLineSeparator(const QString &tsx)
+{
+    return tsx.contains(QChar(QChar::LineSeparator)) || tsx.contains(u"\\u2028"_s) || tsx.contains(QChar(0x03));
+}
+
+// Splits the one style run of `engine` in two at character `at`; `insert` is
+// written into the second one's style sheet
+bool splitStyleRun(QByteArray *engine, int at, const QByteArray &insert)
+{
+    const qsizetype section = engine->indexOf("/StyleRun");
+    const qsizetype array = section < 0 ? -1 : engine->indexOf("/RunArray", section);
+    const qsizetype lengths = array < 0 ? -1 : engine->indexOf("/RunLengthArray", array);
+    if (lengths < 0)
+        return false;
+    const qsizetype numberStart = engine->indexOf('[', lengths) + 1;
+    const qsizetype numberEnd = engine->indexOf(']', numberStart);
+    const int length = engine->mid(numberStart, numberEnd - numberStart).trimmed().toInt();
+    if (at <= 0 || at >= length)
+        return false;
+    engine->replace(numberStart, numberEnd - numberStart,
+                    ' ' + QByteArray::number(at) + ' ' + QByteArray::number(length - at) + ' ');
+    const qsizetype itemStart = engine->indexOf('[', array) + 1;
+    const qsizetype itemEnd = engine->lastIndexOf(">>", lengths) + 2;
+    QByteArray item = engine->mid(itemStart, itemEnd - itemStart);
+    const qsizetype style = item.indexOf("/AutoKerning");
+    if (style < 0)
+        return false;
+    item.insert(style, insert);
+    engine->insert(itemEnd, item);
+    return true;
+}
+
 // The text fixture: box (paragraph) text, or point text, with `text`
 // (paragraphs separated by '\r') and the paragraph properties `insert`
 // written into the engine data's ParagraphSheet before its Justification
 // `styleInsert`: character properties written into every style sheet
+// `splitAt`: when > 0, the text is two style runs that meet at this
+// character, the second one with the character properties `secondInsert` too
 QString writeParagraphText(const QString &dir, const QString &text, const QByteArray &insert,
-                           bool box = true, int justification = 0, const QByteArray &styleInsert = {})
+                           bool box = true, int justification = 0, const QByteArray &styleInsert = {},
+                           int splitAt = 0, const QByteArray &secondInsert = {})
 {
     using namespace PF::detail;
     PF::CustomTextOptions o;
@@ -188,6 +280,8 @@ QString writeParagraphText(const QString &dir, const QString &text, const QByteA
         for (; style >= 0; style = engine.indexOf("/AutoKerning", style + styleInsert.size() + 1))
             engine.insert(style, styleInsert);
     }
+    if (splitAt > 0 && !splitStyleRun(&engine, splitAt, secondInsert))
+        return {};
     data.insert("EngineData", engine);
     textData.setData(data);
     setting.setTextData(textData);
@@ -670,6 +764,226 @@ void tst_ReactNativeTextParagraph::boxColumnKeepsTextStyles()
             QVERIFY2(textStyles.contains(line) || geometry, qPrintable(line + u'\n' + e.code));
         }
     }
+}
+
+// A forced line break is no paragraph end: only real paragraph starts get the
+// first-line indent and the paragraph spacing. Each expected <Text> is
+// "<geometry>|<text>": F for a first line set on its own at the left plus
+// first-line indent (10 + 30), R for text the renderer wraps between the
+// indents (left 10), + for the paragraph spacing (25) above it
+void tst_ReactNativeTextParagraph::forcedBreakStaysInParagraph_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<int>("splitAt");
+    QTest::addColumn<bool>("firstIndent");
+    QTest::addColumn<QStringList>("expected");
+
+    const QStringList plain { u"F|one"_s, u"R|two"_s, u"F+|three"_s };
+    QTest::newRow("break") << u"one\u0003two\rthree"_s << 0 << true << plain;
+    QTest::newRow("spaces before the break") << u"one  \u0003two\rthree"_s << 0 << true << plain;
+    QTest::newRow("run ends before the break") << u"one\u0003two\rthree"_s << 3 << true << plain;
+    QTest::newRow("run ends after the break") << u"one\u0003two\rthree"_s << 4 << true << plain;
+    QTest::newRow("two breaks") << u"one\u0003\u0003two\rthree"_s << 0 << true
+                                << QStringList { u"F|one"_s, u"R|\\ntwo"_s, u"F+|three"_s };
+    QTest::newRow("two breaks, run between") << u"one\u0003\u0003two\rthree"_s << 4 << true
+                                             << QStringList { u"F|one"_s, u"R|\\ntwo"_s, u"F+|three"_s };
+    // The empty line between the break and the paragraph end keeps its height
+    QTest::newRow("break before the paragraph end") << u"one\u0003\rthree"_s << 0 << true
+                                                    << QStringList { u"F|one"_s, u"R| "_s, u"F+|three"_s };
+    QTest::newRow("two breaks before the paragraph end") << u"one\u0003\u0003\rthree"_s << 0 << true
+                                                         << QStringList { u"F|one"_s, u"R|\\n "_s, u"F+|three"_s };
+    // The exporter drops blanks before the text: the positions of the breaks
+    // count them
+    QTest::newRow("leading spaces") << u"   one\u0003two\rthree"_s << 0 << true << plain;
+    QTest::newRow("leading paragraph") << u" \r  one\u0003two\rthree"_s << 0 << true << plain;
+    QTest::newRow("leading blank run") << u"   one\u0003two\rthree"_s << 2 << true << plain;
+    // The text left starts after a forced break: no paragraph start
+    QTest::newRow("leading break") << u"\u0003one\rtwo"_s << 0 << true
+                                   << QStringList { u"R|one"_s, u"F+|two"_s };
+    QTest::newRow("leading break in a blank run") << u" \u0003 one\rtwo"_s << 2 << true
+                                                  << QStringList { u"R|one"_s, u"F+|two"_s };
+    // Without a first-line indent the paragraph is one <Text>
+    QTest::newRow("no first-line indent") << u"one\u0003two\rthree"_s << 0 << false
+                                          << QStringList { u"R|one\\ntwo"_s, u"R+|three"_s };
+    QTest::newRow("no first-line indent, run ends at the break") << u"one\u0003two\rthree"_s << 3 << false
+                                                                 << QStringList { u"R|one\\ntwo"_s, u"R+|three"_s };
+    QTest::newRow("no first-line indent, break before the end") << u"one\u0003\rthree"_s << 0 << false
+                                                                << QStringList { u"R|one\\n "_s, u"R+|three"_s };
+}
+
+void tst_ReactNativeTextParagraph::forcedBreakStaysInParagraph()
+{
+    QFETCH(QString, text);
+    QFETCH(int, splitAt);
+    QFETCH(bool, firstIndent);
+    QFETCH(QStringList, expected);
+    QByteArray insert = "/StartIndent\n10.0\n/SpaceBefore\n25.0\n";
+    if (firstIndent)
+        insert += "/FirstLineIndent\n30.0\n";
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(), text, insert, true, 0, {}, splitAt, "/Tracking 50\n");
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(!hasLineSeparator(e.code), qPrintable(e.code));
+
+    QStringList actual;
+    for (const ColumnText &t : columnContent(e.code)) {
+        QString geometry;
+        if (t.style.contains(u"marginLeft: 40,"_s))
+            geometry += u'F';
+        if (t.style.contains(u"paddingLeft: 10,"_s))
+            geometry += u'R';
+        if (t.style.contains(u"marginTop: 25,"_s))
+            geometry += u'+';
+        QCOMPARE(t.style.count(u"margin"_s) + t.style.count(u"padding"_s), geometry.size());
+        actual << geometry + u'|' + t.text;
+    }
+    QCOMPARE(actual, expected);
+}
+
+// Justify-all stretches the last line of a paragraph, never the line a forced
+// break ends, which stays at the left. Each expected line is its text, with
+// "<>" in front when it is stretched (letter spacing added)
+void tst_ReactNativeTextParagraph::forcedBreakJustifyAll_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<QStringList>("expected");
+    QTest::newRow("break") << u"one two\u0003three four\rfive"_s
+                           << QStringList { u"one two"_s, u"<>three four"_s, u"<>five"_s };
+    QTest::newRow("leading blanks") << u"  one two\u0003three four\rfive"_s
+                                    << QStringList { u"one two"_s, u"<>three four"_s, u"<>five"_s };
+    QTest::newRow("two breaks") << u"one two\u0003\u0003three four"_s
+                                << QStringList { u"one two"_s, u" "_s, u"<>three four"_s };
+    QTest::newRow("break before the paragraph end") << u"one two\u0003\rfive"_s
+                                                    << QStringList { u"one two"_s, u" "_s, u"<>five"_s };
+    // The exporter drops the empty line at the end, not what ended the line
+    QTest::newRow("break at the end") << u"five\rone two\u0003"_s
+                                      << QStringList { u"<>five"_s, u"one two"_s };
+}
+
+void tst_ReactNativeTextParagraph::forcedBreakJustifyAll()
+{
+    QFETCH(QString, text);
+    QFETCH(QStringList, expected);
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(), text, QByteArray(), true, 6);
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(!hasLineSeparator(e.code), qPrintable(e.code));
+
+    QStringList actual;
+    for (const ColumnText &t : columnContent(e.code)) {
+        QVERIFY2(t.style.contains(u"textAlign: 'left'"_s), qPrintable(e.code));
+        const bool stretched = t.spanStyles.join(u' ').contains(u"letterSpacing"_s);
+        actual << (stretched ? u"<>"_s : QString()) + t.text;
+    }
+    QCOMPARE(actual, expected);
+}
+
+// "Justify Last Right": the line a forced break ends is aligned as the last
+// line of the paragraph is
+void tst_ReactNativeTextParagraph::forcedBreakJustifyLastRight()
+{
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(), u"one two\u0003three four\rfive"_s, QByteArray(), true, 4);
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(!hasLineSeparator(e.code), qPrintable(e.code));
+    QStringList lines;
+    for (const ColumnText &t : columnContent(e.code)) {
+        lines << t.text;
+        QVERIFY2(t.style.contains(u"textAlign: 'right'"_s), qPrintable(e.code));
+        QVERIFY2(t.style.contains(u"width: 220,"_s), qPrintable(e.code));
+        QVERIFY2(!t.spanStyles.join(u' ').contains(u"letterSpacing"_s), qPrintable(e.code));
+    }
+    QCOMPARE(lines, QStringList({ u"one two"_s, u"three four"_s, u"five"_s }));
+}
+
+// The bars follow the same lines: the one after a forced break is one line
+// step (16.8 px) below the first, at the left indent
+void tst_ReactNativeTextParagraph::forcedBreakDecorations()
+{
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(), u"one\u0003two\rthree"_s,
+        "/FirstLineIndent\n30.0\n/StartIndent\n10.0\n/SpaceBefore\n25.0\n", true, 0, "/Underline true\n");
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(!hasLineSeparator(e.code), qPrintable(e.code));
+    QVERIFY2(!e.code.contains(u"textDecorationLine"_s), qPrintable(e.code));
+
+    const QList<Bar> bars = decorationBars(e.code);
+    QCOMPARE(bars.size(), 3);
+    QCOMPARE(bars.at(0).left, 20 + 10 + 30);
+    QCOMPARE(bars.at(1).left, 20 + 10);
+    QCOMPARE(bars.at(2).left, 20 + 10 + 30);
+    const int step = bars.at(1).top - bars.at(0).top;
+    QVERIFY2(step == 16 || step == 17, qPrintable(QString::number(step)));
+    const int paragraphStep = bars.at(2).top - bars.at(1).top; // 16.8 + 25
+    QVERIFY2(paragraphStep == 41 || paragraphStep == 42, qPrintable(QString::number(paragraphStep)));
+
+    // A forced break right before the paragraph's end leaves one empty line
+    QTemporaryDir emptyDir;
+    const QString emptyPsd = writeParagraphText(emptyDir.path(), u"one\u0003\rthree"_s,
+        "/FirstLineIndent\n30.0\n/SpaceBefore\n25.0\n", true, 0, "/Underline true\n");
+    QVERIFY(!emptyPsd.isEmpty());
+    QTemporaryDir emptyOut;
+    const QList<Bar> emptyBars = decorationBars(exportFixture(emptyPsd, &emptyOut).code);
+    QCOMPARE(emptyBars.size(), 2);
+    const int emptyStep = emptyBars.at(1).top - emptyBars.at(0).top; // 2 x 16.8 + 25
+    QVERIFY2(emptyStep == 58 || emptyStep == 59, qPrintable(QString::number(emptyStep)));
+}
+
+// Box text with a forced break and nothing a column is needed for stays one
+// <Text>
+void tst_ReactNativeTextParagraph::forcedBreakAloneStaysOneText()
+{
+    QTemporaryDir dir;
+    const QString psd = writeParagraphText(dir.path(), u"one\u0003two\rthree"_s, QByteArray());
+    QVERIFY(!psd.isEmpty());
+    QTemporaryDir out;
+    const FixtureExport e = exportFixture(psd, &out);
+    QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+    QVERIFY2(e.reported.isEmpty(), qPrintable(e.reported.join(u", "_s)));
+    QVERIFY2(columnTexts(e.code).isEmpty(), qPrintable(e.code));
+    QVERIFY2(!hasLineSeparator(e.code), qPrintable(e.code));
+    QVERIFY2(e.code.contains(u"{'one\\ntwo\\nthree'}"_s), qPrintable(e.code));
+}
+
+// All caps text can grow when it is set ("\u00df" to "SS"); the bars count the
+// characters as they are in the layer. The underlined word after a run with
+// such a character is the whole word: as wide as after one that keeps its
+// length, whatever the font
+void tst_ReactNativeTextParagraph::allCapsDecorationOffsets()
+{
+    QList<Bar> bars;
+    for (const QString &text : { u"ase two"_s, u"a\u00dfe two"_s, u"\u00df\u00df\u00df two"_s }) {
+        QTemporaryDir dir;
+        const QString psd = writeParagraphText(dir.path(), text, "/FirstLineIndent\n16.0\n", true, 0,
+                                               "/FontCaps 2\n", 4, "/Underline true\n");
+        QVERIFY(!psd.isEmpty());
+        QTemporaryDir out;
+        const FixtureExport e = exportFixture(psd, &out);
+        QVERIFY2(!e.code.isEmpty(), "export failed or wrote an image of its own");
+        QCOMPARE(columnTexts(e.code).size(), 1);
+        const QList<Bar> own = decorationBars(e.code);
+        QCOMPARE(own.size(), 1);
+        bars << own;
+    }
+    // (the Svg is on whole pixels around the bar)
+    for (const Bar &bar : std::as_const(bars))
+        QVERIFY2(qAbs(bar.width - bars.first().width) <= 1, qPrintable(QString::number(bar.width)));
 }
 
 // Point text is not set per paragraph: its indents and spacing stay one
