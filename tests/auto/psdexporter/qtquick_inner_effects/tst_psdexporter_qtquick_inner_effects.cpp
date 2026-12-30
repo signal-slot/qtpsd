@@ -25,11 +25,10 @@
 using namespace Qt::Literals::StringLiterals;
 
 // Inner shadow (IrSh) and outer glow (OrGl) in the QtQuick export, under
-// the no-rasterization policy (owner, 2026-12-23). The exporter draws the
-// inner shadow with a shader (suite qtquick_inner_shadow) and leaves the
-// outer glow out, reported as layer name + attribute: the layer keeps its own
-// image, and no image is generated for the effect (no "_inner_shadow" /
-// "_outer_glow" PNG, no glow Image). Each
+// the no-rasterization policy (owner, 2026-12-23). The exporter draws both
+// with shaders (suites qtquick_inner_shadow and qtquick_outer_glow): nothing
+// is reported, the layer keeps its own image, and no image is generated for
+// the effect (no "_inner_shadow" / "_outer_glow" PNG, no glow Image). Each
 // export is rendered offscreen in-process and compared with the
 // Photoshop-merged Image Data decoded by qtpsd, using the metric of
 // scripts/measure_exporter_similarity.sh (compareImages below is the one of
@@ -49,8 +48,8 @@ struct Guard {
 
 static const Guard guards[] = {
     {"inner_shadow", 92.7, {nullptr, nullptr}},
-    {"outer_glow", 98.0, {"outer glow effect", nullptr}},
-    {"combined_3", 92.1, {"outer glow effect", nullptr}},
+    {"outer_glow", 98.0, {nullptr, nullptr}},
+    {"combined_3", 92.1, {nullptr, nullptr}},
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)

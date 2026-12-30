@@ -214,6 +214,9 @@ static bool isBevelEffect(const QPsdQmlExporterPlugin::Element &layer)
         && layer.properties.value("fragmentShader"_L1).toString() == "\"bevel.frag.qsb\""_L1;
 }
 
+// The element appendWithOuterGlow() draws a glow with
+static const QString outerGlowPrefix = u"_outerglow_"_s;
+
 static const QString innerGlowLayerEnabled = u"GraphicsInfo.api !== GraphicsInfo.Software"_s;
 
 // Whether layer.enabled is the binding that switches the element's
@@ -277,6 +280,9 @@ bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  co
     ImportData imports;
     imports.insert("QtQuick");
     m_diamondCounter = 0;
+    m_outerGlowCounter = 0;
+    m_outerGlowBlends.clear();
+    m_needsOuterGlowShader = false;
     ExportData exports;
 
     Element window;
@@ -1170,8 +1176,10 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
     const bool inlined = effectMode() != NoGPU
         && model()->layerHint(folderIndex).type == QPsdExporterTreeItemModel::ExportHint::Embed
         && inlinesIntoParent(item, *element);
-    if (effectMode() != NoGPU && !inlined)
+    if (effectMode() != NoGPU && !inlined) {
+        resolveOuterGlows(folderIndex, element, imports);
         applyBlendModes(element, imports);
+    }
 
     // Fix cross-group blend: Figma frame fills (_imgbg) are at the frame level,
     // but blend-mode layers may be inside a sub-frame. The blend background in
@@ -1208,7 +1216,8 @@ bool QPsdQmlExporterPlugin::outputFolder(const QModelIndex &folderIndex, Element
                     auto &candidate = parent.children[j];
                     if (findImage(candidate)
                         && !candidate.id.startsWith("_blend_bg_"_L1)
-                        && !candidate.id.startsWith("_blend_fg_"_L1)) {
+                        && !candidate.id.startsWith("_blend_fg_"_L1)
+                        && !candidate.id.startsWith("_glow_bg_"_L1)) {
                         Element img = parent.children.takeAt(j);
                         i--;
                         // Re-fetch: takeAt shifted indices, invalidating the old pointer
@@ -1445,6 +1454,10 @@ void QPsdQmlExporterPlugin::applyBlendModes(Element *element, ImportData *import
 
     for (auto &child : element->children) {
         if (child.properties.contains(u"property string blendMode"_s)) {
+            if (child.id.startsWith(outerGlowPrefix)) {
+                blendOuterGlow(child, &accumulated);
+                continue;
+            }
             QString mode = child.properties.take(u"property string blendMode"_s).toString();
             mode.remove(u'"');
 
@@ -3376,7 +3389,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
 namespace {
 // Inner shadow (IrSh) and outer glow (OrGl) of a layer, decoded as QPsdView
 // does (src/psdwidget/qpsdabstractitem.cpp). applyInnerShadows() draws the
-// inner shadow; the outer glow is reported as left out.
+// inner shadow, appendWithOuterGlow() the outer glow.
 struct ShadowGlowEffect
 {
     enum Kind { InnerShadow, OuterGlow };
@@ -3392,6 +3405,9 @@ struct ShadowGlowEffect
     bool useGlobalLight = false;
     bool noise = false;         // has a noise the export does not draw
     bool linearContour = true;
+    // Outer glow only
+    bool gradient = false;      // coloured by a gradient instead of a colour
+    bool precise = false;       // technique Precise instead of Softer
 };
 
 qreal fxUnitValue(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue = 0.0)
@@ -3486,8 +3502,11 @@ QList<ShadowGlowEffect> shadowGlowEffects(const QPsdAbstractLayerItem *item, qre
                 e.distance = fxUnitValue(data, "Dstn");
                 // Spread / choke is a percentage of the size
                 e.spread = fxUnitValue(data, "Ckmt") / 100.0;
-                if (glow)
+                if (glow) {
                     e.range = fxUnitValue(data, "Inpr", 50.0) / 100.0;
+                    e.gradient = !data.contains("Clr ") && data.contains("Grad");
+                    e.precise = data.value("GlwT").value<QPsdEnum>().value() == "PrBL";
+                }
                 e.noise = fxUnitValue(data, "Nose") > 0.0;
                 e.linearContour = contourIsLinear(data, "TrnS");
                 effects.append(e);
@@ -3790,6 +3809,274 @@ void QPsdQmlExporterPlugin::applyInnerShadows(const QPsdAbstractLayerItem *item,
         element->properties.insert("layer.enabled", innerGlowLayerEnabled);
         m_needsInnerShadowShader = true;
     }
+}
+
+void QPsdQmlExporterPlugin::reportOuterGlow(const QPsdAbstractLayerItem *item) const
+{
+    // (reportUnsupportedEffects() does in NoGPU)
+    if (effectMode() != NoGPU && hasShadowGlow(shadowGlowEffects(item, 120.0), ShadowGlowEffect::OuterGlow))
+        reportUnsupported(item, u"outer glow effect"_s);
+}
+
+// Outer Glow (OrGl) as ShaderEffect passes of outerglow.frag.qsb with
+// QPsdView's maths (QPsdAbstractItem::paintEffectsBehind()): the layer alpha
+// grown by the spread, softened by a box as wide as the rest of the size
+// applied twice (QPsdView takes a Gaussian, which is further from Photoshop:
+// see the shader), divided by the contour range and tinted. Photoshop stacks drop shadow, glow
+// and layer, and the glow blends with everything below the layer, so this
+// cannot be a layer.effect of the layer. `parent` gets, bottom up:
+//   - the drop shadow of the layer, taken from its layer.effect and drawn by
+//     the same shader (when it has one),
+//   - the glow, which carries its blend mode for applyBlendModes(),
+//   - the layer, in an Item that fills the parent: the passes read its
+//     coverage from there, with its masks and transform applied and without
+//     its opacity, which fades the layer, the glow and the shadow.
+// Nothing is baked. Not drawn and reported: the whole glow when its blend
+// mode has no shader counterpart (Dissolve) or it is coloured by a gradient;
+// else noise, a contour other than linear and the technique Precise. On the
+// software scene graph no ShaderEffect runs: the layer shows without its glow.
+void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *item, Element element,
+                                                bool drawable, Element *parent) const
+{
+    const auto effects = effectMode() == NoGPU ? QList<ShadowGlowEffect>() : shadowGlowEffects(item, 120.0);
+    const auto it = std::find_if(effects.cbegin(), effects.cend(), [](const ShadowGlowEffect &e) {
+        return e.kind == ShadowGlowEffect::OuterGlow && e.opacity > 0.0;
+    });
+    if (it == effects.cend()) {
+        parent->children.append(element);
+        return;
+    }
+    const ShadowGlowEffect &glow = *it;
+    const int blendIndex = innerGlowBlendIndex(glow.blendMode);
+    // With "Transparency Shapes Layer" off the effect shape is the full
+    // canvas, which leaves no room for a glow
+    if (!drawable || element.type.trimmed().isEmpty() || glow.gradient || !item->transparencyShapesLayer()
+        || (blendIndex < 0 && glow.blendMode != QPsdBlend::Normal)) {
+        reportUnsupported(item, u"outer glow effect"_s);
+        parent->children.append(element);
+        return;
+    }
+    if (glow.noise)
+        reportUnsupported(item, u"outer glow noise"_s);
+    if (!glow.linearContour)
+        reportUnsupported(item, u"outer glow contour"_s);
+    if (glow.precise)
+        reportUnsupported(item, u"outer glow technique Precise"_s);
+
+    const QString prefix = u"_og_%1"_s.arg(m_outerGlowCounter);
+    if (element.id.isEmpty())
+        element.id = prefix + "_layer"_L1;
+
+    Element layer;
+    layer.type = "Item";
+    layer.id = prefix;
+    layer.properties.insert("anchors.fill", "parent");
+    for (const QString &key : { u"opacity"_s, u"property string blendMode"_s }) {
+        if (element.properties.contains(key))
+            layer.properties.insert(key, element.properties.take(key));
+    }
+
+    // The part of the parent the effects cover: the layer's box, or all of
+    // the parent for text, whose glyphs may be rotated and wider than the
+    // item's box, and the reach of the effects around it
+    qreal strokes = 0;
+    for (const QPsdBorder *b : item->borders()) {
+        if (b && b->isEnable())
+            strokes = std::max<qreal>(strokes, b->size());
+    }
+    const QString box = item->type() == QPsdAbstractLayerItem::Text ? prefix : element.id;
+    const QString origin = box == prefix ? u"0"_s : box + u".%1"_s;
+    const auto addEffect = [&](const QString &id, qreal reach, const QVariantHash &uniforms, bool grown) {
+        const int margin = qCeil((reach + strokes) * unitScale) + 2;
+        const auto start = [&](QLatin1StringView axis) {
+            return u"Math.floor(%1) - %2"_s.arg(origin.contains(u'%') ? origin.arg(axis) : origin).arg(margin);
+        };
+        const auto extent = [&](QLatin1StringView axis) {
+            return u"Math.ceil(%1.%2) + %3"_s.arg(box, axis).arg(2 * margin + 1);
+        };
+        Element area;
+        area.type = "Item";
+        area.id = id + "_area"_L1;
+        area.properties.insert("x", start("x"_L1));
+        area.properties.insert("y", start("y"_L1));
+        area.properties.insert("width", extent("width"_L1));
+        area.properties.insert("height", extent("height"_L1));
+
+        const auto addTexture = [&](const QString &sourceItem) {
+            Element texture;
+            texture.type = "ShaderEffectSource";
+            texture.id = sourceItem + "_tex"_L1;
+            texture.properties.insert("anchors.fill", "parent");
+            texture.properties.insert("sourceItem", sourceItem);
+            texture.properties.insert("visible", false);
+            texture.properties.insert("textureSize", u"Qt.size(width, height)"_s);
+            return texture;
+        };
+        Element coverage = addTexture(prefix);
+        coverage.id = id + "_src"_L1;
+        coverage.properties.insert("sourceRect", u"Qt.rect(%1.x, %1.y, width, height)"_s.arg(area.id));
+        area.children.append(coverage);
+
+        QString image = coverage.id;
+        // Passes 0 and 1 grow the coverage by the spread
+        for (int pass = grown ? 0 : 2; pass <= 3; ++pass) {
+            Element shader;
+            shader.type = "ShaderEffect";
+            shader.id = u"%1_p%2"_s.arg(id).arg(pass);
+            shader.properties = uniforms;
+            shader.properties.insert("anchors.fill", "parent");
+            shader.properties.insert("fragmentShader", u"\"outerglow.frag.qsb\""_s);
+            shader.properties.insert("property var source", coverage.id);
+            shader.properties.insert("property var image", image);
+            shader.properties.insert("property int ogPass", pass);
+            // Distances are in texels, one per item pixel
+            shader.properties.insert("property real texW", u"width"_s);
+            shader.properties.insert("property real texH", u"height"_s);
+            shader.properties.insert("property real contentOpacity", u"%1.opacity"_s.arg(prefix));
+            if (pass < 3)
+                shader.properties.insert("blending", false);
+            area.children.append(shader);
+            if (pass < 3) {
+                Element texture = addTexture(shader.id);
+                texture.properties.insert("hideSource", true);
+                texture.properties.insert("format", u"ShaderEffectSource.RGBA32F"_s);
+                area.children.append(texture);
+                image = texture.id;
+            }
+        }
+
+        Element effect;
+        effect.type = "Item";
+        effect.id = id;
+        effect.properties.insert("anchors.fill", "parent");
+        effect.properties.insert("opacity", u"%1.opacity"_s.arg(prefix));
+        effect.children.append(area);
+        return effect;
+    };
+
+    // The drop shadow outputBase() gave the layer. (A touch area holds the
+    // layer's element as its child.)
+    Element *shadowed = element.type == "MouseArea"_L1 && !element.children.isEmpty()
+        ? &element.children.last() : &element;
+    const auto isDropShadow = [](const Element &e) {
+        return e.properties.contains("shadowEnabled"_L1) || e.type == "GE.DropShadow"_L1;
+    };
+    const auto shadow = parseDropShadow(item->dropShadow());
+    if (shadow && shadowed->layers.removeIf(isDropShadow) > 0) {
+        if (shadowed->layers.isEmpty() && hasSoftwareGuard(*shadowed))
+            shadowed->properties.remove("layer.enabled"_L1);
+        const QCborMap map = item->dropShadow();
+        qreal angle = qRadiansToDegrees(shadow->angleRad);
+        if (map.value("useGlobalLight"_L1).toBool()) {
+            if (const auto *guiModel = model()->guiLayerTreeItemModel())
+                angle = guiModel->globalLightAngle();
+        }
+        ShadowGlowEffect s;
+        s.angle = angle;
+        s.distance = shadow->distance;
+        s.size = shadow->blur;
+        s.spread = shadow->spread;
+        sanitizeShadowGlow(s);
+        // Photoshop moves a shadow by whole pixels, a half away from zero;
+        // the grain takes the error of the trigonometry out
+        const auto wholePixels = [](qreal v) {
+            constexpr qreal grain = 1048576.0;
+            return qRound(std::round(v * grain) / grain);
+        };
+        const qreal rad = qDegreesToRadians(s.angle);
+        const int dx = qRound(wholePixels(-qCos(rad) * s.distance) * horizontalScale);
+        const int dy = qRound(wholePixels(qSin(rad) * s.distance) * verticalScale);
+        parent->children.append(addEffect(prefix + "_shadow"_L1, s.size + s.distance, {
+            { u"property real spread"_s, s.size * s.spread * unitScale },
+            { u"property real blur"_s, s.size * (1.0 - s.spread) * unitScale },
+            { u"property vector2d offset"_s, u"Qt.vector2d(%1, %2)"_s.arg(dx).arg(dy) },
+            { u"property real range"_s, 1.0 },
+            { u"property real knockout"_s, map.value("layerConceals"_L1).toBool(true) ? 1.0 : 0.0 },
+            // The opacity is in the colour's alpha
+            { u"property color effectColor"_s, colorOrBinding(item, u"dropShadow.color"_s, shadow->color) },
+            { u"property real effectOpacity"_s, 1.0 },
+        }, s.size * s.spread > 0.0));
+    }
+
+    Element glowElement = addEffect(outerGlowPrefix + QString::number(m_outerGlowCounter), glow.size, {
+        { u"property real spread"_s, glow.size * glow.spread * unitScale },
+        { u"property real blur"_s, glow.size * (1.0 - glow.spread) * unitScale },
+        { u"property vector2d offset"_s, u"Qt.vector2d(0, 0)"_s },
+        { u"property real range"_s, glow.range },
+        { u"property real knockout"_s, 1.0 },
+        { u"property color effectColor"_s, u"\"%1\""_s.arg(glow.color.name(QColor::HexRgb)) },
+        { u"property real effectOpacity"_s, glow.opacity },
+    }, glow.size * glow.spread > 0.0);
+    if (blendIndex >= 0) {
+        glowElement.properties.insert("property string blendMode",
+                                      u"\"%1\""_s.arg(blendModeString(glow.blendMode)));
+        m_outerGlowBlends.insert(glowElement.id, { item, blendIndex });
+    }
+    parent->children.append(glowElement);
+    layer.children.append(element);
+    parent->children.append(layer);
+    ++m_outerGlowCounter;
+    m_needsOuterGlowShader = true;
+}
+
+void QPsdQmlExporterPlugin::resolveOuterGlows(const QModelIndex &folder, Element *element, ImportData *imports) const
+{
+    const auto isBlendedGlow = [](const Element &child) {
+        return child.id.startsWith(outerGlowPrefix) && child.properties.contains("property string blendMode"_L1);
+    };
+    if (std::none_of(element->children.cbegin(), element->children.cend(), isBlendedGlow))
+        return;
+
+    const auto *folderItem = folder.isValid()
+        ? dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(folder)) : nullptr;
+    if (folderItem && !folderItem->artboardRect().isValid() && isPassThroughFolder(folderItem)) {
+        // The backdrop is what lies below the group, out of reach here
+        element->children.removeIf([&](const Element &child) {
+            if (!isBlendedGlow(child))
+                return false;
+            reportUnsupported(m_outerGlowBlends.value(child.id).item, u"outer glow effect"_s);
+            return true;
+        });
+        return;
+    }
+    applyBlendModes(element, imports);
+}
+
+// Everything below the glow, and the glow, as the two sources of blend.frag.
+// What is below keeps its layer effects (applyBlendModes() strips them below
+// a blended layer). On the software scene graph, which runs no ShaderEffect,
+// it stays visible as it is.
+void QPsdQmlExporterPlugin::blendOuterGlow(const Element &glow, QList<Element> *accumulated) const
+{
+    const QString n = glow.id.mid(outerGlowPrefix.size());
+    Element foregroundGlow = glow;
+    foregroundGlow.properties.remove("property string blendMode"_L1);
+
+    Element background;
+    background.type = "Item";
+    background.id = u"_glow_bg_%1"_s.arg(n);
+    background.properties.insert("anchors.fill", "parent");
+    background.properties.insert("layer.enabled", innerGlowLayerEnabled);
+    background.properties.insert("opacity", u"GraphicsInfo.api === GraphicsInfo.Software ? 1 : 0"_s);
+    background.children = *accumulated;
+
+    Element foreground;
+    foreground.type = "Item";
+    foreground.id = u"_glow_fg_%1"_s.arg(n);
+    foreground.properties.insert("anchors.fill", "parent");
+    foreground.properties.insert("layer.enabled", true);
+    foreground.properties.insert("opacity", 0);
+    foreground.children.append(foregroundGlow);
+
+    Element shader;
+    shader.type = "ShaderEffect";
+    shader.properties.insert("anchors.fill", "parent");
+    shader.properties.insert("property var source", foreground.id);
+    shader.properties.insert("property var background", background.id);
+    shader.properties.insert("property int blendMode", m_outerGlowBlends.value(glow.id).mode);
+    shader.properties.insert("fragmentShader", u"\"blend.frag.qsb\""_s);
+    *accumulated = { background, foreground, shader };
+    m_needsBlendShader = true;
 }
 
 // The area a gradient stroke effect (FrFX) paints, in layer coordinates: the
@@ -4319,8 +4606,9 @@ void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *sha
 // shadow as MultiEffect / Qt5Compat effects outside NoGPU, the top-most
 // solid stroke of an image layer as a Rectangle border, a gradient
 // overlay of a shape layer as its fill gradient, satin on image and shape
-// layers as satin.frag passes (drawsSatin()), and the inner shadow as
-// innershadow.frag passes (applyInnerShadows()).
+// layers as satin.frag passes (drawsSatin()), the inner shadow as
+// innershadow.frag passes (applyInnerShadows()), and the outer glow as
+// outerglow.frag passes behind the layer (appendWithOuterGlow()).
 void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const
 {
     if (!item)
@@ -4357,7 +4645,8 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     // Outside NoGPU applyInnerShadows() draws the inner shadow
     if (effectMode() == NoGPU && hasShadowGlow(shadowGlows, ShadowGlowEffect::InnerShadow))
         reportUnsupported(item, u"inner shadow effect"_s);
-    if (hasShadowGlow(shadowGlows, ShadowGlowEffect::OuterGlow))
+    // Outside NoGPU appendWithOuterGlow() draws the outer glow or reports it
+    if (effectMode() == NoGPU && hasShadowGlow(shadowGlows, ShadowGlowEffect::OuterGlow))
         reportUnsupported(item, u"outer glow effect"_s);
 
     for (const auto &effect : item->effects()) {
@@ -6226,8 +6515,7 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         return true;  // Skip image layers with no image data
 
     // The layer image is exported as it is: effects Qt Quick items do not
-    // draw (outer glow, gradient and pattern strokes, ...) and
-    // Dissolve are left out and reported, not painted into the image
+    // draw (gradient and pattern strokes, ...) and Dissolve are left out and reported, not painted into the image
     reportUnsupportedEffects(image);
 
     element->type = "Image";
@@ -6472,6 +6760,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             if (hint.visible && item->isVisible()) {
                 const QPsdAbstractLayerItem *clipBase = clipBaseSourceIndex.isValid()
                     ? guiModel->layerItem(clipBaseSourceIndex) : nullptr;
+                // The adjustment moves the layers below into an Item of
+                // their own: glows are blended before that
+                resolveOuterGlows(index.parent(), parent, imports);
                 applyAdjustmentLayer(item, parent, imports, clipBase);
             }
             break;
@@ -6505,6 +6796,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             if (generated && effectMode() != NoGPU && !isClipBase && !isClipped
                 && model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Embed
                 && inlinesIntoParent(item, element)) {
+                // Without an Item of its own there is nothing to glow
+                reportOuterGlow(item);
                 parent->children.append(element.children);
                 return true;
             }
@@ -6761,6 +7054,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         if (!hasRenderableContent)
             return true;
 
+        // A glow follows the coverage of the finished element. That of a
+        // clipped layer would have to be clipped as well, and that of a
+        // Dissolve layer would follow the dither.
+        const bool glowDrawable = !isClipped && !drawsDissolve(item, element);
+
         // Record the id the clipped layers above refer to
         if (isClipBase) {
             // (a base inside inlined master content re-registers the
@@ -6789,13 +7087,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                 element.properties.remove("y");
                 element.properties.remove("visible");
                 touchArea.children.append(element);
-                parent->children.append(touchArea);
+                appendWithOuterGlow(item, touchArea, glowDrawable, parent);
             } else {
-                parent->children.append(element);
+                appendWithOuterGlow(item, element, glowDrawable, parent);
             }
             exports->insert(id);
         } else {
-            parent->children.append(element);
+            appendWithOuterGlow(item, element, glowDrawable, parent);
         }
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Native: {
@@ -6901,6 +7199,7 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             exports->insert(id);
         if (!outputBase(index, &element, imports))
             return false;
+        reportOuterGlow(item);
         parent->children.append(element);
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Component: {
@@ -6940,6 +7239,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         }
         if (!generated)
             return false;
+        // The glow lies behind the layer, outside the component's own root
+        reportOuterGlow(item);
         switch (hint.baseElement) {
         case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Container:
             component.type = "Item";

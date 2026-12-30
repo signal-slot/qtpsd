@@ -293,7 +293,7 @@ void tst_QtQuickInnerShadow::photoshopFiles_data()
     QTest::addColumn<QString>("name");
     QTest::addColumn<QStringList>("omitted"); // reported although shaders run
     QTest::newRow("inner_shadow") << u"inner_shadow"_s << QStringList();
-    QTest::newRow("combined_3") << u"combined_3"_s << QStringList { u"outer glow effect"_s };
+    QTest::newRow("combined_3") << u"combined_3"_s << QStringList();
 }
 
 // Every pass has the parameters decoded from the file, nothing is baked
@@ -322,21 +322,24 @@ void tst_QtQuickInnerShadow::photoshopFiles()
     const Export e = exportQtQuick(zoo(name), m_out.filePath(name));
     QVERIFY(e.ok);
 
+    // The layer.effect of the layer, the topmost one: an outer glow and a
+    // drop shadow below it have passes of their own
+    const QString shadowQml = e.qml.mid(e.qml.indexOf(u"layer.effect: "_s));
     // No choke: the horizontal pass and the final one
     QCOMPARE(e.qml.count(u"fragmentShader: \"innershadow.frag.qsb\""_s), 2);
-    QCOMPARE(passValues(e.qml, u"int"_s, u"isPass"_s), QStringList({ u"3"_s, u"2"_s }));
-    QCOMPARE(passValues(e.qml, u"real"_s, u"blur"_s), QStringList(2, QString::number(size)));
-    QCOMPARE(passValues(e.qml, u"real"_s, u"choke"_s), QStringList(2, u"0"_s));
-    QCOMPARE(passValues(e.qml, u"real"_s, u"shadowOpacity"_s),
+    QCOMPARE(passValues(shadowQml, u"int"_s, u"isPass"_s), QStringList({ u"3"_s, u"2"_s }));
+    QCOMPARE(passValues(shadowQml, u"real"_s, u"blur"_s), QStringList(2, QString::number(size)));
+    QCOMPARE(passValues(shadowQml, u"real"_s, u"choke"_s), QStringList(2, u"0"_s));
+    QCOMPARE(passValues(shadowQml, u"real"_s, u"shadowOpacity"_s),
              QStringList(2, QString::number(s.unit("Opct") / 100.0)));
-    QCOMPARE(passValues(e.qml, u"color"_s, u"shadowColor"_s), QStringList(2, u"\"%1\""_s.arg(color.name())));
-    QCOMPARE(passValues(e.qml, u"int"_s, u"blendMode"_s), QStringList(2, u"0"_s)); // Multiply
+    QCOMPARE(passValues(shadowQml, u"color"_s, u"shadowColor"_s), QStringList(2, u"\"%1\""_s.arg(color.name())));
+    QCOMPARE(passValues(shadowQml, u"int"_s, u"blendMode"_s), QStringList(2, u"0"_s)); // Multiply
     // Away from the light, in whole pixels
     const int dx = qRound(-qCos(qDegreesToRadians(angle)) * distance);
     const int dy = qRound(qSin(qDegreesToRadians(angle)) * distance);
-    QCOMPARE(passValues(e.qml, u"vector2d"_s, u"offset"_s),
+    QCOMPARE(passValues(shadowQml, u"vector2d"_s, u"offset"_s),
              QStringList(2, u"Qt.vector2d(%1, %2)"_s.arg(dx).arg(dy)));
-    QCOMPARE(passValues(e.qml, u"var"_s, u"image"_s), QStringList({ u"_is_0_p2_tex"_s, u"parent.source"_s }));
+    QCOMPARE(passValues(shadowQml, u"var"_s, u"image"_s), QStringList({ u"_is_0_p2_tex"_s, u"parent.source"_s }));
     QVERIFY(QFileInfo(e.dir + "/innershadow.frag.qsb").size() > 1000);
 
     // The effect belongs to the layer's own Image, whose file is the

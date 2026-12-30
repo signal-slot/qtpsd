@@ -95,8 +95,8 @@ void tst_PsdExporterPolicyQtQuickEffects::initTestCase()
 
 void tst_PsdExporterPolicyQtQuickEffects::effectsShape_data() { addVariants(); }
 
-// Shape layer with an outer glow and a stroke effect: Qt Quick draws neither
-// of them on a vector shape, in either mode
+// Shape layer with an outer glow and a stroke effect: Qt Quick draws the
+// glow with a shader (NoGPU cannot) and no stroke effect on a vector shape
 void tst_PsdExporterPolicyQtQuickEffects::effectsShape()
 {
     QFETCH(int, exporter);
@@ -109,8 +109,16 @@ void tst_PsdExporterPolicyQtQuickEffects::effectsShape()
     // The shape is a plain Rectangle (no layer name in the QML): same
     // element, with its fill, as in the export without the effects
     QVERIFY(r.code.contains(u"Rectangle {"_s));
-    QCOMPARE(r.code, base.code);
-    QVERIFY(PA::isReported(r.unsupported, layer, u"outer glow effect"_s));
+    const bool drawsGlow = exporter == PA::QtQuick;
+    if (drawsGlow) {
+        QVERIFY(r.code.contains(u"\"outerglow.frag.qsb\""_s));
+        const QString fill = PF::EffectsShapeFillColor.name(QColor::HexArgb);
+        QVERIFY(base.code.contains(fill));
+        QVERIFY(r.code.contains(fill));
+    } else {
+        QCOMPARE(r.code, base.code);
+    }
+    QCOMPARE(PA::isReported(r.unsupported, layer, u"outer glow effect"_s), !drawsGlow);
     QVERIFY(PA::isReported(r.unsupported, layer, u"stroke effect"_s));
     QCOMPARE(r.images, base.images);
 }
