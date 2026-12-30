@@ -4,6 +4,7 @@
 #include "slintexporter_p.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QScopeGuard>
 
 QT_BEGIN_NAMESPACE
 
@@ -50,8 +51,8 @@ QString colorToSlint(const QColor &color)
 
 // The folder of the component master named name (componentName(), set by
 // the Figma importer on a COMPONENT), depth first
-static QModelIndex slintComponentMaster(const QPsdExporterTreeItemModel *model, const QString &name,
-                                        const QModelIndex &parent = {})
+QModelIndex slintComponentMaster(const QPsdExporterTreeItemModel *model, const QString &name,
+                                 const QModelIndex &parent)
 {
     for (int i = 0; i < model->rowCount(parent); ++i) {
         const QModelIndex index = model->index(i, 0, parent);
@@ -76,6 +77,8 @@ bool QPsdExporterSlintPlugin::exportTo(const QPsdExporterTreeItemModel *model, c
     if (!initializeExport(model, to, config)) {
         return false;
     }
+
+    groupFolds.clear();
 
     ImportData imports;
     ExportData exports;
@@ -228,8 +231,15 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         const bool wrapClip = maskClip && !(item->type() == QPsdAbstractLayerItem::Folder && slintFolderClips(item));
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
+            // A blend mode over a known colour recolours the group's layers
+            const SlintBlendPlan blend = planBlend(index);
+            const auto folds = groupFolds;
+            const auto restoreFolds = qScopeGuard([&] { groupFolds = folds; });
+            if (blend.fold)
+                groupFolds.append(*blend.fold);
             // Reported before the children, which reset drawn
             drawn.groupClip = maskClip.has_value();
+            drawn.blend = blend.exact;
             reportOmissions(index);
             if (!id.isEmpty()) {
                 generated = outputFolder(index, &element, imports, exports);
@@ -288,7 +298,10 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         }
         // What Slint cannot draw of the layer is left out and reported
         if (item->type() != QPsdAbstractLayerItem::Folder) {
+            const SlintBlendPlan blend = planBlend(index);
+            applyBlend(blend, index, &element);
             drawn.groupClip = maskClip.has_value();
+            drawn.blend = blend.exact;
             reportOmissions(index);
         }
         if (!generated)
