@@ -123,13 +123,19 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
     for (const SlintEffect effect : effects) {
         bool isDrawn = false;
         switch (effect) {
-        // Inner glow, satin and gradient overlay are no longer painted
-        // into the layer image by saveLayerImage: always reported
+        // Inner glow and satin are no longer painted into the layer image by
+        // saveLayerImage: always reported
         case SlintEffect::DropShadow:
             isDrawn = drawn.dropShadow;
             break;
         case SlintEffect::Stroke:
             isDrawn = drawn.stroke && item->borders().size() <= 1;
+            break;
+        case SlintEffect::ColorOverlay:
+            isDrawn = drawn.colorOverlay;
+            break;
+        case SlintEffect::GradientOverlay:
+            isDrawn = drawn.gradientOverlay;
             break;
         default:
             break;
