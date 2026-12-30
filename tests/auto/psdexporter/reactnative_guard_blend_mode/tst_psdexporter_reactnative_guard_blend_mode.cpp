@@ -42,16 +42,16 @@ static const Row rows[] = {
     {"blend_mode/darkercolor.psd", 98.5}, // 100.00; 3 image files; omits layer 'Darker Color': blend mode DarkerColor
     {"blend_mode/difference.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/dissolve.psd", 67.4}, // 68.86; 2 image files; omits layer 'Dissolve Layer': blend mode Dissolve
-    {"blend_mode/divide.psd", 36.8}, // 38.32; 2 image files; omits layer 'Divide Layer': blend mode Divide
+    {"blend_mode/divide.psd", 98.0}, // 100.00; 2 image files; omits layer 'Divide Layer': blend mode Divide on iOS and Android
     {"blend_mode/exclusion.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/hardlight.psd", 98.5}, // 100.00; 2 image files; omits nothing
-    {"blend_mode/hardmix.psd", 0}, // 0.00; 2 image files; omits layer 'Hard Mix Layer': blend mode HardMix
+    {"blend_mode/hardmix.psd", 98.0}, // 100.00; 2 image files; omits nothing
     {"blend_mode/hue.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/lighten.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/lightercolor.psd", 13.7}, // 15.15; 3 image files; omits layer 'Lighter Color': blend mode LighterColor
     {"blend_mode/linearburn.psd", 98.5}, // 100.00; 2 image files; omits layer 'Linear Burn Layer': blend mode LinearBurn
-    {"blend_mode/lineardodge.psd", 0}, // 0.00; 2 image files; omits layer 'Linear Dodge Layer': blend mode LinearDodge
-    {"blend_mode/linearlight.psd", 36.8}, // 38.32; 2 image files; omits layer 'Linear Light Layer': blend mode LinearLight
+    {"blend_mode/lineardodge.psd", 98.0}, // 100.00; 2 image files; omits nothing
+    {"blend_mode/linearlight.psd", 98.0}, // 100.00; 2 image files; omits nothing
     {"blend_mode/luminosity.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/multiply.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/opacity_fill_blend_combined.psd", 98.5}, // 100.00; 3 image files; omits nothing
@@ -60,7 +60,7 @@ static const Row rows[] = {
     {"blend_mode/saturation.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/screen.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/softlight.psd", 98.5}, // 100.00; 2 image files; omits nothing
-    {"blend_mode/subtract.psd", 0}, // 0.00; 2 image files; omits layer 'Subtract Layer': blend mode Subtract
+    {"blend_mode/subtract.psd", 98.0}, // 100.00; 2 image files; omits nothing
     {"blend_mode/vividlight.psd", 27.5}, // 28.97; 2 image files; omits layer 'Vivid Light Layer': blend mode VividLight
 };
 

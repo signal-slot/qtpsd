@@ -53,40 +53,40 @@ static const Row rows[] = {
     {"text/align_justify.psd", 92.4}, // measured 94.48, images 1, omissions 0: none
     {"text/align_left.psd", 91.6}, // measured 93.63, images 1, omissions 0: none
     {"text/align_right.psd", 90.8}, // measured 92.88, images 1, omissions 0: none
-    {"text/all_caps.psd", 77.9}, // measured 79.92, images 1, omissions 0: none
+    {"text/all_caps.psd", 96.2}, // measured 98.24, images 1, omissions 0: none
     {"text/anti_alias_crisp.psd", 93.7}, // measured 95.73, images 1, omissions 0: none
     {"text/anti_alias_none.psd", 97.8}, // measured 99.86, images 1, omissions 1: layer 'NoAA': anti-aliasing None
     {"text/anti_alias_sharp.psd", 92.3}, // measured 94.37, images 1, omissions 0: none
     {"text/anti_alias_smooth.psd", 95.1}, // measured 97.13, images 1, omissions 0: none
     {"text/anti_alias_strong.psd", 96.3}, // measured 98.32, images 1, omissions 1: layer 'Strong': anti-aliasing Strong
     {"text/baseline_shift.psd", 95.7}, // measured 97.73, images 1, omissions 0: none
-    {"text/bold.psd", 84.4}, // measured 86.49, images 1, omissions 1: layer 'Bold': faux bold
+    {"text/bold.psd", 97.1}, // measured 99.13, images 1, omissions 1: layer 'Bold': faux bold
     {"text/drop_shadow.psd", 97.9}, // measured 99.94, images 2, omissions 0: none
-    {"text/emoji.psd", 34.1}, // measured 36.18, images 1, omissions 1: layer '😀🚀❤': color emoji glyphs
-    {"text/faux_bold.psd", 80.8}, // measured 82.82, images 1, omissions 1: layer 'Faux Bold': faux bold
-    {"text/faux_italic.psd", 84.4}, // measured 86.40, images 1, omissions 1: layer 'Faux Italic': faux italic
-    {"text/horizontal_scale.psd", 73.0}, // measured 75.02, images 1, omissions 1: layer 'HScale': glyph scale
+    {"text/emoji.psd", 95.9}, // measured 97.99, images 1, omissions 0: none
+    {"text/faux_bold.psd", 97.3}, // measured 99.30, images 1, omissions 1: layer 'Faux Bold': faux bold
+    {"text/faux_italic.psd", 95.3}, // measured 97.30, images 1, omissions 0: none
+    {"text/horizontal_scale.psd", 94.6}, // measured 96.69, images 1, omissions 0: none
     {"text/hyphenation.psd", 94.8}, // measured 96.80, images 1, omissions 0: none
     {"text/indent_lr.psd", 93.5}, // measured 95.52, images 1, omissions 0: none
-    {"text/italic.psd", 76.5}, // measured 78.54, images 1, omissions 1: layer 'Italic': faux italic
+    {"text/italic.psd", 95.7}, // measured 97.76, images 1, omissions 0: none
     {"text/justify_all.psd", 92.3}, // measured 94.37, images 1, omissions 0: none (see align_justify)
     {"text/large_font.psd", 94.3}, // measured 96.38, images 1, omissions 0: none
     {"text/leading.psd", 92.2}, // measured 94.26, images 1, omissions 0: none
     {"text/list_alpha_lower.psd", 89.9}, // measured 91.93, images 1, omissions 1: layer 'Apples Pears Plums': list marker
     {"text/list_alpha_upper.psd", 91.3}, // measured 93.30, images 1, omissions 1: layer 'Apples Pears Plums': list marker
     {"text/list_bullet.psd", 91.0}, // measured 93.07, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_bullet_bold_font.psd", 77.9}, // measured 79.94, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_bullet_centered.psd", 89.1}, // measured 91.17, images 1, omissions 1: layer 'One Two Three': list marker
-    {"text/list_bullet_colored.psd", 88.7}, // measured 90.77, images 1, omissions 1: layer 'Red Green Blue': list marker
+    {"text/list_bullet_bold_font.psd", 93.8}, // measured 95.85, images 1, omissions 0: none
+    {"text/list_bullet_centered.psd", 96.3}, // measured 98.35, images 1, omissions 0: none
+    {"text/list_bullet_colored.psd", 97.0}, // measured 99.09, images 1, omissions 0: none
     {"text/list_bullet_paragraph_box.psd", 91.9}, // measured 93.99 with native list markers (97.39 when they were omitted; see reactnative_text_style), images 1, omissions 0: none
     {"text/list_bullet_three_tiers.psd", 89.9}, // measured 91.95, images 1, omissions 1: layer 'Food Fruit Apples Pears Bread': list marker
-    {"text/list_bullet_with_effect.psd", 78.1}, // measured 80.13, images 1, omissions 1: layer 'Apples Pears Plums': list marker
+    {"text/list_bullet_with_effect.psd", 97.0}, // measured 99.04, images 1, omissions 0: none
     {"text/list_mixed_with_plain.psd", 91.8}, // measured 93.85, images 1, omissions 1: layer 'Steps Mix Bake Serve': list marker
     {"text/list_nested.psd", 91.4}, // measured 93.44, images 1, omissions 1: layer 'Fruit Apples Pears Bread': list marker
     {"text/list_numbered.psd", 89.3}, // measured 91.34, images 1, omissions 1: layer 'Apples Pears Plums': list marker
-    {"text/list_numbered_long.psd", 91.0}, // measured 93.02, images 1, omissions 1: layer 'Item 1 Item 2 Item 3 Item 4 Item 5 Item 6 Item 7 Item 8 Item 9 ': list marker
-    {"text/list_numbered_mixed_fonts.psd", 84.0}, // measured 86.03, images 1, omissions 1: layer 'Regular Bold Italic': list marker
-    {"text/list_numbered_nested_alpha.psd", 90.9}, // measured 92.92, images 1, omissions 1: layer 'Plan Draft Review Build Ship': list marker
+    {"text/list_numbered_long.psd", 96.0}, // measured 98.09, images 1, omissions 0: none
+    {"text/list_numbered_mixed_fonts.psd", 93.6}, // measured 95.69, images 1, omissions 0: none
+    {"text/list_numbered_nested_alpha.psd", 94.1}, // measured 96.12, images 1, omissions 0: none
     {"text/list_numbered_paragraph_box.psd", 93.8}, // measured 95.88, images 1, omissions 1: layer 'Measure the flour and sugar into a bowl Stir until everything i': list marker
     {"text/list_numbered_zero_prefix.psd", 90.4}, // measured 92.40, images 1, omissions 1: layer 'Apples Pears Plums': list marker
     {"text/list_roman_lower.psd", 90.4}, // measured 92.43, images 1, omissions 1: layer 'Apples Pears Plums': list marker
@@ -104,15 +104,15 @@ static const Row rows[] = {
     {"text/paragraph_spacing.psd", 95.6}, // measured 97.60, images 1, omissions 0: none
     {"text/positioned.psd", 94.3}, // measured 96.36, images 1, omissions 0: none
     {"text/rasterized.psd", 98.0}, // measured 100.00, images 2, omissions 0: none
-    {"text/rotated.psd", 61.5}, // measured 63.50, images 1, omissions 1: layer 'Rotated': text transform
+    {"text/rotated.psd", 95.5}, // measured 97.58, images 1, omissions 0: none
     {"text/single_text_layer.psd", 89.2}, // measured 91.20, images 1, omissions 0: none
     {"text/small_caps.psd", 94.2}, // measured 96.22, images 1, omissions 0: none
     {"text/small_font.psd", 95.8}, // measured 97.82, images 1, omissions 0: none
     {"text/strikethrough.psd", 91.3}, // measured 93.33, images 1, omissions 0: none
     {"text/tracking.psd", 94.8}, // measured 96.85, images 1, omissions 0: none
     {"text/underline.psd", 88.0}, // measured 90.00, images 1, omissions 0: none
-    {"text/vertical.psd", 89.5}, // measured 91.52, images 1, omissions 1: layer 'Vertical': vertical text
-    {"text/vertical_scale.psd", 74.9}, // measured 76.92, images 1, omissions 1: layer 'VScale': glyph scale
+    {"text/vertical.psd", 93.9}, // measured 95.91, images 1, omissions 0: none
+    {"text/vertical_scale.psd", 95.2}, // measured 97.29, images 1, omissions 0: none
     {"text/white_on_black.psd", 97.9}, // measured 99.95, images 0, omissions 0: none
     {"text/with_color.psd", 98.0}, // measured 100.00, images 1, omissions 0: none
     {"text/with_effect.psd", 97.9}, // measured 99.99, images 1, omissions 0: none

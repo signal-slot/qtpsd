@@ -58,7 +58,7 @@ static const Row rows[] = {
     {"group/nesting_5_levels.psd", 98.5}, // measured 100.00, images 2, omissions 0: none
     {"group/opacity.psd", 98.5}, // measured 100.00, images 2, omissions 0: none
     {"group/pass_through_group.psd", 98.5}, // measured 100.00, images 3, omissions 0: none
-    {"group/passthrough.psd", 49.5}, // measured 51.00, images 3, omissions 0: none
+    {"group/passthrough.psd", 98.0}, // measured 100.00, images 3, omissions 0: none
     {"group/siblings.psd", 98.5}, // measured 100.00, images 6, omissions 0: none
     {"group/with_vector_mask.psd", 98.5}, // measured 100.00, images 2, omissions 0: none
 };
