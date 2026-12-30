@@ -1265,6 +1265,11 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
             break;
         }
 
+        // An adjustment layer has no view (reportOmissions()); modifiers
+        // without a view would not be Swift
+        if (element.type.isEmpty())
+            break;
+
         if (!hint.visible) {
             element.modifiers.append(".hidden()");
         }
@@ -1331,6 +1336,9 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
                     outputShape(mergedIndex, &child, imports);
                     break;
                 default:
+                    // A folder or adjustment layer cannot be a button label
+                    if (model()->layerHint(mergedIndex).visible && source->isVisible())
+                        reportUnsupported(source, u"button label"_s);
                     continue;
                 }
                 if (child.type.isEmpty())
@@ -1404,6 +1412,11 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
         break;
     }
     case QPsdExporterTreeItemModel::ExportHint::Merged:
+        // Only a Button's textSource/imageSource (handled above) takes a
+        // layer's content; otherwise the layer produces no view
+        if (item && hint.visible && item->isVisible())
+            reportUnsupported(item, u"merged export hint"_s);
+        return true;
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }
@@ -1613,8 +1626,10 @@ bool QPsdExporterSwiftUIPlugin::exportTo(const QPsdExporterTreeItemModel *model,
             return false;
     }
 
-    // Flattened PSD: with no layers, the merged image is the asset shown
-    if (rootElement.children.isEmpty()) {
+    // Flattened PSD: with no layers, the merged image is the asset shown.
+    // With layers it never stands in for the screen, even when they all
+    // produce nothing (docs/export_policy.md)
+    if (model->rowCount(QModelIndex {}) == 0) {
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (!merged.isNull()) {
             const QString name = sanitizeImageName(u"merged"_s);
