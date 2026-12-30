@@ -534,7 +534,8 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                     exports->append({"callback", id, "clicked", {}});
                     break;
                 default:
-                    exports->append({"image", id, "source", component.properties.value("source")});
+                    if (const Element *image = imageElement(component))
+                        exports->append({"image", id, "source", image->properties.value("source")});
                     break;
                 }
             }
@@ -568,6 +569,19 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         return true;
     }
     return true;
+}
+
+// The Image in the output of outputImage(): the element itself, or inside the
+// Rectangles that draw its stroke, shadows and glows
+const QPsdExporterSlintPlugin::Element *QPsdExporterSlintPlugin::imageElement(const Element &element)
+{
+    if (element.type == "Image"_L1)
+        return &element;
+    for (const auto &child : element.children) {
+        if (const Element *image = imageElement(child))
+            return image;
+    }
+    return nullptr;
 }
 
 bool QPsdExporterSlintPlugin::converTo(Element *element, ImportData *imports, const QPsdExporterTreeItemModel::ExportHint &hint) const
