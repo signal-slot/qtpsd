@@ -12,12 +12,42 @@ export component MainWindow inherits Window {
         x: 0px;
         y: 0px;
     }
-    Image {
+    Rectangle {
         height: 200px;
-        image-fit: contain;
-        source: @image-url("images/multi_effects.png");
         width: 200px;
         x: 50px;
         y: 50px;
+        Rectangle {
+            background: #000000;
+            drop-shadow-blur: 8.52px;
+            drop-shadow-color: #000000bf;
+            drop-shadow-offset-x: 0px;
+            drop-shadow-offset-y: 5px;
+            drop-shadow-spread: 0px;
+            height: parent.height;
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
+        Image {
+            height: parent.height;
+            image-fit: contain;
+            source: @image-url("images/multi_effects.png");
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
+        Rectangle {
+            background: transparent;
+            height: parent.height;
+            inner-shadow-blur: 4.26px;
+            inner-shadow-color: #00000080;
+            inner-shadow-offset-x: 0px;
+            inner-shadow-offset-y: 3px;
+            inner-shadow-spread: 0px;
+            width: parent.width;
+            x: 0px;
+            y: 0px;
+        }
     }
 }

@@ -1,3 +1,4 @@
+import './psd_diamond.dart';
 import 'package:flutter/material.dart';
 
 class MainWindow extends StatelessWidget {
@@ -27,9 +28,24 @@ class MainWindow extends StatelessWidget {
             left: 0,
             top: 0,
             width: 200,
-            child: Container(
-              decoration: BoxDecoration(
-              ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: PsdDiamondGradient(
+                    angle: 0,
+                    center: const Offset(100, 100),
+                    extent: 100,
+                    lutAsset: "assets/images/gradient_fill_1_diamond_lut.png",
+                  ),
+                ),
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

@@ -24,7 +24,34 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_t * obj_1 = lv_image_create(root);
         lv_obj_set_pos(obj_1, 20, 20);
         lv_obj_set_size(obj_1, 160, 160);
+        lv_obj_remove_flag(obj_1, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollbar_mode(obj_1, LV_SCROLLBAR_MODE_OFF);
         lv_image_set_src(obj_1, "A:images/inner_glow_center.png");
+        lv_obj_set_style_pad_all(obj_1, 0, 0);
+        {
+            lv_obj_t * obj_2 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_2, 30, 30);
+            lv_obj_set_size(obj_2, 100, 100);
+            lv_obj_set_style_bg_color(obj_2, lv_color_hex(0xffffe8), 0);
+            lv_obj_set_style_bg_opa(obj_2, 0, 0);
+            lv_obj_set_style_border_width(obj_2, 0, 0);
+            lv_obj_set_style_pad_all(obj_2, 0, 0);
+            lv_obj_set_style_radius(obj_2, 0, 0);
+            lv_obj_set_style_shadow_color(obj_2, lv_color_hex(0xffffe8), 0);
+            lv_obj_set_style_shadow_opa(obj_2, 204, 0);
+            lv_obj_set_style_shadow_spread(obj_2, 30, 0);
+            lv_obj_set_style_shadow_width(obj_2, 60, 0);
+        }
+        {
+            lv_obj_t * obj_3 = lv_obj_create(obj_1);
+            lv_obj_set_pos(obj_3, 31, 31);
+            lv_obj_set_size(obj_3, 98, 98);
+            lv_obj_set_style_bg_color(obj_3, lv_color_hex(0xffffe8), 0);
+            lv_obj_set_style_bg_opa(obj_3, 204, 0);
+            lv_obj_set_style_border_width(obj_3, 0, 0);
+            lv_obj_set_style_pad_all(obj_3, 0, 0);
+            lv_obj_set_style_radius(obj_3, 0, 0);
+        }
     }
     return root;
 }

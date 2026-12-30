@@ -1,1 +1,0 @@
-ColorOverlayBlend	color overlay effect

@@ -1,2 +1,3 @@
+Layer 1	layer image
 Clip 1	clipping mask
 Clip 2	clipping mask

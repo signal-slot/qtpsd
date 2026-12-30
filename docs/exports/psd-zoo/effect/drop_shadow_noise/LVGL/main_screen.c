@@ -25,6 +25,10 @@ lv_obj_t * main_screen_create(lv_obj_t * parent)
         lv_obj_set_pos(obj_1, 0, 0);
         lv_obj_set_size(obj_1, 200, 200);
         lv_image_set_src(obj_1, "A:images/noise.png");
+        lv_obj_set_style_shadow_color(obj_1, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_shadow_offset_y(obj_1, 10, 0);
+        lv_obj_set_style_shadow_opa(obj_1, 191, 0);
+        lv_obj_set_style_shadow_width(obj_1, 20, 0);
     }
     return root;
 }

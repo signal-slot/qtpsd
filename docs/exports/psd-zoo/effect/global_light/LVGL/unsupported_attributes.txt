@@ -1,1 +1,0 @@
-GlobalLight	drop shadow effect
