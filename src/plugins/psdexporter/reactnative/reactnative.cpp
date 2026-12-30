@@ -273,7 +273,7 @@ private:
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 
     // Arithmetic blend modes (Linear Dodge, Subtract, Divide, Linear Light,
-    // Hard Mix) drawn with react-native-svg filters (outputArithmeticBlend())
+    // Hard Mix, Pin Light, Vivid Light, Lighter Color) drawn with react-native-svg filters (outputArithmeticBlend())
     mutable QSet<const QPsdAbstractLayerItem *> blendedByFilter;
     bool isArithmeticBlendCandidate(const QModelIndex &index) const;
     std::optional<bool> outputArithmeticBlend(const QModelIndex &index, Element *element, qsizetype firstChild,
@@ -6430,8 +6430,8 @@ void QPsdExporterReactNativePlugin::reportAdvancedBlending(const QPsdAbstractLay
 }
 
 // ---- Arithmetic blend modes (react-native-svg filters) ----------------------
-// mixBlendMode has no Linear Dodge, Subtract, Divide, Linear Light or Hard
-// Mix. A react-native-svg filter computes them from the layer and its
+// mixBlendMode has no Linear Dodge, Subtract, Divide, Linear Light, Hard Mix,
+// Pin Light, Vivid Light or Lighter Color. A react-native-svg filter computes them from the layer and its
 // backdrop when both are drawn in one Svg: an image layer whose backdrop in
 // its isolated scope (the document, or a group that is not pass-through) is
 // image layers alone at full opacity (Normal, no effects, no clipping). The
@@ -6456,11 +6456,25 @@ void QPsdExporterReactNativePlugin::reportAdvancedBlending(const QPsdAbstractLay
 //    as native FeBlend has normal, multiply, screen, darken and lighten only.
 //    On iOS and Android the layer has no filter (Normal) and "blend mode
 //    Divide on iOS and Android" is reported.
+//  - Pin Light: max(min(Cb, 2Cs), 2Cs - 1), FeBlend darken then lighten, which
+//    iOS and Android have too
+//  - Vivid Light: colour burn with min(1, 2Cs), then colour dodge with
+//    max(0, 2Cs - 1); each leaves the backdrop as it is in the other's half.
+//    Web only and reported like Divide: native FeBlend has neither mode, and
+//    no native primitive divides by a pixel's value.
+//  - Lighter Color: the whole pixel of the higher luminosity. (Cs + 1 - Cb) / 2
+//    per channel (halved, so that both signs fit; its alpha is 1), then a
+//    FeColorMatrix whose alpha is the luminosity (0.3, 0.59, 0.11) of that
+//    less 1/2, with a gain so steep that it is 0 or 1: the mask of the pixels
+//    where Cs wins. 8-bit steps make the choice exact but where the
+//    luminosities are within about one level of 255.
 // Only k2 and k3 are used, but for Hard Mix's k4: react-native-svg on
 // Android applies arithmetic to 0..255 values, so k4 is scaled by 255 there.
 // Linear Dodge, Linear Light and Hard Mix treat fill opacity apart from
 // opacity in Photoshop; with a fill opacity under 100 % they are not drawn
-// this way. Any layer or backdrop outside these cases keeps Normal and its
+// this way. For Pin Light, Vivid Light and Lighter Color no Photoshop composite
+// shows what a fill opacity under 100 % does, so they are not drawn with one
+// either. Any layer or backdrop outside these cases keeps Normal and its
 // blend mode is reported, as before.
 namespace {
 
@@ -6472,10 +6486,25 @@ bool isArithmeticBlendMode(QPsdBlend::Mode mode)
     case QPsdBlend::Divide:
     case QPsdBlend::LinearLight:
     case QPsdBlend::HardMix:
+    case QPsdBlend::PinLight:
+    case QPsdBlend::VividLight:
+    case QPsdBlend::LighterColor:
         return true;
     default:
         return false;
     }
+}
+
+// Subtract and Divide are the modes whose fill opacity acts as layer opacity
+bool isFillOpacityBlendMode(QPsdBlend::Mode mode)
+{
+    return mode == QPsdBlend::Subtract || mode == QPsdBlend::Divide;
+}
+
+// Modes whose filter needs a FeBlend mode that iOS and Android lack
+bool isWebOnlyBlendMode(QPsdBlend::Mode mode)
+{
+    return mode == QPsdBlend::Divide || mode == QPsdBlend::VividLight;
 }
 
 // The elements of the arithmetic blends are "Blend:<react-native-svg tag>",
@@ -6583,6 +6612,11 @@ QPsdExporterReactNativePlugin::Element blendComposite(const QVariant &in, const 
     return blendNode(u"FeComposite"_s, props);
 }
 
+QPsdExporterReactNativePlugin::Element blendBlend(const QString &in, const QString &in2, const QString &mode, const QString &result)
+{
+    return blendNode(u"FeBlend"_s, { { u"in"_s, in }, { u"in2"_s, in2 }, { u"mode"_s, mode }, { u"result"_s, result } });
+}
+
 } // namespace
 
 bool QPsdExporterReactNativePlugin::isArithmeticBlendCandidate(const QModelIndex &index) const
@@ -6602,8 +6636,7 @@ bool QPsdExporterReactNativePlugin::isArithmeticBlendCandidate(const QModelIndex
     if (!item->isVisible() || !model()->layerHint(index).visible || !plain(index, item))
         return false;
     const auto mode = item->record().blendMode();
-    if ((mode == QPsdBlend::LinearDodge || mode == QPsdBlend::LinearLight || mode == QPsdBlend::HardMix)
-        && item->fillOpacity() < 1.0)
+    if (!isFillOpacityBlendMode(mode) && item->fillOpacity() < 1.0)
         return false;
     // The backdrop is what lies below inside an isolated scope
     const QModelIndex parent = index.parent();
@@ -6741,8 +6774,28 @@ std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const Q
         break;
     case QPsdBlend::Divide:
         chain.append(blendChannelMatrix(u"source"_s, -1, 1, u"inverted"_s));
-        chain.append(blendNode(u"FeBlend"_s, { { u"in"_s, u"inverted"_s }, { u"in2"_s, u"base"_s },
-                                               { u"mode"_s, u"color-dodge"_s }, { u"result"_s, u"blended"_s } }));
+        chain.append(blendBlend(u"inverted"_s, u"base"_s, u"color-dodge"_s, u"blended"_s));
+        break;
+    case QPsdBlend::PinLight:
+    case QPsdBlend::VividLight: {
+        const bool pin = mode == QPsdBlend::PinLight;
+        chain.append(blendChannelMatrix(u"source"_s, 2, 0, u"darken"_s));
+        chain.append(blendChannelMatrix(u"source"_s, 2, -1, u"lighten"_s));
+        chain.append(blendBlend(u"darken"_s, u"base"_s, pin ? u"darken"_s : u"color-burn"_s, u"darkened"_s));
+        chain.append(blendBlend(u"lighten"_s, u"darkened"_s, pin ? u"lighten"_s : u"color-dodge"_s, u"blended"_s));
+        break;
+    }
+    case QPsdBlend::LighterColor:
+        chain.append(blendChannelMatrix(u"base"_s, -1, 1, u"inverted"_s));
+        chain.append(blendComposite(u"source"_s, u"inverted"_s, u"arithmetic"_s, u"difference"_s,
+                                    { { u"k2"_s, 0.5 }, { u"k3"_s, 0.5 } }));
+        // 25500 * (0.3 R + 0.59 G + 0.11 B - 0.5): the luminosities differ in
+        // steps of 0.01 / 255, so that one step is already 1
+        chain.append(blendNode(u"FeColorMatrix"_s, { { u"in"_s, u"difference"_s }, { u"type"_s, u"matrix"_s },
+                                                     { u"values"_s, u"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 7650 15045 2805 0 -12750"_s },
+                                                     { u"result"_s, u"lighter"_s } }));
+        chain.append(blendComposite(u"source"_s, u"lighter"_s, u"in"_s, u"picked"_s));
+        chain.append(blendComposite(u"picked"_s, u"base"_s, u"over"_s, u"blended"_s));
         break;
     default:
         Q_UNREACHABLE();
@@ -6765,9 +6818,9 @@ std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const Q
     Element layer = svgImage(layerImage);
     if (const auto opacity = styleNumber(layerImage, "opacity"_L1))
         layer.props.insert(u"opacity"_s, svgNumber(*opacity));
-    if (mode == QPsdBlend::Divide) {
+    if (isWebOnlyBlendMode(mode)) {
         layer.props.insert(u"filter"_s, (u"Platform.OS === 'web' ? '"_s + svgUrl(id) + u"' : undefined"_s).toUtf8());
-        reportOmitted(item, u"blend mode Divide on iOS and Android"_s);
+        reportOmitted(item, u"blend mode %1 on iOS and Android"_s.arg(blendModeName(mode)));
     } else {
         layer.props.insert(u"filter"_s, svgUrl(id));
     }

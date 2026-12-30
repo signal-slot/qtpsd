@@ -82,13 +82,13 @@ void tst_ReactNativeBlend::addRows()
     row("blend_mode/dissolve.psd", "", "blend mode Dissolve", 67.0); // 68.86
     row("blend_mode/divide.psd", "", "blend mode Divide", 36.0); // 38.32
     row("blend_mode/hardmix.psd", "", "", 0.0); // 0.00 (a filter since reactnative_blend_arith)
-    row("blend_mode/lightercolor.psd", "", "blend mode LighterColor", 13.0); // 15.15
+    row("blend_mode/lightercolor.psd", "", "", 13.0); // 15.15 (a filter since reactnative_blend_select)
     row("blend_mode/linearburn.psd", "", "blend mode LinearBurn", 98.0); // 100.00
     row("blend_mode/lineardodge.psd", "", "", 0.0); // 0.00 (a filter since reactnative_blend_arith)
     row("blend_mode/linearlight.psd", "", "", 36.0); // 38.32 (a filter since reactnative_blend_arith)
-    row("blend_mode/pinlight.psd", "", "blend mode PinLight", 36.0); // 38.32
+    row("blend_mode/pinlight.psd", "", "", 36.0); // 38.32 (a filter since reactnative_blend_select)
     row("blend_mode/subtract.psd", "", "", 0.0); // 0.00 (a filter since reactnative_blend_arith)
-    row("blend_mode/vividlight.psd", "", "blend mode VividLight", 27.0); // 28.97
+    row("blend_mode/vividlight.psd", "", "blend mode VividLight", 27.0); // 28.97 (web filter since reactnative_blend_select; omitted on iOS and Android)
 }
 
 static QString readComponents(const QString &exportDir)
