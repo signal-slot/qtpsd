@@ -48,7 +48,7 @@ const ScoreRow scoreRows[] = {
     { "color_overlay_blendmode", 54.94, "ColorOverlayBlend: color overlay effect" }, // measured 55.44, Overlay blend mode
     { "gradient_overlay", 99.50, "" }, // measured 100.00
     { "gradient_overlay2", 99.50, "" }, // measured 100.00
-    { "multiple_effects", 96.50, "MultiEffect: drop shadow effect" }, // measured 97.00
+    { "multiple_effects", 99.50, "" }, // measured 100.00
 };
 
 // The overlay options of a row, applied to the file and to the expectation
