@@ -199,6 +199,13 @@ protected:
     mutable bool m_needsInnerGlowShader = false;
     mutable int m_innerGlowCounter = 0;
 
+    // Inner Shadow (IrSh) drawn natively outside NoGPU: ShaderEffect passes
+    // running innershadow.frag.qsb, one layer.effect per shadow, above the
+    // other inner effects of the layer.
+    void applyInnerShadows(const QPsdAbstractLayerItem *item, Element *element) const;
+    mutable bool m_needsInnerShadowShader = false;
+    mutable int m_innerShadowCounter = 0;
+
     // ---------- Shared mutable state ---------------------------------------
 
     mutable int m_blendCounter = 0;
