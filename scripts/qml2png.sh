@@ -139,41 +139,67 @@ XML
   fi
 fi
 
+# The window is mapped before its first frame is drawn. Until then a grab gets
+# the unpainted window (a flat placeholder), and two such grabs are identical,
+# so comparing frames cannot tell. Ask Qt to log each frame and grab only after
+# one has been rendered and swapped. The basic render loop does that on the GUI
+# thread and logs the line after the swap.
+frame_timeout="${QML_FRAME_TIMEOUT:-45}"
+attempts="${QML_CAPTURE_ATTEMPTS:-2}"
 log_file="${TMPDIR:-/tmp}/qml-preview-$$.log"
-# Force xcb: an inherited QT_QPA_PLATFORM=offscreen shows no window.
-QT_QPA_PLATFORM=xcb "${viewer_bin}" "${input_qml}" >"${log_file}" 2>&1 &
-viewer_pid=$!
-
-cleanup() {
-  kill "${viewer_pid}" >/dev/null 2>&1 || true
-  wait "${viewer_pid}" >/dev/null 2>&1 || true
-  rm -f "${log_file}"
-}
-trap cleanup EXIT
-
+prev_png="${TMPDIR:-/tmp}/qml-preview-$$-prev.png"
+viewer_pid=""
 window_id=""
-for _ in $(seq 1 200); do
-  window_id="$(xdotool search --onlyvisible --pid "${viewer_pid}" 2>/dev/null | head -n1 || true)"
-  if [[ -n "${window_id}" ]]; then
+
+stop_viewer() {
+  if [[ -n "${viewer_pid}" ]]; then
+    kill "${viewer_pid}" >/dev/null 2>&1 || true
+    wait "${viewer_pid}" >/dev/null 2>&1 || true
+    viewer_pid=""
+  fi
+}
+trap 'stop_viewer; rm -f "${log_file}" "${prev_png}"' EXIT
+
+# Starts the viewer and waits for its window and first rendered frame
+start_viewer() {
+  : >"${log_file}"  # exists before the first grep below
+  # Force xcb: an inherited QT_QPA_PLATFORM=offscreen shows no window.
+  QT_QPA_PLATFORM=xcb QSG_RENDER_LOOP=basic QT_FORCE_STDERR_LOGGING=1 \
+    QT_LOGGING_RULES="${QT_LOGGING_RULES:+${QT_LOGGING_RULES};}qt.scenegraph.time.renderloop.debug=true" \
+    "${viewer_bin}" "${input_qml}" >"${log_file}" 2>&1 &
+  viewer_pid=$!
+  window_id=""
+  local deadline=$(( SECONDS + frame_timeout ))
+  while (( SECONDS < deadline )); do
+    if grep -qi 'frame rendered' "${log_file}"; then
+      window_id="$(xdotool search --onlyvisible --pid "${viewer_pid}" 2>/dev/null | head -n1 || true)"
+      [[ -n "${window_id}" ]] && return 0
+    fi
+    kill -0 "${viewer_pid}" >/dev/null 2>&1 || break
+    sleep 0.05
+  done
+  return 1
+}
+
+# A capture from an earlier run must not survive a failed one
+rm -f "${output_png}"
+for ((attempt = 1; ; attempt++)); do
+  if start_viewer; then
     break
   fi
-  sleep 0.05
+  echo "No rendered frame from the QML previewer (attempt ${attempt}/${attempts}): ${input_qml}" >&2
+  if (( attempt >= attempts )); then
+    echo "QML capture failed. Last previewer log:" >&2
+    cat "${log_file}" >&2 || true
+    exit 1
+  fi
+  stop_viewer
 done
-
-if [[ -z "${window_id}" ]]; then
-  echo "Failed to detect QML preview window" >&2
-  echo "QML previewer log:" >&2
-  cat "${log_file}" >&2 || true
-  exit 1
-fi
 
 sleep "${capture_delay}"
 
-# Shader compilation and async image loading can take a while (especially
-# under parallel capture load), and an early grab records a stale frame.
+# Async image loading can take further frames after the first one.
 # Capture repeatedly until two consecutive screenshots are identical.
-prev_png="${TMPDIR:-/tmp}/qml-preview-$$-prev.png"
-trap 'rm -f "${prev_png}"; cleanup' EXIT
 import -window "${window_id}" "${output_png}"
 for _ in $(seq 1 20); do
   sleep 0.3

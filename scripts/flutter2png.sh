@@ -5,6 +5,7 @@ set -euo pipefail
 #
 #   flutter2png.sh <input_main_window.dart> <output.png>
 #   flutter2png.sh --batch <jobs.tsv>
+#   flutter2png.sh --prepare   (only create the cached template project)
 #
 # In batch mode every line of jobs.tsv is "<input.dart><TAB><output.png>";
 # all exports are compiled into one capture project and rendered by a single
@@ -17,12 +18,17 @@ set -euo pipefail
 usage() {
   echo "Usage: $0 <input_main_window.dart> <output.png>" >&2
   echo "       $0 --batch <jobs.tsv>" >&2
+  echo "       $0 --prepare" >&2
   exit 2
 }
 
 inputs=()
 outputs=()
-if [[ "${1:-}" == "--batch" ]]; then
+prepare_only=0
+if [[ "${1:-}" == "--prepare" ]]; then
+  [[ $# -eq 1 ]] || usage
+  prepare_only=1
+elif [[ "${1:-}" == "--batch" ]]; then
   [[ $# -eq 2 ]] || usage
   [[ -f "$2" ]] || { echo "Batch job list is missing: $2" >&2; exit 1; }
   while IFS=$'\t' read -r job_in job_out || [[ -n "${job_in}" ]]; do
@@ -44,7 +50,7 @@ else
   outputs+=("$(realpath -m "$2")")
 fi
 
-for input_dart in "${inputs[@]}"; do
+for input_dart in ${inputs[@]+"${inputs[@]}"}; do
   if [[ ! -f "${input_dart}" ]]; then
     echo "Flutter entry file is missing: ${input_dart}" >&2
     exit 1
@@ -161,6 +167,7 @@ DART
     }
   fi
 } 9>"${template_root}/${flutter_version}.lock"
+[[ "${prepare_only}" -eq 0 ]] || exit 0
 
 cp -a "${template_dir}/." "${work_dir}/"
 rm -rf "${work_dir}/assets"
