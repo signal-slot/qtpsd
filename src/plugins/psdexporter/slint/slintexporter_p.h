@@ -32,8 +32,8 @@ QT_BEGIN_NAMESPACE
 // What Slint draws natively: Normal blending only, no adjustment layers, no
 // clipping masks, no layer masks on vector elements, texts or groups, vector
 // masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
-// effects only a drop shadow on rectangles and texts and the stroke of an
-// image layer. What Slint cannot draw stays unsupported: the layer keeps its
+// effects only a drop shadow on rectangles and texts, the stroke of an image
+// layer and the shadows and glows of an opaque rectangular one. What Slint cannot draw stays unsupported: the layer keeps its
 // native element, only the attribute is left out and reported
 // (reportUnsupported). Nothing is baked from the Photoshop-merged composite.
 
@@ -152,6 +152,10 @@ private:
     // The drop shadow of a rectangle shape (slinteffects.cpp)
     void outputShapeShadow(const QPsdShapeLayerItem *shape, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
+    // The drop shadow, outer glow, inner shadow and inner glow of an image
+    // layer whose pixels fill its rect, as Rectangles behind and on top of its
+    // element (slintimage.cpp)
+    void outputImageShadows(const QModelIndex &imageIndex, const QString &imageName, Element *element) const;
     void outputClip(const SlintExport::SlintClip &clip, Element *element) const;
     void wrapInClip(const QModelIndex &index, const SlintExport::SlintClip &clip, Element *element) const;
     // What the output functions drew of the current layer's attributes,
@@ -160,8 +164,13 @@ private:
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip
+        QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows()
     };
     mutable Drawn drawn;
+    // SlintExport::slintLayerEffects() without the effects in
+    // drawn.imageEffects. It hides the free function in the members of this
+    // class on purpose: reportOmissions() reports only what is left to report
+    QList<SlintExport::SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item) const;
     // Inside the master content of an instance (outputFolder): the content
     // is a second copy, so its export ids are left out
     mutable int inlinedInstanceDepth = 0;
