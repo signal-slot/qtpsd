@@ -167,7 +167,8 @@ protected:
 
     // Recursively clear element.layers (the layer.effect chain) so a previously
     // accumulated effect tree won't be serialised. Called when an element is
-    // re-wrapped into a different container.
+    // re-wrapped into a different container. The bevel and emboss effect is
+    // kept: it is drawn inside the container too.
     static void stripLayerEffects(Element &element);
 
     // Satin layer effect (ChFX): drawn natively as a layer.effect chain of
@@ -177,6 +178,15 @@ protected:
     Element satinEffect(const QPsdAbstractLayerItem *item) const;
     mutable bool m_needsSatinShader = false;
     mutable int m_satinCounter = 0;
+
+    // Bevel and Emboss (ebbl): the technique Smooth of Inner Bevel, Emboss
+    // and Pillow Emboss is drawn natively on image and shape layers outside
+    // NoGPU as two ShaderEffect passes running bevel.frag.qsb (see
+    // applyBevel() in the .cpp); reported otherwise.
+    bool drawsBevel(const QPsdAbstractLayerItem *item) const;
+    void applyBevel(const QPsdAbstractLayerItem *item, Element *element) const;
+    mutable bool m_needsBevelShader = false;
+    mutable int m_bevelCounter = 0;
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 
