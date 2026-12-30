@@ -63,6 +63,9 @@ private slots:
     void unsupportedAttribute();
     void hintMarkedImageStaysImage();
     void imagesReportsWhatItLeavesOut();
+    void layersThatProduceNothing_data();
+    void layersThatProduceNothing();
+    void noLayersWritesMergedImage();
 
 private:
     QTemporaryDir m_psdDir;
@@ -188,6 +191,80 @@ void tst_PsdExporterPolicySwiftUI::imagesReportsWhatItLeavesOut()
     QVERIFY2(r.ok, qPrintable(r.error));
     QVERIFY2(PA::isReported(r.unsupported, QString::fromLatin1(PF::MultiplyLayerName), u"blend mode Multiply"_s),
              qPrintable(u"report: "_s + QString::number(r.unsupported.size())));
+}
+
+// With layers the merged image never stands in for the screen, even when no
+// layer produces a view
+void tst_PsdExporterPolicySwiftUI::layersThatProduceNothing_data()
+{
+    QTest::addColumn<bool>("adjustment"); // else a pixel layer
+    QTest::addColumn<bool>("hidden");
+    QTest::addColumn<int>("hintType");
+    // empty: nothing to report
+    QTest::addColumn<QString>("attribute");
+
+    const int embed = QPsdExporterTreeItemModel::ExportHint::Embed;
+    QTest::newRow("adjustment") << true << false << embed << u"adjustment layer Levels"_s;
+    // reported, and no modifier is left without a view
+    QTest::newRow("hidden adjustment") << true << true << embed << u"adjustment layer Levels"_s;
+    QTest::newRow("skipped pixel") << false << false << int(QPsdExporterTreeItemModel::ExportHint::Skip) << QString();
+    QTest::newRow("merged pixel") << false << false << int(QPsdExporterTreeItemModel::ExportHint::Merged)
+        << u"merged export hint"_s;
+}
+
+void tst_PsdExporterPolicySwiftUI::layersThatProduceNothing()
+{
+    QFETCH(bool, adjustment);
+    QFETCH(bool, hidden);
+    QFETCH(int, hintType);
+    QFETCH(QString, attribute);
+
+    using namespace PF::detail;
+    Layer layer = makeLayer(IconName, QRect(30, 70, 40, 40), IconColor, { { "lyid", layerId(2) } });
+    if (adjustment) {
+        layer = makeLayer(IconName, QRect(), QColor(),
+                          { { "lyid", layerId(2) }, { "levl", QVariantMap() } });
+        layer.record.setFlags(0x18);
+    }
+    if (hidden)
+        layer.record.setFlags(layer.record.flags() | 0x02);
+    QString error;
+    const QString psd = write(m_psdDir.path(), u"nothing.psd"_s, { layer }, mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QCOMPARE(model.rowCount({}), 1);
+    const QModelIndex index = model.index(0, 0, {});
+    auto hint = model.layerHint(index);
+    hint.type = QPsdExporterTreeItemModel::ExportHint::Type(hintType);
+    hint.visible = !hidden;
+    model.setLayerHint(index, hint);
+
+    QTemporaryDir out;
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(QPsdExporterPlugin::plugin("SwiftUI")->exportTo(&model, out.path(), config));
+    QCOMPARE(PA::listImageFiles(out.path()), QStringList());
+    const QString code = PA::readGeneratedCode(out.path());
+    QVERIFY2(code.contains(QRegularExpression(u"var body: some View \\{\\s*ZStack \\{\\s*\\}\\s*\\.frame"_s)),
+             qPrintable(code));
+    const auto report = PA::readUnsupportedReport(out.path());
+    if (attribute.isEmpty())
+        QVERIFY(report.isEmpty());
+    else
+        QVERIFY(PA::isReported(report, QString::fromLatin1(IconName), attribute));
+}
+
+void tst_PsdExporterPolicySwiftUI::noLayersWritesMergedImage()
+{
+    QTemporaryDir out;
+    const PA::ExportResult r = exportPlugin("SwiftUI", m_psds.value(QString::fromLatin1(PF::NoLayersId)), &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images.size(), 1);
+    QCOMPARE(r.code.count(u"Image(\""_s), 1);
 }
 
 QTEST_MAIN(tst_PsdExporterPolicySwiftUI)
