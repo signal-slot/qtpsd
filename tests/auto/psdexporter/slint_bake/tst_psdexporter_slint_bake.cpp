@@ -159,7 +159,10 @@ void tst_PsdExporterSlintBake::zoo_data()
     };
     for (const auto &[file, name] : blendModes) {
         const QString path = u"blend_mode/%1.psd"_s.arg(QLatin1StringView(file));
-        QTest::newRow(qPrintable(path)) << path << u"blend mode %1"_s.arg(QLatin1StringView(name));
+        // Over the one colour of these files' backdrop every mode but Dissolve
+        // is drawn in the blended colour (tst_psdexporter_slint_blend_adjust)
+        QTest::newRow(qPrintable(path)) << path
+            << (QByteArrayView(file) == "dissolve" ? u"blend mode %1"_s.arg(QLatin1StringView(name)) : QString());
     }
     const std::pair<const char *, const char *> adjustments[] = {
         { "invert", "Invert" }, { "threshold", "Threshold" }, { "exposure", "Exposure" },
@@ -174,7 +177,7 @@ void tst_PsdExporterSlintBake::zoo_data()
     QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"clipping mask"_s;
     QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
     QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
-    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << u"group blend mode Multiply"_s;
+    QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << QString();
     // saveLayerImage no longer paints satin and inner glow into the image:
     // they are reported and nothing is baked
     QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"satin effect"_s;
@@ -188,8 +191,9 @@ void tst_PsdExporterSlintBake::zoo_data()
     QTest::newRow("mask/mask") << u"mask/mask.psd"_s << QString();
     QTest::newRow("layer/hidden") << u"layer/hidden.psd"_s << QString();
     QTest::newRow("group/blend_normal") << u"group/blend_normal.psd"_s << QString();
-    // A pass-through group is plain; its Multiply layer is reported
-    QTest::newRow("group/passthrough") << u"group/passthrough.psd"_s << u"blend mode Multiply"_s;
+    // A pass-through group is plain; its Multiply layer blends with the
+    // background beneath the group
+    QTest::newRow("group/passthrough") << u"group/passthrough.psd"_s << QString();
 }
 
 void tst_PsdExporterSlintBake::zoo()
@@ -261,7 +265,8 @@ void tst_PsdExporterSlintBake::zoo()
     }
 }
 
-// A pixel layer with blend mode Multiply stays an Image of its own pixels
+// A pixel layer with blend mode Multiply over one colour stays an Image of its
+// own pixels, drawn in the multiplied colour
 void tst_PsdExporterSlintBake::multiplyKeepsImageLayer()
 {
     QString error;
@@ -271,7 +276,9 @@ void tst_PsdExporterSlintBake::multiplyKeepsImageLayer()
     QTemporaryDir dir;
     Exported exported;
     QVERIFY(exportTo(doc->model, dir, &exported));
-    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::MultiplyLayerName), u"blend mode Multiply"_s } }));
+    QVERIFY2(exported.reports.isEmpty(), qPrintable(describe(exported.reports)));
+    // 90 160 230 multiplied by 255 160 0
+    QVERIFY2(exported.slint.contains("colorize: #5a6400;"_L1), qPrintable(exported.slint));
     QCOMPARE(exported.slint.count(QRegularExpression(u"\\bImage \\{"_s)), 2);
     QCOMPARE(exported.images.size(), 2);
     QVERIFY(!exported.slint.contains("_baked"_L1));

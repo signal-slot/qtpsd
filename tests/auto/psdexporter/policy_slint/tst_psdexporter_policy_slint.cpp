@@ -96,14 +96,9 @@ void tst_PsdExporterPolicySlint::keptAndReported_data()
     };
 
     const QByteArray fx = "lfx2";
-    // Blend modes: the layer stays, drawn as Normal
-    row("blend multiply", writeCase(d, u"mul.psd"_s,
-            makeLayer(PF::MultiplyLayerName, PF::FeatureRect, PF::MultiplyColor,
-                      { { "lyid", layerId(PF::FeatureLayerId) } }, QPsdBlend::Multiply)),
-        writeCase(d, u"mul_base.psd"_s,
-            makeLayer(PF::MultiplyLayerName, PF::FeatureRect, PF::MultiplyColor,
-                      { { "lyid", layerId(PF::FeatureLayerId) } })),
-        PF::MultiplyLayerName, "blend mode Multiply");
+    // A blend mode Slint cannot draw: the layer stays, drawn as Normal. (The
+    // Multiply fixture lies on one colour and is drawn natively, see
+    // tst_psdexporter_slint_blend_adjust.)
     row("blend dissolve", writeCase(d, u"dis.psd"_s,
             makeLayer(PF::DissolveLayerName, PF::FeatureRect, PF::DissolveColor,
                       { { "lyid", layerId(PF::FeatureLayerId) } }, QPsdBlend::Dissolve, 128)),
