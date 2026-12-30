@@ -120,17 +120,22 @@ private:
     // clipping groups among them (a base and the layers clipped to it)
     bool outputChildren(const QModelIndex &parentIndex, Element *element, ImportData *imports, ExportData *exports) const;
     // The raster layer mask of a layer drawn as an Svg: a react-native-svg Mask
-    bool outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg) const;
+    // (origin: the document position of the Svg's coordinate origin)
+    bool outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg, const QPointF &origin) const;
     // The layers drawn inside the clip of their base (outputChildren())
     mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
     // Adjustment layers drawn as a filter on what they change
     // (applyAdjustmentFilter())
     mutable QSet<const QPsdAbstractLayerItem *> adjustedNatively;
-    bool applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first, ImportData *imports) const;
-    // Threshold and Gradient Map as react-native-svg filters
-    bool outputAdjustmentPrimitives(const QPsdAdjustmentLayerItem *adjustment, qreal opacity, QList<Element> *below, qsizetype first, ImportData *imports) const;
-    // Draw below[first...] in one Svg with a filter made of primitives
-    bool drawFilteredSvg(const QPsdAbstractLayerItem *item, const QList<Element> &primitives, qreal opacity, QList<Element> *below, qsizetype first, ImportData *imports, bool *filtered) const;
+    // (origin: the document position the elements below are relative to)
+    bool applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first, const QPointF &origin, ImportData *imports) const;
+    QPointF contentOrigin(const QModelIndex &parentIndex) const;
+    // Threshold, Gradient Map and the per-channel kinds as react-native-svg filters
+    bool outputAdjustmentPrimitives(const QPsdAdjustmentLayerItem *adjustment, qreal opacity, bool masked, const QPointF &origin, QList<Element> *below, qsizetype first, ImportData *imports) const;
+    // Draw below[first...] in one Svg with a filter made of primitives, through
+    // the layer mask of item when masked
+    bool drawFilteredSvg(const QPsdAbstractLayerItem *item, const QList<Element> &primitives, qreal opacity, bool masked, const QPointF &origin, QList<Element> *below, qsizetype first, ImportData *imports, bool *filtered) const;
+    bool isOpaqueOver(const Element &e, const QRectF &area) const;
     bool isClippedToBase(const QModelIndex &index) const;
     // Box text whose paragraph settings one <Text> cannot hold (justified
     // lines, indents, paragraph spacing, mixed alignments) is a column of
@@ -3102,10 +3107,11 @@ QString adjustmentKindName(const QByteArray &key)
 //   does) and brightness(1 / (1 - 2b)) contrast(1 - 2b) for b < 0 (the
 //   contrast clamps at 0 where v + b does). Opacity 100 % only: below that
 //   Photoshop mixes the clamped result with v, which no filter list does.
-// Threshold and Gradient Map are react-native-svg filters
-// (outputAdjustmentPrimitives()). The rest (levels, curves, exposure, posterize,
-// Hue/Saturation and Black & White, whose HSL formulas the luminance-based
-// saturate(), hue-rotate() and grayscale() do not reproduce, ...) has none.
+// Threshold, Gradient Map, Levels, Curves, Exposure, Posterize and the modern
+// Brightness/Contrast are react-native-svg filters
+// (outputAdjustmentPrimitives()). The rest (Hue/Saturation and Black & White,
+// whose HSL formulas the luminance-based saturate(), hue-rotate() and
+// grayscale() do not reproduce, ...) has none.
 QString adjustmentFilter(const QPsdAdjustmentLayerItem *adjustment, qreal opacity)
 {
     const QByteArray key = adjustment->adjustmentKey();
@@ -5574,7 +5580,7 @@ bool QPsdExporterReactNativePlugin::outputShape(const QModelIndex &shapeIndex, E
     }
 
     if (layerMasked)
-        outputLayerMask(shape, element);
+        outputLayerMask(shape, element, shape->rect().topLeft());
 
     // Blended overlays: Svgs of the same place right above the shape
     for (Element &own : overlaysBlended) {
@@ -5648,11 +5654,11 @@ bool QPsdExporterReactNativePlugin::isClippedToBase(const QModelIndex &index) co
 // the filter. A filter View is its own stacking context, which is what an
 // isolated group or the document is; in a pass-through group the adjustment
 // would change the layers below the group too, so it stays reported there,
-// as does one with a blend mode, a mask that is not all white, or a kind or
-// opacity no filter redoes. A kind the filter style lacks may be a
+// as does one with a blend mode, or a kind or opacity no filter redoes. A
+// kind the filter style lacks, or a layer mask that is not all white, may be a
 // react-native-svg filter instead (outputAdjustmentPrimitives()). Returns
 // whether the adjustment is drawn so.
-bool QPsdExporterReactNativePlugin::applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first, ImportData *imports) const
+bool QPsdExporterReactNativePlugin::applyAdjustmentFilter(const QModelIndex &index, QList<Element> *below, qsizetype first, const QPointF &origin, ImportData *imports) const
 {
     const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(model()->layerItem(index));
     const auto hint = model()->layerHint(index);
@@ -5665,18 +5671,18 @@ bool QPsdExporterReactNativePlugin::applyAdjustmentFilter(const QModelIndex &ind
     if (adjustment->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
         return false;
     const QImage weight = QtPsdGui::adjustmentWeightMask(adjustment, nullptr, canvasSize());
-    for (int y = 0; y < weight.height(); ++y) {
+    bool masked = false;
+    for (int y = 0; !masked && y < weight.height(); ++y) {
         const uchar *line = weight.constScanLine(y);
-        if (std::any_of(line, line + weight.width(), [](uchar w) { return w != 255; }))
-            return false;
+        masked = std::any_of(line, line + weight.width(), [](uchar w) { return w != 255; });
     }
     if (!isClippedToBase(index) && index.parent().isValid()
         && groupBlendMode(model()->layerItem(index.parent())) == QPsdBlend::PassThrough)
         return false;
     const qreal opacity = std::clamp(adjustment->opacity() * adjustment->fillOpacity(), 0.0, 1.0);
-    const QString filter = adjustmentFilter(adjustment, opacity);
+    const QString filter = masked ? QString() : adjustmentFilter(adjustment, opacity);
     if (filter.isEmpty())
-        return outputAdjustmentPrimitives(adjustment, opacity, below, first, imports);
+        return outputAdjustmentPrimitives(adjustment, opacity, masked, origin, below, first, imports);
 
     adjustedNatively.insert(adjustment);
     if (filter == "none"_L1 || first >= below->size())
@@ -5693,6 +5699,25 @@ bool QPsdExporterReactNativePlugin::applyAdjustmentFilter(const QModelIndex &ind
     below->remove(first, below->size() - first);
     below->append(wrapper);
     return true;
+}
+
+// The document position that the elements of the layers in a group (or in the
+// document) are relative to, taken from a layer outputBase() places there
+QPointF QPsdExporterReactNativePlugin::contentOrigin(const QModelIndex &parentIndex) const
+{
+    for (int row = model()->rowCount(parentIndex) - 1; row >= 0; --row) {
+        const QModelIndex index = model()->index(row, 0, parentIndex);
+        const auto *item = model()->layerItem(index);
+        if (!item || item->rect().isEmpty() || item->type() == QPsdAbstractLayerItem::Folder)
+            continue;
+        QPoint at = computeBaseRect(index, {}).topLeft();
+        // (as outputBase() moves the children of a top-level artboard)
+        if (const auto *folder = dynamic_cast<const QPsdFolderLayerItem *>(model()->layerItem(parentIndex));
+            folder && !parentIndex.parent().isValid() && folder->artboardRect().isValid())
+            at += folder->rect().topLeft() - computeBaseRect(parentIndex, {}).topLeft();
+        return item->rect().topLeft() - at;
+    }
+    return {};
 }
 
 // Clipping groups. Photoshop draws the layers clipped to a base only where
@@ -5770,7 +5795,8 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
     for (int i = model()->rowCount(parentIndex) - 1; i >= 0; i--) {
         const QModelIndex childIndex = model()->index(i, 0, parentIndex);
         if (const auto *item = model()->layerItem(childIndex); item && item->type() == QPsdAbstractLayerItem::Adjustment)
-            applyAdjustmentFilter(childIndex, &element->children, isClippedToBase(childIndex) ? clipBaseStart : firstChild, imports);
+            applyAdjustmentFilter(childIndex, &element->children, isClippedToBase(childIndex) ? clipBaseStart : firstChild,
+                                  contentOrigin(parentIndex), imports);
         else if (!isClippedToBase(childIndex))
             clipBaseStart = element->children.size();
 
@@ -5857,7 +5883,8 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
             blended = blended || !isPlainBlendMode(effectiveBlendMode(item)) || hasBlendedShadow(item);
             clippedNatively.insert(item);
             if (item->type() == QPsdAbstractLayerItem::Adjustment)
-                applyAdjustmentFilter(c, &clip.children, 0, imports);
+                applyAdjustmentFilter(c, &clip.children, 0,
+                                      contentOrigin(parentIndex) + QPointF(left / horizontalScale, top / verticalScale), imports);
             Element inside;
             if (!traverseTree(c, &inside, imports, exports, std::nullopt))
                 return false;
@@ -5883,16 +5910,17 @@ bool QPsdExporterReactNativePlugin::outputChildren(const QModelIndex &parentInde
     return true;
 }
 
-// The raster layer mask of a layer drawn as an Svg (a shape layer): a
+// The raster layer mask of a layer drawn as an Svg (a shape layer, or an
+// adjustment layer's filtered copy of the layers below it): a
 // react-native-svg Mask (svgId(item, "layerMask")) around everything the Svg
 // draws. Its content is the mask's own pixels, written as a grey PNG of the
 // mask rect (layer data, as the pixels of an image layer are; nothing is
 // rendered into it), over white where the mask's default colour shows the
 // layer outside that rect, and below white at (255 - density) / 255 for a
 // mask density under 100 %: a luminance mask of 1 - density * (1 - mask), as
-// Photoshop applies it. The coordinates are the Svg's: layer pixels from the
-// layer rect, scaled by the export scale.
-bool QPsdExporterReactNativePlugin::outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg) const
+// Photoshop applies it. The coordinates are the Svg's: document pixels from
+// origin (a shape's layer rect), scaled by the export scale.
+bool QPsdExporterReactNativePlugin::outputLayerMask(const QPsdAbstractLayerItem *item, Element *svg, const QPointF &origin) const
 {
     const QImage maskImage = item->layerMask();
     if (maskImage.isNull() || svg->type != "Svg"_L1)
@@ -5940,7 +5968,7 @@ bool QPsdExporterReactNativePlugin::outputLayerMask(const QPsdAbstractLayerItem 
         mask.children.append(white(outside / 255.0));
     Element pixels;
     pixels.type = "SvgImage"_L1;
-    const QRectF maskRect = QRectF(item->layerMaskRect()).translated(-QPointF(item->rect().topLeft()));
+    const QRectF maskRect = QRectF(item->layerMaskRect()).translated(-origin);
     place(&pixels, QRectF(maskRect.x() * horizontalScale, maskRect.y() * verticalScale,
                           maskRect.width() * horizontalScale, maskRect.height() * verticalScale));
     pixels.props.insert("preserveAspectRatio"_L1, u"none"_s);
@@ -6865,7 +6893,27 @@ std::optional<bool> QPsdExporterReactNativePlugin::outputArithmeticBlend(const Q
 //    the segment, merged over the ones before it: inside a segment that mixes
 //    its two end colours, above it the end colour covers. Unlike a sum of
 //    ramps, no intermediate result leaves 0..1, where each primitive clamps.
+// The per-channel kinds (Brightness/Contrast, Levels, Curves, Exposure,
+// Posterize, Invert) change each channel by itself, so PsdGui's result for the
+// 256 grey levels is the table of all three channels (channelCurves()):
+//  - A channel whose table is a clamped line (Levels without gamma) is a gain
+//    and an offset in one FeColorMatrix.
+//  - Any other table (gamma, Exposure, the steps of Posterize) is cut into
+//    straight segments (at most one level off). The channel starts at its first
+//    value, and each segment adds its rise times a ramp from 0 to 1 over the
+//    segment: a FeColorMatrix, whose clamp stops the ramp at both ends, and an
+//    arithmetic FeComposite. The sum so far is the table up to the segment's
+//    end, so it never leaves 0..1.
+// A layer mask: the layers are drawn twice in the Svg, plain and above that
+// filtered, the filtered ones through a Mask of the layer mask's own pixels
+// (outputLayerMask()). That is Photoshop's mix only where the layers below are
+// opaque; over transparency the second copy would add coverage.
 // Left reported:
+//  - a masked adjustment over layers that are not opaque
+//  - Levels that change all channels alike, without a layer mask. The filter
+//    could draw them, but tst_psdexporter_policy_reactnative still expects
+//    exactly such a layer as its example of an omitted adjustment
+//    (outputAdjustmentPrimitives()).
 //  - a reversed Gradient Map: gradientMapLut() has no reversal, and no
 //    Photoshop file here shows one
 //  - Black & White: PsdGui adds (mix - 0.5) * S to the channel average, with
@@ -6959,6 +7007,131 @@ QList<QPsdExporterReactNativePlugin::Element> gradientMapPrimitives(const QList<
     return primitives;
 }
 
+using ChannelCurves = std::array<QList<int>, 3>;
+
+// What a per-channel adjustment makes of the levels 0..255 of each channel, at
+// the layer's opacity (without its fill opacity); empty tables for other kinds
+ChannelCurves channelCurves(const QPsdAdjustmentLayerItem *adjustment)
+{
+    static const QList<QByteArray> kinds = { "brit", "levl", "curv", "expA", "post", "nvrt" };
+    QImage levels(256, 1, QImage::Format_ARGB32);
+    for (int i = 0; i < 256; ++i)
+        levels.setPixel(i, 0, qRgb(i, i, i));
+    ChannelCurves curves;
+    if (!kinds.contains(adjustment->adjustmentKey()) || !QtPsdGui::applyAdjustmentToImage(levels, adjustment))
+        return curves;
+    for (int i = 0; i < 256; ++i) {
+        const QRgb c = levels.pixel(i, 0);
+        curves[0].append(qRed(c));
+        curves[1].append(qGreen(c));
+        curves[2].append(qBlue(c));
+    }
+    return curves;
+}
+
+// The gain and offset (of 0..1) of the clamped line a table is, at most one
+// level off; nothing when it is none
+std::optional<std::pair<qreal, qreal>> clampedLine(const QList<int> &curve)
+{
+    // the least-squares line through the entries that are not clamped
+    qreal n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (int i = 0; i < 256; ++i) {
+        const int v = curve.at(i);
+        if (v <= 0 || v >= 255)
+            continue;
+        n += 1;
+        sx += i;
+        sy += v;
+        sxx += qreal(i) * i;
+        sxy += qreal(i) * v;
+    }
+    qreal gain = 0;
+    qreal offset = curve.first();
+    if (const qreal d = n * sxx - sx * sx; d > 0) {
+        gain = (n * sxy - sx * sy) / d;
+        offset = (sy - gain * sx) / n;
+    }
+    for (int i = 0; i < 256; ++i) {
+        if (std::abs(std::clamp(gain * i + offset, 0.0, 255.0) - curve.at(i)) > 1.0)
+            return std::nullopt;
+    }
+    return std::pair(gain, offset / 255.0);
+}
+
+QList<QPsdExporterReactNativePlugin::Element> curvePrimitives(const ChannelCurves &curves)
+{
+    using Element = QPsdExporterReactNativePlugin::Element;
+    // One row per colour channel: its gain on that channel and its offset
+    const auto matrix = [](const std::array<std::pair<qreal, qreal>, 3> &rows, const QString &result) {
+        QStringList values;
+        for (int c = 0; c < 3; ++c) {
+            for (int in = 0; in < 4; ++in)
+                values << (in == c ? filterNumber(rows[c].first) : u"0"_s);
+            values << filterNumber(rows[c].second);
+        }
+        values << u"0 0 0 0 1"_s;
+        return blendNode(u"FeColorMatrix"_s, { { u"in"_s, u"source"_s }, { u"type"_s, u"matrix"_s },
+                                               { u"values"_s, values.join(u' ') }, { u"result"_s, result } });
+    };
+
+    std::array<std::pair<qreal, qreal>, 3> start;
+    std::array<bool, 3> done;
+    for (int c = 0; c < 3; ++c) {
+        const auto line = clampedLine(curves[c]);
+        done[c] = line.has_value();
+        start[c] = line.value_or(std::pair(0.0, curves[c].first() / 255.0));
+    }
+    QList<Element> primitives = { matrix(start, u"curve0"_s) };
+    int segments = 0;
+    for (int c = 0; c < 3; ++c) {
+        if (done[c])
+            continue;
+        // the channels with the same table share its ramps
+        const QList<int> &curve = curves[c];
+        std::array<bool, 3> same;
+        for (int other = 0; other < 3; ++other) {
+            same[other] = !done[other] && curves[other] == curve;
+            done[other] = done[other] || same[other];
+        }
+        const auto straight = [&](int a, int b) {
+            for (int i = a + 1; i < b; ++i) {
+                if (std::abs(curve.at(a) + (curve.at(b) - curve.at(a)) * qreal(i - a) / (b - a) - curve.at(i)) > 1.0)
+                    return false;
+            }
+            return true;
+        };
+        for (int from = 0; from < 255;) {
+            int to = from + 1;
+            while (to < 255 && straight(from, to + 1))
+                ++to;
+            if (const int rise = curve.at(to) - curve.at(from); rise != 0) {
+                // A falling segment adds |rise| * (1 - ramp) - |rise|: with a
+                // negative factor the alpha would fall too
+                const qreal gain = 255.0 / (to - from);
+                const qreal offset = 0.0 - qreal(from) / (to - from);
+                const std::pair<qreal, qreal> ramp = rise > 0 ? std::pair(gain, offset) : std::pair(-gain, 1 - offset);
+                std::array<std::pair<qreal, qreal>, 3> rows;
+                for (int other = 0; other < 3; ++other)
+                    rows[other] = same[other] ? ramp : std::pair(0.0, rise > 0 ? 0.0 : 1.0);
+                ++segments;
+                const QString rampName = u"ramp%1"_s.arg(segments);
+                primitives.append(matrix(rows, rampName));
+                // Android computes on 0..255 and cuts the fraction off
+                const int down = std::min(rise, 0);
+                const QString k4 = u"Platform.OS === 'android' ? %1 : %2"_s
+                                       .arg(filterNumber(down + 0.5), filterNumber(down / 255.0));
+                primitives.append(blendComposite(rampName, u"curve%1"_s.arg(segments - 1), u"arithmetic"_s,
+                                                 u"curve%1"_s.arg(segments),
+                                                 { { u"k2"_s, filterNumber(std::abs(rise) / 255.0).toUtf8() }, { u"k3"_s, 1 },
+                                                   { u"k4"_s, k4.toUtf8() } }));
+            }
+            from = to;
+        }
+    }
+    primitives.last().props.insert(u"result"_s, u"adjusted"_s);
+    return primitives;
+}
+
 // A drawn layer as content of an Svg in its parent's coordinates, with its box
 // in rect; nothing when it is no image or plain shape fill
 std::optional<QPsdExporterReactNativePlugin::Element> svgContent(const QPsdExporterReactNativePlugin::Element &e, QRectF *rect)
@@ -7019,10 +7192,13 @@ std::optional<QPsdExporterReactNativePlugin::Element> svgContent(const QPsdExpor
 // is the given primitives. They read "source", the drawn layers made opaque
 // (their colours, whatever their alpha), and their last result is "adjusted",
 // opaque too. Around them this adds the mix with the source at opacity and the
-// layers' own alpha. Returns false, with nothing changed, when an element
-// cannot be drawn in the Svg; *filtered is false when there is nothing to filter.
-bool QPsdExporterReactNativePlugin::drawFilteredSvg(const QPsdAbstractLayerItem *item, const QList<Element> &primitives, qreal opacity,
-                                                    QList<Element> *below, qsizetype first, ImportData *imports, bool *filtered) const
+// layers' own alpha. When masked, the G is drawn through the layer mask of item
+// above the unfiltered elements. Returns false, with nothing changed, when an
+// element cannot be drawn in the Svg, or when masked and the elements are not
+// opaque; *filtered is false when there is nothing to filter.
+bool QPsdExporterReactNativePlugin::drawFilteredSvg(const QPsdAbstractLayerItem *item, const QList<Element> &primitives, qreal opacity, bool masked,
+                                                    const QPointF &origin, QList<Element> *below, qsizetype first,
+                                                    ImportData *imports, bool *filtered) const
 {
     *filtered = false;
     QList<Element> contents;
@@ -7044,6 +7220,14 @@ bool QPsdExporterReactNativePlugin::drawFilteredSvg(const QPsdAbstractLayerItem 
     if (contents.isEmpty())
         return true;
     const QRect box = area.toAlignedRect();
+    if (masked) {
+        // (what lies outside the canvas is never seen)
+        const QRectF canvas(-origin.x() * horizontalScale, -origin.y() * verticalScale,
+                            canvasSize().width() * horizontalScale, canvasSize().height() * verticalScale);
+        const QRectF seen = area & canvas;
+        if (std::none_of(below->cbegin() + first, below->cend(), [&](const Element &e) { return isOpaqueOver(e, seen); }))
+            return false;
+    }
 
     QList<Element> chain;
     chain.append(blendChannelMatrix(u"SourceGraphic"_s, 1, 0, u"source"_s));
@@ -7075,6 +7259,13 @@ bool QPsdExporterReactNativePlugin::drawFilteredSvg(const QPsdAbstractLayerItem 
     // (not on iOS: its filters compute in linear light)
     svg.children.append(blendNode(u"G"_s, { { u"filter"_s, (u"Platform.OS === 'ios' ? undefined : '"_s + svgUrl(id) + u'\'').toUtf8() } },
                                   contents));
+    if (masked) {
+        if (!outputLayerMask(item, &svg, origin))
+            return false;
+        // the unfiltered layers, right above the Defs
+        for (qsizetype i = 0; i < contents.size(); ++i)
+            svg.children.insert(i + 1, contents.at(i));
+    }
 
     below->remove(first, below->size() - first);
     below->append(hidden);
@@ -7085,8 +7276,32 @@ bool QPsdExporterReactNativePlugin::drawFilteredSvg(const QPsdAbstractLayerItem 
     return true;
 }
 
-bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustmentLayerItem *adjustment, qreal opacity,
-                                                               QList<Element> *below, qsizetype first, ImportData *imports) const
+// Does a drawn layer cover area with opaque pixels (an image layer's are read
+// from the PNG written for it)
+bool QPsdExporterReactNativePlugin::isOpaqueOver(const Element &e, const QRectF &area) const
+{
+    const QRectF rect(styleNumber(e, "left"_L1).value_or(0), styleNumber(e, "top"_L1).value_or(0),
+                      styleNumber(e, "width"_L1).value_or(0), styleNumber(e, "height"_L1).value_or(0));
+    if (!rect.contains(area) || hasStyle(e, "opacity"_L1) || hasStyle(e, "display"_L1) || hasStyle(e, "borderRadius"_L1))
+        return false;
+    if (e.type == "View"_L1) {
+        for (const auto &style : e.styles) {
+            // (an opaque colour is "#RRGGBB", any other "rgba()": colorValue())
+            if (style.name == "backgroundColor"_L1)
+                return style.value.toString().startsWith("'#"_L1);
+        }
+        return false;
+    }
+    if (e.type != "Image"_L1)
+        return false;
+    const QString source = e.props.value("source"_L1).toString();
+    const QString name = source.section(u'/', -1).section(u'\'', 0, 0);
+    return imagePath(name) == source && coversItsRect(QImage(dir.absoluteFilePath(u"assets/images/"_s + name)));
+}
+
+bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustmentLayerItem *adjustment, qreal opacity, bool masked,
+                                                               const QPointF &origin, QList<Element> *below, qsizetype first,
+                                                               ImportData *imports) const
 {
     const QByteArray key = adjustment->adjustmentKey();
     const QVariant data = adjustment->record().additionalLayerInformation().value(key);
@@ -7102,11 +7317,19 @@ bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustm
         dither = map.value(u"dither"_s).toBool();
         primitives = gradientMapPrimitives(QtPsdGui::gradientMapLut(map));
     } else {
-        return false;
+        const ChannelCurves curves = channelCurves(adjustment);
+        if (curves[0].isEmpty())
+            return false;
+        // (kept reported for policy_reactnative, see above)
+        if (key == "levl" && !masked && curves[0] == curves[1] && curves[1] == curves[2])
+            return false;
+        primitives = curvePrimitives(curves);
+        // the tables have the layer's opacity in them
+        opacity = std::clamp(adjustment->fillOpacity(), 0.0, 1.0);
     }
 
     bool filtered = false;
-    if (!drawFilteredSvg(adjustment, primitives, opacity, below, first, imports, &filtered))
+    if (!drawFilteredSvg(adjustment, primitives, opacity, masked, origin, below, first, imports, &filtered))
         return false;
     adjustedNatively.insert(adjustment);
     if (filtered) {

@@ -63,10 +63,11 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     const auto row = [](const char *file, double floorScore, const QStringList &omissions) {
         QTest::newRow(file) << QString::fromLatin1(file) << false << omissions << floorScore;
     };
+    // (these two are react-native-svg filters: reactnative_adjust_channel)
     row("adjustment/brightness.psd", 47.0,  // 49.02
-        { u"layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast"_s });
+        { u"layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast on iOS"_s });
     row("adjustment/curves.psd", 98.0,  // 100.00
-        { u"layer 'Curves 1': adjustment layer Curves"_s });
+        { u"layer 'Curves 1': adjustment layer Curves on iOS"_s });
     row("adjustment/hue_saturation.psd", 98.0,  // 100.00
         { u"layer 'Hue/Saturation 1': adjustment layer Hue/Saturation"_s });
     // The gradient is a native LinearGradient (reactnative_fills) inverted
@@ -231,6 +232,10 @@ void tst_ReactNativeFallback::structure()
         static const QRegularExpression overlaySvgRe(u"<Svg [^>]*pointerEvents=\"none\""_s);
         for (auto m = overlaySvgRe.globalMatch(tsx); m.hasNext(); m.next())
             --elements;
+        // The Svg an adjustment layer filters holds the layers below it, here
+        // image layers, as SvgImages
+        if (tsx.contains(u"'url(#adjustment"_s))
+            elements += tsx.count(u"<SvgImage "_s) - 1;
         // The plain pass-through group of group/passthrough.psd, which holds a
         // multiply layer, has no element: its child goes to the parent so it
         // blends with what lies below the group (reactnative_blend)
