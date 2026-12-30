@@ -14,6 +14,7 @@
 // QEXPECT_FAIL in images() with the layer name; lvgl.cpp is not changed here.
 
 #include "policyassert.h"
+#include "policyfixtures.h"
 
 #include <QtPsdGui/QPsdImageLayerItem>
 #include <QtPsdGui/QPsdPatternFill>
@@ -112,6 +113,10 @@ private slots:
     void coverage();
     void images_data();
     void images();
+    void layersWithoutElementsWriteNoMergedImage_data();
+    void layersWithoutElementsWriteNoMergedImage();
+    void noLayersWritesMergedImage();
+    void buttonTextSourceIsReported();
 };
 
 void tst_LvglImagePolicy::initTestCase()
@@ -175,6 +180,138 @@ void tst_LvglImagePolicy::images()
     // here rather than loosening the check.
     QVERIFY2(violations.isEmpty(),
              qPrintable(u"images written for no allowed layer: "_s + violations.join(u", "_s)));
+}
+
+// Layers that produce no element leave the screen empty: the merged image
+// stands for the screen only when the PSD has no layers. A visible layer is
+// reported; hidden and Skip-hinted ones are not.
+void tst_LvglImagePolicy::layersWithoutElementsWriteNoMergedImage_data()
+{
+    QTest::addColumn<QString>("kind");
+    QTest::addColumn<QString>("attribute");   // empty: nothing may be reported
+
+    QTest::newRow("adjustment with nothing below") << u"adjustment"_s << u"adjustment layer Levels"_s;
+    QTest::newRow("unused merged export hint") << u"merged"_s << u"merged export hint"_s;
+    QTest::newRow("hidden layer with unused merged export hint") << u"hidden"_s << QString();
+    QTest::newRow("Skip-hinted layer") << u"skip"_s << QString();
+}
+
+void tst_LvglImagePolicy::layersWithoutElementsWriteNoMergedImage()
+{
+    QFETCH(QString, kind);
+    QFETCH(QString, attribute);
+    namespace PF = PolicyFixtures;
+    using namespace PF::detail;
+
+    const QByteArray name = "Policy Nothing";
+    Layer layer = pixelLayer();
+    layer.record.setName(name);
+    if (kind == u"adjustment"_s) {
+        const auto levels = [](int shadow, int highlight) {
+            return QVariant(QVariantMap {
+                { u"shadowInput"_s, shadow }, { u"highlightInput"_s, highlight },
+                { u"shadowOutput"_s, 0 }, { u"highlightOutput"_s, 255 },
+                { u"midtoneInput"_s, 100 },
+            });
+        };
+        layer = makeLayer(name, QRect(), QColor(), {
+            { "lyid", layerId(PF::FeatureLayerId) },
+            { "levl", QVariantMap {
+                { u"rgb"_s, levels(20, 235) }, { u"red"_s, levels(0, 255) },
+                { u"green"_s, levels(0, 255) }, { u"blue"_s, levels(0, 255) },
+            } },
+        });
+        layer.record.setFlags(0x18);
+    } else if (kind == u"hidden"_s) {
+        layer.record.setFlags(0x0a);
+    }
+
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = write(psdDir.path(), u"nothing.psd"_s, { layer },
+                              mergedImage(PF::FeatureRect, PF::NoLayersSquareColor), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QCOMPARE(model.rowCount(), 1);
+    if (kind != u"adjustment"_s) {
+        const QModelIndex index = model.index(0, 0);
+        auto hint = model.layerHint(index);
+        hint.type = kind == u"skip"_s ? QPsdExporterTreeItemModel::ExportHint::Skip
+                                      : QPsdExporterTreeItemModel::ExportHint::Merged;
+        model.setLayerHint(index, hint);
+    }
+    auto *exporter = QPsdExporterPlugin::plugin("LVGL");
+    QVERIFY(exporter);
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QTemporaryDir out;
+    QVERIFY(exporter->exportTo(&model, out.path(), config));
+
+    // An export without any asset is still a whole screen, an empty one
+    QCOMPARE(PolicyAssert::listImageFiles(out.path()), QStringList());
+    const QString code = PolicyAssert::readGeneratedCode(out.path());
+    QVERIFY2(code.contains(u"lv_obj_create"_s), qPrintable(code));
+    QVERIFY2(!code.contains(u"lv_image_create"_s), qPrintable(code));
+
+    const auto unsupported = PolicyAssert::readUnsupportedReport(out.path());
+    if (attribute.isEmpty())
+        QVERIFY2(unsupported.isEmpty(), "unexpected report line");
+    else
+        QVERIFY2(PolicyAssert::isReported(unsupported, QString::fromLatin1(name), attribute),
+                 "attribute not reported");
+}
+
+void tst_LvglImagePolicy::noLayersWritesMergedImage()
+{
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = PolicyFixtures::writeNoLayers(psdDir.path(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = PolicyAssert::exportWith(PolicyAssert::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images, QStringList { u"images/merged.png"_s });
+    QVERIFY2(r.code.contains(u"lv_image_create"_s), qPrintable(r.code));
+    QVERIFY(r.unsupported.isEmpty());
+}
+
+// A Native Button shows only an image of its sources: the text source is
+// consumed without an element, which is reported
+void tst_LvglImagePolicy::buttonTextSourceIsReported()
+{
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = PolicyFixtures::writeCustomText(psdDir.path(), u"button.psd"_s,
+                                                        {}, &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QCOMPARE(model.rowCount(), 2);
+    const QModelIndex text = model.index(0, 0);
+    const QModelIndex button = model.index(1, 0);
+    auto hint = model.layerHint(button);
+    hint.type = QPsdExporterTreeItemModel::ExportHint::Native;
+    hint.baseElement = QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button;
+    hint.textSource = model.layerName(text);
+    model.setLayerHint(button, hint);
+
+    auto *exporter = QPsdExporterPlugin::plugin("LVGL");
+    QVERIFY(exporter);
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QTemporaryDir out;
+    QVERIFY(exporter->exportTo(&model, out.path(), config));
+    QVERIFY2(PolicyAssert::isReported(PolicyAssert::readUnsupportedReport(out.path()),
+                                      model.layerName(text), u"button text source"_s),
+             "text source not reported");
 }
 
 QTEST_MAIN(tst_LvglImagePolicy)
