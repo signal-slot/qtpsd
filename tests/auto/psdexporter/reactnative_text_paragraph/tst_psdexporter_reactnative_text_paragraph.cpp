@@ -163,6 +163,27 @@ const ZooRow zooRows[] = {
     { "text/long_content.psd", false, 0, "", 94.8, false },                           // 96.30
 };
 
+// The column <Text style={styles.`name`}> up to its closing tag: on the same
+// line, or on the line with the same indentation
+QString columnTextElement(const QString &tsx, const QString &name)
+{
+    const QRegularExpression re(u"^( *)<Text style=\\{styles\\."_s + name
+                                    + u"\\}>(?:[^\\n]*</Text>$|\\n.*?^\\1</Text>$)"_s,
+                                QRegularExpression::MultilineOption | QRegularExpression::DotMatchesEverythingOption);
+    return re.match(tsx).captured(0);
+}
+
+// The text of that <Text> as written in the TSX: the string literals {'...'}
+// in it, its spans' too, put together
+QString columnTextContent(const QString &tsx, const QString &name)
+{
+    static const QRegularExpression stringRe(u"\\{'((?:[^'\\\\]|\\\\.)*)'\\}"_s);
+    QString ret;
+    for (auto it = stringRe.globalMatch(columnTextElement(tsx, name)); it.hasNext();)
+        ret += it.next().captured(1);
+    return ret;
+}
+
 // The <Text>s of the layer's paragraph column: their style block, their text
 // as written in the TSX (the spans put together) and the style blocks of
 // their spans
@@ -176,27 +197,14 @@ QList<ColumnText> columnContent(const QString &tsx)
 {
     QList<ColumnText> ret;
     static const QRegularExpression textRe(u"<Text style=\\{styles\\.(\\w+)\\}>"_s);
-    static const QRegularExpression stringRe(u"\\{'((?:[^'\\\\]|\\\\.)*)'\\}"_s);
     const QStringList names = columnTexts(tsx);
     for (const QString &name : names) {
-        const qsizetype start = tsx.indexOf(u"<Text style={styles."_s + name + u"}>"_s);
-        // Up to the closing tag at the <Text>'s own nesting level
-        qsizetype end = start;
-        int depth = 0;
-        do {
-            const qsizetype open = tsx.indexOf(u"<Text"_s, end);
-            const qsizetype close = tsx.indexOf(u"</Text>"_s, end);
-            if (close < 0)
-                return {};
-            const bool opens = open >= 0 && open < close;
-            depth += opens ? 1 : -1;
-            end = (opens ? open : close) + 5;
-        } while (depth > 0);
-        const QString element = tsx.mid(start, end - start);
+        const QString element = columnTextElement(tsx, name);
+        if (element.isEmpty())
+            return {};
         ColumnText t;
         t.style = styleBlock(tsx, name);
-        for (auto it = stringRe.globalMatch(element); it.hasNext();)
-            t.text += it.next().captured(1);
+        t.text = columnTextContent(tsx, name);
         auto it = textRe.globalMatch(element);
         it.next(); // the <Text> itself
         while (it.hasNext())
@@ -587,9 +595,17 @@ void tst_ReactNativeTextParagraph::boxIndentsAndSpacing()
     const QString second = styleBlock(e.code, texts.at(2));
     QVERIFY2(second.contains(u"marginTop: 12,"_s), qPrintable(second));
     QVERIFY2(second.contains(u"marginLeft: 22,"_s), qPrintable(second));
-    // The first line holds the start of the text, the rest the remainder
-    QVERIFY(e.code.contains(u"{'First paragraph"_s));
-    QVERIFY2(e.code.contains(u"{'Second'}"_s), qPrintable(e.code));
+    // The first line holds the start of the text, the rest the remainder. Where
+    // the line breaks depends on the host's fonts: without any (the Windows CI
+    // job) every glyph is a 1 em box and the first line is "First" alone
+    const QString head = columnTextContent(e.code, texts.at(0));
+    const QString tail = columnTextContent(e.code, texts.at(1));
+    QVERIFY2(head.startsWith(u"First"_s), qPrintable(head));
+    QVERIFY2(!head.endsWith(u' '), qPrintable(head));
+    QVERIFY2(!tail.isEmpty() && !tail.startsWith(u' '), qPrintable(tail));
+    QCOMPARE(QString(head + u' ' + tail),
+             u"First paragraph that is long enough to wrap onto a second line in the box"_s);
+    QCOMPARE(columnTextContent(e.code, texts.at(2)), u"Second"_s);
 }
 
 // Only a first-line indent: the second paragraph is set the same way
