@@ -11,12 +11,18 @@
 //  1. every image file written maps to an allowed kind: a pixel (image) layer
 //     or its linked image, a pattern image of a layer with a pattern fill,
 //     stroke or overlay, the LUT/weight image of an adjustment layer, the merged
-//     image of a PSD without layers;
+//     image of a PSD without layers, the raster mask of a layer (applied at
+//     runtime). A mask image must be that mask and nothing else: the size of
+//     the mask's rectangle and the decoded values as alpha (scaled by the
+//     mask's density) on black. An image layer it belongs to must keep its own
+//     alpha without the mask;
 //  2. text layers stay Text items and shape layers stay native shapes (the
 //     exported QML still carries them);
 //  3. the omissions the exporter reports name an existing layer.
 //
-// Known violations would be marked QEXPECT_FAIL; none remain on this tip.
+// Known violations are marked QEXPECT_FAIL: the images of masked image layers
+// are written with the mask already multiplied into their alpha, and the QML
+// applies the mask image on top of that (maskImageFiles below).
 // The PSDs are only read; the expected facts come from what qtpsd decodes of
 // Photoshop-authored files, never from a third-party PSD reader.
 
@@ -69,6 +75,13 @@ struct LayerFacts
     bool pathShape = false;
     bool hasPath = false;
     QString text;
+    QImage mask;            // raster layer mask as qtpsd decodes it, or null
+    QSize maskSize;         // size of the mask's rectangle
+    int maskDensity = 255;
+    QPoint maskTopLeft;
+    int maskDefaultColor = 255;
+    QRect rect;             // layer rectangle
+    QImage image;           // the layer's own picture (image layers)
 };
 
 class tst_QtQuickNoRasterize : public QObject
@@ -94,7 +107,10 @@ private:
     static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
                         QList<LayerFacts> *out);
     static Doc inspect(const QString &psd);
-    static bool imageAllowed(const QString &file, const Doc &doc, QString *why);
+    static bool imageAllowed(const QString &dir, const QString &file, const Doc &doc, QString *why,
+                             QStringList *maskedTwice);
+    static bool isRasterMask(const QString &dir, const QString &file, const LayerFacts &l,
+                             QString *why, QStringList *maskedTwice);
 
     QString m_zoo;
 };
@@ -121,7 +137,18 @@ static const char *const files[] = {
     "blend_mode/hardmix.psd", "blend_mode/vividlight.psd",
     "group/passthrough.psd", "group/nested_groups_blend.psd", "group/with_vector_mask.psd",
     "group/blend_clipped.psd",
-    "mask/multiple_masks.psd",
+    "mask/multiple_masks.psd", "mask/density.psd", "mask/feather.psd",
+    "mask/mask_inverted.psd", "psb/layer_mask.psb",
+};
+
+// Of the files above, those with a layer mask that is not a plain rectangle
+// clip, so the export writes it as a mask image. maskedTwice: the masked layer
+// is an image layer, whose own image the exporter has already masked.
+static const struct { const char *file; bool maskedTwice; } maskImageFiles[] = {
+    { "mask/density.psd", true },
+    { "mask/feather.psd", true },
+    { "mask/mask_inverted.psd", true },
+    { "psb/layer_mask.psb", false }, // the mask of a gradient fill layer
 };
 
 void tst_QtQuickNoRasterize::initTestCase()
@@ -142,6 +169,12 @@ void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, con
             LayerFacts f;
             f.name = item->name();
             f.type = item->type();
+            f.mask = item->layerMask();
+            f.maskSize = item->layerMaskRect().size();
+            f.maskDensity = item->layerMaskDensity();
+            f.maskTopLeft = item->layerMaskRect().topLeft();
+            f.maskDefaultColor = item->layerMaskDefaultColor();
+            f.rect = item->rect();
             f.hasEffects = !item->effects().isEmpty() || !item->dropShadow().isEmpty()
                     || item->border();
             f.pattern = item->patternFill() != nullptr;
@@ -152,7 +185,9 @@ void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, con
                 f.patternIds << item->border()->patternFill()->patternID();
             }
             if (item->type() == QPsdAbstractLayerItem::Image) {
-                const auto linked = static_cast<const QPsdImageLayerItem *>(item)->linkedFile();
+                const auto *image = static_cast<const QPsdImageLayerItem *>(item);
+                const auto linked = image->linkedFile();
+                f.image = linked.type.isEmpty() ? image->image() : image->linkedImage();
                 if (!linked.type.isEmpty()) {
                     f.linked = true;
                     f.linkedName = linked.name;
@@ -204,7 +239,73 @@ static QString stripCounter(const QString &base)
     return b;
 }
 
-bool tst_QtQuickNoRasterize::imageAllowed(const QString &file, const Doc &doc, QString *why)
+// Whether the file is the raster mask of layer l and nothing else, and the
+// layer's own image (image layers) is not masked. An own image with exactly
+// the mask multiplied in is listed in maskedTwice; any other difference fails.
+bool tst_QtQuickNoRasterize::isRasterMask(const QString &dir, const QString &file,
+                                          const LayerFacts &l, QString *why,
+                                          QStringList *maskedTwice)
+{
+    const QImage written = QImage(dir + u'/' + file).convertToFormat(QImage::Format_ARGB32);
+    if (written.isNull()) {
+        *why = u"mask image of '%1' does not load"_s.arg(l.name);
+        return false;
+    }
+    if (written.size() != l.maskSize || written.size() != l.mask.size()) {
+        *why = u"mask image of '%1' is %2x%3, the mask rectangle is %4x%5"_s.arg(l.name)
+                .arg(written.width()).arg(written.height())
+                .arg(l.maskSize.width()).arg(l.maskSize.height());
+        return false;
+    }
+    const QImage mask = l.mask.convertToFormat(QImage::Format_Grayscale8);
+    // Density is how much of the mask's hiding applies
+    const auto coverage = [&](int value) { return 255 - l.maskDensity * (255 - value) / 255; };
+    for (int y = 0; y < mask.height(); ++y) {
+        for (int x = 0; x < mask.width(); ++x) {
+            const int alpha = coverage(mask.constScanLine(y)[x]);
+            const QRgb pixel = written.pixel(x, y);
+            if (pixel != qRgba(0, 0, 0, alpha)) {
+                *why = u"mask image of '%1' at %2,%3 is %4, expected alpha %5 on black"_s
+                        .arg(l.name).arg(x).arg(y).arg(pixel, 8, 16, QChar(u'0')).arg(alpha);
+                return false;
+            }
+        }
+    }
+    if (l.type != QPsdAbstractLayerItem::Image)
+        return true;
+
+    const QString own = u"images/"_s + (l.linked
+            ? Namer::fileName(l.linkedName, l.linkedType, l.linkedId) : Namer::fileName(l.name));
+    const QImage layer = QImage(dir + u'/' + own).convertToFormat(QImage::Format_ARGB32);
+    const QImage source = l.image.convertToFormat(QImage::Format_ARGB32);
+    if (layer.isNull() || layer.size() != source.size()) {
+        *why = u"no image %1 of the size of the masked layer '%2'"_s.arg(own, l.name);
+        return false;
+    }
+    bool unmasked = true, masked = true;
+    for (int y = 0; y < layer.height(); ++y) {
+        for (int x = 0; x < layer.width(); ++x) {
+            const QPoint inMask = l.rect.topLeft() + QPoint(x, y) - l.maskTopLeft;
+            const int value = mask.valid(inMask) ? mask.constScanLine(inMask.y())[inMask.x()]
+                                                 : l.maskDefaultColor;
+            const int alpha = qAlpha(source.pixel(x, y));
+            unmasked = unmasked && qAlpha(layer.pixel(x, y)) == alpha;
+            masked = masked && qAlpha(layer.pixel(x, y)) == alpha * coverage(value) / 255;
+        }
+    }
+    if (unmasked)
+        return true;
+    if (masked) {
+        maskedTwice->append(u"%1 (layer '%2')"_s.arg(own, l.name));
+        return true;
+    }
+    *why = u"alpha of %1 is neither that of layer '%2' nor that with its mask applied"_s
+            .arg(own, l.name);
+    return false;
+}
+
+bool tst_QtQuickNoRasterize::imageAllowed(const QString &dir, const QString &file, const Doc &doc,
+                                          QString *why, QStringList *maskedTwice)
 {
     const QFileInfo fi(file);
     const QString base = fi.completeBaseName();
@@ -216,6 +317,16 @@ bool tst_QtQuickNoRasterize::imageAllowed(const QString &file, const Doc &doc, Q
         const QFileInfo e(expectedFile);
         return base == e.completeBaseName() || stripCounter(base) == e.completeBaseName();
     };
+    // A raster mask, checked pixel by pixel; several layers may share a name
+    QString maskFailure;
+    for (const auto &l : doc.layers) {
+        if (l.mask.isNull() || !matches(Namer::fileName(l.name + u"_mask"_s)))
+            continue;
+        if (isRasterMask(dir, file, l, &maskFailure, maskedTwice)) {
+            *why = u"raster mask of '%1'"_s.arg(l.name);
+            return true;
+        }
+    }
     for (const auto &l : doc.layers) {
         switch (l.type) {
         case QPsdAbstractLayerItem::Image:
@@ -245,7 +356,7 @@ bool tst_QtQuickNoRasterize::imageAllowed(const QString &file, const Doc &doc, Q
             break;
         }
     }
-    *why = u"no allowed source layer"_s;
+    *why = maskFailure.isEmpty() ? u"no allowed source layer"_s : maskFailure;
     return false;
 }
 
@@ -272,13 +383,25 @@ void tst_QtQuickNoRasterize::imagesAreAllowedKinds()
     const PA::ExportResult r = PA::exportWith(noGpu ? PA::QtQuickNoGPU : PA::QtQuick, psd, &out);
     QVERIFY2(r.ok, qPrintable(r.error));
 
-    QStringList violations;
+    QStringList violations, maskedTwice;
     for (const QString &image : r.images) {
         QString why;
-        if (!imageAllowed(image, doc, &why))
+        if (!imageAllowed(r.dir, image, doc, &why, &maskedTwice))
             violations << image + u" ("_s + why + u')';
     }
     QVERIFY2(violations.isEmpty(), qPrintable(u"images with no allowed source: "_s + violations.join(u", "_s)));
+    for (const auto &m : maskImageFiles) {
+        if (file != QLatin1StringView(m.file))
+            continue;
+        // The mask check above has something to check on these
+        QVERIFY2(!r.images.filter(u"_mask"_s).isEmpty(), "no mask image was written");
+        if (m.maskedTwice) {
+            QEXPECT_FAIL("", "saveLayerImage() multiplies the raster mask into the layer image "
+                             "and the QML applies the mask image again", Continue);
+        }
+    }
+    QVERIFY2(maskedTwice.isEmpty(), qPrintable(u"masked before the mask is applied: "_s
+                                               + maskedTwice.join(u", "_s)));
 }
 
 void tst_QtQuickNoRasterize::elementsStayNative_data()
