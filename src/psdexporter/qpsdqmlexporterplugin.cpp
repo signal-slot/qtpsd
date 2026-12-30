@@ -40,6 +40,7 @@
 #include <QtPsdCore/QPsdUnitFloat>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/qpsdadjustments.h>
+#include <QtPsdGui/qpsdcolorlookup.h>
 #include <QtPsdGui/qpsdfontfeatures.h>
 #include <QtPsdGui/qpsdlistmarker.h>
 #include <QtPsdGui/QPsdBorder>
@@ -150,6 +151,35 @@ QString QPsdQmlExporterPlugin::adjustmentKindName(const QByteArray &key)
             return QString::fromLatin1(name);
     }
     return QString::fromLatin1(key).trimmed();
+}
+
+// Whether the adjustment layer provably leaves the layers below as they are,
+// so leaving it out loses nothing: a Selective Color with every stored value
+// zero, or a Color Lookup with no table, in Normal blend mode (another mode
+// would blend the unchanged colours onto themselves)
+static bool isIdentityAdjustment(const QPsdAdjustmentLayerItem *adj)
+{
+    if (!adj || adj->record().blendMode() != QPsdBlend::Normal)
+        return false;
+    const QByteArray key = adj->adjustmentKey();
+    const QVariant value = adj->record().additionalLayerInformation().value(key);
+    if (key == "clrL") {
+        return QtPsdGui::ColorLookup::fromLayerInformation(value).status()
+            == QtPsdGui::ColorLookup::Status::NoTable;
+    }
+    if (key != "selc")
+        return false;
+    const QVariantMap data = value.toMap();
+    for (const auto &range : { "reds", "yellows", "greens", "cyans", "blues",
+                               "magentas", "whites", "neutrals", "blacks" }) {
+        const QVariantMap cmyk = data.value(QLatin1StringView(range)).toMap();
+        for (const auto &ink : { "c", "m", "y", "k" }) {
+            const QVariant v = cmyk.value(QLatin1StringView(ink));
+            if (!v.isValid() || v.toInt() != 0)
+                return false;
+        }
+    }
+    return true;
 }
 
 namespace { int innerGlowBlendIndex(QPsdBlend::Mode mode); }
@@ -1543,7 +1573,8 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
     // Qt Quick's software renderer does not run ShaderEffect: NoGPU leaves the
     // layers below unadjusted and reports the adjustment layer.
     if (effectMode() == NoGPU) {
-        reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(adj->adjustmentKey())));
+        if (!isIdentityAdjustment(adj))
+            reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(adj->adjustmentKey())));
         return;
     }
 
@@ -1782,7 +1813,9 @@ void QPsdQmlExporterPlugin::applyAdjustmentLayer(const QPsdAbstractLayerItem *it
         setFloat("vibranceSat", data.value(u"Strt"_s).toDouble() / 100.0);
     } else {
         // Unknown adjustment type: no shader for it, left out and reported
-        reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(key)));
+        // unless leaving it out changes nothing
+        if (!isIdentityAdjustment(adj))
+            reportUnsupported(item, u"adjustment layer %1"_s.arg(adjustmentKindName(key)));
         parent->children = wrapper.children;
         return;
     }
@@ -4341,7 +4374,7 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
             reportUnsupported(item, u"pattern overlay effect"_s);
     }
 
-    // Image layers still get these through saveLayerImage(); the inner glow
+    // Image layers get these from outputImage(); the inner glow
     // is drawn by applyInnerGlow() outside NoGPU, and a drawn satin
     // (drawsSatin()) is not reported
     if (!isImage) {
@@ -4352,7 +4385,7 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     }
 
     // A shape layer draws its gradient overlay as its fill gradient and
-    // saveLayerImage() reports it for image layers; a Text or a group Item
+    // outputImage() reports it for image layers; a Text or a group Item
     // has nothing to draw it with
     if ((item->type() == QPsdAbstractLayerItem::Text || item->type() == QPsdAbstractLayerItem::Folder)
         && item->hasGradientOverlay())
@@ -6030,7 +6063,7 @@ static QList<QHash<QByteArray, QVariant>> quickGradientOverlays(const QPsdAbstra
 // the mask source). Nothing is painted into the layer image.
 // Left out and reported: the blend mode when it is not Normal, every overlay
 // after the first, and a diamond overlay (no Qt Quick gradient has its
-// shape; saveLayerImage() reports it as "gradient overlay effect").
+// shape; outputImage() reports it as "gradient overlay effect").
 // MultiEffect turns the mask alpha a into smoothstep(0, 1, a): only
 // anti-aliased edges of the layer differ from a linear mask.
 void QPsdQmlExporterPlugin::outputRasterGradientOverlay(const QPsdAbstractLayerItem *item, const QString &source,
@@ -6167,22 +6200,22 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
 {
     const QPsdImageLayerItem *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
 
-    // A satin drawn by the layer's satin.frag passes is not reported by
-    // saveLayerImage(); OmitInnerEffectsDrawnNatively then leaves the inner
-    // glow to this function, which reports it below unless applyInnerGlow()
-    // draws it. Without a drawn satin, OmitEffectsCallerReportsInnerGlow
-    // leaves a natively drawn inner glow unreported.
-    const bool satinDrawn = drawsSatin(image);
-    const bool innerGlowDrawn = drawsInnerGlowNatively(image);
-    QString name = saveLayerImage(image, satinDrawn
-                                             ? LayerImageEffects::OmitInnerEffectsDrawnNatively
-                                         : innerGlowDrawn
-                                             ? LayerImageEffects::OmitEffectsCallerReportsInnerGlow
-                                             : LayerImageEffects::OmitEffects);
+    // saveLayerImage() reports none of satin, inner glow and gradient
+    // overlay with this value: this function reports each one it does not
+    // draw. An export hint's image (isMergedSourceLayer()) has them baked.
+    const bool baked = isMergedSourceLayer(image);
+    bool overlayDrawn = false;
+    const auto reportOverlay = qScopeGuard([&] {
+        if (!baked && !overlayDrawn && (image->hasGradientOverlay() || image->gradient()))
+            reportUnsupported(image, u"gradient overlay effect"_s);
+    });
+    QString name = saveLayerImage(image, LayerImageEffects::OmitInnerEffectsAndGradientOverlayDrawnNatively);
+    if (!baked && !image->satin().isEmpty() && !drawsSatin(image))
+        reportUnsupported(image, u"satin effect"_s);
+    if (!baked && !image->innerGlow().isEmpty() && !drawsInnerGlowNatively(image))
+        reportUnsupported(image, u"inner glow effect"_s);
     if (name.isEmpty())
         return true;  // Skip image layers with no image data
-    if (satinDrawn && !innerGlowDrawn && !image->innerGlow().isEmpty())
-        reportUnsupported(image, u"inner glow effect"_s);
 
     // The layer image is exported as it is: effects Qt Quick items do not
     // draw (outer glow, gradient and pattern strokes, ...) and
@@ -6220,7 +6253,9 @@ bool QPsdQmlExporterPlugin::outputImage(const QModelIndex &imageIndex, Element *
         break;
     }
 
+    const auto childCount = element->children.size();
     outputRasterGradientOverlay(image, name, element, imports);
+    overlayDrawn = element->children.size() > childCount; // it adds the overlay Item
     outputGradientStrokeEffects(image, element, imports);
 
     // A solid stroke is a native Rectangle border
@@ -6886,6 +6921,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             // adjustment is left out and reported.
             if (hint.visible && item->isVisible()) {
                 const auto *adjustment = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+                if (isIdentityAdjustment(adjustment))
+                    return true;
                 reportUnsupported(item, u"adjustment layer %1"_s.arg(
                     adjustmentKindName(adjustment ? adjustment->adjustmentKey() : QByteArray())).trimmed());
             }
