@@ -48,7 +48,7 @@ static const Row rows[] = {
     {"blend_mode/hardmix.psd", 98.0}, // 100.00; 2 image files; omits nothing
     {"blend_mode/hue.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/lighten.psd", 98.5}, // 100.00; 2 image files; omits nothing
-    {"blend_mode/lightercolor.psd", 13.7}, // 15.15; 3 image files; omits layer 'Lighter Color': blend mode LighterColor
+    {"blend_mode/lightercolor.psd", 98.5}, // 100.00; 3 image files; omits nothing
     {"blend_mode/linearburn.psd", 98.5}, // 100.00; 2 image files; omits layer 'Linear Burn Layer': blend mode LinearBurn
     {"blend_mode/lineardodge.psd", 98.0}, // 100.00; 2 image files; omits nothing
     {"blend_mode/linearlight.psd", 98.0}, // 100.00; 2 image files; omits nothing
@@ -56,12 +56,12 @@ static const Row rows[] = {
     {"blend_mode/multiply.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/opacity_fill_blend_combined.psd", 98.5}, // 100.00; 3 image files; omits nothing
     {"blend_mode/overlay.psd", 98.5}, // 100.00; 2 image files; omits nothing
-    {"blend_mode/pinlight.psd", 36.8}, // 38.32; 2 image files; omits layer 'Pin Light Layer': blend mode PinLight
+    {"blend_mode/pinlight.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/saturation.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/screen.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/softlight.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"blend_mode/subtract.psd", 98.0}, // 100.00; 2 image files; omits nothing
-    {"blend_mode/vividlight.psd", 27.5}, // 28.97; 2 image files; omits layer 'Vivid Light Layer': blend mode VividLight
+    {"blend_mode/vividlight.psd", 98.5}, // 100.00; 2 image files; omits layer 'Vivid Light Layer': blend mode VividLight on iOS and Android
 };
 
 void tst_ReactNativeGuardBlendMode::coverage()

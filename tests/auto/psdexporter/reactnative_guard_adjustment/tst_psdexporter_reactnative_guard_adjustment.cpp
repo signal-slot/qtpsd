@@ -35,7 +35,7 @@ using ReactNativeGuard::Row;
 
 static const Row rows[] = {
     {"adjustment/black_white.psd", 8.3}, // 9.80; 2 image files; omits layer 'Black & White 1': adjustment layer Black & White
-    {"adjustment/brightness.psd", 47.5}, // 49.02; 2 image files; omits layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast
+    {"adjustment/brightness.psd", 98.5}, // 100.00; 2 image files; omits layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast on iOS
     {"adjustment/brightness_legacy.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"adjustment/clarity_clipped.psd", 98.5}, // 100.00; 1 image file; omits layer 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze
     {"adjustment/clarity_dehaze.psd", 98.5}, // 100.00; 1 image file; omits layer 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze
@@ -48,14 +48,14 @@ static const Row rows[] = {
     {"adjustment/color_balance.psd", 98.5}, // 100.00; 2 image files; omits layer 'Color Balance 1': adjustment layer Color Balance
     {"adjustment/color_lookup.psd", 98.5}, // 100.00; 1 image file; omits layer 'Color Lookup 1': adjustment layer Color Lookup
     {"adjustment/curves.psd", 98.5}, // 100.00; 2 image files; omits layer 'Curves 1': adjustment layer Curves
-    {"adjustment/curves_perchannel.psd", 88.5}, // 90.02; 2 image files; omits layer 'Curves 1': adjustment layer Curves
+    {"adjustment/curves_perchannel.psd", 98.5}, // 100.00; 2 image files; omits layer 'Curves 1': adjustment layer Curves on iOS
     {"adjustment/dehaze_negative.psd", 98}, // 99.55; 1 image file; omits layer 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze
     {"adjustment/dehaze_positive.psd", 89.1}, // 90.58; 1 image file; omits layer 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze
     {"adjustment/disabled.psd", 98.5}, // 100.00; 2 image files; omits layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast
-    {"adjustment/exposure.psd", 0}, // 0.00; 2 image files; omits layer 'Exposure 1': adjustment layer Exposure
-    {"adjustment/gradient_map.psd", 85}, // 86.45; 2 image files; omits layer 'Gradient Map 1': adjustment layer Gradient Map
-    {"adjustment/gradient_map_custom.psd", 38.7}, // 40.21; 2 image files; omits layer 'Gradient Map 1': adjustment layer Gradient Map
-    {"adjustment/gradient_map_perceptual.psd", 0}, // 0.12; 1 image file; omits layer 'Gradient Map 1': adjustment layer Gradient Map
+    {"adjustment/exposure.psd", 98.5}, // 100.00; 2 image files; omits layer 'Exposure 1': adjustment layer Exposure on iOS
+    {"adjustment/gradient_map.psd", 98.5}, // 100.00; 2 image files; omits layer 'Gradient Map 1': adjustment layer Gradient Map on iOS
+    {"adjustment/gradient_map_custom.psd", 98.5}, // 100.00; 2 image files; omits layer 'Gradient Map 1': adjustment layer Gradient Map on iOS
+    {"adjustment/gradient_map_perceptual.psd", 98.5}, // 100.00; 1 image file; omits layer 'Gradient Map 1': adjustment layer Gradient Map on iOS
     {"adjustment/grain.psd", 98.5}, // 100.00; 1 image file; omits layer 'Grain 1': adjustment layer Grain
     {"adjustment/grain_blend_overlay.psd", 98.5}, // 100.00; 1 image file; omits layer 'Grain 1': adjustment layer Grain
     {"adjustment/grain_clipped.psd", 98.5}, // 99.98; 1 image file; omits layer 'Grain 1': adjustment layer Grain
@@ -67,14 +67,14 @@ static const Row rows[] = {
     {"adjustment/hue_saturation.psd", 98.5}, // 100.00; 2 image files; omits layer 'Hue/Saturation 1': adjustment layer Hue/Saturation
     {"adjustment/invert.psd", 98.5}, // 100.00; 2 image files; omits nothing
     {"adjustment/levels.psd", 98.5}, // 100.00; 2 image files; omits layer 'Levels 1': adjustment layer Levels
-    {"adjustment/levels_perchannel.psd", 36.8}, // 38.32; 2 image files; omits layer 'Levels 1': adjustment layer Levels
+    {"adjustment/levels_perchannel.psd", 98.5}, // 100.00; 2 image files; omits layer 'Levels 1': adjustment layer Levels on iOS
     {"adjustment/photo_filter.psd", 98.5}, // 100.00; 2 image files; omits layer 'Photo Filter 1': adjustment layer Photo Filter
-    {"adjustment/posterize.psd", 36.8}, // 38.32; 2 image files; omits layer 'Posterize 1': adjustment layer Posterize
+    {"adjustment/posterize.psd", 98.5}, // 100.00; 2 image files; omits layer 'Posterize 1': adjustment layer Posterize on iOS
     {"adjustment/selective_color.psd", 98.5}, // 100.00; 2 image files; omits layer 'Selective Color 1': adjustment layer Selective Color
     {"adjustment/selective_perchannel.psd", 98.5}, // 100.00; 2 image files; omits layer 'Selective Color 1': adjustment layer Selective Color
-    {"adjustment/threshold.psd", 0}, // 0.00; 2 image files; omits layer 'Threshold 1': adjustment layer Threshold
+    {"adjustment/threshold.psd", 98.5}, // 100.00; 2 image files; omits layer 'Threshold 1': adjustment layer Threshold on iOS
     {"adjustment/vibrance.psd", 98.5}, // 100.00; 2 image files; omits layer 'Color and vibrance 1': adjustment layer Vibrance
-    {"adjustment/with_mask.psd", 68}, // 69.47; 2 image files; omits layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast
+    {"adjustment/with_mask.psd", 98.5}, // 100.00; 3 image files; omits layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast on iOS
 };
 
 void tst_ReactNativeGuardAdjustment::coverage()
