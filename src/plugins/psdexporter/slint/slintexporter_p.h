@@ -29,7 +29,8 @@ QT_BEGIN_NAMESPACE
 // shadow offsets and blur. Geometry and stroke lengths use slintLength().
 #define ARGF(x) arg(qRound(x))
 
-// What Slint draws natively: Normal blending only, no adjustment layers, no
+// What Slint draws natively: Normal blending, and another blend mode only where
+// the colours beneath are known (planBlend), no adjustment layers, no
 // clipping masks, no layer masks on vector elements, texts or groups, vector
 // masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
 // effects only a drop shadow on rectangles and texts and the stroke of an
@@ -102,6 +103,39 @@ QString slintBlendName(QPsdBlend::Mode mode);
 bool slintIsPlainBlend(QPsdBlend::Mode mode);
 QString slintAdjustmentName(const QByteArray &key);
 
+// What lies beneath an area, worked out from the layers (blendBackdrop)
+struct SlintBackdrop {
+    enum Kind {
+        Unknown, // partly covered, changeable, or drawn by something not modelled
+        Nothing, // no pixel: the bottom of the document or of an isolated group
+        Color,   // one opaque colour everywhere
+        Opaque,  // opaque everywhere, but not (known to be) of one colour
+    };
+    Kind kind = Unknown;
+    QRgb color = 0; // Color only
+
+    bool isColor() const { return kind == Color; }
+};
+
+// A blend mode over one known opaque colour: maps a source colour to the
+// colour that gives the same picture when it is drawn normally
+struct SlintBlendFold {
+    QPsdBlend::Mode mode = QPsdBlend::Normal;
+    QRgb backdrop = 0;
+};
+
+// How a layer with a blend mode is drawn (planBlend)
+struct SlintBlendPlan {
+    bool exact = false; // Photoshop's result: the blend mode is not reported
+    std::optional<SlintBlendFold> fold; // form C: recolour the layer
+    // Form B: draw the layer in this colour, its opacity times opacityFactor
+    std::optional<QRgb> flatColor;
+    qreal opacityFactor = 1;
+};
+
+struct SlintBlendContent;
+struct SlintBlendLeaf;
+
 } // namespace SlintExport
 
 class QPsdExporterSlintPlugin : public QPsdExporterPlugin
@@ -160,11 +194,28 @@ private:
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip
+        bool blend = false;      // the blend mode, exactly (planBlend)
     };
     mutable Drawn drawn;
     // Inside the master content of an instance (outputFolder): the content
     // is a second copy, so its export ids are left out
     mutable int inlinedInstanceDepth = 0;
+
+    // Blend modes (slintblend.cpp). blendBackdrop() answers which single
+    // opaque colour lies beneath the layer at index within rect (document
+    // coordinates); clip rect to the canvas first
+    SlintExport::SlintBackdrop blendBackdrop(const QModelIndex &index, const QRect &rect) const;
+    SlintExport::SlintBlendPlan planBlend(const QModelIndex &index) const;
+    void applyBlend(const SlintExport::SlintBlendPlan &plan, const QModelIndex &index, Element *element) const;
+    // The folds of the blended groups around the current layer, outermost first
+    mutable QList<SlintExport::SlintBlendFold> groupFolds;
+    SlintExport::SlintBlendContent blendContent(const QModelIndex &index, const QRect &rect) const;
+    bool blendLayersBelow(const QModelIndex &parent, int row, const QRect &rect,
+                          QList<SlintExport::SlintBlendContent> *contents) const;
+    static const QGradient *blendGradient(const QPsdAbstractLayerItem *item);
+    QRect blendExtents(const QModelIndex &index) const;
+    bool blendLeaves(const QModelIndex &folder, qreal opacity, QList<SlintExport::SlintBlendLeaf> *leaves) const;
+
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
     void reportShapeOmissions(const QPsdShapeLayerItem *shape) const;
