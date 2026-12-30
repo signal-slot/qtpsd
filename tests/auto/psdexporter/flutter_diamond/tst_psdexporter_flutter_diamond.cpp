@@ -19,9 +19,10 @@
 using namespace Qt::StringLiterals;
 
 // Photoshop's diamond gradient (fill/gradient_diamond.psd) has no Flutter
-// Gradient counterpart. Policy (owner, 2026-12-23): the shape stays a native
-// element without the fill, the fill is reported as 'diamond gradient fill',
-// and it is never baked into an image asset nor drawn as opaque black.
+// Gradient counterpart; a fragment shader draws it (see flutter_diamond_native
+// for the geometry). Policy (owner, 2026-12-23): the shape stays a native
+// element, the gradient is never baked into an image asset (only its colour
+// ramp is one) nor drawn as opaque black, and a drawn fill is not reported.
 class tst_FlutterDiamond : public QObject
 {
     Q_OBJECT
@@ -76,17 +77,20 @@ void tst_FlutterDiamond::dart()
 
     // The shape is kept as a native element ...
     QVERIFY2(code.contains("BoxDecoration(") || code.contains("ShapeDecoration("), qPrintable(code));
-    // ... its fill is reported ...
-    QVERIFY(m_reported.contains(QPsdExporterPlugin::UnsupportedAttribute{
+    // ... its fill is drawn by the shader widget and not reported ...
+    QVERIFY2(code.contains("PsdDiamondGradient("), qPrintable(code));
+    QVERIFY(!m_reported.contains(QPsdExporterPlugin::UnsupportedAttribute{
         u"Diamond Gradient"_s, u"diamond gradient fill"_s }));
     // ... and no layer is filled with opaque black
     QVERIFY2(!code.contains("Colors.black"), qPrintable(code));
     QVERIFY2(!code.contains(QRegularExpression("Color\\(0xff000000\\)")), qPrintable(code));
     QVERIFY2(!code.contains("Color.fromARGB(255, 0, 0, 0)"), qPrintable(code));
 
-    // No generated image: the only asset is the file's background image layer
-    const QStringList assets = QDir(m_out.filePath(u"assets/images"_s)).entryList(QDir::Files);
-    QCOMPARE(assets, QStringList{ u"background.png"_s });
+    // The assets are the file's background image layer and the colour ramp,
+    // one texel high
+    const QStringList assets = QDir(m_out.filePath(u"assets/images"_s)).entryList(QDir::Files, QDir::Name);
+    QCOMPARE(assets, QStringList({ u"background.png"_s, u"diamond_gradient_diamond_lut.png"_s }));
+    QCOMPARE(QImage(m_out.filePath(u"assets/images/diamond_gradient_diamond_lut.png"_s)).height(), 1);
     const QRegularExpression re("Image\\.asset\\(\\s*\"([^\"]+\\.png)\"");
     for (auto it = re.globalMatch(code); it.hasNext();)
         QCOMPARE(it.next().captured(1), u"assets/images/background.png"_s);
@@ -134,10 +138,9 @@ void tst_FlutterDiamond::capture()
     }
     const double percent = 100.0 * (1.0 - diff / (3.0 * 255.0 * truth.width() * truth.height()));
     qInfo() << "gradient_diamond match" << percent;
-    // The diamond fill is omitted (see dart()), so only the background
-    // matches: 52.69 % measured with the Flutter SDK on 2026-12-24. The floor
-    // guards against an opaque (e.g. black) box where the fill was.
-    QVERIFY2(percent >= 50.0, qPrintable(QString::number(percent)));
+    // 99.99 % measured with the Flutter SDK (3.50.2, Linux) on 2026-12-29;
+    // 52.69 % while the fill was omitted
+    QVERIFY2(percent >= 99.0, qPrintable(QString::number(percent)));
 }
 
 QTEST_MAIN(tst_FlutterDiamond)

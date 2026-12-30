@@ -141,17 +141,18 @@ void tst_PsdExporterPolicyReportFormat::report_data()
         // LVGL draws the fixture's right-angle diamond natively: no row
         // React Native draws it as SVG geometry (reactnative_gradients): no row
         // QtQuick (GPU) draws it with a ShaderEffect (qtquick_gradient_diamond): no row
-        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick) {
+        // Flutter draws it with a FragmentProgram (flutter_diamond_native): no row
+        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick && e != PA::Flutter) {
             QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
                 << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
                 << QStringList{ u"diamond gradient fill"_s };
         }
     }
 
-    // The QML exporters report a diamond gradient stroke of a shape layer
+    // The QML and Flutter exporters report a diamond gradient stroke of a shape layer
     // (a vstk whose content is a diamond gradient).
     for (const PA::Exporter e : PA::allExporters()) {
-        if (e != PA::QtQuick && e != PA::QtQuickNoGPU && e != PA::QtForMCU)
+        if (e != PA::QtQuick && e != PA::QtQuickNoGPU && e != PA::QtForMCU && e != PA::Flutter)
             continue;
         QTest::addRow("%s diamond gradient stroke", PA::label(e)) << int(e)
             << u"diamond_gradient_stroke"_s << QString::fromLatin1(PF::StrokeShapeLayerName)

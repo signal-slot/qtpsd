@@ -115,8 +115,9 @@ void tst_PsdExporterFlutterNoRasterize::keepsElementsAndReports_data()
     // flutter_pattern_native): nothing to report
     QTest::newRow("pattern stroke") << u"shape/stroke_pattern_angle.psd"_s << QStringList();
     QTest::newRow("pattern fill shape") << u"shape/pattern_fill_angle.psd"_s << QStringList();
-    QTest::newRow("diamond gradient") << u"fill/gradient_diamond.psd"_s
-                                      << QStringList{ u"Diamond Gradient|diamond gradient fill"_s };
+    // Drawn natively by a fragment shader from the gradient's colour ramp
+    // (flutter_diamond_native): nothing to report
+    QTest::newRow("diamond gradient") << u"fill/gradient_diamond.psd"_s << QStringList();
     QTest::newRow("pattern fill layer") << u"fill/pattern.psd"_s << QStringList();
     QTest::newRow("gradient fill") << u"shape/gradient_fill.psd"_s << QStringList();
     QTest::newRow("no fill") << u"shape/no_fill.psd"_s << QStringList();

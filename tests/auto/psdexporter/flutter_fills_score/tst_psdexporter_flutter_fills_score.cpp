@@ -51,7 +51,7 @@ struct Row { const char *file; double floor; };
 // Floors are the measured score minus 1.5 (Flutter on Linux offscreen through scripts/flutter2png.sh).
 static const Row rows[] = {
     {"fill/gradient_angle.psd", 98.5},
-    {"fill/gradient_diamond.psd", 0}, // scores ~0 (smoke only): diamond gradient / pattern fill not matched
+    {"fill/gradient_diamond.psd", 99.0}, // drawn natively by a shader (psd_diamond.frag); measured 100.00 on 2026-12-29
     {"fill/gradient_dither.psd", 98.5},
     {"fill/gradient_interp_all_stacked.psd", 98.5},
     {"fill/gradient_interp_classic.psd", 98.5},
@@ -60,7 +60,7 @@ static const Row rows[] = {
     {"fill/gradient_interp_linear_reverse_dither.psd", 98.5},
     {"fill/gradient_interp_perceptual.psd", 98.5},
     {"fill/gradient_interp_perceptual_angle.psd", 98.5},
-    {"fill/gradient_interp_perceptual_diamond.psd", 0}, // scores ~0 (smoke only): diamond gradient / pattern fill not matched
+    {"fill/gradient_interp_perceptual_diamond.psd", 99.0}, // drawn natively by a shader (psd_diamond.frag); measured 100.00 on 2026-12-29
     {"fill/gradient_interp_perceptual_radial.psd", 98.5},
     {"fill/gradient_interp_perceptual_reflected.psd", 98.5},
     {"fill/gradient_interp_perceptual_scale_offset.psd", 98.5},

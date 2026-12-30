@@ -17,8 +17,8 @@
 
 using namespace Qt::StringLiterals;
 
-// Pattern fills, sampled brushes (the diamond gradient) and shapes without a
-// fill cannot be expressed as a Flutter BoxDecoration colour or gradient.
+// Shapes without a fill cannot be expressed as a Flutter BoxDecoration colour
+// or gradient.
 // Policy (owner, 2026-12-23): the shape stays a native element, only the
 // fill is left out and reported as layer name + attribute, and nothing is
 // drawn from the layer raster or baked into a generated image. A shape
@@ -63,9 +63,9 @@ void tst_FlutterFills::nativeFill_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<QString>("attribute"); // empty: nothing to report
-    // fill/pattern is drawn natively from its tile: flutter_pattern_native
+    // fill/pattern is drawn natively from its tile: flutter_pattern_native,
+    // fill/gradient_diamond by a shader: flutter_diamond_native
     QTest::newRow("no_fill") << "shape/no_fill" << QString();
-    QTest::newRow("gradient_diamond") << "fill/gradient_diamond" << "diamond gradient fill";
 }
 
 void tst_FlutterFills::nativeFill()

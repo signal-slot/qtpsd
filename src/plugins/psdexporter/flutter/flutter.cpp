@@ -153,6 +153,12 @@ private:
     // produced
     void outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
                              ImportData *imports, ExportData *exports) const;
+    // The diamond gradient fill (GdFl Type Dmnd) of a shape layer, drawn
+    // natively by PsdDiamondGradient (psd_diamond.dart and its fragment
+    // shader) inside the shape's outline with the geometry qtpsd decodes;
+    // only the gradient's colour ramp is written, as a 1-D lookup image.
+    // Nullopt when the fill has no decoded diamond geometry.
+    std::optional<Element> diamondFillElement(const QPsdShapeLayerItem *shape, ImportData *imports, ExportData *exports) const;
     // Stroke layer effects (FrFX) drawn natively above the layer element:
     // a Border.all with the stroke's strokeAlign on rectangles and opaque
     // rectangular rasters, a QtPsdPathBorder stroke on other shapes. What
@@ -194,6 +200,8 @@ private:
     mutable bool m_needsMaskWidget = false;
     // A Camera Raw (clrd) adjustment emitted a PsdCameraRaw widget
     mutable bool m_needsCameraRawWidget = false;
+    // A diamond gradient fill emitted a PsdDiamondGradient widget
+    mutable bool m_needsDiamondWidget = false;
 };
 
 Q_DECLARE_METATYPE(QPsdExporterFlutterPlugin::Element)
@@ -2167,12 +2175,17 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
     const Qt::BrushStyle brushStyle = shape->brush().style();
     // A pattern fill is drawn by QtPsdPattern (outputShapePatterns())
     const bool patternFill = !effectiveGradient(shape) && !shape->vscgPatternId().isEmpty();
+    // A diamond gradient fill is painted by a shader under the shape element
+    // (its Border and interaction)
+    std::optional<Element> diamondFill;
     if (!effectiveGradient(shape)) {
         if (patternFill) {
             // Reported there when the pattern is unknown
         } else if (brushStyle == Qt::TexturePattern) {
             // The sampled brush PsdGui builds for Photoshop's diamond gradient
-            reportUnsupported(shape, u"diamond gradient fill"_s);
+            diamondFill = diamondFillElement(shape, imports, exports);
+            if (!diamondFill)
+                reportUnsupported(shape, u"diamond gradient fill"_s);
         } else if (brushStyle != Qt::NoBrush && brushStyle != Qt::SolidPattern) {
             reportUnsupported(shape, u"fill"_s);
         }
@@ -2271,6 +2284,29 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         listDropShadow.append(QVariant::fromValue(effect));
     }
 
+    // The shape element is drawn over the diamond fill, so its shadow goes
+    // into an element of its own below the fill
+    std::optional<Element> diamondShadow;
+    if (diamondFill && !listDropShadow.isEmpty()) {
+        Element shadowDecoration;
+        shadowDecoration.type = decorationElement.type;
+        if (decorationElement.type == "ShapeDecoration"_L1) {
+            Element outline;
+            outline.type = "QtPsdPathBorder"_L1;
+            outputPathProp(path.path, &outline, imports, exports);
+            shadowDecoration.properties.insert("shape"_L1, QVariant::fromValue(outline));
+            shadowDecoration.properties.insert("shadows"_L1, listDropShadow);
+        } else {
+            if (decorationElement.properties.contains("borderRadius"_L1))
+                shadowDecoration.properties.insert("borderRadius"_L1, decorationElement.properties.value("borderRadius"_L1));
+            shadowDecoration.properties.insert("boxShadow"_L1, listDropShadow);
+        }
+        diamondShadow.emplace();
+        diamondShadow->type = "Container"_L1;
+        diamondShadow->properties.insert("decoration"_L1, QVariant::fromValue(shadowDecoration));
+        listDropShadow.clear();
+    }
+
     if (!id.isEmpty() && hint.interactive) {
         PropertyInfo prop {
             "void Function()?"_L1, "on_%1_Tap"_L1, hint.id
@@ -2312,11 +2348,74 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         *element = containerElement;
     }
 
+    if (diamondFill) {
+        Element stack;
+        stack.type = "Stack"_L1;
+        stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
+        const auto append = [&stack](const Element &child) {
+            Element positioned;
+            positioned.type = "Positioned.fill"_L1;
+            positioned.properties.insert("child"_L1, QVariant::fromValue(child));
+            stack.children.append(positioned);
+        };
+        if (diamondShadow)
+            append(*diamondShadow);
+        append(*diamondFill);
+        append(*element);
+        *element = stack;
+    }
     if (gradientStroke)
         outputGradientStroke(shape, element, imports, exports);
     outputShapePatterns(shape, patternFill, patternStroke, element, imports, exports);
 
     return true;
+}
+
+std::optional<QPsdExporterFlutterPlugin::Element> QPsdExporterFlutterPlugin::diamondFillElement(
+    const QPsdShapeLayerItem *shape, ImportData *imports, ExportData *exports) const
+{
+    const auto fill = shape->fillGradient();
+    if (fill.type != "Dmnd" || fill.lut.size() < 2 || fill.extent <= 0)
+        return std::nullopt;
+
+    // The ramp with the colour and opacity stops, the interpolation method
+    // and reverse applied; the diamond itself is computed by the shader
+    QImage lut(int(fill.lut.size()), 1, QImage::Format_ARGB32);
+    for (int i = 0; i < lut.width(); ++i)
+        lut.setPixel(i, 0, fill.lut.at(i));
+    const QString name = imageStore.save(imageFileName(shape->name() + "_diamond_lut"_L1, "PNG"_L1), lut, "PNG");
+    if (name.isEmpty())
+        return std::nullopt;
+
+    // The outline in layer coordinates; none for a fill layer without a
+    // vector mask (the whole box)
+    const auto path = shape->pathInfo();
+    QPainterPath outline;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::None: break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle: outline.addRect(path.rect); break;
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle: outline.addRoundedRect(path.rect, path.radius, path.radius); break;
+    case QPsdAbstractLayerItem::PathInfo::Path: outline = path.path; break;
+    }
+
+    const auto num = [](qreal v) { return QString::number(v, 'g', 10); };
+    Element widget;
+    widget.type = "PsdDiamondGradient"_L1;
+    widget.properties.insert("lutAsset"_L1, u"\"%1\""_s.arg(imagePath(name)));
+    widget.properties.insert("center"_L1, u"const Offset(%1, %2)"_s.arg(num(fill.center.x()), num(fill.center.y())));
+    widget.properties.insert("angle"_L1, num(fill.angle));
+    widget.properties.insert("extent"_L1, num(fill.extent));
+    if (horizontalScale != 1.0 || verticalScale != 1.0)
+        widget.properties.insert("scale"_L1, u"const Offset(%1, %2)"_s.arg(num(horizontalScale), num(verticalScale)));
+    const auto info = shape->record().additionalLayerInformation();
+    if (info.value("GdFl").canConvert<QPsdDescriptor>()
+        && info.value("GdFl").value<QPsdDescriptor>().data().value("Dthr").toBool())
+        widget.properties.insert("dither"_L1, true);
+    if (path.type != QPsdAbstractLayerItem::PathInfo::None)
+        outputPathProp(outline, &widget, imports, exports);
+    imports->insert(u"./psd_diamond.dart"_s);
+    m_needsDiamondWidget = true;
+    return widget;
 }
 
 // The vector stroke (vstk) painted with a gradient: the outline stroked by
@@ -4201,6 +4300,7 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     m_needsAdjustmentWidget = false;
     m_needsMaskWidget = false;
     m_needsCameraRawWidget = false;
+    m_needsDiamondWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
         if (!traverseTree(childIndex, &container, &imports, &exports, std::nullopt))
@@ -4239,16 +4339,19 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
         }
     }
 
-    if (m_needsCameraRawWidget) {
-        for (const auto &file : { "psd_camera_raw.dart"_L1, "shaders/psd_camera_raw.frag"_L1 }) {
-            QFile src(":/flutter/"_L1 + QFileInfo(file).fileName());
-            if (!src.open(QIODevice::ReadOnly))
-                continue;
-            dir.mkpath(QFileInfo(dir.absoluteFilePath(file)).absolutePath());
-            QFile dst(dir.absoluteFilePath(file));
-            if (dst.open(QIODevice::WriteOnly))
-                dst.write(src.readAll());
-        }
+    QStringList widgetFiles;
+    if (m_needsCameraRawWidget)
+        widgetFiles << "psd_camera_raw.dart"_L1 << "shaders/psd_camera_raw.frag"_L1;
+    if (m_needsDiamondWidget)
+        widgetFiles << "psd_diamond.dart"_L1 << "shaders/psd_diamond.frag"_L1;
+    for (const auto &file : std::as_const(widgetFiles)) {
+        QFile src(":/flutter/"_L1 + QFileInfo(file).fileName());
+        if (!src.open(QIODevice::ReadOnly))
+            continue;
+        dir.mkpath(QFileInfo(dir.absoluteFilePath(file)).absolutePath());
+        QFile dst(dir.absoluteFilePath(file));
+        if (dst.open(QIODevice::WriteOnly))
+            dst.write(src.readAll());
     }
 
     // Flattened PSD fallback: if no layers were produced, use the merged image
