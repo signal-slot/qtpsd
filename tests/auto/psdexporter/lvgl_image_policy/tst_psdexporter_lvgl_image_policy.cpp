@@ -25,6 +25,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QTemporaryDir>
+#include <QtGui/QPainter>
 #include <QtTest/QtTest>
 
 using namespace Qt::StringLiterals;
@@ -100,6 +101,113 @@ bool isAllowedFile(const QString &file, const Allowed &allowed)
     return allowed.names.contains(stripped);
 }
 
+// One lv_image of the generated code
+struct ImageObject
+{
+    QString parent;
+    QPoint pos;
+    QSize size;
+    QString file; // below images/
+};
+
+QList<ImageObject> imageObjects(const QString &code)
+{
+    static const QRegularExpression create(u"lv_obj_t \\* (obj_\\d+) = lv_image_create\\((\\w+)\\);"_s);
+    QList<ImageObject> objects;
+    for (auto it = create.globalMatch(code); it.hasNext();) {
+        const auto match = it.next();
+        const auto call = [&](const QString &function, const QString &arguments) {
+            return QRegularExpression(u"%1\\(%2, %3\\);"_s.arg(function, match.captured(1), arguments))
+                    .match(code);
+        };
+        const auto pos = call(u"lv_obj_set_pos"_s, u"(-?\\d+), (-?\\d+)"_s);
+        const auto size = call(u"lv_obj_set_size"_s, u"(\\d+), (\\d+)"_s);
+        const auto src = call(u"lv_image_set_src"_s, u"\"A:images/([^\"]+)\""_s);
+        objects.append({ match.captured(2),
+                         QPoint(pos.captured(1).toInt(), pos.captured(2).toInt()),
+                         QSize(size.captured(1).toInt(), size.captured(2).toInt()),
+                         src.captured(1) });
+    }
+    return objects;
+}
+
+// Every PNG of the export is at most 16383 px wide, and the lv_images of each
+// parent, in order, cover one of the layer images without gap or overlap
+void checkTiles(const PolicyAssert::ExportResult &r, QList<QImage> layers)
+{
+    constexpr int MaxWidth = 16383;
+    for (const QString &file : r.images) {
+        const QImage png(r.dir + u'/' + file);
+        QVERIFY2(!png.isNull(), qPrintable(file));
+        QVERIFY2(png.width() <= MaxWidth, qPrintable(file));
+    }
+
+    QStringList parents;
+    QHash<QString, QList<ImageObject>> tiles;
+    for (const ImageObject &object : imageObjects(r.code)) {
+        if (!tiles.contains(object.parent))
+            parents.append(object.parent);
+        tiles[object.parent].append(object);
+    }
+    QCOMPARE(parents.size(), layers.size());
+    for (const QString &parent : std::as_const(parents)) {
+        QImage joined;
+        int x = 0;
+        for (const ImageObject &tile : std::as_const(tiles[parent])) {
+            const QImage png(r.dir + u"/images/"_s + tile.file);
+            QVERIFY2(!png.isNull(), qPrintable(tile.file));
+            QCOMPARE(tile.pos, QPoint(x, 0));
+            QCOMPARE(tile.size, png.size());
+            if (joined.isNull())
+                joined = png.convertToFormat(QImage::Format_ARGB32);
+            else {
+                QCOMPARE(png.height(), joined.height());
+                QImage wider(x + png.width(), png.height(), QImage::Format_ARGB32);
+                wider.fill(Qt::transparent);
+                QPainter painter(&wider);
+                painter.setCompositionMode(QPainter::CompositionMode_Source);
+                painter.drawImage(0, 0, joined);
+                painter.drawImage(x, 0, png);
+                painter.end();
+                joined = wider;
+            }
+            x += png.width();
+        }
+        const qsizetype found = layers.indexOf(joined);
+        QVERIFY2(found >= 0, "the tiles do not give back a layer image");
+        layers.removeAt(found);
+    }
+}
+
+// A pixel layer whose colors change along x, so that its tiles differ
+PolicyFixtures::detail::Layer wideLayer(const QByteArray &name, int width, int seed,
+                                        QHash<QByteArray, QVariant> ali = {})
+{
+    using namespace PolicyFixtures::detail;
+    constexpr int Height = 3;
+    ali.insert("lyid", layerId(seed));
+    Layer layer = makeLayer(name, QRect(0, 0, width, Height), QColor(Qt::red), ali);
+    QByteArray green(qsizetype(width) * Height, 0);
+    for (qsizetype i = 0; i < green.size(); ++i)
+        green[i] = char((i % width) / 251 + seed * 7);
+    layer.channels.setChannelData(QPsdChannelInfo::Green, green);
+    return layer;
+}
+
+QList<QImage> layerImages(const QString &psd)
+{
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    QList<QImage> images;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        if (const auto *item = model.layerItem(model.index(row, 0)))
+            images.append(item->image().convertToFormat(QImage::Format_ARGB32));
+    }
+    return images;
+}
+
 } // namespace
 
 class tst_LvglImagePolicy : public QObject
@@ -116,6 +224,11 @@ private slots:
     void layersWithoutElementsWriteNoMergedImage_data();
     void layersWithoutElementsWriteNoMergedImage();
     void noLayersWritesMergedImage();
+    void wideImageIsSplit();
+    void sameNamedWideImagesAreSplit_data();
+    void sameNamedWideImagesAreSplit();
+    void wideImageNeedingOneObjectIsReported_data();
+    void wideImageNeedingOneObjectIsReported();
     void buttonTextSourceIsReported();
 };
 
@@ -278,6 +391,107 @@ void tst_LvglImagePolicy::noLayersWritesMergedImage()
     QCOMPARE(r.images, QStringList { u"images/merged.png"_s });
     QVERIFY2(r.code.contains(u"lv_image_create"_s), qPrintable(r.code));
     QVERIFY(r.unsupported.isEmpty());
+}
+
+// LVGL 9.4 cannot draw an image wider than 16383 px: psd-zoo's 40000 px wide
+// layer is written as tiles
+void tst_LvglImagePolicy::wideImageIsSplit()
+{
+    const QString psd = m_zoo + u"/psb/wide_40000.psb"_s;
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = PolicyAssert::exportWith(PolicyAssert::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+
+    QList<QImage> wide;
+    for (const QImage &image : layerImages(psd)) {
+        if (image.width() > 16383)
+            wide.append(image);
+    }
+    QCOMPARE(wide.size(), 1);
+    QCOMPARE(wide.first().width(), 40000);
+    checkTiles(r, wide);
+    QCOMPARE(imageObjects(r.code).size(), 3);
+    QVERIFY(r.unsupported.isEmpty());
+}
+
+void tst_LvglImagePolicy::sameNamedWideImagesAreSplit_data()
+{
+    QTest::addColumn<int>("width");
+    QTest::addColumn<int>("tiles");   // per layer
+
+    QTest::newRow("widest unsplit") << 16383 << 1;
+    QTest::newRow("one px over") << 16384 << 2;
+    QTest::newRow("widest PSD") << 30000 << 2;   // three tiles: wideImageIsSplit
+}
+
+// Two layers of one name: the image store's _N suffix keeps the files apart
+void tst_LvglImagePolicy::sameNamedWideImagesAreSplit()
+{
+    QFETCH(int, width);
+    QFETCH(int, tiles);
+    namespace PF = PolicyFixtures;
+
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = PF::detail::write(psdDir.path(), u"wide.psd"_s,
+                                          { wideLayer("wide", width, 1), wideLayer("wide", width, 2) },
+                                          PF::detail::mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = PolicyAssert::exportWith(PolicyAssert::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images.size(), 2 * tiles);
+    // Split layers have a container around their lv_images; a single
+    // lv_image per layer has the screen as parent
+    if (tiles > 1) {
+        checkTiles(r, layerImages(psd));
+    } else {
+        QCOMPARE(imageObjects(r.code).size(), 2);
+        QVERIFY(!r.code.contains(u"LV_OBJ_FLAG_CLICKABLE"_s));
+    }
+
+    Allowed allowed;
+    allowed.names.insert(Namer::name(u"wide"_s, u"PNG"_s));
+    for (const QString &image : r.images)
+        QVERIFY2(isAllowedFile(image, allowed), qPrintable(image));
+    QVERIFY(r.unsupported.isEmpty());
+}
+
+void tst_LvglImagePolicy::wideImageNeedingOneObjectIsReported_data()
+{
+    QTest::addColumn<QString>("kind");
+
+    QTest::newRow("outer glow") << u"effect"_s;
+    QTest::newRow("vector mask") << u"vector mask"_s;
+}
+
+// Kept as one image, as before, and reported
+void tst_LvglImagePolicy::wideImageNeedingOneObjectIsReported()
+{
+    QFETCH(QString, kind);
+    namespace PF = PolicyFixtures;
+    using namespace PF::detail;
+
+    QHash<QByteArray, QVariant> ali;
+    if (kind == u"effect"_s)
+        ali.insert("lfx2", effects({ { "OrGl", outerGlow() } }));
+    else
+        ali.insert("vmsk", rectangleVectorMask(PF::FeatureRect));
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = write(psdDir.path(), u"wide.psd"_s, { wideLayer("wide", 16384, 1, ali) },
+                              mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = PolicyAssert::exportWith(PolicyAssert::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images, QStringList { u"images/wide.png"_s });
+    QCOMPARE(QImage(r.dir + u"/images/wide.png"_s).width(), 16384);
+    QCOMPARE(imageObjects(r.code).size(), 1);
+    QVERIFY2(PolicyAssert::isReported(r.unsupported, u"wide"_s, u"image width over 16383 px"_s),
+             "wide image not reported");
 }
 
 // A Native Button shows only an image of its sources: the text source is
