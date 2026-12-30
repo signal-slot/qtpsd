@@ -109,10 +109,11 @@ void tst_ReactNativeText::addRows()
     // text/italic, rotated, horizontal_scale and vertical_scale are drawn
     // with the transform style: tests/auto/psdexporter/reactnative_text_transform
     // text/vertical is drawn as a column: tests/auto/psdexporter/reactnative_text_vertical
-    // Drawn on the warp's baseline curve (tst_psdexporter_reactnative_text_warp)
+    // Drawn glyph by glyph under the warp (tst_psdexporter_reactnative_text_warp_glyphs
+    // has the scores of this drawing; the floors here are older)
     omitted("text_warp/arc.psd", "layer 'WarpArc': text warp glyph shape", 96.0);          // 97.57
     omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp glyph shape", 97.1);    // 98.62
-    omitted("text_warp/twist.psd", "layer 'TWIST': text warp", 72.5);                      // 74.81
+    omitted("text_warp/twist.psd", "layer 'TWIST': text warp glyph shape", 72.5);          // 74.81
 }
 
 static QString readComponents(const QString &exportDir)
@@ -161,8 +162,9 @@ void tst_ReactNativeText::structure()
     QVERIFY2(!tsx.isEmpty(), "no components/*.tsx written");
     QVERIFY2(!tsx.contains(u"< />"_s), "invalid empty element in the export");
 
-    // Every text stays a native <Text>, nothing is rasterized
-    QVERIFY2(tsx.contains(u"<Text"_s), "no <Text> in the export");
+    // Every text stays a native <Text> (warped text: react-native-svg
+    // <Text>, imported as SvgText), nothing is rasterized
+    QVERIFY2(tsx.contains(u"<Text"_s) || tsx.contains(u"<SvgText"_s), "no <Text> in the export");
     QVERIFY2(!tsx.contains(u"_baked."_s), "text was baked");
     QDirIterator images(out.filePath(u"assets/images"_s), QDir::Files);
     while (images.hasNext()) {

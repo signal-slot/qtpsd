@@ -15,18 +15,19 @@ using namespace Qt::StringLiterals;
 // Scored guard of the React Native exporter's warped text (outputWarpedText
 // in src/plugins/psdexporter/reactnative/reactnative.cpp) over every file of
 // psd-zoo text_warp/:
-//  - Arc (also with a negative bend or a horizontal distortion) is a
-//    react-native-svg <Text> with a <TextPath> on the image of the baseline;
-//  - Arc Lower, Arc Upper, Rise and Flag are a react-native-svg <Text> with
-//    the baseline height of every character (y list), glyphs upright;
-//    both keep the glyph shapes, which the warp deforms in Photoshop: that is
-//    reported as "text warp glyph shape";
-//  - every other warp (Bulge, Inflate, Fisheye, Squeeze, Twist, Fish, Shell
-//    Lower/Upper, Wave, a vertical distortion) keeps the flat native <Text>
-//    and is reported as "text warp".
+//  - a warp QPsdTextWarp implements (every style of text_warp/ with a
+//    horizontal distortion or none) is drawn glyph by glyph: one
+//    react-native-svg <Text> per character with the affine transform the warp
+//    gives its cell. The curvature inside a glyph is left out and reported as
+//    "text warp glyph shape";
+//  - a vertical distortion keeps the flat native <Text> and is reported as
+//    "text warp".
 // Nothing is rasterized. Each file is exported, rendered with
 // scripts/reactnative2png.sh and scored against the file's Photoshop Image
 // Data (the only ground truth) with the metric of tst_psdexporter_similarity.
+// The floors are those of the earlier drawings (text on the baseline curve,
+// flat text); tst_psdexporter_reactnative_text_warp_glyphs checks the glyph
+// placement and has the floors of this drawing.
 //
 // structure() needs no toolchain. render() QSKIPs without the capture
 // toolchain (tools/reactnative_capture, found via
@@ -43,7 +44,7 @@ private slots:
     void render();
 
 private:
-    enum Drawing { OnPath, PerGlyph, Flat };
+    enum Drawing { PerGlyph, Flat };
     static void addRows();
 };
 
@@ -54,30 +55,30 @@ void tst_ReactNativeTextWarp::addRows()
     QTest::addColumn<int>("drawing");
     QTest::addColumn<double>("floorScore");
 
-    // Floors: the scores measured with this exporter (Chromium's text
+    // Floors: the scores measured with the earlier drawings (Chromium's text
     // rasterization on a host with fonts-roboto) minus about 1.5 points
     const auto row = [](const char *name, const char *layer, Drawing drawing, double floorScore) {
         QTest::newRow(name) << u"text_warp/%1.psd"_s.arg(QLatin1StringView(name)) << QString::fromLatin1(layer)
                             << int(drawing) << floorScore;
     };
-    row("arc", "WarpArc", OnPath, 96.0);            // 97.57 (flat: 66.98)
-    row("negative", "NEGATIVE", OnPath, 97.1);      // 98.62 (flat: 48.99)
-    row("hdistort", "DISTORT", OnPath, 86.1);       // 87.64 (flat: 63.79)
+    row("arc", "WarpArc", PerGlyph, 96.0);            // 97.57 (flat: 66.98)
+    row("negative", "NEGATIVE", PerGlyph, 97.1);      // 98.62 (flat: 48.99)
+    row("hdistort", "DISTORT", PerGlyph, 86.1);       // 87.64 (flat: 63.79)
     row("arclower", "ARCLOWER", PerGlyph, 72.0);    // 73.57 (flat: 64.59)
     row("arcupper", "ARCUPPER", PerGlyph, 69.5);    // 71.04 (flat: 60.53)
     row("rise", "RISE", PerGlyph, 91.6);            // 93.15 (flat: 59.46)
     row("flag", "WarpFlag", PerGlyph, 92.0);        // 93.56 (flat: 77.26)
+    row("bulge", "BULGE", PerGlyph, 67.5);              // 69.09
+    row("fish", "FISH", PerGlyph, 83.8);                // 85.35
+    row("fisheye", "FISHEYE", PerGlyph, 70.4);          // 71.92
+    row("inflate", "INFLATE", PerGlyph, 63.3);          // 64.80
+    row("shelllower", "SHELLLOWER", PerGlyph, 62.2);    // 63.78
+    row("shellupper", "SHELLUPPER", PerGlyph, 59.1);    // 60.62
+    row("squeeze", "SQUEEZE", PerGlyph, 70.3);          // 71.80
+    row("twist", "TWIST", PerGlyph, 73.3);              // 74.81
     // Flat native <Text>, the warp reported
-    row("bulge", "BULGE", Flat, 67.5);              // 69.09
-    row("fish", "FISH", Flat, 83.8);                // 85.35
-    row("fisheye", "FISHEYE", Flat, 70.4);          // 71.92
-    row("inflate", "INFLATE", Flat, 63.3);          // 64.80
-    row("shelllower", "SHELLLOWER", Flat, 62.2);    // 63.78
-    row("shellupper", "SHELLUPPER", Flat, 59.1);    // 60.62
-    row("squeeze", "SQUEEZE", Flat, 70.3);          // 71.80
-    row("twist", "TWIST", Flat, 73.3);              // 74.81
     row("vdistort", "VDISTORT", Flat, 66.5);        // 68.05
-    row("wave", "WarpWave", Flat, 91.2);            // 92.76
+    row("wave", "WarpWave", PerGlyph, 91.2);            // 92.76
 }
 
 static QString readComponents(const QString &exportDir)
@@ -140,19 +141,12 @@ void tst_ReactNativeTextWarp::structure()
     static const QRegularExpression content(u"<(Text|SvgText|TextPath)[^>]*>\\{'[^']+'\\}</\\1>"_s);
     QVERIFY2(content.match(tsx).hasMatch(), "no text element with the text in the export");
 
-    static const QRegularExpression perGlyph(u"<SvgText x=\\{[-0-9.]+\\} y=\"[-0-9. ]+\""_s);
+    static const QRegularExpression perGlyph(u"<SvgText transform=\"matrix\\([-0-9. ]+\\)\"[^>]*>\\{'[^']+'\\}</SvgText>"_s);
     switch (Drawing(drawing)) {
-    case OnPath:
-        QVERIFY(tsx.contains(u"Text as SvgText"_s) && tsx.contains(u"TextPath"_s));
-        QVERIFY2(tsx.contains(u"<TextPath href=\"#warp"_s), "no TextPath on the warp curve");
-        QVERIFY2(tsx.contains(u"id=\"warp"_s), "no warp curve");
-        QVERIFY(tsx.contains(u"lengthAdjust=\"spacingAndGlyphs\""_s));
-        QVERIFY(!tsx.contains(u"<Text "_s));
-        break;
     case PerGlyph:
         QVERIFY(tsx.contains(u"Text as SvgText"_s));
-        QVERIFY2(perGlyph.match(tsx).hasMatch(), "no per-character baseline heights");
-        QVERIFY(!tsx.contains(u"TextPath"_s));
+        QVERIFY2(perGlyph.match(tsx).hasMatch(), "no glyph with a transform");
+        QVERIFY(!tsx.contains(u"TextPath"_s) && !tsx.contains(u"<Path"_s));
         QVERIFY(!tsx.contains(u"<Text "_s));
         break;
     case Flat:
