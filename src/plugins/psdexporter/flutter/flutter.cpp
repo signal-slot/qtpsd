@@ -22,6 +22,8 @@
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
 
+#include <QtPsdCore/QPsdOglwEffect>
+#include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
 #include <QtPsdCore/qpsddescriptor.h>
 #include <QtPsdCore/qpsdenum.h>
@@ -35,6 +37,7 @@
 #include <QtPsdGui/qpsdadjustments.h>
 #include <QtPsdGui/qpsdcolorlookup.h>
 #include <QtPsdGui/qpsdgradientsampler.h>
+#include <QtPsdGui/private/qpsddescriptorcolor_p.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -136,7 +139,18 @@ private:
     void outputGradientOverlay(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // Color overlay and drop shadow of a raster layer, drawn natively over
     // the layer's image asset
-    void outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
+    void outputRasterEffects(const QModelIndex &index, Element *element, ImportData *imports) const;
+    // Outer glow of a raster or shape layer, drawn natively: the alpha of
+    // source (a widget of the layer's size) grown, blurred and coloured,
+    // under *element, or over it outside the layer's alpha when overElement;
+    // what Flutter cannot draw is reported
+    void outputOuterGlow(const QModelIndex &index, const Element &source, bool overElement,
+                         Element *element, ImportData *imports) const;
+    // Whether the exporter composites the layer apart from the layers below
+    // it, where Photoshop blends its effects with them
+    bool isApartFromBackdrop(const QModelIndex &index) const;
+    // Whether a PsdClipGroup will hold the layer with layers clipped to it
+    bool isClippingBase(const QModelIndex &index) const;
     // Pattern Overlay effect (lfx2 patternFill) over the layer raster
     // element: the pattern tiled over the layer rect as an asset,
     // composited inside the layer's alpha
@@ -3617,8 +3631,9 @@ void QPsdExporterFlutterPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *
     *element = stack;
 }
 
-void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+void QPsdExporterFlutterPlugin::outputRasterEffects(const QModelIndex &index, Element *element, ImportData *imports) const
 {
+    const auto *item = model()->layerItem(index);
     const auto useBlendWidget = [&]() {
         m_needsBlendWidget = true;
         imports->insert("package:flutter/rendering.dart"_L1);
@@ -3726,6 +3741,9 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
     // coloured, offset and blended onto the backdrop behind the layer
     const auto shadow = parseDropShadow(item->dropShadow());
     const auto image = findLayerImage(*element);
+    // The outer glow lies between the shadow and the layer
+    if (image)
+        outputOuterGlow(index, *image, false, element, imports);
     if (!shadow || !image || shadow->color.alpha() == 0)
         return;
     // With "Transparency Shapes Layer" off (tsly 0) the effect shape is not
@@ -3928,6 +3946,49 @@ QList<const FlutterEffect *> enabledFlutterEffects(const QPsdAbstractLayerItem *
     }
     return ret;
 }
+
+// An outer glow in the lfx2 / lmfx effects
+bool hasOuterGlow(const QPsdAbstractLayerItem *item)
+{
+    const auto effects = enabledFlutterEffects(item);
+    return std::any_of(effects.cbegin(), effects.cend(), [](const FlutterEffect *effect) {
+        return qstrcmp(effect->key, "OrGl") == 0;
+    });
+}
+
+// An outer glow stored only in the effects block of Photoshop 5; newer files
+// carry a copy of their lfx2 effects there
+bool hasLegacyOuterGlow(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    if (info.contains("lfx2") || info.contains("lmfx"))
+        return false;
+    const auto effects = item->effects();
+    return std::any_of(effects.cbegin(), effects.cend(), [](const QVariant &effect) {
+        return effect.metaType() == QMetaType::fromType<QPsdOglwEffect>()
+            && effect.value<QPsdOglwEffect>().isEnabled();
+    });
+}
+
+// Takes the shadows out of every decoration in the element tree; returns
+// whether there were any
+bool removeBoxShadows(FlutterElement *element)
+{
+    bool removed = element->properties.remove("boxShadow"_L1);
+    removed |= element->properties.remove("shadows"_L1);
+    for (auto it = element->properties.begin(); it != element->properties.end(); ++it) {
+        if (it->typeId() != qMetaTypeId<FlutterElement>())
+            continue;
+        FlutterElement e = it->value<FlutterElement>();
+        if (removeBoxShadows(&e)) {
+            *it = QVariant::fromValue(e);
+            removed = true;
+        }
+    }
+    for (auto &child : element->children)
+        removed |= removeBoxShadows(&child);
+    return removed;
+}
 } // namespace
 
 // What no output function of this exporter draws, reported with the layer
@@ -3951,6 +4012,10 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
         bool drawn = false;
         if (key == "DrSh") {
             drawn = type != QPsdAbstractLayerItem::Folder;
+        } else if (key == "OrGl") {
+            // outputOuterGlow() reports what it leaves out
+            drawn = model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Embed
+                && (type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape);
         } else if (key == "SoFi") {
             drawn = type != QPsdAbstractLayerItem::Folder;      // text: recoloured; reported where not normal
         } else if (key == "FrFX") {
@@ -3976,6 +4041,9 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
             }
         }
     }
+    // Photoshop 5 effects (lrFX without lfx2) are not in the list above
+    if (hasLegacyOuterGlow(item))
+        reportUnsupported(item, u"outer glow effect"_s);
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
 
@@ -3997,6 +4065,153 @@ void QPsdExporterFlutterPlugin::reportNoElement(const QModelIndex &index, const 
     // A hidden layer would not have painted anyway
     if (model()->layerHint(index).visible && item->isVisible())
         reportUnsupported(item, attribute);
+}
+
+bool QPsdExporterFlutterPlugin::isApartFromBackdrop(const QModelIndex &index) const
+{
+    // The layer's Opacity, or the PsdClipped around a clipped layer
+    if (displayOpacity(model()->layerItem(index))
+        || model()->guiLayerTreeItemModel()->clippingMaskIndex(model()->mapToSource(index)).isValid())
+        return true;
+    for (QModelIndex parent = index.parent(); parent.isValid(); parent = parent.parent()) {
+        const auto *folder = model()->layerItem(parent);
+        const auto info = folder->record().additionalLayerInformation();
+        const QByteArray divider = info.contains("lsct") ? "lsct" : "lsdk";
+        const auto mode = info.contains(divider)
+            ? info.value(divider).value<QPsdSectionDividerSetting>().key() : folder->record().blendMode();
+        // Photoshop composites the layers of any other group apart too
+        if (mode != QPsdBlend::PassThrough)
+            return false;
+        if (displayOpacity(folder) || !folder->layerMask().isNull())
+            return true;
+    }
+    return false;
+}
+
+bool QPsdExporterFlutterPlugin::isClippingBase(const QModelIndex &index) const
+{
+    const auto *guiModel = model()->guiLayerTreeItemModel();
+    // The layers clipped to it are the ones right above it
+    for (int row = index.row() - 1; row >= 0; --row) {
+        const QModelIndex above = index.siblingAtRow(row);
+        const QModelIndex base = guiModel->clippingMaskIndex(model()->mapToSource(above));
+        if (!base.isValid() || model()->mapFromSource(base) != index)
+            return false;
+        // An adjustment is clipped by its weight image instead
+        if (model()->layerItem(above)->type() != QPsdAbstractLayerItem::Adjustment)
+            return true;
+    }
+    return false;
+}
+
+// Outer Glow (OrGl): the alpha of the layer grown by the spread, softened over
+// the rest of the size, divided by the contour range, coloured, and blended
+// with the glow's own mode and opacity onto what lies below the layer. All of
+// it with PsdLayerEffect widgets while the app runs.
+// The softening is the Gaussian closest to Photoshop's soft edge, a box as
+// wide as the size applied twice (sigma = size / sqrt(6)).
+// Left out and reported: noise, jitter, a contour other than linear and the
+// technique Precise; a blend mode Flutter lacks, or one that cannot reach the
+// layers below (the glow is then drawn as normal); a Fill below 100 %, which
+// fades the drawn glow. The whole glow is left out where it would be wrong:
+// coloured by a gradient, on a layer with a blend mode (which would blend the
+// glow too), below clipped layers (which would show on the glow), when the
+// layer's transparency does not shape its effects, and on a shape with a layer
+// mask (which would cut the glow) or a vector mask density (which fills the
+// area around the shape).
+void QPsdExporterFlutterPlugin::outputOuterGlow(const QModelIndex &index, const Element &source, bool overElement,
+                                                Element *element, ImportData *imports) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!hasOuterGlow(item))
+        return;
+    const auto data = innerEffectDescriptor(item, "OrGl");
+    // The numbers of the file, which may be anything, within Photoshop's ranges
+    const auto number = [&data](const QByteArray &key, qreal low, qreal high, qreal defaultValue) {
+        const qreal v = innerEffectNumber(data, key, defaultValue);
+        return std::isfinite(v) ? std::clamp(v, low, high) : defaultValue;
+    };
+    const qreal opacity = number("Opct", 0, 100, 100) / 100;
+    if (opacity <= 0)
+        return;
+    const QPsdBlend::Mode layerMode = item->record().blendMode();
+    if ((data.contains("Grad") && !data.contains("Clr ")) || item->rect().isEmpty()
+        || !flutterBlendMode(layerMode).isEmpty() || shaderBlendMode(layerMode) >= 0
+        || isClippingBase(index) || !item->transparencyShapesLayer()
+        || (item->type() == QPsdAbstractLayerItem::Shape
+            && (!item->layerMask().isNull() || item->vectorMaskDensity() < 255))) {
+        reportUnsupported(item, u"outer glow effect"_s);
+        return;
+    }
+    if (innerEffectCurvedContour(data.value("TrnS")))
+        reportUnsupported(item, u"outer glow effect contour"_s);
+    if (number("Nose", 0, 100, 0) > 0)
+        reportUnsupported(item, u"outer glow effect noise"_s);
+    if (number("ShdN", 0, 100, 0) > 0)
+        reportUnsupported(item, u"outer glow effect jitter"_s);
+    if (data.value("GlwT").value<QPsdEnum>().value() == "PrBL")
+        reportUnsupported(item, u"outer glow effect technique precise"_s);
+    if (item->fillOpacity() < 1.0)
+        reportUnsupported(item, u"outer glow effect under fill opacity"_s);
+
+    QPsdBlend::Mode mode = QPsdBlend::from(data.value("Md  ").value<QPsdEnum>().value());
+    if (mode == QPsdBlend::Invalid)
+        mode = QPsdBlend::Screen;
+    const QString blend = flutterBlendMode(mode);
+    if (mode != QPsdBlend::Normal && (blend.isEmpty() || isApartFromBackdrop(index)))
+        reportUnsupported(item, u"outer glow effect blend mode %1"_s.arg(flutterBlendName(mode)));  // drawn as normal
+
+    QColor color = QtPsdGui::descriptorColor(data.value("Clr "));
+    if (!color.isValid())
+        color = QColor(255, 255, 190);  // Photoshop's default
+
+    const qreal w = item->rect().width() * horizontalScale;
+    const qreal h = item->rect().height() * verticalScale;
+    const qreal size = number("blur", 0, 250, 0) * unitScale;
+    const qreal spread = number("Ckmt", 0, 100, 0) / 100 * size;
+    const qreal range = number("Inpr", 1, 100, 50) / 100;
+    const qreal sigma = (size - spread) / std::sqrt(6.0);
+    const qreal pad = std::ceil(4 * sigma + spread + 2);
+    const qreal pw = w + 2 * pad;
+    const qreal ph = h + 2 * pad;
+
+    Element glow = flutterStack({ flutterSizedBox(pw, ph), flutterPositioned(pad, pad, w, h, source) });
+    QString filter;
+    if (sigma > 0)
+        filter = u"ui.ImageFilter.blur(sigmaX: %1, sigmaY: %1, tileMode: TileMode.decal)"_s.arg(dartDouble(sigma));
+    if (spread > 0) {
+        const QString dilate = u"ui.ImageFilter.dilate(radiusX: %1, radiusY: %1)"_s.arg(dartDouble(spread));
+        filter = filter.isEmpty() ? dilate
+                                  : u"ui.ImageFilter.compose(outer: %1, inner: %2)"_s.arg(filter, dilate);
+    }
+    if (!filter.isEmpty()) {
+        glow = flutterLayerEffect(glow);
+        glow.properties.insert("imageFilter"_L1, filter);
+    }
+    // The colour of the glow, and the alpha divided by the range
+    glow = flutterLayerEffect(glow);
+    glow.properties.insert("colorFilter"_L1,
+        u"const ColorFilter.matrix(<double>[0, 0, 0, 0, %1, 0, 0, 0, 0, %2, 0, 0, 0, 0, %3, 0, 0, 0, %4, 0])"_s
+            .arg(color.red()).arg(color.green()).arg(color.blue()).arg(dartDouble(1 / range)));
+    if (overElement) {
+        glow = flutterStack({ flutterSizedBox(pw, ph), flutterPositionedFill(glow),
+                              flutterPositioned(pad, pad, w, h, flutterBlend(u"BlendMode.dstOut"_s, source)) });
+    }
+    glow = flutterBlend(blend.isEmpty() ? u"BlendMode.srcOver"_s : blend, glow, opacity);
+    // The copies of an interactive shape in the glow must not take its taps
+    if (item->type() == QPsdAbstractLayerItem::Shape && model()->layerHint(index).interactive) {
+        Element ignore;
+        ignore.type = "IgnorePointer"_L1;
+        ignore.properties.insert("child"_L1, QVariant::fromValue(glow));
+        glow = ignore;
+    }
+
+    const Element positioned = flutterPositioned(-pad, -pad, pw, ph, glow);
+    const Element layer = flutterPositionedFill(*element);
+    *element = flutterStack(overElement ? QList<Element>{ layer, positioned } : QList<Element>{ positioned, layer }, true);
+    m_needsLayerEffectWidget = true;
+    imports->insert("package:flutter/rendering.dart"_L1);
+    imports->insert("dart:ui as ui"_L1);
 }
 
 bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
@@ -4036,6 +4251,13 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             outputShape(index, &element, imports, exports);
             outputPatternOverlay(item, &element, imports);
             outputShapeMasks(index, &element, imports, exports);
+            {
+                // The drop shadow is part of the shape's decoration, so the
+                // glow above it goes over the element
+                Element source = element;
+                const bool shadowed = removeBoxShadows(&source);
+                outputOuterGlow(index, source, shadowed, &element, imports);
+            }
             outputStrokeEffect(item, &element, imports, exports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
@@ -4050,7 +4272,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             // when satin or an inner glow goes on top
             if (item->satin().isEmpty() && item->innerGlow().isEmpty())
                 outputGradientOverlay(item, &element, imports);
-            outputRasterEffects(item, &element, imports);
+            outputRasterEffects(index, &element, imports);
             outputStrokeEffect(item, &element, imports, exports);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
@@ -4385,6 +4607,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 const auto &mergedLayers = indexMergeMap.values(index);
                 for (const auto &mergedIndex : mergedLayers) {
                     const auto *i = model()->layerItem(mergedIndex);
+                    if (hasOuterGlow(i) || hasLegacyOuterGlow(i))
+                        reportUnsupported(i, u"outer glow effect"_s);
                     switch (i->type()) {
                     case QPsdAbstractLayerItem::Text: {
                         Element textElem;
@@ -4473,6 +4697,9 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         default:
             break;
         }
+        // The box of a component has no room for it
+        if (hasOuterGlow(item) || hasLegacyOuterGlow(item))
+            reportUnsupported(item, u"outer glow effect"_s);
 
         Element base;
         bool isMaterial = false;

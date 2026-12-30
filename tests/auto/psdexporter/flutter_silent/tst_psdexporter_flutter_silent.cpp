@@ -50,20 +50,20 @@ void tst_PsdExporterFlutterSilent::initTestCase()
         { "SoCo", soco },
         { "vmsk", PD::rectangleVectorMask(rect) },
         { "lfx2", PD::effects({ { "IrSh", enabledEffect("IrSh") },
-                                { "ebbl", enabledEffect("ebbl") },
-                                { "OrGl", PD::outerGlow() } }) },
+                                { "ebbl", enabledEffect("ebbl") } }) },
     });
     m_psds.insert(u"shape"_s, PD::write(dir, u"flutter_silent_shape.psd"_s, { PD::pixelLayer(), shape },
                                          PD::mergedImage(), &error));
     QVERIFY2(!m_psds.value(u"shape"_s).isEmpty(), qPrintable(error));
 
-    // Text layer with a stroke effect and a satin effect
+    // Text layer with a stroke effect, a satin effect and an outer glow
     const QPointF origin(40, 100);
     const QRectF bounds(QPointF(0, -24), QPointF(120, 6));
     PD::Layer text = PD::makeLayer("Silent Text", bounds.translated(origin).toAlignedRect(), QColor(), {
         { "lyid", PD::layerId(PF::FeatureLayerId) },
         { "TySh", PD::typeTool(QString::fromLatin1(PF::TextContent), origin, bounds) },
-        { "lfx2", PD::effects({ { "FrFX", PD::stroke(Qt::red, 2.0) }, { "ChFX", enabledEffect("ChFX") } }) },
+        { "lfx2", PD::effects({ { "FrFX", PD::stroke(Qt::red, 2.0) }, { "ChFX", enabledEffect("ChFX") },
+                                { "OrGl", PD::outerGlow() } }) },
     });
     m_psds.insert(u"text"_s, PD::write(dir, u"flutter_silent_text.psd"_s, { PD::pixelLayer(), text },
                                         PD::mergedImage(), &error));
@@ -89,8 +89,8 @@ void tst_PsdExporterFlutterSilent::unsupportedAttribute_data()
 
     QTest::newRow("inner shadow") << u"shape"_s << u"Silent Shape"_s << u"inner shadow effect"_s << u"Container("_s << false;
     QTest::newRow("bevel") << u"shape"_s << u"Silent Shape"_s << u"bevel and emboss effect"_s << u"Container("_s << false;
-    QTest::newRow("outer glow") << u"shape"_s << u"Silent Shape"_s << u"outer glow effect"_s << u"Container("_s << false;
     QTest::newRow("text satin") << u"text"_s << u"Silent Text"_s << u"satin effect"_s << u"Text"_s << false;
+    QTest::newRow("text outer glow") << u"text"_s << u"Silent Text"_s << u"outer glow effect"_s << u"Text"_s << false;
     QTest::newRow("text stroke") << u"text"_s << u"Silent Text"_s << u"stroke effect"_s << u"Text"_s << false;
     QTest::newRow("pixel vector mask") << u"pixel"_s << u"Silent Pixel"_s << u"vector mask"_s << u"Image.asset("_s << true;
 }

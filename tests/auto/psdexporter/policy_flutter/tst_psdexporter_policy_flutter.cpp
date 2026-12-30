@@ -60,7 +60,7 @@ void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage_data()
         << QString() << u"PsdAdjustment\\("_s << QString() << QStringList{ pixelImage };
     QTest::newRow("effects shape keeps its box")
         << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
-        << u"outer glow effect"_s << u"left: 50,\\s*top: 50,\\s*width: 100"_s << QString() << QStringList{ pixelImage };
+        << QString() << u"left: 50,\\s*top: 50,\\s*width: 100"_s << QString() << QStringList{ pixelImage };
     QTest::newRow("stroked text keeps its text")
         << QString::fromLatin1(PF::TextStrokeId) << QString::fromLatin1(PF::TextLayerName)
         << u"stroke effect"_s << u"Text\\(\\s*\"Policy\""_s << QString() << QStringList{ pixelImage };
@@ -101,7 +101,7 @@ void tst_PsdExporterPolicyFlutter::keptReportedNoExtraImage()
 }
 
 // The solid fill (SoCo) of the effects shape is drawn natively: its colour is in the
-// Dart code and no "fill" attribute is reported (the outer glow is, see the rows above).
+// Dart code and no "fill" attribute is reported.
 void tst_PsdExporterPolicyFlutter::solidFillIsDrawn()
 {
     QTemporaryDir psdDir;
