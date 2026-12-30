@@ -135,12 +135,14 @@ void tst_QtQuickEffectsPolicy::effectsShape()
     QCOMPARE(out.images.size(), 1);
     QCOMPARE(out.qml.count(QRegularExpression(u"\\bImage\\s*\\{"_s)), 1);
 
-    // Both effects are reported with the layer name, once each
+    // The stroke is reported with the layer name, and so is the glow where
+    // no shader draws it (qtquick_outer_glow)
+    const bool drawsGlow = effectMode > 0;
     const QString layer = QString::fromLatin1(PolicyFixtures::EffectsShapeLayerName);
     QVERIFY(out.reported.contains(Unsupported{layer, u"stroke effect"_s}));
-    QVERIFY(out.reported.contains(Unsupported{layer, u"outer glow effect"_s}));
+    QCOMPARE(out.reported.contains(Unsupported{layer, u"outer glow effect"_s}), !drawsGlow);
     QVERIFY(out.reportFile.contains(layer + u"\tstroke effect\n"_s));
-    QVERIFY(out.reportFile.contains(layer + u"\touter glow effect\n"_s));
+    QCOMPARE(out.reportFile.contains(layer + u"\touter glow effect\n"_s), !drawsGlow);
     // Nothing is reported for the plain pixel layer
     for (const Unsupported &u : out.reported)
         QCOMPARE(u.layerName, layer);

@@ -58,6 +58,16 @@ protected:
             }
             m_needsBlendShader = false;
         }
+        // The outer glow shader
+        if (m_needsOuterGlowShader) {
+            QFile shader(":/qtquick/outerglow.frag.qsb"_L1);
+            if (shader.open(QIODevice::ReadOnly)) {
+                QFile output(dir.absoluteFilePath("outerglow.frag.qsb"_L1));
+                if (output.open(QIODevice::WriteOnly))
+                    output.write(shader.readAll());
+            }
+            m_needsOuterGlowShader = false;
+        }
         // The Dissolve blend mode shader
         if (m_needsDissolveShader) {
             QFile shader(":/qtquick/dissolve.frag.qsb"_L1);
