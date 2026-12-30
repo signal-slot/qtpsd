@@ -155,9 +155,10 @@ private:
                                           qreal opacity, ImportData *imports, ExportData *exports) const;
     // The pattern fill, pattern stroke and Pattern Overlay of a shape layer,
     // drawn natively with patternElement() around the element outputShape()
-    // produced
+    // produced. below goes under all of them: the drop shadow of a pattern
+    // fill
     void outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
-                             ImportData *imports, ExportData *exports) const;
+                             ImportData *imports, ExportData *exports, const std::optional<Element> &below) const;
     // The diamond gradient fill (GdFl Type Dmnd) of a shape layer, drawn
     // natively by PsdDiamondGradient (psd_diamond.dart and its fragment
     // shader) inside the shape's outline with the geometry qtpsd decodes;
@@ -2287,10 +2288,10 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         listDropShadow.append(QVariant::fromValue(effect));
     }
 
-    // The shape element is drawn over the diamond fill, so its shadow goes
-    // into an element of its own below the fill
-    std::optional<Element> diamondShadow;
-    if (diamondFill && !listDropShadow.isEmpty()) {
+    // The shape element is drawn over a diamond or pattern fill, so its shadow
+    // goes into an element of its own below the fill
+    std::optional<Element> fillShadow;
+    if ((diamondFill || patternFill) && !listDropShadow.isEmpty()) {
         Element shadowDecoration;
         shadowDecoration.type = decorationElement.type;
         if (decorationElement.type == "ShapeDecoration"_L1) {
@@ -2304,9 +2305,9 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
                 shadowDecoration.properties.insert("borderRadius"_L1, decorationElement.properties.value("borderRadius"_L1));
             shadowDecoration.properties.insert("boxShadow"_L1, listDropShadow);
         }
-        diamondShadow.emplace();
-        diamondShadow->type = "Container"_L1;
-        diamondShadow->properties.insert("decoration"_L1, QVariant::fromValue(shadowDecoration));
+        fillShadow.emplace();
+        fillShadow->type = "Container"_L1;
+        fillShadow->properties.insert("decoration"_L1, QVariant::fromValue(shadowDecoration));
         listDropShadow.clear();
     }
 
@@ -2344,7 +2345,9 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         }
     } else {
         if (!listDropShadow.isEmpty()) {
-            decorationElement.properties.insert("boxShadow"_L1, listDropShadow);
+            // ShapeDecoration and BoxDecoration name the list differently
+            decorationElement.properties.insert(decorationElement.type == "ShapeDecoration"_L1
+                                                    ? "shadows"_L1 : "boxShadow"_L1, listDropShadow);
         }
         containerElement.properties.insert("decoration"_L1, QVariant::fromValue(decorationElement));
 
@@ -2361,15 +2364,16 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             positioned.properties.insert("child"_L1, QVariant::fromValue(child));
             stack.children.append(positioned);
         };
-        if (diamondShadow)
-            append(*diamondShadow);
+        if (fillShadow)
+            append(*fillShadow);
         append(*diamondFill);
         append(*element);
         *element = stack;
     }
     if (gradientStroke)
         outputGradientStroke(shape, element, imports, exports);
-    outputShapePatterns(shape, patternFill, patternStroke, element, imports, exports);
+    outputShapePatterns(shape, patternFill, patternStroke, element, imports, exports,
+                        patternFill ? fillShadow : std::nullopt);
 
     return true;
 }
@@ -2636,7 +2640,8 @@ std::optional<QPsdExporterFlutterPlugin::Element> QPsdExporterFlutterPlugin::pat
 }
 
 void QPsdExporterFlutterPlugin::outputShapePatterns(const QPsdShapeLayerItem *shape, bool fill, bool stroke, Element *element,
-                                                    ImportData *imports, ExportData *exports) const
+                                                    ImportData *imports, ExportData *exports,
+                                                    const std::optional<Element> &below) const
 {
     const QPsdPatternFill *overlay = patternOverlayImage(shape).isNull() ? nullptr : shape->patternFill();
     if (!fill && !stroke && !overlay)
@@ -2660,8 +2665,11 @@ void QPsdExporterFlutterPlugin::outputShapePatterns(const QPsdShapeLayerItem *sh
         return positioned;
     };
     QList<Element> layers;
+    if (below)
+        layers.append(filled(*below));
     if (fill) {
-        // Under the shape element (its Border, shadow and interaction)
+        // Under the shape element (its Border and interaction), over its
+        // shadow (below)
         const auto widget = patternElement(shape, shape->vscgPatternId(), shape->vscgPatternScale(),
                                            shape->vscgPatternAngle(), QPointF(), outline, 0, 2, 1.0,
                                            imports, exports);
