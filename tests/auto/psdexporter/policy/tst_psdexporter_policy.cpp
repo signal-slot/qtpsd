@@ -274,9 +274,11 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // stroke effect natively (react-native-svg), LVGL as the object's
         // outline, which leaves the outer glow of that shape without a
         // native construct. QtQuick (EffectMaker) draws Dissolve with a
-        // shader; NoGPU and Qt for MCUs cannot.
+        // shader, and so the outer glow (qtquick_outer_glow); NoGPU and Qt
+        // for MCUs cannot.
         if (e != PA::Flutter) {
-            add(e, PF::EffectsShapeId, u"outer glow effect"_s);
+            if (e != PA::QtQuick)
+                add(e, PF::EffectsShapeId, u"outer glow effect"_s);
             if (e != PA::ReactNative && e != PA::LVGL)
                 add(e, PF::EffectsShapeId, u"stroke effect"_s);
             if (e != PA::QtQuick)

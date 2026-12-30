@@ -503,11 +503,9 @@ void tst_QtQuickNoRasterize::knownOmissionsAreReported_data()
             << QString::fromLatin1(file) << noGpu << QString::fromLatin1(layer)
             << QString::fromLatin1(attribute);
     };
-    // Outer glow is omitted in both modes on this file; the gradient overlay
-    // is drawn outside NoGPU.
-    for (bool noGpu : { false, true }) {
-        row("effect/outer_glow.psd", noGpu, "Outer Glow Layer", "outer glow effect");
-    }
+    // Outer glow and gradient overlay on these files are drawn outside NoGPU,
+    // so only NoGPU omits and reports them.
+    row("effect/outer_glow.psd", true, "Outer Glow Layer", "outer glow effect");
     row("effect/gradient_overlay.psd", true, "Gradient Overlay Target", "gradient overlay effect");
     // Drawn natively with a shader (satin, inner glow, Dissolve) or a tiled
     // ShaderEffectSource (pattern paint) outside NoGPU, so only NoGPU omits
