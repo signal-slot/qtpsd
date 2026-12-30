@@ -236,6 +236,23 @@ Layer glowingLayer(const QVariant &fx, QPsdBlend::Mode mode = QPsdBlend::Normal,
                      { { "lyid", layerId(PF::FeatureLayerId) }, { "lfx2", fx } }, mode, opacity);
 }
 
+// With a fill opacity (iOpa)
+Layer filled(Layer layer, quint8 fill)
+{
+    auto info = layer.record.additionalLayerInformation();
+    info.insert("iOpa", QVariant::fromValue(fill));
+    layer.record.setAdditionalLayerInformation(info);
+    return layer;
+}
+
+// A white vector shape with the effects
+Layer glowingShape(const QVariant &fx)
+{
+    return makeLayer(Glowing, PF::FeatureRect, QColor(), {
+        { "lyid", layerId(2) }, { "lfx2", fx }, { "vmsk", rectangleVectorMask(PF::FeatureRect) },
+        { "SoCo", var(descriptor("null", { { "Clr ", rgb(Qt::white) } })) } });
+}
+
 QList<Layer> group(const QByteArray &name, QHash<QByteArray, QVariant> info, const QList<Layer> &children,
                    QPsdBlend::Mode mode, quint8 opacity = 255)
 {
@@ -280,9 +297,16 @@ private slots:
     void reports();
     void clippedLayer();
     void hints();
+    void touchAreaFillOpacity_data();
+    void touchAreaFillOpacity();
+    void fillFadedImage_data();
+    void fillFadedImage();
+    void shadowedShapeFillOpacity_data();
+    void shadowedShapeFillOpacity();
     void scenes_data();
     void scenes();
     void soft();
+    void rotatedText_data();
     void rotatedText();
 
 private:
@@ -516,6 +540,102 @@ void tst_QtQuickOuterGlow::hints()
         QVERIFY(channelDistance(rendered.pixel(InGlow), screened(Backdrop, GlowColor).rgb()) <= 2);
 }
 
+void tst_QtQuickOuterGlow::touchAreaFillOpacity_data()
+{
+    QTest::addColumn<int>("fill");
+    QTest::newRow("fill 0") << 0;
+    QTest::newRow("fill 128") << 128;
+}
+
+// The element in a touch area fades once, its glow not at all
+void tst_QtQuickOuterGlow::touchAreaFillOpacity()
+{
+    QFETCH(int, fill);
+    const QString name = u"touchfill%1"_s.arg(fill);
+    const QString psd = writeFixture(name, { filled(glowingLayer(glowEffects()), fill) });
+    Hint touch;
+    touch.type = Hint::Embed;
+    touch.id = u"touch"_s;
+    touch.baseElement = Hint::TouchArea;
+    const Export e = exportQtQuick(psd, m_out.filePath(name), 2, QLatin1StringView(Glowing), touch);
+    QVERIFY(e.ok);
+    QCOMPARE(e.reported, QStringList());
+    QString reason;
+    bool software = false;
+    const QImage rendered = render(e, QSize(PF::CanvasWidth, PF::CanvasHeight), &reason, &software);
+    if (rendered.isNull())
+        QSKIP(qPrintable(reason));
+    QVERIFY(channelDistance(rendered.pixel(Center), mixed(Backdrop, Qt::white, fill / 255.0).rgb()) <= 2);
+    if (!software)
+        QVERIFY(channelDistance(rendered.pixel(InGlow), screened(Backdrop, GlowColor).rgb()) <= 2);
+}
+
+void tst_QtQuickOuterGlow::fillFadedImage_data()
+{
+    QTest::addColumn<int>("fill");
+    QTest::addColumn<QByteArray>("key");
+    QTest::addColumn<QVariant>("effect");
+    const QVariant overlay = var(descriptor("SoFi", {
+        { "enab", true }, { "present", true }, { "showInDialog", true },
+        { "Md  ", enumValue("BlnM", "Nrml") }, { "Opct", pct(100) }, { "Clr ", rgb(Qt::red) } }));
+    for (const int fill : { 0, 128 }) {
+        const QByteArray suffix = " fill " + QByteArray::number(fill);
+        QTest::newRow(("drop shadow" + suffix).constData()) << fill << "DrSh"_ba << dropShadow();
+        QTest::newRow(("stroke" + suffix).constData()) << fill << "FrFX"_ba << stroke(Qt::red, 4.0);
+        QTest::newRow(("color overlay" + suffix).constData()) << fill << "SoFi"_ba << overlay;
+    }
+}
+
+// The picture of an image layer with these effects has the fill opacity in
+// its alpha, so the glow is left out and reported. The rest is exported as
+// for the layer without a glow: its drop shadow does not move or change.
+void tst_QtQuickOuterGlow::fillFadedImage()
+{
+    QFETCH(int, fill);
+    QFETCH(QByteArray, key);
+    QFETCH(QVariant, effect);
+    const QString name = u"faded_%1%2"_s.arg(QLatin1StringView(key)).arg(fill);
+    const auto exported = [&](const QString &suffix, const QVariant &fx, quint8 fillOpacity) {
+        return exportQtQuick(writeFixture(name + suffix, { filled(glowingLayer(fx), fillOpacity) }),
+                             m_out.filePath(name + suffix));
+    };
+    const QVariant both = effects({ { "OrGl", glowDescriptor() }, { key, effect } });
+    const Export plain = exported(u"_plain"_s, effects({ { key, effect } }), fill);
+    const Export e = exported(u"_glow"_s, both, fill);
+    QVERIFY(plain.ok && e.ok);
+    QCOMPARE(e.qml, plain.qml);
+    QCOMPARE(e.reported.count(glowReport()), 1);
+    QCOMPARE(e.reported.size(), plain.reported.size() + 1);
+    // At the full fill opacity the glow is drawn
+    const Export full = exported(u"_full"_s, both, 255);
+    QVERIFY(full.ok);
+    QVERIFY(full.qml.contains(u"outerglow.frag.qsb"_s));
+    QCOMPARE(full.reported.count(glowReport()), 0);
+}
+
+void tst_QtQuickOuterGlow::shadowedShapeFillOpacity_data()
+{
+    touchAreaFillOpacity_data();
+}
+
+// A shape has no picture: its glow and its drop shadow ignore the fill opacity
+void tst_QtQuickOuterGlow::shadowedShapeFillOpacity()
+{
+    QFETCH(int, fill);
+    const QString name = u"shadowedshape%1"_s.arg(fill);
+    const Export e = exportQtQuick(writeFixture(name, { filled(glowingShape(effects({
+        { "OrGl", glowDescriptor() }, { "DrSh", dropShadow() } })), fill) }), m_out.filePath(name));
+    QVERIFY(e.ok);
+    QCOMPARE(e.reported, QStringList());
+    QString reason;
+    bool software = false;
+    const QImage rendered = render(e, QSize(PF::CanvasWidth, PF::CanvasHeight), &reason, &software);
+    if (rendered.isNull() || software)
+        QSKIP("the shader does not run here");
+    QVERIFY(channelDistance(rendered.pixel(InGlow), screened(Backdrop, GlowColor).rgb()) <= 2);
+    QVERIFY(channelDistance(rendered.pixel(PF::FeatureRect.right() + 20, Center.y()), qRgb(0, 0, 0)) <= 2);
+}
+
 using Scene = QList<Layer>;
 Q_DECLARE_METATYPE(Scene)
 
@@ -548,10 +668,32 @@ void tst_QtQuickOuterGlow::scenes_data()
     QTest::newRow("blended layer") << Scene { glowingLayer(glowEffects(), QPsdBlend::Multiply) }
                                    << screen << Backdrop << Backdrop << none << false;
 
+    // The fill opacity fades the layer's pixels, not the glow, and the glow
+    // stays knocked out where the layer covers it
+    const Layer content = makeLayer("Child", PF::FeatureRect, Qt::white, { { "lyid", layerId(32) } });
+    for (const int fill : { 0, 128 }) {
+        const auto row = [fill](const char *kind) {
+            return QByteArray(kind) + " fill " + QByteArray::number(fill);
+        };
+        const QColor faded = mixed(Backdrop, white, fill / 255.0);
+        QTest::newRow(row("image").constData())
+            << Scene { filled(glowingLayer(glowEffects()), fill) } << screen << Backdrop << faded << none << true;
+        QTest::newRow(row("Normal glow").constData())
+            << Scene { filled(glowingLayer(glowEffects({ .mode = "Nrml" })), fill) }
+            << GlowColor << Backdrop << faded << none << true;
+        QTest::newRow(row("opacity and").constData())
+            << Scene { filled(glowingLayer(glowEffects(), QPsdBlend::Normal, 128), fill) }
+            << mixed(Backdrop, screen, half) << Backdrop << mixed(Backdrop, faded, half) << none << true;
+        QTest::newRow(row("shape").constData())
+            << Scene { filled(glowingShape(glowEffects()), fill) } << screen << Backdrop << faded << none << true;
+        QTest::newRow(row("group").constData())
+            << group(Glowing, { { "lfx2", glowEffects() }, { "iOpa", QVariant::fromValue(quint8(fill)) } },
+                     { content }, QPsdBlend::Normal)
+            << screen << Backdrop << faded << none << true;
+    }
+
     // A vector shape, and an image layer with a vector mask
-    QTest::newRow("shape") << Scene { makeLayer(Glowing, PF::FeatureRect, QColor(), {
-        { "lyid", layerId(2) }, { "lfx2", glowEffects() }, { "vmsk", rectangleVectorMask(PF::FeatureRect) },
-        { "SoCo", var(descriptor("null", { { "Clr ", rgb(Qt::white) } })) } }) }
+    QTest::newRow("shape") << Scene { glowingShape(glowEffects()) }
                            << screen << Backdrop << white << none << true;
     QTest::newRow("vector mask") << Scene { makeLayer(Glowing, QRect(10, 50, 140, 100), Qt::white, {
         { "lyid", layerId(2) }, { "lfx2", glowEffects() }, { "vmsk", rectangleVectorMask(PF::FeatureRect) } }) }
@@ -666,42 +808,58 @@ void tst_QtQuickOuterGlow::soft()
     QVERIFY(channelDistance(rendered.pixel(r.right() + 32, Center.y()), Backdrop.rgb()) <= 1);
 }
 
-// The glow follows rotated text, out of its unrotated box
+void tst_QtQuickOuterGlow::rotatedText_data()
+{
+    QTest::addColumn<int>("fill");
+    QTest::newRow("fill 255") << 255;
+    QTest::newRow("fill 128") << 128;
+    QTest::newRow("fill 0") << 0;
+}
+
+// The glow follows rotated text, out of its unrotated box, whatever the fill
+// opacity of the text
 void tst_QtQuickOuterGlow::rotatedText()
 {
+    QFETCH(int, fill);
     const QRectF bounds(QPointF(0, -24), QPointF(120, 6));
     auto tysh = typeTool(QString::fromLatin1(PF::TextContent), QPointF(), bounds).value<QPsdTypeToolObjectSetting>();
     const double c = qCos(qDegreesToRadians(60.0));
     const double s = qSin(qDegreesToRadians(60.0));
     tysh.setTransform({ c, s, -s, c, 90.0, 60.0 }); // reads downwards
     const QRect rect(84, 55, 70, 90);
-    const QString psd = writeFixture(u"rotated"_s, { makeLayer(Glowing, rect, QColor(), {
+    const Layer text = makeLayer(Glowing, rect, QColor(), {
         { "lyid", layerId(2) }, { "lfx2", glowEffects({ .mode = "Nrml" }) },
-        { "TySh", QVariant::fromValue(tysh) } }) });
-    const Export e = exportQtQuick(psd, m_out.filePath(u"rotated"_s));
-    QVERIFY(e.ok);
-    QCOMPARE(e.reported, QStringList());
-    QString reason;
-    bool software = false;
-    const QImage rendered = render(e, QSize(PF::CanvasWidth, PF::CanvasHeight), &reason, &software);
-    if (rendered.isNull() || software)
-        QSKIP("the shader does not run here");
-    const auto extent = [&](const std::function<bool(QRgb)> &match) {
+        { "TySh", QVariant::fromValue(tysh) } });
+    // The ink is looked up at the full fill opacity
+    QImage opaque;
+    QImage rendered;
+    for (const auto &[image, opacity] : { std::pair(&opaque, 255), std::pair(&rendered, fill) }) {
+        const QString name = u"rotated%1_%2"_s.arg(fill).arg(opacity);
+        const Export e = exportQtQuick(writeFixture(name, { filled(text, opacity) }), m_out.filePath(name));
+        QVERIFY(e.ok);
+        QCOMPARE(e.reported, QStringList());
+        QString reason;
+        bool software = false;
+        *image = render(e, QSize(PF::CanvasWidth, PF::CanvasHeight), &reason, &software);
+        if (image->isNull() || software)
+            QSKIP("the shader does not run here");
+    }
+    const auto extent = [](const QImage &image, const std::function<bool(QRgb)> &match) {
         QRect box;
-        for (int y = 0; y < rendered.height(); ++y) {
-            for (int x = 0; x < rendered.width(); ++x) {
-                if (match(rendered.pixel(x, y)))
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                if (match(image.pixel(x, y)))
                     box |= QRect(x, y, 1, 1);
             }
         }
         return box;
     };
-    const QRect ink = extent([](QRgb p) { return channelDistance(p, qRgb(20, 60, 220)) <= 40; });
-    const QRect glow = extent([](QRgb p) { return channelDistance(p, GlowColor.rgb()) <= 2; });
+    const QRect ink = extent(opaque, [](QRgb p) { return channelDistance(p, qRgb(20, 60, 220)) <= 40; });
+    const QRect glow = extent(rendered, [](QRgb p) { return channelDistance(p, GlowColor.rgb()) <= 2; });
     qInfo() << "ink" << ink << "glow" << glow;
     if (ink.isEmpty())
         QSKIP("no font to draw the text with");
-    QVERIFY2(ink.height() > ink.width(), qPrintable(e.qml.right(1800)));
+    QVERIFY(ink.height() > ink.width());
     const QRect expected = ink.adjusted(-10, -10, 10, 10);
     for (int d : { glow.left() - expected.left(), glow.top() - expected.top(),
                    glow.right() - expected.right(), glow.bottom() - expected.bottom() })
