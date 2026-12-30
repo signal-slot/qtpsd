@@ -66,7 +66,9 @@ Capture tools (environment variables; see tools/slint_capture/README.md):
                           (qtquick/flutter need their tools and an X display).
                           A capture that is one uniform colour (e.g. grabbed before the
                           scene rendered) is repeated serially with a longer delay after
-                          the parallel captures; this needs ImageMagick.
+                          the parallel captures; this needs ImageMagick. The retry
+                          is skipped (and counted) when the Image Data is itself one
+                          colour and the capture has that colour.
   REACTNATIVE_CAPTURE_HOME  Toolchain of scripts/reactnative2png.sh (node, react-native-web,
                           chrome-headless-shell). Default: <deps>/reactnative_capture,
                           installed by tools/reactnative_capture/prepare.sh when missing.
@@ -415,16 +417,57 @@ is_uniform() {
   command -v magick >/dev/null 2>&1 && identify=(magick identify)
   [[ "$(MAGICK_CONFIGURE_PATH="${out_dir}/magick" "${identify[@]}" -format '%k' "$1" 2>/dev/null)" == "1" ]]
 }
+# uniform_rgb <png>: prints "R G B" (0..255) when the image is one opaque colour; fails
+# when it is not, is not opaque or cannot be read.
+uniform_rgb() {
+  local -a identify=(identify)
+  command -v magick >/dev/null 2>&1 && identify=(magick identify)
+  local info k opaque r g b
+  info="$(MAGICK_CONFIGURE_PATH="${out_dir}/magick" "${identify[@]}" \
+    -format '%k %[opaque] %[fx:round(255*p{0,0}.r)] %[fx:round(255*p{0,0}.g)] %[fx:round(255*p{0,0}.b)]' \
+    "$1" 2>/dev/null)" || return 1
+  read -r k opaque r g b <<< "${info}"
+  [[ "${k}" == "1" && "${opaque,,}" == "true" && -n "${b}" ]] || return 1
+  echo "${r} ${g} ${b}"
+}
+# matches_composite <capture png> <Image Data png>: true when both are one opaque colour and
+# each channel differs by at most 2 of 255 (rounding in colour conversion and rendering;
+# far below what the score counts as a visible difference). The Image Data PNG is qtpsd's
+# decode of the merged composite that the scores are computed against; when it is missing
+# (e.g. a 32-bit file with a blank composite) or not opaque (also what is written when the
+# Image Data cannot be decoded), this is false and the capture is retried.
+matches_composite() {
+  local capture composite i
+  capture="$(uniform_rgb "$1")" || return 1
+  composite="$(uniform_rgb "$2")" || return 1
+  local -a a b
+  read -r -a a <<< "${capture}"
+  read -r -a b <<< "${composite}"
+  for i in 0 1 2; do
+    (( a[i] - b[i] <= 2 && b[i] - a[i] <= 2 )) || return 1
+  done
+}
 # retry_uniform <exporter>: a capture can be grabbed before a multi-pass effect chain has rendered.
 # Repeat the uniform captures one at a time with a longer delay. The repeated capture replaces the
 # first one only when it is not uniform; otherwise the score stays (real defect or uniform document).
+# Documents that really are that one colour (matches_composite) are not repeated.
 retry_uniform() {
   local e="$1" f rel png log result
   local list="${out_dir}/logs/uniform_${e}.txt"
   [[ -s "${list}" ]] || return 0
-  local -a cap_cmd files
+  local -a cap_cmd files=()
   eval "cap_cmd=(${CMD_STR})"
-  mapfile -t files < <(LC_ALL=C sort "${list}")
+  local skipped=0
+  while IFS= read -r f; do
+    rel="${f%.*}"
+    if matches_composite "${images}/${e}/${source_id}/${rel}.png" "${images}/imagedata/${source_id}/${rel}.png"; then
+      skipped=$((skipped + 1))
+    else
+      files+=("${f}")
+    fi
+  done < <(LC_ALL=C sort "${list}")
+  echo "== uniform ${e} capture(s): ${skipped} retries skipped (same colour as the uniform Image Data) =="
+  (( ${#files[@]} )) || return 0
   echo "== retrying ${#files[@]} uniform ${e} capture(s) serially =="
   for f in "${files[@]}"; do
     rel="${f%.*}"
