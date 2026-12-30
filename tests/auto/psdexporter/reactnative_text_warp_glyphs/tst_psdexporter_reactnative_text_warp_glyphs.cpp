@@ -9,6 +9,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QFontDatabase>
+#include <QtGui/QRawFont>
 #include <QtGui/QTransform>
 #include <QtPsdGui/QPsdTextLayerItem>
 #include <QtPsdGui/qpsdtextwarp.h>
@@ -221,6 +222,13 @@ void tst_ReactNativeTextWarpGlyphs::placement()
     const auto warped = [&](const QPointF &p) { return toDocument.map(warp.map(p)); };
     constexpr int samples = 2000;
     const qreal fontSize = text->runs().first().font.pointSizeF();
+    // How far the origin of a glyph may be off the baseline grows with the
+    // width of its cell. Text faces (Roboto, DejaVu Sans) stay below 0.15 em.
+    // On a host without any font (offscreen Windows) Qt has only its box
+    // engine, which has no font tables and whose every glyph is a full em
+    // wide: up to 0.263 em (text_warp/shellupper.psd).
+    const bool boxEngine = QRawFont::fromFont(text->runs().first().font).fontTable("name").isEmpty();
+    const qreal tolerance = fontSize * (boxEngine ? 0.3 : 0.2);
     qreal previousX = box.left() - 1;
     bool differ = false;
     for (qsizetype i = 0; i < matrices.size(); ++i) {
@@ -240,7 +248,7 @@ void tst_ReactNativeTextWarpGlyphs::placement()
                 bestX = x;
             }
         }
-        QVERIFY2(best < fontSize * 0.2, qPrintable(u"glyph %1 is %2 px off the warped baseline"_s.arg(i).arg(best)));
+        QVERIFY2(best < tolerance, qPrintable(u"glyph %1 is %2 px off the warped baseline"_s.arg(i).arg(best)));
         // ... in reading order
         QVERIFY2(bestX > previousX, qPrintable(u"glyph %1 is not after glyph %2 on the baseline"_s.arg(i).arg(i - 1)));
         previousX = bestX;
