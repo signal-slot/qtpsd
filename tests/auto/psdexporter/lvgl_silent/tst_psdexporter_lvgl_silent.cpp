@@ -209,6 +209,8 @@ private slots:
     void textTracking();
     void textLeading();
     void keptLayersReportNothing();
+    void flatColorEffects_data();
+    void flatColorEffects();
 
 private:
     // Exports a PSD and checks what every case shares: the layer is still in
@@ -281,6 +283,165 @@ void tst_PsdExporterLvglSilent::keptLayersReportNothing()
     const QString psd = writeText(dir.path(), 0.0, 0.0, false);
     QVERIFY(!psd.isEmpty());
     exportAndCheck(psd, u"tracking"_s, false);
+}
+
+// A color overlay and a center inner glow over a
+// layer of one flat color are drawn in the color Photoshop's blend gives;
+// over any other layer, or where something else is painted between them, they
+// stay reported.
+void tst_PsdExporterLvglSilent::flatColorEffects_data()
+{
+    QTest::addColumn<QString>("kind");      // shape, image or uneven (an image of two colors)
+    QTest::addColumn<QByteArray>("overlay"); // blend mode of a (255,0,128) 80% color overlay, empty for none
+    QTest::addColumn<QByteArray>("glow");   // blend mode of a (255,255,200) 80% center glow, empty for none
+    QTest::addColumn<QString>("variation"); // what else differs
+    QTest::addColumn<QString>("color");     // the shape's bg_color, the image's recolor; empty for none
+    QTest::addColumn<QString>("glowColor"); // empty: not drawn
+    QTest::addColumn<QStringList>("reported");
+    const QByteArray none;
+    const QString plain;
+    const QStringList overlayOmitted { u"color overlay effect"_s };
+    const QStringList glowOmitted { u"inner glow effect"_s };
+    const QStringList bothOmitted = overlayOmitted + glowOmitted;
+    const QString fill = u"2850c8"_s; // EffectsShapeFillColor (40,80,200)
+
+    // A shape's bg_color has the overlay's opacity mixed in
+    QTest::newRow("shape normal") << u"shape"_s << "Nrml"_ba << none << plain << u"d4108e"_s << QString() << QStringList();
+    QTest::newRow("shape multiply") << u"shape"_s << "Mltp"_ba << none << plain << u"281078"_s << QString() << QStringList();
+    QTest::newRow("shape overlay") << u"shape"_s << "Ovrl"_ba << none << plain << u"4810c8"_s << QString() << QStringList();
+    // An image is recolored to the same color
+    QTest::newRow("image multiply") << u"image"_s << "Mltp"_ba << none << plain << u"281078"_s << QString() << QStringList();
+    QTest::newRow("image overlay") << u"image"_s << "Ovrl"_ba << none << plain << u"4810c8"_s << QString() << QStringList();
+    // The glow over the flat color, and over the flat color with its overlay
+    QTest::newRow("shape glow screen") << u"shape"_s << none << "Scrn"_ba << plain << fill << u"fffff3"_s << QStringList();
+    QTest::newRow("image glow multiply") << u"image"_s << none << "Mltp"_ba << plain << QString() << u"28509d"_s << QStringList();
+    QTest::newRow("image overlay and glow") << u"image"_s << "Mltp"_ba << "Mltp"_ba << plain
+                                            << u"281078"_s << u"28105e"_s << QStringList();
+    QTest::newRow("glow layer opacity") << u"image"_s << none << "Scrn"_ba << u"layer opacity"_s
+                                        << QString() << u"fffff3"_s << QStringList();
+
+    QTest::newRow("uneven image") << u"uneven"_s << "Ovrl"_ba << "Scrn"_ba << plain << QString() << QString() << bothOmitted;
+    QTest::newRow("hue overlay") << u"shape"_s << "H   "_ba << none << plain << fill << QString() << overlayOmitted;
+    // Modes without a formula known to be Photoshop's, or faded in their own way
+    QTest::newRow("soft light overlay") << u"shape"_s << "SftL"_ba << none << plain << fill << QString() << overlayOmitted;
+    QTest::newRow("difference overlay") << u"image"_s << "Dfrn"_ba << none << plain << QString() << QString() << overlayOmitted;
+    QTest::newRow("linear dodge glow") << u"image"_s << none << "linearDodge"_ba << plain << QString() << QString() << glowOmitted;
+    // (|40 - 255|, 80, |200 - 128|)
+    QTest::newRow("full difference overlay") << u"image"_s << "Dfrn"_ba << none << u"full overlay"_s
+                                             << u"d75048"_s << QString() << QStringList();
+    QTest::newRow("glow over omitted overlay") << u"image"_s << "H   "_ba << "Scrn"_ba << plain
+                                               << QString() << QString() << bothOmitted;
+    QTest::newRow("fill opacity") << u"image"_s << "Ovrl"_ba << "Scrn"_ba << u"fill opacity"_s
+                                  << QString() << QString() << bothOmitted;
+    QTest::newRow("multiply layer") << u"image"_s << "Ovrl"_ba << "Scrn"_ba << u"layer blend"_s
+                                    << QString() << QString() << bothOmitted;
+    QTest::newRow("precise glow") << u"image"_s << none << "Scrn"_ba << u"precise"_s << QString() << QString() << glowOmitted;
+    QTest::newRow("choked glow") << u"image"_s << none << "Scrn"_ba << u"choke"_s << QString() << QString() << glowOmitted;
+    // The range is calibrated at 100% only: drawn, the difference reported
+    QTest::newRow("glow range 50") << u"image"_s << none << "Scrn"_ba << u"range"_s << QString() << u"fffff3"_s
+                                   << QStringList { u"inner glow effect contour"_s };
+    QTest::newRow("edge glow") << u"image"_s << none << "Scrn"_ba << u"edge"_s << QString() << QString() << glowOmitted;
+    QTest::newRow("glow over satin") << u"image"_s << none << "Scrn"_ba << u"satin"_s
+                                     << QString() << QString() << glowOmitted + QStringList { u"satin effect"_s };
+}
+
+void tst_PsdExporterLvglSilent::flatColorEffects()
+{
+    using namespace PF::detail;
+    QFETCH(QString, kind);
+    QFETCH(QByteArray, overlay);
+    QFETCH(QByteArray, glow);
+    QFETCH(QString, variation);
+    QFETCH(QString, color);
+    QFETCH(QString, glowColor);
+    QFETCH(QStringList, reported);
+
+    PF::detail::Items fx;
+    if (!overlay.isEmpty())
+        fx.append({ "SoFi", var(descriptor("SoFi", {
+            { "enab", true },
+            { "Md  ", enumValue("BlnM", overlay) },
+            { "Opct", unitFloat("#Prc", variation == "full overlay"_L1 ? 100.0 : 80.0) },
+            { "Clr ", rgb(QColor(255, 0, 128)) },
+        })) });
+    if (!glow.isEmpty())
+        fx.append({ "IrGl", var(descriptor("IrGl", {
+            { "enab", true },
+            { "Md  ", enumValue("BlnM", glow) },
+            { "Clr ", rgb(QColor(255, 255, 200)) },
+            { "Opct", unitFloat("#Prc", 80.0) },
+            { "GlwT", enumValue("BETE", variation == "precise"_L1 ? "PrBL" : "SfBL") },
+            { "Ckmt", unitFloat("#Pxl", variation == "choke"_L1 ? 40.0 : 0.0) },
+            { "blur", unitFloat("#Pxl", 10.0) },
+            { "Inpr", unitFloat("#Prc", variation == "range"_L1 ? 50.0 : 100.0) },
+            { "glwS", enumValue("IGSr", variation == "edge"_L1 ? "SrcE" : "SrcC") },
+        })) });
+    if (variation == "satin"_L1)
+        fx.append({ "ChFX", var(descriptor("ChFX", {
+            { "enab", true },
+            { "Md  ", enumValue("BlnM", "Mltp") },
+            { "Clr ", rgb(Qt::black) },
+            { "Opct", unitFloat("#Prc", 50.0) },
+            { "Invr", false },
+            { "lagl", unitFloat("#Ang", 19.0) },
+            { "Dstn", unitFloat("#Pxl", 11.0) },
+            { "blur", unitFloat("#Pxl", 14.0) },
+        })) });
+    QHash<QByteArray, QVariant> ali {
+        { "lyid", layerId(PF::FeatureLayerId) },
+        { "lfx2", effects(fx) },
+    };
+    if (kind == "shape"_L1) {
+        ali.insert("SoCo", var(descriptor("null", { { "Clr ", rgb(PF::EffectsShapeFillColor) } })));
+        ali.insert("vmsk", rectangleVectorMask(PF::FeatureRect));
+    }
+    if (variation == "fill opacity"_L1)
+        ali.insert("iOpa", QVariant::fromValue(quint8(128)));
+    Layer layer = makeLayer(FeatureName, PF::FeatureRect, kind == "shape"_L1 ? QColor() : PF::EffectsShapeFillColor, ali,
+                            variation == "layer blend"_L1 ? QPsdBlend::Multiply : QPsdBlend::Normal,
+                            variation == "layer opacity"_L1 ? 128 : 255);
+    if (kind == "uneven"_L1) {
+        QByteArray red(qsizetype(PF::FeatureRect.width()) * PF::FeatureRect.height(), char(PF::EffectsShapeFillColor.red()));
+        red[0] = char(PF::EffectsShapeFillColor.red() + 1);
+        layer.channels.setChannelData(QPsdChannelInfo::Red, red);
+    }
+    QTemporaryDir dir, out;
+    const QString psd = write(dir.path(), u"flat.psd"_s, { pixelLayer(), layer }, mergedImage(), nullptr);
+    QVERIFY(!psd.isEmpty());
+    const auto r = PA::exportWith(PA::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    // The pixel layers are the only images
+    QCOMPARE(r.images.size(), kind == "shape"_L1 ? 1 : 2);
+    for (const QString &attribute : { u"color overlay effect"_s, u"inner glow effect"_s,
+                                       u"inner glow effect contour"_s, u"satin effect"_s })
+        QCOMPARE(PA::isReported(r.unsupported, QString::fromLatin1(FeatureName), attribute), reported.contains(attribute));
+
+    if (kind == "shape"_L1) {
+        QVERIFY2(r.code.contains(u"style_bg_color(obj_1, lv_color_hex(0x%1)"_s.arg(color)), qPrintable(r.code));
+    } else {
+        QCOMPARE(r.code.contains(u"style_image_recolor("_s), !color.isEmpty());
+        if (!color.isEmpty()) {
+            QVERIFY2(r.code.contains(u"style_image_recolor(obj_1, lv_color_hex(0x%1)"_s.arg(color)), qPrintable(r.code));
+            QVERIFY2(r.code.contains(u"style_image_recolor_opa(obj_1, 255,"_s), qPrintable(r.code));
+        }
+    }
+    QCOMPARE(r.code.contains(u"style_shadow_width("_s), !glowColor.isEmpty());
+    if (!glowColor.isEmpty()) {
+        // The shadow, inset by the size in the layer's box, and the
+        // background in its cut-out
+        QVERIFY2(r.code.contains(u"lv_obj_set_pos(obj_2, 10, 10)"_s), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"lv_obj_set_size(obj_2, 80, 80)"_s), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"style_bg_opa(obj_2, 0,"_s), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"style_shadow_color(obj_2, lv_color_hex(0x%1)"_s.arg(glowColor)), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"style_shadow_opa(obj_2, 204,"_s), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"lv_obj_set_pos(obj_3, 11, 11)"_s), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"lv_obj_set_size(obj_3, 78, 78)"_s), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"style_bg_color(obj_3, lv_color_hex(0x%1)"_s.arg(glowColor)), qPrintable(r.code));
+        QVERIFY2(r.code.contains(u"style_bg_opa(obj_3, 204,"_s), qPrintable(r.code));
+        // The layer opacity fades the layer and its glow as a whole
+        QCOMPARE(r.code.contains(u"style_opa_layered(obj_1, 128,"_s), variation == "layer opacity"_L1);
+        QVERIFY(!r.code.contains(u"style_opa("_s));
+    }
 }
 
 QTEST_MAIN(tst_PsdExporterLvglSilent)

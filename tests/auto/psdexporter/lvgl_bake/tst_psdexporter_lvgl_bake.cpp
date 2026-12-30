@@ -231,7 +231,8 @@ void tst_PsdExporterLvglBake::exportBaked_data()
         QTest::newRow(qPrintable(file)) << file << QString();
     }
     QTest::newRow("group/nested_groups_blend") << u"group/nested_groups_blend.psd"_s << QString();
-    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
+    // An Overlay color overlay on a one-color layer: a recolor in the blended color
+    QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << QString();
     QTest::newRow("effect/stroke_inside") << u"effect/stroke_inside.psd"_s << QString();
     QTest::newRow("effect/satin") << u"effect/satin.psd"_s << QString();
     QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << QString();

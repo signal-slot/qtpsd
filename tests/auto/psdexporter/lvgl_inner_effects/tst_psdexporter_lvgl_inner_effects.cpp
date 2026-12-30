@@ -206,7 +206,7 @@ void tst_PsdExporterLvglInnerEffects::innerEffects_data()
     QTest::addColumn<QString>("layer");    // the layer of file; empty: its first shape layer
     QTest::addColumn<QString>("effect");   // the lfx2 set on the shape layer: shadow, glow or none
     QTest::addColumn<QVariantMap>("change"); // changes to that effect descriptor
-    QTest::addColumn<QString>("drawn");    // shadow, glow or none
+    QTest::addColumn<QString>("drawn");    // shadow, glow, center (the authored center glow) or none
     QTest::addColumn<QStringList>("reported"); // attributes reported for the layer, in any order
 
     // Image layers, as Photoshop authored them
@@ -214,9 +214,10 @@ void tst_PsdExporterLvglInnerEffects::innerEffects_data()
                                         << QVariantMap() << u"shadow"_s << QStringList();
     QTest::newRow("image inner glow") << u"effect/inner_glow.psd"_s << u"Inner Glow Layer"_s << u"none"_s
                                       << QVariantMap() << u"glow"_s << QStringList();
-    // Screen in (255,255,200) is not Normal: the center glow stays reported
+    // Screen in (255,255,200) over the flat layer color (50,50,150): one
+    // shadow and one background child in the blended color
     QTest::newRow("image center glow") << u"effect/inner_glow_center.psd"_s << u"Inner Glow Center"_s << u"none"_s
-                                       << QVariantMap() << u"none"_s << QStringList { u"inner glow effect"_s };
+                                       << QVariantMap() << u"center"_s << QStringList();
     // The drop shadow is the image's box shadow, which leaves none for the glow
     QTest::newRow("image combined") << u"effect/combined_3.psd"_s << u"Multi Effects"_s << u"none"_s << QVariantMap()
                                     << u"shadow"_s
@@ -345,6 +346,25 @@ void tst_PsdExporterLvglInnerEffects::innerEffects()
     QVERIFY2(lm.hasMatch(), qPrintable(code));
     const QString var = lm.captured(1);
     const QList<Child> strips = childObjects(code, var);
+    if (drawn == "center"_L1) {
+        // Size 30, 80 %: inset by the size, the shadow spread back over it;
+        // the background fills the shadow's cut-out, 1 px inside the object
+        QCOMPARE(strips.size(), 2);
+        const Child &shadow = strips.first();
+        const QRect core(30, 30, rect.width() - 60, rect.height() - 60);
+        QCOMPARE(shadow.rect, core);
+        QCOMPARE(shadow.style.value(u"bg_opa"_s), u"0"_s);
+        QCOMPARE(shadow.style.value(u"shadow_color"_s), u"lv_color_hex(0xffffe8)"_s);
+        QCOMPARE(shadow.style.value(u"shadow_opa"_s), u"204"_s);
+        QCOMPARE(shadow.style.value(u"shadow_width"_s), u"60"_s);
+        QCOMPARE(shadow.style.value(u"shadow_spread"_s), u"30"_s);
+        const Child &background = strips.last();
+        QCOMPARE(background.rect, core.adjusted(1, 1, -1, -1));
+        QCOMPARE(background.style.value(u"bg_color"_s), u"lv_color_hex(0xffffe8)"_s);
+        QCOMPARE(background.style.value(u"bg_opa"_s), u"204"_s);
+        QVERIFY(!background.style.contains(u"shadow_width"_s));
+        return;
+    }
     QCOMPARE(strips.size(), 4);
     // The box neither scrolls to the strips nor pads them
     QVERIFY(code.contains(u"lv_obj_remove_flag(%1, LV_OBJ_FLAG_SCROLLABLE);"_s.arg(var)));
