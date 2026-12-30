@@ -30,7 +30,8 @@ using namespace SlintExport;
 
 void QPsdExporterSlintPlugin::outputShapeBorder(const QPsdShapeLayerItem *shape, Element *element) const
 {
-    if (!shape->gradient()) {
+    // A pattern stroke is left out (reportShapeOmissions), not drawn solid
+    if (!shape->gradient() && shape->strokePatternId().isEmpty()) {
         if (slintPlainPen(shape->pen())) {
             const qreal dw = slintStrokeWidth(shape->pen(), unitScale, true);
             outputRect(adjustRectForStroke(shape->pathInfo().rect, shape->strokeAlignment(), dw), element);
@@ -47,7 +48,8 @@ void QPsdExporterSlintPlugin::outputPathStroke(const QPsdShapeLayerItem *shape, 
     // Path (even with a transparent stroke) makes FemtoVG fit the
     // viewbox into (width - stroke-width), shrinking the shape.
     const qreal strokeWidth = slintStrokeWidth(pen, unitScale, false);
-    if (slintPlainPen(pen) && strokeWidth > 0 && pen.color().alpha() > 0) {
+    if (slintPlainPen(pen) && shape->strokePatternId().isEmpty() && strokeWidth > 0
+        && pen.color().alpha() > 0) {
         element->properties.insert("stroke-width", slintLength(strokeWidth));
         element->properties.insert("stroke", colorToSlint(pen.color()));
         // Path caps and joins are native; Slint's defaults (butt,

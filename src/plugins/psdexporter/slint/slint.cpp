@@ -94,8 +94,9 @@ bool QPsdExporterSlintPlugin::exportTo(const QPsdExporterTreeItemModel *model, c
             return false;
     }
 
-    // Flattened PSD fallback: if no layers were produced, use the merged image
-    if (window.children.isEmpty()) {
+    // Only a PSD without layers is drawn by its merged image: layers that
+    // produce no element (skipped, reported) leave the window empty
+    if (model->rowCount(QModelIndex {}) == 0) {
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (!merged.isNull()) {
             imageStore = QPsdImageStore(dir, "images"_L1);
@@ -295,8 +296,13 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
 
         const bool hasRenderableContent = !element.type.isEmpty()
                                           || !element.children.isEmpty();
-        if (!hasRenderableContent)
+        if (!hasRenderableContent) {
+            // An image layer without pixels, or whose pixels could not be
+            // written, has no element
+            if (item->type() == QPsdAbstractLayerItem::Image)
+                reportUnsupported(item, u"layer image"_s);
             return true;
+        }
         if (element.type.isEmpty()) {
             if (element.children.isEmpty())
                 return true;
@@ -515,6 +521,8 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             return true;
         case QPsdAbstractLayerItem::Image: {
             generated = outputImage(index, &component, &i);
+            if (component.type.isEmpty())
+                reportUnsupported(item, u"layer image"_s); // as in Embed
             if (!id.isEmpty()) {
                 switch (hint.baseElement) {
                 case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Container:

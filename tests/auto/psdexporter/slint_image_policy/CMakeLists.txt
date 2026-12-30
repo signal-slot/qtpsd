@@ -11,6 +11,7 @@ qt_internal_add_test(tst_psdexporter_slint_image_policy
         Qt::PsdCore
         Qt::PsdGui
         Qt::PsdExporter
+        Qt::PsdWriter
         Qt::Test
     TIMEOUT 1800
 )

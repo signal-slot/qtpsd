@@ -196,11 +196,14 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
 
     const QPen pen = shape->pen();
     if (pen.style() != Qt::NoPen) {
-        if (pen.brush().gradient()) {
+        // The pen of a pattern stroke is a plain (black) one: the pattern is
+        // only known by its id
+        if (!shape->strokePatternId().isEmpty()) {
+            reportUnsupported(shape, u"pattern stroke"_s);
+        } else if (pen.brush().gradient()) {
             reportUnsupported(shape, u"gradient stroke"_s);
         } else if (pen.brush().style() == Qt::TexturePattern) {
-            reportUnsupported(shape, shape->strokePatternId().isEmpty() ? u"diamond gradient stroke"_s
-                                                                        : u"pattern stroke"_s);
+            reportUnsupported(shape, u"diamond gradient stroke"_s);
         } else {
             // outputShape() draws no stroke on a gradient-filled rectangle or
             // path, nor on a shape without a path
