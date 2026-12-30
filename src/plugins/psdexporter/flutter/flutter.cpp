@@ -2625,11 +2625,14 @@ QString dartDouble(qreal value)
 // and restore(). The child must paint on that same canvas: a widget with a
 // compositing layer of its own (Opacity, ColorFiltered, ImageFiltered) ends
 // the canvas, so its content would miss the blend, opacity, clip or mask.
+// PsdAdjustment, PsdBlend and PsdCameraRaw belong to them: they capture their
+// children in paint(), which a child with a layer of its own could not repeat.
 bool isSaveLayerWidget(const QString &type)
 {
     static const QSet<QString> types = {
         u"PsdNativeBlend"_s, u"PsdLayerEffect"_s, u"PsdClipGroup"_s,
         u"PsdClipped"_s, u"PsdMaskGroup"_s, u"PsdMaskApply"_s,
+        u"PsdAdjustment"_s, u"PsdBlend"_s, u"PsdCameraRaw"_s,
     };
     return types.contains(type);
 }

@@ -29,10 +29,10 @@ class PsdBlend extends StatefulWidget {
   State<PsdBlend> createState() => _PsdBlendState();
 }
 
-// Images shared by the two capture layers of one PsdBlend. The background is
-// captured first (it comes first in paint order) and the foreground layer
-// composites both in the same frame, so the result never lags a frame behind
-// and needs no extra repaint.
+// Images shared by the two capture widgets of one PsdBlend. The background is
+// captured first (it comes first in paint order) and the foreground composites
+// both. Neither is a repaint boundary, so they always paint together and the
+// result never lags a frame behind.
 class _Captured {
   ui.Image? bg;
   final List<ui.Image> _previous = [];
@@ -117,10 +117,10 @@ class _PsdBlendState extends State<PsdBlend> {
   }
 }
 
-// Rasterizes its child into a ui.Image on every frame instead of painting it.
+// Rasterizes its child into a ui.Image on every paint instead of painting it.
 // The background instance (shader == null) only stores the image; the
-// foreground instance blends its image over the stored background and adds
-// the result to the scene.
+// foreground instance blends its image over the stored background and
+// paints the result.
 class _PsdCapture extends SingleChildRenderObjectWidget {
   const _PsdCapture(this.captured, this.shader, this.mode,
       {required Widget child})
@@ -158,7 +158,7 @@ class _RenderPsdCapture extends RenderProxyBox {
       return;
     }
     _captured = value;
-    markNeedsCompositedLayerUpdate();
+    markNeedsPaint();
   }
 
   ui.FragmentShader? _shader;
@@ -167,7 +167,7 @@ class _RenderPsdCapture extends RenderProxyBox {
       return;
     }
     _shader = value;
-    markNeedsCompositedLayerUpdate();
+    markNeedsPaint();
   }
 
   int _mode;
@@ -176,7 +176,7 @@ class _RenderPsdCapture extends RenderProxyBox {
       return;
     }
     _mode = value;
-    markNeedsCompositedLayerUpdate();
+    markNeedsPaint();
   }
 
   double _devicePixelRatio;
@@ -185,61 +185,27 @@ class _RenderPsdCapture extends RenderProxyBox {
       return;
     }
     _devicePixelRatio = value;
-    markNeedsCompositedLayerUpdate();
+    markNeedsPaint();
   }
 
   @override
-  bool get alwaysNeedsCompositing => true;
-
-  @override
-  bool get isRepaintBoundary => true;
-
-  @override
-  OffsetLayer updateCompositedLayer(
-      {required covariant _PsdCaptureLayer? oldLayer}) {
-    final layer = oldLayer ?? _PsdCaptureLayer();
-    layer
-      ..captured = _captured
-      ..shader = _shader
-      ..mode = _mode
-      ..size = size
-      ..devicePixelRatio = _devicePixelRatio;
-    return layer;
-  }
-}
-
-class _PsdCaptureLayer extends OffsetLayer {
-  late _Captured captured;
-  ui.FragmentShader? shader;
-  int mode = -1;
-  Size size = Size.zero;
-  double devicePixelRatio = 1.0;
-
-  @override
-  void addToScene(ui.SceneBuilder builder) {
-    if (size.isEmpty) {
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null || size.isEmpty) {
       return;
     }
     // Device pixels, so the textures match what would have been painted.
-    final width = (devicePixelRatio * size.width).ceil();
-    final height = (devicePixelRatio * size.height).ceil();
+    final width = (_devicePixelRatio * size.width).ceil();
+    final height = (_devicePixelRatio * size.height).ceil();
+    final image = _CaptureContext.capture(child, size, _devicePixelRatio);
 
-    // The children are positioned relative to this layer (no offset here).
-    final sceneBuilder = ui.SceneBuilder();
-    sceneBuilder.pushTransform(
-        Matrix4.diagonal3Values(devicePixelRatio, devicePixelRatio, 1).storage);
-    addChildrenToScene(sceneBuilder);
-    sceneBuilder.pop();
-    final scene = sceneBuilder.build();
-    final image = scene.toImageSync(width, height);
-    scene.dispose();
-
-    final shader = this.shader;
+    final shader = _shader;
+    final mode = _mode;
     if (shader == null) {
-      captured.setBackground(image);
+      _captured.setBackground(image);
       return;
     }
-    final bg = captured.bg;
+    final bg = _captured.bg;
     if (bg == null) {
       image.dispose();
       return;
@@ -247,7 +213,7 @@ class _PsdCaptureLayer extends OffsetLayer {
 
     // Run the shader offscreen with an identity transform, so that
     // FlutterFragCoord() is the texel position in both textures whatever
-    // the transform of this layer on screen is.
+    // the transform of the canvas is.
     shader
       ..setFloat(0, width.toDouble())
       ..setFloat(1, height.toDouble())
@@ -261,19 +227,37 @@ class _PsdCaptureLayer extends OffsetLayer {
     final blendPicture = blendRecorder.endRecording();
     final blended = blendPicture.toImageSync(width, height);
     blendPicture.dispose();
-    captured.keep([image, blended]);
+    _captured.keep([image, blended]);
 
     // Draw the blended pixels back at logical size in place of the children.
-    final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawImageRect(
+    context.canvas.drawImageRect(
         blended,
         Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-        Rect.fromLTWH(0, 0, width / devicePixelRatio, height / devicePixelRatio),
+        offset & Size(width / _devicePixelRatio, height / _devicePixelRatio),
         Paint()..filterQuality = FilterQuality.none);
-    final picture = recorder.endRecording();
-    builder.pushOffset(offset.dx, offset.dy);
-    builder.addPicture(Offset.zero, picture);
-    builder.pop();
-    picture.dispose();
+  }
+}
+
+// Paints a render object into an image of its own instead of on the canvas.
+// It is called from paint(), so the result can be drawn on the same canvas as
+// everything around it, and a saveLayer opened by an enclosing widget (a group
+// with a blend mode, an opacity, a clip or a mask) keeps it. A repaint
+// boundary with a layer of its own would end that canvas and escape the
+// saveLayer. For the same reason nothing below may be a repaint boundary: it
+// would be captured, but could not make this widget repaint. The exporter
+// writes PsdLayerEffect instead of Opacity there.
+class _CaptureContext extends PaintingContext {
+  _CaptureContext(super.containerLayer, super.estimatedBounds);
+
+  static ui.Image capture(RenderBox child, Size size, double pixelRatio) {
+    final handle = LayerHandle<OffsetLayer>(OffsetLayer());
+    final layer = handle.layer!;
+    final bounds = Offset.zero & size;
+    _CaptureContext(layer, bounds)
+      ..paintChild(child, Offset.zero)
+      ..stopRecordingIfNeeded();
+    final image = layer.toImageSync(bounds, pixelRatio: pixelRatio);
+    handle.layer = null;
+    return image;
   }
 }
