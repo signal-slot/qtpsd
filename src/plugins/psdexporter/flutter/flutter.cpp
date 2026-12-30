@@ -195,7 +195,7 @@ private:
     static int shaderBlendMode(QPsdBlend::Mode mode);
     mutable bool m_needsBlendWidget = false;
     // PsdLayerEffect: a saveLayer with blend mode, opacity, colour filter and
-    // image filter in its Paint (outputInnerEffects())
+    // image filter in its Paint. saveTo() adds the imports the widget needs
     mutable bool m_needsLayerEffectWidget = false;
     // Clipping groups: the last base layer emitted and the base whose clipped
     // layers the trailing PsdClipGroup of the parent holds
@@ -444,6 +444,12 @@ bool QPsdExporterFlutterPlugin::saveTo(const QString &baseName, Element *element
     writeLicenseHeader(out);
 
     auto importValues = imports.values();
+    if (m_needsLayerEffectWidget) {
+        for (const auto &needed : { "package:flutter/rendering.dart"_L1, "dart:ui as ui"_L1 }) {
+            if (!imports.contains(needed))
+                importValues.append(needed);
+        }
+    }
     std::sort(importValues.begin(), importValues.end(), std::less<QString>());
     for (const auto &import : importValues) {
         // "<uri> <clause>", e.g. "dart:ui as ui", keeps its clause outside the quotes
@@ -501,7 +507,9 @@ bool QPsdExporterFlutterPlugin::saveTo(const QString &baseName, Element *element
 
     if (m_needsBlendWidget) {
         out << R"(
-// Composites its child against the backdrop with a Photoshop blend mode
+// Composites its child against the backdrop with a Photoshop blend mode. The
+// saveLayer has no bounds: they would crop what the child paints outside its
+// box, e.g. a drop shadow
 class PsdNativeBlend extends SingleChildRenderObjectWidget {
   const PsdNativeBlend({super.key, required this.blendMode, this.opacity = 1.0, super.child});
 
@@ -541,7 +549,7 @@ class _PsdNativeBlendRender extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()
+        .saveLayer(null, Paint()
           ..blendMode = _blendMode
           ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
@@ -557,7 +565,9 @@ class _PsdNativeBlendRender extends RenderProxyBox {
 // with the Paint's blend mode, opacity, colour filter and image filter. All
 // of them act in the one saveLayer, so the child must paint on the canvas
 // (no ColorFiltered, ImageFiltered or Opacity inside: their compositing
-// layers would escape the saveLayer)
+// layers would escape the saveLayer). Only a colour filter bounds the layer,
+// since it can also paint where the child is transparent; otherwise what the
+// child paints outside its box (a blur, a drop shadow) stays visible
 class PsdLayerEffect extends SingleChildRenderObjectWidget {
   const PsdLayerEffect({super.key, this.blendMode = BlendMode.srcOver, this.opacity = 1.0,
       this.colorFilter, this.imageFilter, super.child});
@@ -578,7 +588,8 @@ class PsdLayerEffect extends SingleChildRenderObjectWidget {
       ..blendMode = blendMode
       ..opacity = opacity
       ..colorFilter = colorFilter
-      ..imageFilter = imageFilter;
+      ..imageFilter = imageFilter
+      ..markNeedsPaint();
   }
 }
 
@@ -598,7 +609,7 @@ class _PsdLayerEffectRender extends RenderProxyBox {
       ..color = Color.fromRGBO(0, 0, 0, opacity);
     if (colorFilter != null) paint.colorFilter = colorFilter;
     if (imageFilter != null) paint.imageFilter = imageFilter;
-    context.canvas.saveLayer(offset & size, paint);
+    context.canvas.saveLayer(colorFilter != null ? offset & size : null, paint);
     context.paintChild(child!, offset);
     context.canvas.restore();
   }
@@ -653,7 +664,7 @@ class _PsdClipLayerRender extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (child == null) return;
     context.canvas
-        .saveLayer(offset & size, Paint()
+        .saveLayer(null, Paint()
           ..blendMode = _blendMode
           ..color = Color.fromRGBO(0, 0, 0, _opacity));
     context.paintChild(child!, offset);
@@ -2014,9 +2025,9 @@ bool QPsdExporterFlutterPlugin::outputShapeMasks(const QModelIndex &shapeIndex, 
     // outside fill would be blurred too; that case stays reported.
     const double feather = shape->vectorMaskFeather();
     if (feather > 0 && density >= 255 && vmask.type != QPsdAbstractLayerItem::PathInfo::None) {
-        imports->insert("dart:ui as ui"_L1);
+        m_needsLayerEffectWidget = true;
         Element filtered;
-        filtered.type = "ImageFiltered"_L1;
+        filtered.type = "PsdLayerEffect"_L1;
         filtered.properties.insert("imageFilter"_L1,
             u"ui.ImageFilter.blur(sigmaX: %1, sigmaY: %1, tileMode: TileMode.decal)"_s.arg(QString::number(feather, 'g', 6)));
         filtered.properties.insert("child"_L1, QVariant::fromValue(*element));
@@ -2563,6 +2574,44 @@ std::optional<FlutterElement> findLayerImage(const FlutterElement &element)
 QString dartDouble(qreal value)
 {
     return QString::number(value, 'g', 6);
+}
+
+// The widgets of saveTo() that paint their child between canvas.saveLayer()
+// and restore(). The child must paint on that same canvas: a widget with a
+// compositing layer of its own (Opacity, ColorFiltered, ImageFiltered) ends
+// the canvas, so its content would miss the blend, opacity, clip or mask.
+bool isSaveLayerWidget(const QString &type)
+{
+    static const QSet<QString> types = {
+        u"PsdNativeBlend"_s, u"PsdLayerEffect"_s, u"PsdClipGroup"_s,
+        u"PsdClipped"_s, u"PsdMaskGroup"_s, u"PsdMaskApply"_s,
+    };
+    return types.contains(type);
+}
+
+// Turns every Opacity below a saveLayer widget into a PsdLayerEffect (same
+// arguments), which applies the opacity on the canvas. inSaveLayer: element
+// itself is below one. Returns whether anything was replaced.
+bool keepOpacityInSaveLayer(FlutterElement *element, bool inSaveLayer)
+{
+    bool changed = false;
+    if (inSaveLayer && element->type == "Opacity"_L1) {
+        element->type = "PsdLayerEffect"_L1;
+        changed = true;
+    }
+    const bool below = inSaveLayer || isSaveLayerWidget(element->type);
+    for (auto it = element->properties.begin(); it != element->properties.end(); ++it) {
+        if (it->typeId() != qMetaTypeId<FlutterElement>())
+            continue;
+        FlutterElement e = it->value<FlutterElement>();
+        if (keepOpacityInSaveLayer(&e, below)) {
+            *it = QVariant::fromValue(e);
+            changed = true;
+        }
+    }
+    for (auto &child : element->children)
+        changed |= keepOpacityInSaveLayer(&child, below);
+    return changed;
 }
 } // namespace
 
@@ -3566,6 +3615,14 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
         m_needsBlendWidget = true;
         imports->insert("package:flutter/rendering.dart"_L1);
     };
+    // The filters are PsdLayerEffects, which stay inside the saveLayer of the
+    // blend, clip or mask around the layer (see isSaveLayerWidget())
+    const auto colorFiltered = [&](const QString &filter, const Element &child) {
+        m_needsLayerEffectWidget = true;
+        Element filtered = flutterLayerEffect(child);
+        filtered.properties.insert("colorFilter"_L1, filter);
+        return filtered;
+    };
 
     // Color overlay: the overlay colour blended into the layer content with
     // the effect's blend mode and opacity, keeping the content's alpha.
@@ -3624,13 +3681,7 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
         }
 
         if (!filter.isEmpty()) {
-            wrapLayerImage(element, [&](const Element &image) {
-                Element filtered;
-                filtered.type = "ColorFiltered"_L1;
-                filtered.properties.insert("colorFilter"_L1, filter);
-                filtered.properties.insert("child"_L1, QVariant::fromValue(image));
-                return filtered;
-            });
+            wrapLayerImage(element, [&](const Element &image) { return colorFiltered(filter, image); });
             continue;
         }
 
@@ -3645,11 +3696,8 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
         // with dstIn, in a layer of its own so the backdrop stays out
         useBlendWidget();
         wrapLayerImage(element, [&](const Element &image) {
-            Element colored;
-            colored.type = "ColorFiltered"_L1;
-            colored.properties.insert("colorFilter"_L1,
-                                      u"ColorFilter.mode(%1, %2)"_s.arg(colorValue(overlay), blend));
-            colored.properties.insert("child"_L1, QVariant::fromValue(image));
+            const Element colored = colorFiltered(
+                u"ColorFilter.mode(%1, %2)"_s.arg(colorValue(overlay), blend), image);
             Element alpha;
             alpha.type = "PsdNativeBlend"_L1;
             alpha.properties.insert("blendMode"_L1, "BlendMode.dstIn"_L1);
@@ -3686,11 +3734,8 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
     const QPointF offset = dropShadowOffset(*shadow, true) * unitScale;
     const qreal pad = std::ceil(3 * sigma + spread + 2);
 
-    Element colored;
-    colored.type = "ColorFiltered"_L1;
-    colored.properties.insert("colorFilter"_L1,
-                              u"ColorFilter.mode(%1, BlendMode.srcIn)"_s.arg(colorValue(shadow->color)));
-    colored.properties.insert("child"_L1, QVariant::fromValue(*image));
+    const Element colored = colorFiltered(
+        u"ColorFilter.mode(%1, BlendMode.srcIn)"_s.arg(colorValue(shadow->color)), *image);
 
     Element padding;
     padding.type = "Padding"_L1;
@@ -3707,11 +3752,8 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QPsdAbstractLayerItem 
                                             : u"ui.ImageFilter.compose(outer: %1, inner: %2)"_s.arg(imageFilter, dilate);
     }
     if (!imageFilter.isEmpty()) {
-        imports->insert("dart:ui as ui"_L1);
-        Element filtered;
-        filtered.type = "ImageFiltered"_L1;
+        Element filtered = flutterLayerEffect(shadowElement);
         filtered.properties.insert("imageFilter"_L1, imageFilter);
-        filtered.properties.insert("child"_L1, QVariant::fromValue(shadowElement));
         shadowElement = filtered;
     }
 
@@ -4468,6 +4510,9 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             classElement.properties.insert("child", QVariant::fromValue(*pBase));
         }
 
+        // Other files place the component, maybe below a saveLayer widget
+        if (keepOpacityInSaveLayer(&classElement, true))
+            m_needsLayerEffectWidget = true;
         saveTo(hint.componentName, &classElement, i, x);
 
         imports->insert(u"./%1.dart"_s.arg(toSnakeCase(hint.componentName)));
@@ -4609,6 +4654,8 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
         }
     }
 
+    if (keepOpacityInSaveLayer(&container, false))
+        m_needsLayerEffectWidget = true;
     sizedBox.properties.insert("child", QVariant::fromValue(container));
 
     Element window;

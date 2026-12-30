@@ -71,7 +71,7 @@ void tst_FlutterVectorFeather::coverage()
     QFile f(dart);
     QVERIFY(f.open(QIODevice::ReadOnly));
     const QString text = QString::fromUtf8(f.readAll());
-    QVERIFY(text.contains(u"ImageFiltered("_s));
+    QVERIFY(text.contains(u"PsdLayerEffect("_s));
     QVERIFY(text.contains(u"ImageFilter.blur("_s));
     // The sigma is the feather qtpsd decodes from the Photoshop-authored file
     QPsdGuiLayerTreeItemModel guiModel;
