@@ -28,7 +28,7 @@ Item {
             style: Text.Raised
             styleColor: "transparent"
             text: "."
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 9
             x: 125
             y: 71

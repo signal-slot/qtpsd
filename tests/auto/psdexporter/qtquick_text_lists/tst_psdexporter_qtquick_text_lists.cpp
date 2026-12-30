@@ -183,12 +183,11 @@ void tst_QtQuickTextLists::alignedPointMarkers_data()
                                      << int(Qt::AlignHCenter) << 3;
 }
 
-// Centred (or right-aligned) point text lists: Photoshop aligns the whole
-// item line, marker and gap included. In the composite of
+// Centred (or right-aligned) point text lists. In the composite of
 // text/list_bullet_centered the bullets sit left of each centred line and the
-// text is moved right by half the text column, so each Row keeps its
-// alignment anchor, is offset by half the text column when centred, and
-// carries its marker left of its first Text.
+// text is centred on the text origin moved right by the text column, so each
+// centred Row is anchored by its centre, at that distance from the left edge
+// of the Item, and carries its marker left of its first Text.
 void tst_QtQuickTextLists::alignedPointMarkers()
 {
     QFETCH(QString, file);
@@ -233,7 +232,7 @@ void tst_QtQuickTextLists::alignedPointMarkers()
 
     // Each item Row keeps its alignment anchor and is not moved by x
     const QString anchor = alignment == Qt::AlignHCenter
-        ? QStringLiteral("anchors\\.horizontalCenter: parent\\.horizontalCenter")
+        ? QStringLiteral("anchors\\.alignWhenCentered: false\\s*anchors\\.horizontalCenter: parent\\.left")
         : QStringLiteral("anchors\\.right: parent\\.right");
     const QRegularExpression row(QStringLiteral("Row \\{\\s*%1\\s*(anchors\\.horizontalCenterOffset: ([0-9.]+)\\s*)?(x: )?")
                                      .arg(anchor));
@@ -275,15 +274,18 @@ void tst_QtQuickTextLists::score_data()
     QTest::newRow("numbered") << QStringLiteral("text/list_numbered_paragraph_box.psd") << 95.5 << 95.1;
     // Point text lists, measured with scripts/measure_exporter_similarity.sh
     // (QtQuick, xcb): bold_font 98.44, with_effect 99.08, mixed_fonts 98.75;
-    // 80.02, 81.74 and 86.25 without markers and indents
+    // 80.02, 81.74 and 86.25 without markers and indents.
+    // mixed_fonts and numbered_long: 95.27 and 91.50 (floors 97.7 before) since
+    // the text column is rounded, not floored, and the rows sit on whole
+    // pixels. The score without its one-pixel tolerance (strict) rose from
+    // 41.79 to 75.57 and from 38.21 to 61.92.
     QTest::newRow("bullet_bold_font") << QStringLiteral("text/list_bullet_bold_font.psd") << 97.4 << 97.4;
     QTest::newRow("bullet_with_effect") << QStringLiteral("text/list_bullet_with_effect.psd") << 98.1 << 86.5;
-    QTest::newRow("numbered_mixed_fonts") << QStringLiteral("text/list_numbered_mixed_fonts.psd") << 97.7 << 97.7;
-    // 93.42 before the list items were indented; the Row of each item
-    // starts at the floored text column (98.74, xcb)
-    QTest::newRow("numbered_long") << QStringLiteral("text/list_numbered_long.psd") << 97.7 << 97.7;
-    // 92.15 without markers and with the text centred alone; 97.44 (xcb)
-    // with the item line centred, marker and gap included; 95.54 with
+    QTest::newRow("numbered_mixed_fonts") << QStringLiteral("text/list_numbered_mixed_fonts.psd") << 94.7 << 94.7;
+    // 93.42 before the list items were indented
+    QTest::newRow("numbered_long") << QStringLiteral("text/list_numbered_long.psd") << 90.9 << 90.9;
+    // 92.15 without markers and with the text centred alone; 96.82 (xcb) with
+    // the text centred on the text origin plus the text column; 95.72 with
     // the software scene graph (QT_QPA_PLATFORM=offscreen, as under ctest)
     QTest::newRow("bullet_centered") << QStringLiteral("text/list_bullet_centered.psd") << 96.4 << 94.5;
 }
