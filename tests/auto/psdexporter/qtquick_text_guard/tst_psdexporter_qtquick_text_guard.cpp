@@ -40,10 +40,11 @@
 // The score accepts a pixel that matches any neighbour, so it can rate thin
 // text one pixel off its place higher than text in place. The floors marked
 // "strict a -> b" were lowered (to the score minus 0.5) when point text and
-// list rows were put on Photoshop's pixels: a and b are the scores without
-// that tolerance before and after (<exporter>_strict_scores.tsv of
-// scripts/measure_exporter_similarity.sh). The placement itself is guarded by
-// tst_psdexporter_qtquick_text_placement.
+// list rows, and later paragraph boxes, were put on Photoshop's pixels: a and
+// b are the scores without that tolerance before and after
+// (<exporter>_strict_scores.tsv of scripts/measure_exporter_similarity.sh).
+// The placement itself is guarded by tst_psdexporter_qtquick_text_placement
+// and tst_psdexporter_qtquick_paragraph_placement.
 class tst_QtQuickTextGuard : public QObject
 {
     Q_OBJECT
@@ -74,7 +75,7 @@ struct Row { const char *file; double minimum; };
 
 static const Row rows[] = {
     {"text/align_center.psd", 91.5},
-    {"text/align_justify.psd", 98.7},
+    {"text/align_justify.psd", 96.1}, // was 98.7; strict 18.73 -> 23.81
     {"text/align_left.psd", 93.3},
     {"text/align_right.psd", 91.7},
     {"text/all_caps.psd", 95.7},
@@ -90,10 +91,10 @@ static const Row rows[] = {
     {"text/faux_bold.psd", 98.1},
     {"text/faux_italic.psd", 96.8}, // was 98; strict 32.39 -> 46.27
     {"text/horizontal_scale.psd", 94.7},
-    {"text/hyphenation.psd", 98.8},
-    {"text/indent_lr.psd", 98.3},
+    {"text/hyphenation.psd", 93.5}, // was 98.8; strict 19.37 -> 52.83
+    {"text/indent_lr.psd", 91.4}, // was 98.3; strict 21.70 -> 46.42
     {"text/italic.psd", 97.7},
-    {"text/justify_all.psd", 98.7},
+    {"text/justify_all.psd", 95.9}, // was 98.7; strict 20.00 -> 24.18
     {"text/large_font.psd", 96.1},
     {"text/leading.psd", 90.8},
     {"text/list_alpha_lower.psd", 93.3}, // was 97.6; strict 34.70 -> 73.03
@@ -116,16 +117,16 @@ static const Row rows[] = {
     {"text/list_roman_lower.psd", 93.2}, // was 97.4; strict 35.76 -> 73.06
     {"text/list_roman_upper.psd", 92.5}, // was 96.9; strict 35.24 -> 73.41
     {"text/list_two_layers.psd", 94.5}, // was 95.3; strict 52.92 -> 70.05
-    {"text/long_content.psd", 98.5},
+    {"text/long_content.psd", 91.1}, // was 98.5; strict 21.05 -> 38.87
     {"text/mixed_fonts.psd", 93.5},
     {"text/mixed_styles.psd", 96},
     {"text/multiline.psd", 92.1},
     {"text/multiple_text_layers.psd", 94.8},
     {"text/nobreak.psd", 99},
     {"text/on_shape.psd", 98.9},
-    {"text/paragraph_box.psd", 97.4},
-    {"text/paragraph_indent.psd", 98.7},
-    {"text/paragraph_spacing.psd", 98.9},
+    {"text/paragraph_box.psd", 95.8}, // was 97.4; strict 17.95 -> 63.74
+    {"text/paragraph_indent.psd", 92.1}, // was 98.7; strict 19.20 -> 49.19
+    {"text/paragraph_spacing.psd", 94.4}, // was 98.9; strict 18.08 -> 51.38
     {"text/positioned.psd", 95.2},
     {"text/rasterized.psd", 99},
     {"text/rotated.psd", 97.5},

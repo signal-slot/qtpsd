@@ -2499,6 +2499,30 @@ qreal runLeading(const QPsdTextLayerItem::Run &run)
     return runMetrics(run).lineSpacing();
 }
 
+// Distance from the top of a paragraph text's box to its first baseline.
+// Photoshop puts it one ascender height, the height of the "d" glyph, below
+// the top, as QPsdView does (ascenderHeight() in
+// src/psdwidget/qpsdtextitem.cpp); one cap height for a font without a "d".
+// 0.75 em for Roboto, the only font of the psd-zoo files that show it.
+qreal firstBaselineOffset(const QPsdTextLayerItem::Run &run)
+{
+    const qreal fontSize = run.font.pointSizeF();
+    QFont font = run.font;
+    font.setPixelSize(std::max(1, qRound(fontSize)));
+    QRawFont raw = QRawFont::fromFont(font);
+    if (raw.isValid() && raw.unitsPerEm() > 0) {
+        const QList<quint32> glyphs = raw.glyphIndexesForString(u"d"_s);
+        if (glyphs.size() == 1 && glyphs.first() != 0) {
+            // Measured at one unit per pixel, so grid fitting does not round it
+            raw.setPixelSize(raw.unitsPerEm());
+            const qreal height = -raw.boundingRect(glyphs.first()).top() * fontSize / raw.unitsPerEm();
+            if (height > 0)
+                return height;
+        }
+    }
+    return QFontMetricsF(font).capHeight();
+}
+
 // True when a run draws emoji: Photoshop draws them from a color emoji font
 // (e.g. NotoColorEmoji-SVG)
 bool hasEmoji(const QPsdTextLayerItem *text)
@@ -3160,6 +3184,25 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                                       rotatedBox.topLeft() - rotatedBox.toRect().topLeft());
     };
 
+    // Paragraph text of a Photoshop file is laid out in its text box
+    // (textFrame()): Photoshop puts the first baseline at a fixed distance
+    // from the top of the box and the lines one leading apart, on whole
+    // pixels. Text without TySh data (Figma) keeps bounds() and its own
+    // vertical alignment; lists, rotated and vertical text keep the layout
+    // below as it is.
+    const QTransform boxTransform = textTransform(text);
+    const bool photoshopBox = isParagraph && supportsFontFamily() && !paragraphList
+        && hasTypeToolTransform(text) && !text->textFrame().isEmpty()
+        && text->orientation() != Qt::Vertical
+        && qFuzzyIsNull(boxTransform.m12()) && qFuzzyIsNull(boxTransform.m21());
+    // The box moved so that a Text at its top, whose first baseline is
+    // `ascent` below, draws it where Photoshop does
+    auto photoshopBoxRect = [&](qreal ascent) {
+        const QRectF frame = text->textFrame();
+        const qreal baseline = std::floor(frame.top() + firstBaselineOffset(runs.first()) + 0.5);
+        return QRectF(frame.left(), baseline - ascent, frame.width(), frame.height()).toRect();
+    };
+
     // This layout (Qt for MCUs, and Qt Quick paragraph text) sets the font,
     // colour, decorations and letter spacing of each run only. What else
     // the text has is left out and reported.
@@ -3196,6 +3239,8 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
         if (supportsFontFamily())
             element->properties.insert("renderType", "Text.NativeRendering"_L1);
         QRect rect = importedRotation ? rotatedBox.toRect() : computeTextBounds(text);
+        if (photoshopBox)
+            rect = photoshopBoxRect(std::round(runMetrics(run).fm.ascent()));
         if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText) {
             // WordWrap (not Wrap) so a label that just barely overflows the
             // Figma bbox under Qt's text engine doesn't break in the middle
@@ -3235,14 +3280,21 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
                 element->properties.insert("font.letterSpacing", ls - 100.0);
         }
-        if (run.lineHeight > 0) {
+        if (photoshopBox) {
+            element->properties.insert("lineHeightMode", "Text.FixedHeight"_L1);
+            element->properties.insert("lineHeight", runLeading(run) * fontScaleFactor);
+        } else if (run.lineHeight > 0) {
             const qreal ratio = run.lineHeight / run.font.pointSizeF();
             element->properties.insert("lineHeight", ratio);
         }
         element->properties.insert("color", colorOrBinding(text, u"fill"_s, run.color, imports));
         element->properties.insert("horizontalAlignment",
             horizontalAlignmentString(run.alignment, {"Text.AlignLeft"_L1, "Text.AlignRight"_L1, "Text.AlignHCenter"_L1, "Text.AlignJustify"_L1}));
-        {
+        if (photoshopBox) {
+            // The vertical part of the alignment is a character setting of
+            // Photoshop (StyleRunAlignment), not the alignment of the box
+            element->properties.insert("verticalAlignment", "Text.AlignTop"_L1);
+        } else {
             const auto vAlign = verticalAlignmentString(run.alignment, {"Text.AlignTop"_L1, "Text.AlignBottom"_L1, "Text.AlignVCenter"_L1});
             if (!vAlign.isEmpty())
                 element->properties.insert("verticalAlignment", vAlign);
@@ -3254,6 +3306,25 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     } else {
         element->type = "Item";
         QRect multiRect = importedRotation ? rotatedBox.toRect() : computeTextBounds(text);
+        if (photoshopBox) {
+            // The Texts of a row share its baseline, so the tallest run of
+            // the first line sets where the row's baseline is
+            qreal ascent = 0;
+            bool started = false;
+            for (const auto &run : runs) {
+                QStringView line(run.text);
+                while (!started && !line.isEmpty() && line.first().isSpace())
+                    line = line.sliced(1);
+                if (line.isEmpty())
+                    continue;
+                started = true;
+                if (!line.startsWith(u'\n'))
+                    ascent = std::max(ascent, std::round(runMetrics(run).fm.ascent()));
+                if (line.contains(u'\n'))
+                    break;
+            }
+            multiRect = photoshopBoxRect(ascent);
+        }
         if (!outputBase(textIndex, element, imports, multiRect))
             return false;
         finishImportedRotation(element);
@@ -3293,6 +3364,30 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             appendListMarker(textElement, run, (g.markerX - g.textX) * horizontalScale);
         };
 
+        // Ends the current row. In a Photoshop text box the Texts of a row
+        // share the baseline of the tallest one, without making the row
+        // higher than its leading, and an empty line keeps its leading.
+        QList<qreal> rowAscents;
+        auto appendRow = [&](qreal emptyLeading) {
+            Element row = rowLayout;
+            if (photoshopBox && row.children.isEmpty() && emptyLeading > 0)
+                row.properties.insert("height", emptyLeading * verticalScale);
+            const qreal maxAscent = rowAscents.isEmpty()
+                ? 0.0 : *std::max_element(rowAscents.cbegin(), rowAscents.cend());
+            for (qsizetype i = 0; i < rowAscents.size(); ++i) {
+                auto &properties = row.children[i].properties;
+                properties.insert("Layout.alignment", "Qt.AlignTop"_L1);
+                const qreal offset = (maxAscent - rowAscents.at(i)) * verticalScale;
+                if (offset > 0) {
+                    properties.insert("Layout.topMargin", offset);
+                    properties.insert("Layout.bottomMargin", -offset);
+                }
+            }
+            column.children.append(row);
+            rowLayout.children.clear();
+            rowAscents.clear();
+        };
+
         for (qsizetype r = 0; r < runs.size(); ++r) {
             const auto &run = runs.at(r);
             // Trim the whitespace around the whole text only: the spaces
@@ -3322,8 +3417,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     first = false;
                 } else {
                     markerPending = false;
-                    column.children.append(rowLayout);
-                    rowLayout.children.clear();
+                    appendRow(runLeading(run));
                 }
                 if (text.isEmpty())
                     continue;
@@ -3358,19 +3452,27 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
                         textElement.properties.insert("font.letterSpacing", ls - 100.0);
                 }
-                if (run.lineHeight > 0) {
+                if (photoshopBox) {
+                    textElement.properties.insert("lineHeightMode", "Text.FixedHeight"_L1);
+                    textElement.properties.insert("lineHeight", runLeading(run) * fontScaleFactor);
+                } else if (run.lineHeight > 0) {
                     const qreal ratio = run.lineHeight / run.font.pointSizeF();
                     textElement.properties.insert("lineHeight", ratio);
                 }
                 textElement.properties.insert("color", colorOrBinding(textLayer, u"fill"_s, run.color, imports));
-                textElement.properties.insert("Layout.fillHeight", true);
+                if (photoshopBox)
+                    rowAscents.append(std::round(runMetrics(run).fm.ascent()));
+                else
+                    textElement.properties.insert("Layout.fillHeight", true);
                 if (isParagraph) {
                     textElement.properties.insert("Layout.fillWidth", true);
                     textElement.properties.insert("wrapMode"_L1, "Text.WordWrap"_L1);
                 }
                 textElement.properties.insert("horizontalAlignment",
                     horizontalAlignmentString(run.alignment, {"Text.AlignLeft"_L1, "Text.AlignRight"_L1, "Text.AlignHCenter"_L1, "Text.AlignJustify"_L1}));
-                {
+                if (photoshopBox) {
+                    textElement.properties.insert("verticalAlignment", "Text.AlignTop"_L1);
+                } else {
                     const auto vAlign = verticalAlignmentString(run.alignment, {"Text.AlignTop"_L1, "Text.AlignBottom"_L1, "Text.AlignVCenter"_L1});
                     if (!vAlign.isEmpty())
                         textElement.properties.insert("verticalAlignment", vAlign);
@@ -3380,7 +3482,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 rowLayout.children.append(textElement);
             }
         }
-        column.children.append(rowLayout);
+        appendRow(0);
         element->children.append(column);
     }
     return true;
