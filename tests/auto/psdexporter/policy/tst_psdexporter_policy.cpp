@@ -276,7 +276,8 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // native construct. QtQuick (EffectMaker) draws Dissolve with a
         // shader; NoGPU and Qt for MCUs cannot.
         if (e != PA::Flutter) {
-            add(e, PF::EffectsShapeId, u"outer glow effect"_s);
+            if (e != PA::Slint) // a drop shadow without offset
+                add(e, PF::EffectsShapeId, u"outer glow effect"_s);
             if (e != PA::ReactNative && e != PA::LVGL)
                 add(e, PF::EffectsShapeId, u"stroke effect"_s);
             if (e != PA::QtQuick)

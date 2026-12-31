@@ -17,10 +17,13 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
+#include <QtPsdGui/qpsdgradientsampler.h>
 
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 QT_BEGIN_NAMESPACE
@@ -33,8 +36,9 @@ QT_BEGIN_NAMESPACE
 // the colours beneath are known (planBlend), no adjustment layers, no
 // clipping masks, no layer masks on vector elements, texts or groups, vector
 // masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
-// effects only a drop shadow on rectangles and texts, the stroke of an image
-// layer and the shadows and glows of an opaque rectangular one. What Slint
+// effects only the drop shadow of texts, the stroke of an image
+// layer, the shadows, glows and overlays of an opaque rectangular one or of a
+// rectangle shape, and the overlays of a path shape. What Slint
 // cannot draw stays unsupported: the layer keeps its native element, only the
 // attribute is left out and reported (reportUnsupported). Nothing is baked from
 // the Photoshop-merged composite.
@@ -85,6 +89,56 @@ enum class SlintEffect {
 
 QString slintEffectName(SlintEffect effect);
 QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item);
+// color drawn with the given alpha over under; the alpha of under stays
+QColor slintMixColor(const QColor &under, const QColor &color, qreal alpha);
+
+// slintimage.cpp
+
+// One enabled colour or gradient overlay of a layer
+struct SlintOverlay {
+    SlintEffect effect = SlintEffect::ColorOverlay;
+    bool drawable = false;
+    qreal opacity = 1;
+    QColor color; // colour overlay
+    // Gradient overlay, as QPsdAbstractLayerItem::gradientOverlayImage() has it
+    QtPsdGui::GradientSpec spec;
+    QByteArray type = "Lnr ";
+    qreal angle = 90;           // degrees, counterclockwise from the right
+    qreal scale = 1;
+    QPointF offset;             // fractions of the reference box
+    bool alignWithLayer = true; // the reference box: the layer, or the canvas
+
+    bool hidesPixels() const
+    {
+        return opacity >= 1 && (effect == SlintEffect::ColorOverlay
+            || std::all_of(spec.alphaStops.cbegin(), spec.alphaStops.cend(),
+                           [](const auto &stop) { return stop.opacity >= 1; }));
+    }
+};
+
+QString slintOverlayGradient(const SlintOverlay &overlay, const QSizeF &picture, const QRectF &box,
+                             const std::optional<QColor> &under = std::nullopt);
+
+// One enabled shadow or glow of a layer
+struct SlintShadow {
+    SlintEffect effect = SlintEffect::DropShadow;
+    QColor color;
+    QPsdBlend::Mode blendMode = QPsdBlend::Normal;
+    qreal opacity = 1;
+    QPointF offset;         // layer pixels
+    qreal size = 0;
+    qreal spread = 0;       // spread or choke, 0-1
+    qreal range = 1;        // glows, 0-1
+    bool drawable = true;   // false: a centre-source or gradient glow
+    QStringList omitted;    // attributes a box shadow has no form for
+
+    bool inner() const { return effect == SlintEffect::InnerShadow || effect == SlintEffect::InnerGlow; }
+    qreal blur() const { return 2 * 0.426 * size * (1 - spread) * std::pow(range, 0.65); }
+    qreal grow() const { return size * spread + size * (1 - spread) * (1 - std::sqrt(range)); }
+};
+
+QList<SlintShadow> slintShadows(const QPsdAbstractLayerItem *item, qreal globalLightAngle);
+std::optional<QColor> slintNormalColor(const SlintShadow &s, const std::optional<QColor> &backdrop);
 
 // slintmask.cpp
 
@@ -179,9 +233,16 @@ private:
 
     bool outputRect(const QRectF &rect, Element *element, bool skipEmpty = false) const;
     bool outputBase(const QModelIndex &index, Element *element, ImportData *imports, QRect rectBounds = {}) const;
-    // The colour and gradient overlays of an image layer: the colorize property
-    // of its Image and further Images of the same source (slintimage.cpp)
-    struct ImageOverlays;
+    // The colour and gradient overlays of a layer. On an image layer: the
+    // colorize property of its Image and further Images of the same source
+    // (slintimage.cpp)
+    struct ImageOverlays {
+        QList<SlintExport::SlintOverlay> drawn; // bottom-most first
+        bool color = false;    // the colour overlays are drawn, all of them
+        bool gradient = false; // the gradient overlays are drawn, all of them
+
+        explicit ImageOverlays(const QPsdAbstractLayerItem *item);
+    };
     void outputImageOverlays(const QPsdImageLayerItem *image, const ImageOverlays &overlays, const QString &name, Element *element) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
@@ -190,8 +251,13 @@ private:
     // stroke of a path shape on its Path (slintstroke.cpp)
     void outputShapeBorder(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputPathStroke(const QPsdShapeLayerItem *shape, Element *element) const;
-    // The drop shadow of a rectangle shape (slinteffects.cpp)
+    // The drop shadow of a rectangle shape without effect descriptors (Figma),
+    // and the effects of a PSD shape on the output of outputShape()
+    // (slinteffects.cpp)
     void outputShapeShadow(const QPsdShapeLayerItem *shape, Element *element) const;
+    void outputShapeEffects(const QModelIndex &shapeIndex, Element *element) const;
+    bool outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target) const;
+    void outputShapeShadows(const QModelIndex &shapeIndex, Element *target) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     static const Element *imageElement(const Element &element);
     // The drop shadow, outer glow, inner shadow and inner glow of an image
@@ -203,12 +269,12 @@ private:
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
-        bool colorOverlay = false;    // every colour overlay of an image layer
-        bool gradientOverlay = false; // every gradient overlay of an image layer
+        bool colorOverlay = false;    // every colour overlay of an image or shape layer
+        bool gradientOverlay = false; // every gradient overlay of an image or shape layer
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip
-        QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows()
+        QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows(), outputShapeShadows()
         bool blend = false;      // the blend mode, exactly (planBlend)
     };
     mutable Drawn drawn;

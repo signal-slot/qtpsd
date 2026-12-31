@@ -114,9 +114,14 @@ void tst_PsdExporterPolicySlint::keptAndReported_data()
     row("diamond gradient fill", PF::writeGradientShape(d, PF::GradientKind::Diamond, &e),
         baseShape, PF::GradientShapeLayerName, "diamond gradient fill");
 
-    // Outer glow on a shape
+    // Outer glow on a shape, in a blend mode with no Normal form. (The Screen
+    // glow of the fixtures is drawn, see tst_psdexporter_slint_shape_effects.)
+    auto glow = outerGlow().value<QPsdDescriptor>();
+    auto glowData = glow.data();
+    glowData.insert("Md  ", enumValue("BlnM", "Ovrl"));
+    glow.setData(glowData);
     row("outer glow", writeCase(d, u"glow.psd"_s,
-            shape(PF::EffectsShapeLayerName, { { fx, effects({ { "OrGl", outerGlow() } }) } },
+            shape(PF::EffectsShapeLayerName, { { fx, effects({ { "OrGl", var(glow) } }) } },
                   solidFill())),
         writeCase(d, u"glow_base.psd"_s, shape(PF::EffectsShapeLayerName, {}, solidFill())),
         PF::EffectsShapeLayerName, "outer glow effect");
