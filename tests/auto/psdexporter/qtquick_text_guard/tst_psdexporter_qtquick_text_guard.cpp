@@ -44,7 +44,9 @@
 // b are the scores without that tolerance before and after
 // (<exporter>_strict_scores.tsv of scripts/measure_exporter_similarity.sh).
 // The placement itself is guarded by tst_psdexporter_qtquick_text_placement
-// and tst_psdexporter_qtquick_paragraph_placement.
+// and tst_psdexporter_qtquick_paragraph_placement. Those marked "unhinted,
+// strict a -> b" were lowered in the same way when the exporter turned hinting
+// off (tst_psdexporter_qtquick_text_hinting).
 // The strikeout of text/strikethrough was put on Photoshop's rows too
 // (tst_psdexporter_qtquick_text_lines). The software scene graph draws it in
 // whole rows, where Photoshop and OpenGL draw two rows of partial coverage.
@@ -81,7 +83,7 @@ static const Row rows[] = {
     {"text/align_justify.psd", 96.1}, // was 98.7; strict 18.73 -> 23.81
     {"text/align_left.psd", 93.3},
     {"text/align_right.psd", 91.7},
-    {"text/all_caps.psd", 95.7},
+    {"text/all_caps.psd", 94.9}, // was 95.7; unhinted, strict 71.42 -> 76.80
     {"text/anti_alias_crisp.psd", 94.8},
     {"text/anti_alias_none.psd", 98.9},
     {"text/anti_alias_sharp.psd", 93.6},
@@ -135,11 +137,11 @@ static const Row rows[] = {
     {"text/rotated.psd", 97.5},
     {"text/single_text_layer.psd", 93},
     {"text/small_caps.psd", 94.5},
-    {"text/small_font.psd", 97.4},
+    {"text/small_font.psd", 95.4}, // was 97.4; unhinted, strict 57.45 -> 69.94
     {"text/strikethrough.psd", 91.8}, // was 96.6; strict 63.31 -> 80.34
-    {"text/tracking.psd", 95.5},
+    {"text/tracking.psd", 94.5}, // was 95.5; unhinted, strict 68.42 -> 81.86
     {"text/underline.psd", 94.2},
-    {"text/vertical.psd", 94.7},
+    {"text/vertical.psd", 93.8}, // was 94.7; unhinted, strict 50.11 -> 54.78
     {"text/vertical_scale.psd", 95.4},
     {"text/white_on_black.psd", 98.9},
     {"text/with_color.psd", 99},

@@ -226,7 +226,7 @@ void tst_QtQuickText::addRows()
     QTest::newRow("positioned") << u"positioned"_s << 95.2;
     QTest::newRow("multiple_text_layers") << u"multiple_text_layers"_s << 94.8;
     QTest::newRow("mixed_styles") << u"mixed_styles"_s << 96.0;
-    QTest::newRow("small_font") << u"small_font"_s << 97.4;
+    QTest::newRow("small_font") << u"small_font"_s << 95.4; // was 97.4; unhinted, strict 57.45 -> 69.94
     QTest::newRow("italic") << u"italic"_s << 96.3;
     QTest::newRow("bold") << u"bold"_s << 98.2;
 }
