@@ -34,10 +34,11 @@ using namespace Qt::Literals::StringLiterals;
 // points, rounded down to 0.1. Set QTPSD_TEST_DUMP to a directory to keep
 // the renders.
 //
-// Rows that in-flight items are changing (pattern fills on paths, the
-// gradient stroke effect, diamond gradients) carry floors from the same
-// measurement and are marked "in flight": a later item that improves them
-// may raise the floor.
+// Diamond gradients (diamond.frag) and pattern fills and strokes on paths
+// (ShapePath.fillItem) need a real scene graph. The rows marked "software"
+// guard what the software backend shows without them (floor: that score
+// minus about 1 point, none where it is near 0); under Xvfb + Mesa GL they
+// measure 99.9 or more.
 struct Guard {
     const char *name;
     double minimum; // percent
@@ -46,7 +47,7 @@ struct Guard {
 static const Guard guards[] = {
 
     {"fill/gradient_angle", 98.5},
-    {"fill/gradient_diamond", 0.0},  // in flight: diamond gradient omitted (0.00)
+    {"fill/gradient_diamond", 0.0},  // software: 0.00
     {"fill/gradient_dither", 98.5},
     {"fill/gradient_interp_all_stacked", 98.5},
     {"fill/gradient_interp_classic", 98.5},
@@ -55,7 +56,7 @@ static const Guard guards[] = {
     {"fill/gradient_interp_linear_reverse_dither", 98.5},
     {"fill/gradient_interp_perceptual", 98.5},
     {"fill/gradient_interp_perceptual_angle", 98.5},
-    {"fill/gradient_interp_perceptual_diamond", 0.0},  // in flight: diamond gradient omitted (0.28)
+    {"fill/gradient_interp_perceptual_diamond", 0.0},  // software: 0.28
     {"fill/gradient_interp_perceptual_radial", 98.5},
     {"fill/gradient_interp_perceptual_reflected", 98.5},
     {"fill/gradient_interp_perceptual_scale_offset", 98.5},
@@ -90,14 +91,14 @@ static const Guard guards[] = {
     {"shape/multiple_paths", 98.5},
     {"shape/no_fill", 98.5},
     {"shape/path_bezier", 98.5},
-    {"shape/pattern_fill_angle", 58.3},  // in flight: pattern fill on a path (59.87)
+    {"shape/pattern_fill_angle", 58.8},  // software: 59.87
     {"shape/rect_full", 98.5},
     {"shape/rect_small", 98.5},
     {"shape/saved_path", 98.5},
     {"shape/square", 98.5},
     {"shape/stroke_gradient", 98.5},
     {"shape/stroke_gradient_perceptual", 98.5},
-    {"shape/stroke_pattern_angle", 87.9},  // in flight: pattern stroke on a path (89.45)
+    {"shape/stroke_pattern_angle", 88.4},  // software: 89.45
     {"shape/vector_stroke", 98.5},
 };
 
