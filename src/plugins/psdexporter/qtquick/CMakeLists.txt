@@ -17,6 +17,8 @@ qt_internal_add_resource(QPsdExporterQtQuickPlugin "qtquick"
     PREFIX "/qtquick"
     FILES
         qtquick.png
+        textwarp.vert.qsb
+        textwarp.frag.qsb
         diamond.frag.qsb
         bevel.frag.qsb
         blend.frag.qsb
