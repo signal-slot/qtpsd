@@ -30,22 +30,24 @@
 
 QT_BEGIN_NAMESPACE
 
+class QPsdAdjustmentLayerItem;
+
 // Whole pixels; left for shadow offsets and blur. Geometry, text metrics and
 // stroke lengths use slintLength().
 #define ARGF(x) arg(qRound(x))
 
 // What Slint draws natively: Normal blending, and another blend mode only where
-// the colours beneath are known (planBlend), no adjustment layers, no
-// clipping masks, layer masks on vector elements, texts and groups and vector
-// masks only as a (rounded) rectangular clip (layerMaskClip, slintMaskClip),
-// the density and feather of a vector mask on solid shapes only
-// (outputSoftVectorMask), and of the layer
-// effects only the drop shadow of texts, the stroke of an image layer, the
-// shadows, glows, satin, overlays and smooth inner bevel of an opaque
-// rectangular one, the shadows, edge glows and overlays of a rectangle shape,
-// and the colour and gradient overlays of a path shape. What Slint cannot draw
-// stays unsupported: the layer keeps its native element, only the attribute is
-// left out and reported (reportUnsupported).
+// the colours beneath are known (planBlend), adjustment layers only by the
+// colours of the layers they cover (planAdjustments), no clipping masks, layer
+// masks on vector elements, texts and groups and vector masks only as a
+// (rounded) rectangular clip (layerMaskClip, slintMaskClip), the density and
+// feather of a vector mask on solid shapes only (outputSoftVectorMask), and of
+// the layer effects only the drop shadow of texts, the stroke of an image
+// layer, the shadows, glows, satin, overlays and smooth inner bevel of an
+// opaque rectangular one, the shadows, edge glows and overlays of a rectangle
+// shape, and the colour and gradient overlays of a path shape. What Slint
+// cannot draw stays unsupported: the layer keeps its native element, only the
+// attribute is left out and reported (reportUnsupported).
 // Nothing is baked from the Photoshop-merged composite.
 
 // The helpers shared by the files of the exporter. A unity build merges these
@@ -241,6 +243,53 @@ struct SlintBlendPlan {
 struct SlintBlendContent;
 struct SlintBlendLeaf;
 
+// The colours a layer is drawn in, as far as a fold depends on them
+enum class SlintSource {
+    Flat,     // every element has one colour
+    Gradient, // interpolated between stops
+    Pixels,   // an image of several colours
+    Other,    // a fill Slint does not draw by colour (pattern, emoji, ...)
+};
+
+// The pixels of an image within area (image coordinates)
+struct SlintPixels {
+    bool empty = true;     // every pixel is transparent
+    bool opaque = true;    // every pixel is opaque
+    bool flat = true;      // every pixel has the same alpha
+    bool hard = true;      // no pixel is partly transparent
+    bool oneColor = true;  // the visible pixels have one colour
+    QRgb color = 0;        // the colour of the first visible pixel, with its alpha
+    QRect bounds;          // of the visible pixels
+};
+
+bool slintHasSpecialBlending(const QPsdAbstractLayerItem *item);
+bool slintHasEffects(const QPsdAbstractLayerItem *item);
+bool slintDrawsMoreThanLayers(const QPsdAbstractLayerItem *item);
+bool slintHasMask(const QPsdAbstractLayerItem *item);
+bool slintIsClipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index);
+bool slintIsChangeable(const QPsdExporterTreeItemModel::ExportHint &hint);
+SlintPixels slintScanPixels(const QImage &source, const QRect &area);
+SlintSource slintBlendSource(const QPsdAbstractLayerItem *item, const QGradient *gradient, QList<QRgb> *colors);
+
+// slintadjust.cpp
+
+// How an adjustment layer is drawn (planAdjustments)
+struct SlintAdjustPlan {
+    enum Form {
+        Omitted, // not at all, and reported
+        Nothing, // hidden or neutral: there is nothing to draw
+        Recolor, // the covered elements are written in the adjusted colours
+        Patch,   // a Rectangle of one colour in place of a rectangular mask
+    };
+    Form form = Omitted;
+    bool exact = false; // Photoshop's result: the adjustment is not reported
+    QRgb color = 0;     // Patch only
+    QRect rect;         // Patch only, document coordinates
+};
+
+struct SlintAdjustLeaf;
+QList<QRgb> slintAdjustColors(const QPsdAdjustmentLayerItem *adjustment, const QList<QRgb> &colors);
+
 } // namespace SlintExport
 
 class QPsdExporterSlintPlugin : public QPsdExporterPlugin
@@ -412,6 +461,19 @@ private:
     // drawn.strokeDash) are not reported (slintstroke.cpp)
     using QPsdExporterPlugin::reportUnsupported;
     void reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const;
+
+    // Adjustment layers (slintadjust.cpp), planned before anything is output:
+    // an adjustment changes the elements of the layers beneath it
+    void planAdjustments(const QModelIndex &parent) const;
+    SlintExport::SlintAdjustPlan planAdjustment(const QModelIndex &index, QList<SlintExport::SlintAdjustLeaf> *leaves) const;
+    bool adjustCovered(const QModelIndex &index, QList<SlintExport::SlintAdjustLeaf> *leaves) const;
+    bool adjustLeaves(const QModelIndex &index, bool translucent, QList<SlintExport::SlintAdjustLeaf> *leaves) const;
+    SlintExport::SlintBlendContent adjustContent(const QModelIndex &index, const QRect &rect) const;
+    void applyAdjustments(const QModelIndex &index, Element *element) const;
+    void outputAdjustment(const QModelIndex &index, Element *parent) const;
+    mutable QHash<QModelIndex, SlintExport::SlintAdjustPlan> adjustPlans;
+    // The adjustments that recolour a layer, bottom first
+    mutable QHash<QModelIndex, QList<QModelIndex>> adjustedBy;
 
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
