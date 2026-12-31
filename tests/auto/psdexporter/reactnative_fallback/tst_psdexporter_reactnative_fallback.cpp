@@ -20,8 +20,8 @@ using namespace Qt::StringLiterals;
 // (a warning, unsupportedAttributes() and unsupported_attributes.txt, read
 // as "layer '<name>': <attribute>"). An adjustment layer has no element: one
 // React Native's filter style redoes is a filter View around the layers it
-// changes (reactnative_adjustments), any other is only reported. No *_baked.*
-// raster of
+// changes, others are react-native-svg filters over them
+// (reactnative_adjustments), the rest are only reported. No *_baked.* raster of
 // the Photoshop-merged composite is written for a document with layers; only
 // a document without layers is its merged image (assets/images/merged.png).
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
@@ -64,7 +64,7 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
         QTest::newRow(file) << QString::fromLatin1(file) << false << omissions << floorScore;
     };
     // (these two are react-native-svg filters: reactnative_adjust_channel)
-    row("adjustment/brightness.psd", 47.0,  // 49.02
+    row("adjustment/brightness.psd", 98.0,  // 100.00
         { u"layer 'Brightness/Contrast 1': adjustment layer Brightness/Contrast on iOS"_s });
     row("adjustment/curves.psd", 98.0,  // 100.00
         { u"layer 'Curves 1': adjustment layer Curves on iOS"_s });
@@ -85,7 +85,7 @@ void tst_ReactNativeFallback::addRows(bool withLayerless)
     // A group's Multiply is a native mixBlendMode (reactnative_groups)
     row("group/blend_multiply.psd", 98.0,  // 100.00
         {});
-    row("group/passthrough.psd", 49.0,  // 51.00
+    row("group/passthrough.psd", 98.0,  // 100.00
         {});
     // (mask/clipping_chain.psd is clipped natively now: reactnative_masks)
     // Colour overlays are native: tintColor at Normal and full opacity
