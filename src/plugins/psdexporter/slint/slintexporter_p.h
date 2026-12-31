@@ -34,8 +34,8 @@ QT_BEGIN_NAMESPACE
 // clipping masks, no layer masks on vector elements, texts or groups, vector
 // masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
 // effects only a drop shadow on rectangles and texts, the stroke of an image
-// layer and the shadows and glows of an opaque rectangular one. What Slint
-// cannot draw stays unsupported: the layer keeps its native element, only the
+// layer and the shadows, glows and satin of an opaque rectangular one. What
+// Slint cannot draw stays unsupported: the layer keeps its native element, only the
 // attribute is left out and reported (reportUnsupported). Nothing is baked from
 // the Photoshop-merged composite.
 
@@ -85,6 +85,17 @@ enum class SlintEffect {
 
 QString slintEffectName(SlintEffect effect);
 QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item);
+
+// slintimage.cpp: values of an effect descriptor
+qreal slintEffectNumber(const QHash<QByteArray, QVariant> &data, const QByteArray &key, qreal defaultValue);
+// An RGB or gray colour; CMYK and Lab colours need the document's profile
+std::optional<QColor> slintEffectColor(const QVariant &color);
+bool slintLinearContour(const QVariant &contour);
+
+// slintinnerglow.cpp
+// The blur of a box shadow closest to Photoshop's glow and satin blur
+inline qreal slintTriangleBlur(qreal size) { return 0.8165 * size; }
+std::optional<QColor> slintEffectBlend(QPsdBlend::Mode mode, const QColor &backdrop, const QColor &color);
 
 // slintmask.cpp
 
@@ -198,6 +209,12 @@ private:
     // layer whose pixels fill its rect, as Rectangles behind and on top of its
     // element (slintimage.cpp)
     void outputImageShadows(const QModelIndex &imageIndex, const QString &imageName, Element *element) const;
+    // What outputImageShadows() puts over the Image for a centre inner glow and
+    // for a satin (slintinnerglow.cpp); no satin: it stays reported. pixels is
+    // the one colour of the layer
+    Element centerGlowElement(const QColor &color, qreal size, qreal inset) const;
+    std::optional<Element> satinElement(const QPsdAbstractLayerItem *item, const std::optional<QColor> &pixels,
+                                        qreal inset, bool *corners) const;
     void outputClip(const SlintExport::SlintClip &clip, Element *element) const;
     void wrapInClip(const QModelIndex &index, const SlintExport::SlintClip &clip, Element *element) const;
     // What the output functions drew of the current layer's attributes,

@@ -178,10 +178,10 @@ void tst_PsdExporterSlintBake::zoo_data()
     QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
     QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
     QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << QString();
-    // saveLayerImage no longer paints satin and inner glow into the image:
-    // they are reported and nothing is baked
-    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"satin effect"_s;
-    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << u"inner glow effect"_s;
+    // Satin and centre inner glow are drawn natively on these layers, the
+    // satin's corners approximately; nothing is baked
+    QTest::newRow("effect/satin") << u"effect/satin.psd"_s << u"satin effect corners"_s;
+    QTest::newRow("effect/inner_glow_center") << u"effect/inner_glow_center.psd"_s << QString();
     QTest::newRow("effect/color_overlay_blendmode") << u"effect/color_overlay_blendmode.psd"_s << u"color overlay effect"_s;
     QTest::newRow("mask/vector_mask_density") << u"mask/vector_mask_density.psd"_s << u"vector mask density"_s;
     QTest::newRow("mask/vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"vector mask feather"_s;
