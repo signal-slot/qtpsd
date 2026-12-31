@@ -79,6 +79,21 @@ order, without duplicates.
    - `adjustmentLayerAttribute(item)`: "adjustment layer" or
      "adjustment layer Curves".
 
+## Attribute names
+
+The full list of names the exporters report is in
+[export_unsupported_inventory.md](export_unsupported_inventory.md#attribute-names).
+The common patterns are:
+
+- `<effect> effect`, optionally followed by a detail (`... noise`,
+  `... contour`, `... blend mode <Name>`)
+- `blend mode <Name>`, `group blend mode <Name>`, `adjustment layer <Kind>`
+- `clipping mask`, `layer mask`, `vector mask`
+- `pattern fill`, `<kind> gradient fill`, `gradient stroke`, `pattern stroke`
+- for something that produced no element: `layer image`, `text`,
+  `merged export hint`, `button text source`, `button image source`,
+  `button label`, `native button content layer`
+
 ## Report file format
 
 `unsupported_attributes.txt` is UTF-8, one entry per line:
