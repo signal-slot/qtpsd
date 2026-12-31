@@ -59,6 +59,15 @@ struct Glow {
     QByteArray technique = "SfBL";
 };
 
+// Sets members by name: designated initializers need C++20, which MSVC enforces
+template <typename T, typename Set>
+T with(const Set &set)
+{
+    T value;
+    set(value);
+    return value;
+}
+
 QVariant innerGlow(const Glow &g)
 {
     return PD::var(PD::descriptor("IrGl", {
@@ -248,26 +257,26 @@ void tst_PsdExporterSlintGlowSatin::glow_data()
     const auto uniform = Pixels::Uniform;
     QTest::newRow("white Screen") << Glow {} << uniform << u"#ffffff80"_s << none;
     QTest::newRow("white Screen, two colours") << Glow {} << Pixels::TwoColors << u"#ffffff80"_s << none;
-    QTest::newRow("Normal, two colours") << Glow { .mode = "Nrml", .color = Qt::yellow } << Pixels::TwoColors << u"#ffff0080"_s << none;
+    QTest::newRow("Normal, two colours") << with<Glow>([](auto &g) { g.mode = "Nrml"; g.color = Qt::yellow; }) << Pixels::TwoColors << u"#ffff0080"_s << none;
     // Screen and Multiply of (255, 255, 0) and Darken of (100, 100, 100) with (200, 40, 80)
-    QTest::newRow("yellow Screen") << Glow { .color = Qt::yellow } << uniform << u"#ffff5080"_s << none;
-    QTest::newRow("yellow Multiply") << Glow { .mode = "Mltp", .color = Qt::yellow } << uniform << u"#c8280080"_s << none;
-    QTest::newRow("grey Darken") << Glow { .mode = "Drkn", .color = QColor(100, 100, 100) } << uniform << u"#64285080"_s << none;
+    QTest::newRow("yellow Screen") << with<Glow>([](auto &g) { g.color = Qt::yellow; }) << uniform << u"#ffff5080"_s << none;
+    QTest::newRow("yellow Multiply") << with<Glow>([](auto &g) { g.mode = "Mltp"; g.color = Qt::yellow; }) << uniform << u"#c8280080"_s << none;
+    QTest::newRow("grey Darken") << with<Glow>([](auto &g) { g.mode = "Drkn"; g.color = QColor(100, 100, 100); }) << uniform << u"#64285080"_s << none;
     // Without a form
-    QTest::newRow("yellow Screen, two colours") << Glow { .color = Qt::yellow } << Pixels::TwoColors << QString() << whole;
-    QTest::newRow("Hue") << Glow { .mode = "H   ", .color = Qt::yellow } << uniform << QString() << whole;
+    QTest::newRow("yellow Screen, two colours") << with<Glow>([](auto &g) { g.color = Qt::yellow; }) << Pixels::TwoColors << QString() << whole;
+    QTest::newRow("Hue") << with<Glow>([](auto &g) { g.mode = "H   "; g.color = Qt::yellow; }) << uniform << QString() << whole;
     QTest::newRow("hole") << Glow {} << Pixels::Hole << QString() << whole;
-    QTest::newRow("choke") << Glow { .choke = 20 } << uniform << QString() << whole;
-    QTest::newRow("noise") << Glow { .noise = 20 } << uniform << QString() << whole;
-    QTest::newRow("range") << Glow { .range = 50 } << uniform << QString() << whole;
-    QTest::newRow("contour") << Glow { .contourMiddle = 200 } << uniform << QString() << whole;
-    QTest::newRow("Precise") << Glow { .technique = "PrBL" } << uniform << QString() << whole;
+    QTest::newRow("choke") << with<Glow>([](auto &g) { g.choke = 20; }) << uniform << QString() << whole;
+    QTest::newRow("noise") << with<Glow>([](auto &g) { g.noise = 20; }) << uniform << QString() << whole;
+    QTest::newRow("range") << with<Glow>([](auto &g) { g.range = 50; }) << uniform << QString() << whole;
+    QTest::newRow("contour") << with<Glow>([](auto &g) { g.contourMiddle = 200; }) << uniform << QString() << whole;
+    QTest::newRow("Precise") << with<Glow>([](auto &g) { g.technique = "PrBL"; }) << uniform << QString() << whole;
     // The glow from the edge has the same conditions; choke, range and noise
     // are approximate or left out, and reported
-    QTest::newRow("edge") << Glow { .source = "SrcE" } << uniform << u"#ffffff80"_s << none;
-    QTest::newRow("edge, grey Darken") << Glow { .source = "SrcE", .mode = "Drkn", .color = QColor(100, 100, 100) } << uniform << u"#64285080"_s << none;
-    QTest::newRow("edge, yellow Screen, two colours") << Glow { .source = "SrcE", .color = Qt::yellow } << Pixels::TwoColors << QString() << whole;
-    QTest::newRow("edge, choke, noise and range") << Glow { .source = "SrcE", .choke = 20, .noise = 20, .range = 50 } << uniform << u"#ffffff80"_s
+    QTest::newRow("edge") << with<Glow>([](auto &g) { g.source = "SrcE"; }) << uniform << u"#ffffff80"_s << none;
+    QTest::newRow("edge, grey Darken") << with<Glow>([](auto &g) { g.source = "SrcE"; g.mode = "Drkn"; g.color = QColor(100, 100, 100); }) << uniform << u"#64285080"_s << none;
+    QTest::newRow("edge, yellow Screen, two colours") << with<Glow>([](auto &g) { g.source = "SrcE"; g.color = Qt::yellow; }) << Pixels::TwoColors << QString() << whole;
+    QTest::newRow("edge, choke, noise and range") << with<Glow>([](auto &g) { g.source = "SrcE"; g.choke = 20; g.noise = 20; g.range = 50; }) << uniform << u"#ffffff80"_s
         << QStringList { u"inner glow effect choke"_s, u"inner glow effect noise"_s, u"inner glow effect range"_s };
 }
 
@@ -307,18 +316,18 @@ void tst_PsdExporterSlintGlowSatin::satin_data()
     const auto uniform = Pixels::Uniform;
     // Half of (200, 40, 80) in the middle, all of it where the strength is 1
     QTest::newRow("horizontal") << Satin {} << uniform << u"#641428"_s << 2 << 8 << corners;
-    QTest::newRow("vertical") << Satin { .angle = 90 } << uniform << u"#641428"_s << 2 << 8 << corners;
+    QTest::newRow("vertical") << with<Satin>([](auto &s) { s.angle = 90; }) << uniform << u"#641428"_s << 2 << 8 << corners;
     // Two of the corners are split into quarters
-    QTest::newRow("diagonal") << Satin { .angle = 45 } << uniform << u"#641428"_s << 4 << 20 << corners;
-    QTest::newRow("not inverted") << Satin { .invert = false } << uniform << u"#c82850"_s << 2 << 8 << corners;
-    QTest::newRow("no distance") << Satin { .distance = 0 } << uniform << u"#641428"_s << 0 << 0 << QStringList();
-    QTest::newRow("two strips wide") << Satin { .size = 40 } << uniform << u"#641428"_s << 2 << 8 << corners;
+    QTest::newRow("diagonal") << with<Satin>([](auto &s) { s.angle = 45; }) << uniform << u"#641428"_s << 4 << 20 << corners;
+    QTest::newRow("not inverted") << with<Satin>([](auto &s) { s.invert = false; }) << uniform << u"#c82850"_s << 2 << 8 << corners;
+    QTest::newRow("no distance") << with<Satin>([](auto &s) { s.distance = 0; }) << uniform << u"#641428"_s << 0 << 0 << QStringList();
+    QTest::newRow("two strips wide") << with<Satin>([](auto &s) { s.size = 40; }) << uniform << u"#641428"_s << 2 << 8 << corners;
     // Without a form
-    QTest::newRow("too small") << Satin { .size = 41 } << uniform << QString() << 0 << 0 << whole;
+    QTest::newRow("too small") << with<Satin>([](auto &s) { s.size = 41; }) << uniform << QString() << 0 << 0 << whole;
     QTest::newRow("two colours") << Satin {} << Pixels::TwoColors << QString() << 0 << 0 << whole;
     QTest::newRow("hole") << Satin {} << Pixels::Hole << QString() << 0 << 0 << whole;
-    QTest::newRow("contour") << Satin { .contourMiddle = 200 } << uniform << QString() << 0 << 0 << whole;
-    QTest::newRow("Hue") << Satin { .mode = "H   " } << uniform << QString() << 0 << 0 << whole;
+    QTest::newRow("contour") << with<Satin>([](auto &s) { s.contourMiddle = 200; }) << uniform << QString() << 0 << 0 << whole;
+    QTest::newRow("Hue") << with<Satin>([](auto &s) { s.mode = "H   "; }) << uniform << QString() << 0 << 0 << whole;
 }
 
 void tst_PsdExporterSlintGlowSatin::satin()

@@ -72,6 +72,15 @@ struct Fixture {
     QSize target = QSize(PF::CanvasWidth, PF::CanvasHeight); // of the export
 };
 
+// Sets members by name: designated initializers need C++20, which MSVC enforces
+template <typename T, typename Set>
+T with(const Set &set)
+{
+    T value;
+    set(value);
+    return value;
+}
+
 QRect fixtureRect(const Fixture &f)
 {
     switch (f.outline) {
@@ -288,24 +297,24 @@ void tst_PsdExporterSlintDiamond::geometry_data()
 {
     QTest::addColumn<Fixture>("fixture");
     QTest::newRow("plain") << Fixture {};
-    QTest::newRow("quarter turn") << Fixture { .angle = 90 };
-    QTest::newRow("angle 30") << Fixture { .angle = 30 };
-    QTest::newRow("angle -45") << Fixture { .angle = -45 };
-    QTest::newRow("scale 50") << Fixture { .scale = 50 };
-    QTest::newRow("scale 150, angle 20") << Fixture { .angle = 20, .scale = 150 };
-    QTest::newRow("offset") << Fixture { .offset = { 25.3, -30 } };
-    QTest::newRow("offset outside, angle 70") << Fixture { .angle = 70, .offset = { -60, 70 } };
-    QTest::newRow("reverse") << Fixture { .reverse = true };
-    QTest::newRow("stripes") << Fixture { .stripes = true };
-    QTest::newRow("translucent") << Fixture { .endOpacity = 20 };
-    QTest::newRow("rounded") << Fixture { .outline = Outline::Rounded };
-    QTest::newRow("circle, angle 30") << Fixture { .angle = 30, .outline = Outline::Circle };
-    QTest::newRow("stroke") << Fixture { .stroke = true };
-    QTest::newRow("rounded, stroke, angle 30") << Fixture { .angle = 30, .outline = Outline::Rounded, .stroke = true };
-    QTest::newRow("whole layer, opacity") << Fixture { .outline = Outline::WholeLayer, .layerOpacity = 128 };
-    QTest::newRow("half size") << Fixture { .offset = { 3, 4 }, .target = QSize(100, 100) };
-    QTest::newRow("stretched") << Fixture { .target = QSize(300, 200) };
-    QTest::newRow("stretched, angle 30") << Fixture { .angle = 30, .target = QSize(300, 200) };
+    QTest::newRow("quarter turn") << with<Fixture>([](auto &f) { f.angle = 90; });
+    QTest::newRow("angle 30") << with<Fixture>([](auto &f) { f.angle = 30; });
+    QTest::newRow("angle -45") << with<Fixture>([](auto &f) { f.angle = -45; });
+    QTest::newRow("scale 50") << with<Fixture>([](auto &f) { f.scale = 50; });
+    QTest::newRow("scale 150, angle 20") << with<Fixture>([](auto &f) { f.angle = 20; f.scale = 150; });
+    QTest::newRow("offset") << with<Fixture>([](auto &f) { f.offset = { 25.3, -30 }; });
+    QTest::newRow("offset outside, angle 70") << with<Fixture>([](auto &f) { f.angle = 70; f.offset = { -60, 70 }; });
+    QTest::newRow("reverse") << with<Fixture>([](auto &f) { f.reverse = true; });
+    QTest::newRow("stripes") << with<Fixture>([](auto &f) { f.stripes = true; });
+    QTest::newRow("translucent") << with<Fixture>([](auto &f) { f.endOpacity = 20; });
+    QTest::newRow("rounded") << with<Fixture>([](auto &f) { f.outline = Outline::Rounded; });
+    QTest::newRow("circle, angle 30") << with<Fixture>([](auto &f) { f.angle = 30; f.outline = Outline::Circle; });
+    QTest::newRow("stroke") << with<Fixture>([](auto &f) { f.stroke = true; });
+    QTest::newRow("rounded, stroke, angle 30") << with<Fixture>([](auto &f) { f.angle = 30; f.outline = Outline::Rounded; f.stroke = true; });
+    QTest::newRow("whole layer, opacity") << with<Fixture>([](auto &f) { f.outline = Outline::WholeLayer; f.layerOpacity = 128; });
+    QTest::newRow("half size") << with<Fixture>([](auto &f) { f.offset = { 3, 4 }; f.target = QSize(100, 100); });
+    QTest::newRow("stretched") << with<Fixture>([](auto &f) { f.target = QSize(300, 200); });
+    QTest::newRow("stretched, angle 30") << with<Fixture>([](auto &f) { f.angle = 30; f.target = QSize(300, 200); });
 }
 
 void tst_PsdExporterSlintDiamond::geometry()
@@ -410,8 +419,8 @@ void tst_PsdExporterSlintDiamond::geometry()
 void tst_PsdExporterSlintDiamond::reported_data()
 {
     QTest::addColumn<Fixture>("fixture");
-    QTest::newRow("path") << Fixture { .outline = Outline::Triangle };
-    QTest::newRow("translucent, angle 30") << Fixture { .angle = 30, .endOpacity = 20 };
+    QTest::newRow("path") << with<Fixture>([](auto &f) { f.outline = Outline::Triangle; });
+    QTest::newRow("translucent, angle 30") << with<Fixture>([](auto &f) { f.angle = 30; f.endOpacity = 20; });
 }
 
 // What stays undrawn: the element is kept without the fill

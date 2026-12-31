@@ -126,6 +126,15 @@ struct ShadowSpec
     bool enabled = true;
 };
 
+// Sets members by name: designated initializers need C++20, which MSVC enforces
+template <typename T, typename Set>
+T with(const Set &set)
+{
+    T value;
+    set(value);
+    return value;
+}
+
 QVariant innerShadow(const ShadowSpec &s = {})
 {
     return var(descriptor("IrSh", {
@@ -286,11 +295,11 @@ void tst_FlutterInnerShadow::reports_data()
     QTest::addColumn<bool>("drawn");
 
     QTest::newRow("plain") << innerShadow() << true << QString() << true;
-    QTest::newRow("disabled") << innerShadow({ .enabled = false }) << true << QString() << false;
-    QTest::newRow("choke") << innerShadow({ .choke = 50 }) << true << QString() << true;
-    QTest::newRow("noise") << innerShadow({ .noise = 20 }) << true << u"inner shadow effect noise"_s << true;
-    QTest::newRow("contour") << innerShadow({ .curve = 20 }) << true << u"inner shadow effect contour"_s << true;
-    QTest::newRow("Dissolve") << innerShadow({ .mode = "Dslv" }) << true
+    QTest::newRow("disabled") << innerShadow(with<ShadowSpec>([](auto &s) { s.enabled = false; })) << true << QString() << false;
+    QTest::newRow("choke") << innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 50; })) << true << QString() << true;
+    QTest::newRow("noise") << innerShadow(with<ShadowSpec>([](auto &s) { s.noise = 20; })) << true << u"inner shadow effect noise"_s << true;
+    QTest::newRow("contour") << innerShadow(with<ShadowSpec>([](auto &s) { s.curve = 20; })) << true << u"inner shadow effect contour"_s << true;
+    QTest::newRow("Dissolve") << innerShadow(with<ShadowSpec>([](auto &s) { s.mode = "Dslv"; })) << true
                               << u"inner shadow effect blend mode Dissolve"_s << true;
     QTest::newRow("transparency does not shape it") << innerShadow() << false << u"inner shadow effect"_s << false;
 }
@@ -366,27 +375,27 @@ static QList<CaptureRow> captureRows()
     const Sample middle { { 100, 100 }, Qt::white };
     return {
         // A full choke is a hard band as wide as the size on every side
-        { "choke", { { "IrSh", innerShadow({ .choke = 100 }) } },
+        { "choke", { { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 100; })) } },
           { outside, middle, { { 52, 100 }, Qt::black }, { { 57, 100 }, Qt::black }, { { 63, 100 }, Qt::white },
             { { 100, 147 }, Qt::black }, { { 100, 136 }, Qt::white } } },
         // Light from the left: the shadow falls to the right, off the layer's
         // left edge only
-        { "distance", { { "IrSh", innerShadow({ .size = 0, .distance = 10, .angle = 180 }) } },
+        { "distance", { { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.size = 0; s.distance = 10; s.angle = 180; })) } },
           { outside, middle, { { 50, 100 }, Qt::black }, { { 59, 100 }, Qt::black }, { { 60, 100 }, Qt::white },
             { { 149, 100 }, Qt::white }, { { 100, 50 }, Qt::white }, { { 100, 149 }, Qt::white } } },
         // Softened: half strength at the edge of the moved layer
-        { "size", { { "IrSh", innerShadow({ .distance = 20, .angle = 180 }) } },
+        { "size", { { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.distance = 20; s.angle = 180; })) } },
           { outside, middle, { { 52, 100 }, Qt::black }, { { 85, 100 }, Qt::white } } },
         // Above the colour overlay
-        { "overlay", { { "IrSh", innerShadow({ .choke = 100 }) }, { "SoFi", colorOverlay(Qt::red) } },
+        { "overlay", { { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 100; })) }, { "SoFi", colorOverlay(Qt::red) } },
           { outside, { { 100, 100 }, Qt::red }, { { 55, 100 }, Qt::black } } },
         // The first shadow of the list is the top one
         { "several", { { "innerShadowMulti", QVariantList {
-                             innerShadow({ .color = Qt::green, .size = 5, .choke = 100 }),
-                             innerShadow({ .color = Qt::blue, .size = 15, .choke = 100 }) } } },
+                             innerShadow(with<ShadowSpec>([](auto &s) { s.color = Qt::green; s.size = 5; s.choke = 100; })),
+                             innerShadow(with<ShadowSpec>([](auto &s) { s.color = Qt::blue; s.size = 15; s.choke = 100; })) } } },
           { outside, middle, { { 52, 100 }, Qt::green }, { { 60, 100 }, Qt::blue } } },
         // Multiplied onto the white of the layer: the shadow colour itself
-        { "multiply", { { "IrSh", innerShadow({ .color = QColor(255, 0, 0), .choke = 100, .mode = "Mltp" }) } },
+        { "multiply", { { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.color = QColor(255, 0, 0); s.choke = 100; s.mode = "Mltp"; })) } },
           { outside, middle, { { 55, 100 }, Qt::red } } },
     };
 }

@@ -171,6 +171,15 @@ struct ShadowSpec
     bool enabled = true;
 };
 
+// Sets members by name: designated initializers need C++20, which MSVC enforces
+template <typename T, typename Set>
+T with(const Set &set)
+{
+    T value;
+    set(value);
+    return value;
+}
+
 // A black inner shadow of full opacity, no distance, size 10
 QVariant innerShadow(const ShadowSpec &s = {})
 {
@@ -429,11 +438,11 @@ void tst_QtQuickInnerShadow::reports_data()
     QTest::addColumn<QString>("attribute"); // empty: nothing is reported
     QTest::addColumn<bool>("drawn");
     QTest::newRow("plain") << innerShadow() << QString() << true;
-    QTest::newRow("disabled") << innerShadow({ .enabled = false }) << QString() << false;
-    QTest::newRow("choke") << innerShadow({ .choke = 50 }) << QString() << true;
-    QTest::newRow("noise") << innerShadow({ .noise = 20 }) << u"inner shadow noise"_s << true;
-    QTest::newRow("contour") << innerShadow({ .curve = 20 }) << u"inner shadow contour"_s << true;
-    QTest::newRow("Dissolve") << innerShadow({ .mode = "Dslv" }) << u"inner shadow blend mode Dissolve"_s << true;
+    QTest::newRow("disabled") << innerShadow(with<ShadowSpec>([](auto &s) { s.enabled = false; })) << QString() << false;
+    QTest::newRow("choke") << innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 50; })) << QString() << true;
+    QTest::newRow("noise") << innerShadow(with<ShadowSpec>([](auto &s) { s.noise = 20; })) << u"inner shadow noise"_s << true;
+    QTest::newRow("contour") << innerShadow(with<ShadowSpec>([](auto &s) { s.curve = 20; })) << u"inner shadow contour"_s << true;
+    QTest::newRow("Dissolve") << innerShadow(with<ShadowSpec>([](auto &s) { s.mode = "Dslv"; })) << u"inner shadow blend mode Dissolve"_s << true;
 }
 
 // What the shader does not draw is reported by name, the rest is drawn
@@ -520,7 +529,7 @@ void tst_QtQuickInnerShadow::groups()
     };
     const QString name = u"group_"_s + QString::fromLatin1(QTest::currentDataTag()).remove(u',').replace(u' ', u'_');
     const QVariant fx = layerEffects(glow ? Items { { "IrGl", innerGlow() } }
-                                          : Items { { "IrSh", innerShadow({ .choke = 100 }) } });
+                                          : Items { { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 100; })) } });
     const QString psd = writeFixture(name, featureGroup(fx, children, mode));
     QVERIFY(!psd.isEmpty());
     const Export e = exportQtQuick(psd, m_out.filePath(name));
@@ -568,7 +577,7 @@ void tst_QtQuickInnerShadow::groups()
 // A choke of 100 % turns the whole size into a hard band along the edge
 void tst_QtQuickInnerShadow::choke()
 {
-    const QString psd = writeFixture(u"choke"_s, { featureLayer(layerEffects({ { "IrSh", innerShadow({ .choke = 100 }) } })) });
+    const QString psd = writeFixture(u"choke"_s, { featureLayer(layerEffects({ { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 100; })) } })) });
     QVERIFY(!psd.isEmpty());
     const Export e = exportQtQuick(psd, m_out.filePath(u"choke"_s));
     QVERIFY(e.ok);
@@ -595,7 +604,7 @@ void tst_QtQuickInnerShadow::choke()
 void tst_QtQuickInnerShadow::drawOrder()
 {
     const QString psd = writeFixture(u"order"_s, { featureLayer(layerEffects({
-        { "IrSh", innerShadow({ .choke = 100 }) }, { "SoFi", colorOverlay(Qt::red) }, { "ChFX", satin() } })) });
+        { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 100; })) }, { "SoFi", colorOverlay(Qt::red) }, { "ChFX", satin() } })) });
     QVERIFY(!psd.isEmpty());
     const Export e = exportQtQuick(psd, m_out.filePath(u"order"_s));
     QVERIFY(e.ok);
@@ -627,7 +636,7 @@ void tst_QtQuickInnerShadow::blendSources_data()
 void tst_QtQuickInnerShadow::blendSources()
 {
     QFETCH(bool, blended);
-    const QVariant effects = layerEffects({ { "IrSh", innerShadow({ .choke = 100 }) } });
+    const QVariant effects = layerEffects({ { "IrSh", innerShadow(with<ShadowSpec>([](auto &s) { s.choke = 100; })) } });
     QList<Layer> layers { featureLayer(effects, blended ? QPsdBlend::Multiply : QPsdBlend::Normal) };
     if (!blended) // white: Multiply shows what is below
         layers.append(makeLayer(PF::MultiplyLayerName, PF::FeatureRect, Qt::white,

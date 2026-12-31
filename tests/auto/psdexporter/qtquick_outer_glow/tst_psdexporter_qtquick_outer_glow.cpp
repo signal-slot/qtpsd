@@ -192,6 +192,15 @@ struct GlowSpec
     bool enabled = true;
 };
 
+// Sets members by name: designated initializers need C++20, which MSVC enforces
+template <typename T, typename Set>
+T with(const Set &set)
+{
+    T value;
+    set(value);
+    return value;
+}
+
 // A glow of full opacity and size 10: with the full spread a hard band that
 // is 10 px wide
 QVariant glowDescriptor(const GlowSpec &s = {})
@@ -471,12 +480,12 @@ void tst_QtQuickOuterGlow::reports_data()
     QTest::addColumn<QString>("attribute"); // empty: nothing is reported
     QTest::addColumn<bool>("drawn");
     QTest::newRow("plain") << glowDescriptor() << QString() << true;
-    QTest::newRow("disabled") << glowDescriptor({ .enabled = false }) << QString() << false;
-    QTest::newRow("noise") << glowDescriptor({ .noise = 20 }) << u"outer glow noise"_s << true;
-    QTest::newRow("contour") << glowDescriptor({ .curve = 20 }) << u"outer glow contour"_s << true;
-    QTest::newRow("Precise") << glowDescriptor({ .technique = "PrBL" }) << u"outer glow technique Precise"_s << true;
-    QTest::newRow("Dissolve") << glowDescriptor({ .mode = "Dslv" }) << u"outer glow effect"_s << false;
-    QTest::newRow("gradient") << glowDescriptor({ .gradient = true }) << u"outer glow effect"_s << false;
+    QTest::newRow("disabled") << glowDescriptor(with<GlowSpec>([](auto &s) { s.enabled = false; })) << QString() << false;
+    QTest::newRow("noise") << glowDescriptor(with<GlowSpec>([](auto &s) { s.noise = 20; })) << u"outer glow noise"_s << true;
+    QTest::newRow("contour") << glowDescriptor(with<GlowSpec>([](auto &s) { s.curve = 20; })) << u"outer glow contour"_s << true;
+    QTest::newRow("Precise") << glowDescriptor(with<GlowSpec>([](auto &s) { s.technique = "PrBL"; })) << u"outer glow technique Precise"_s << true;
+    QTest::newRow("Dissolve") << glowDescriptor(with<GlowSpec>([](auto &s) { s.mode = "Dslv"; })) << u"outer glow effect"_s << false;
+    QTest::newRow("gradient") << glowDescriptor(with<GlowSpec>([](auto &s) { s.gradient = true; })) << u"outer glow effect"_s << false;
 }
 
 // What the shader does not draw is reported by name, the rest is drawn
@@ -656,9 +665,9 @@ void tst_QtQuickOuterGlow::scenes_data()
     const QStringList none;
 
     QTest::newRow("Screen") << Scene { glowingLayer(glowEffects()) } << screen << Backdrop << white << none << true;
-    QTest::newRow("Normal") << Scene { glowingLayer(glowEffects({ .mode = "Nrml" })) }
+    QTest::newRow("Normal") << Scene { glowingLayer(glowEffects(with<GlowSpec>([](auto &s) { s.mode = "Nrml"; }))) }
                             << GlowColor << Backdrop << white << none << true;
-    QTest::newRow("Multiply") << Scene { glowingLayer(glowEffects({ .mode = "Mltp" })) }
+    QTest::newRow("Multiply") << Scene { glowingLayer(glowEffects(with<GlowSpec>([](auto &s) { s.mode = "Mltp"; }))) }
                               << multiply(Backdrop, GlowColor) << Backdrop << white << none << true;
     // The layer fades with its glow, which does not show through the layer
     const double half = 128 / 255.0;
@@ -679,7 +688,7 @@ void tst_QtQuickOuterGlow::scenes_data()
         QTest::newRow(row("image").constData())
             << Scene { filled(glowingLayer(glowEffects()), fill) } << screen << Backdrop << faded << none << true;
         QTest::newRow(row("Normal glow").constData())
-            << Scene { filled(glowingLayer(glowEffects({ .mode = "Nrml" })), fill) }
+            << Scene { filled(glowingLayer(glowEffects(with<GlowSpec>([](auto &s) { s.mode = "Nrml"; }))), fill) }
             << GlowColor << Backdrop << faded << none << true;
         QTest::newRow(row("opacity and").constData())
             << Scene { filled(glowingLayer(glowEffects(), QPsdBlend::Normal, 128), fill) }
@@ -717,7 +726,7 @@ void tst_QtQuickOuterGlow::scenes_data()
                                         << Backdrop << Backdrop << mixed(Backdrop, white, half)
                                         << QStringList(glowReport()) << true;
     QTest::newRow("Normal glow, faded pass through")
-        << group("Group", {}, { glowingLayer(glowEffects({ .mode = "Nrml" })) }, QPsdBlend::PassThrough, 128)
+        << group("Group", {}, { glowingLayer(glowEffects(with<GlowSpec>([](auto &s) { s.mode = "Nrml"; }))) }, QPsdBlend::PassThrough, 128)
         << mixed(Backdrop, GlowColor, half) << Backdrop << mixed(Backdrop, white, half) << none << true;
     // The glow of a group follows its content
     const Layer child = makeLayer("Child", PF::FeatureRect, Qt::white, { { "lyid", layerId(32) } });
@@ -781,7 +790,7 @@ void tst_QtQuickOuterGlow::scenes()
 void tst_QtQuickOuterGlow::soft()
 {
     const QString psd = writeFixture(u"soft"_s, { glowingLayer(effects({
-        { "OrGl", glowDescriptor({ .spread = 0 }) }, { "DrSh", dropShadow() } })) });
+        { "OrGl", glowDescriptor(with<GlowSpec>([](auto &s) { s.spread = 0; })) }, { "DrSh", dropShadow() } })) });
     const Export e = exportQtQuick(psd, m_out.filePath(u"soft"_s));
     QVERIFY(e.ok);
     QCOMPARE(e.reported, QStringList());
@@ -828,7 +837,7 @@ void tst_QtQuickOuterGlow::rotatedText()
     tysh.setTransform({ c, s, -s, c, 90.0, 60.0 }); // reads downwards
     const QRect rect(84, 55, 70, 90);
     const Layer text = makeLayer(Glowing, rect, QColor(), {
-        { "lyid", layerId(2) }, { "lfx2", glowEffects({ .mode = "Nrml" }) },
+        { "lyid", layerId(2) }, { "lfx2", glowEffects(with<GlowSpec>([](auto &s) { s.mode = "Nrml"; })) },
         { "TySh", QVariant::fromValue(tysh) } });
     // The ink is looked up at the full fill opacity
     QImage opaque;
