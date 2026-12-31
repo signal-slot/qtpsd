@@ -13,8 +13,8 @@ using namespace Qt::StringLiterals;
 
 // Shape layers whose fill Slint cannot draw natively (a texture brush: the
 // diamond gradient) or that carry a raster layer mask stay native shapes
-// (export policy, owner 2026-12-23): the fill or the mask is left out and
-// reported, and no image is drawn for the shape.
+// (export policy, owner 2026-12-23): the fill is left out and reported, a mask
+// that is a hard rectangle clips, and no image is drawn for the shape.
 
 namespace {
 
@@ -179,7 +179,9 @@ void tst_PsdExporterSlintNative::multipleMasks()
         if (shape->layerMask().isNull())
             continue;
         ++checked;
-        QVERIFY2(reported(reports, shape->name(), u"layer mask"_s), qPrintable(shape->name()));
+        // A hard rectangle: a native clip (tst_psdexporter_slint_layer_masks)
+        QVERIFY2(!reported(reports, shape->name(), u"layer mask"_s), qPrintable(shape->name()));
+        QVERIFY(slint.contains("clip: true"_L1));
     }
     QVERIFY2(checked > 0, "no masked shape layer in the file");
     // Every shape keeps a native element; images only for image layers

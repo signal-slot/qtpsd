@@ -13,8 +13,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     const auto path = shape->pathInfo();
 
     // Slint has no texture brush, no gradient beyond linear/radial/conical,
-    // no gradient or pattern stroke and no mask on a vector element: the shape stays native, those attributes are left out
-    // and reported
+    // no gradient or pattern stroke: the shape stays native, those attributes
+    // are left out and reported
     reportShapeOmissions(shape);
 
     switch (path.type) {
@@ -145,8 +145,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             return false;
         Element element2;
         element2.type = "Rectangle";
-        if (!outputBase(shapeIndex, &element2, imports))
-            return false;
+        // Inside the element, which has the layer's place and opacity
+        outputRect(QRect(QPoint(0, 0), computeBaseRect(shapeIndex).size()), &element2, true);
         const auto *g = effectiveGradient(shape);
         if (g) {
             const QString brush = slintGradientBrush(g, SlintGradientTarget::Background);
@@ -165,8 +165,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     return true;
 }
 
-// Reports the fill, stroke and mask attributes of a shape layer that
-// outputShape() leaves out
+// Reports the fill and stroke attributes of a shape layer that outputShape()
+// leaves out
 void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *shape) const
 {
     const auto path = shape->pathInfo();
@@ -245,13 +245,6 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                 }
             }
         }
-    }
-
-    if (shape->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
-        if (shape->vectorMaskDensity() < 255)
-            reportUnsupported(shape, u"vector mask density"_s);
-        if (shape->vectorMaskFeather() > 0)
-            reportUnsupported(shape, u"vector mask feather"_s);
     }
 }
 

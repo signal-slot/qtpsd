@@ -302,7 +302,7 @@ static bool slintHasKnockout(const QPsdAbstractLayerItem *item)
 
 // Blending options that change which pixels or channels blend, and 32-bit
 // layers, which Photoshop blends in linear light
-static bool slintHasSpecialBlending(const QPsdAbstractLayerItem *item)
+bool slintHasSpecialBlending(const QPsdAbstractLayerItem *item)
 {
     const auto record = item->record();
     const auto info = record.additionalLayerInformation();
@@ -333,7 +333,7 @@ static bool slintHasMask(const QPsdAbstractLayerItem *item)
             && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None);
 }
 
-static bool slintIsClipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
+bool slintIsClipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index)
 {
     return model->layerItem(index)->record().clipping() == QPsdLayerRecord::NonBase
         && index.row() + 1 < model->rowCount(index.parent());
@@ -1032,15 +1032,14 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
     }
 
     // Layer masks are applied to the images of image layers; vector
-    // elements, texts and groups have none
-    if (!item->layerMask().isNull() && type != QPsdAbstractLayerItem::Image)
+    // elements, texts and groups are clipped to a (rounded) rectangle only
+    if (type != QPsdAbstractLayerItem::Image && !drawn.layerMask && !layerMaskClip(index).hidesNothing)
         reportUnsupported(item, u"layer mask"_s);
-    // A shape's vector mask is its geometry (reportShapeOmissions); other
-    // layers are clipped by (rounded) rectangular masks only (slintMaskClip),
-    // with a hard edge at full density
-    if (type != QPsdAbstractLayerItem::Shape
-        && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
-        if (!drawn.groupClip) {
+    // A shape's vector mask is its geometry; other layers are clipped by
+    // (rounded) rectangular masks only (slintMaskClip), with a hard edge at
+    // full density
+    if (item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None && !drawn.softVectorMask) {
+        if (type != QPsdAbstractLayerItem::Shape && !drawn.groupClip) {
             reportUnsupported(item, u"vector mask"_s);
         } else {
             if (item->vectorMaskDensity() < 255)
