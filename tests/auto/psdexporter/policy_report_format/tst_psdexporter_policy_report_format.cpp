@@ -142,7 +142,8 @@ void tst_PsdExporterPolicyReportFormat::report_data()
         // React Native draws it as SVG geometry (reactnative_gradients): no row
         // QtQuick (GPU) draws it with a ShaderEffect (qtquick_gradient_diamond): no row
         // Flutter draws it with a FragmentProgram (flutter_diamond_native): no row
-        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick && e != PA::Flutter) {
+        // Slint draws it as quadrants with linear gradients (slint_diamond): no row
+        if (e != PA::LVGL && e != PA::ReactNative && e != PA::QtQuick && e != PA::Flutter && e != PA::Slint) {
             QTest::addRow("%s diamond gradient", PA::label(e)) << int(e)
                 << QString::fromLatin1(PF::GradientDiamondId) << QString::fromLatin1(PF::GradientShapeLayerName)
                 << QStringList{ u"diamond gradient fill"_s };

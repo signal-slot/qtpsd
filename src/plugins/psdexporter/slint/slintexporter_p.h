@@ -190,6 +190,9 @@ private:
     // stroke of a path shape on its Path (slintstroke.cpp)
     void outputShapeBorder(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputPathStroke(const QPsdShapeLayerItem *shape, Element *element) const;
+    // The diamond gradient fill of a rectangle shape, as children of the
+    // shape's Rectangle: one linear gradient per quadrant (slintshape.cpp)
+    void outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const;
     // The drop shadow of a rectangle shape (slinteffects.cpp)
     void outputShapeShadow(const QPsdShapeLayerItem *shape, Element *element) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;

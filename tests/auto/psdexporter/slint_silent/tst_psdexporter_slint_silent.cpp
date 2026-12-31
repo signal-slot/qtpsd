@@ -220,7 +220,6 @@ void tst_PsdExporterSlintSilent::initTestCase()
         { u"text_stroke"_s, PF::writeTextStroke(dir, &error) },
         { u"dissolve"_s, PF::writeDissolve(dir, &error) },
         { u"levels"_s, PF::writeAdjustment(dir, &error) },
-        { u"gradient_diamond"_s, PF::writeGradientShape(dir, PF::GradientKind::Diamond, &error) },
         { u"faded_shape"_s, writeFadedShape(dir, &error) },
         { u"decorated_text"_s, writeDecoratedText(dir, &error) },
         { u"framed_pixel"_s, writeFramedPixel(dir, &error) },
@@ -265,9 +264,6 @@ void tst_PsdExporterSlintSilent::reported_data()
     // An adjustment layer has no element of its own
     QTest::newRow("levels") << u"levels"_s << QString::fromLatin1(PF::LevelsLayerName)
                             << adjustment << QStringList { u"adjustment layer Levels"_s } << QString();
-    QTest::newRow("gradient_diamond") << u"gradient_diamond"_s << QString::fromLatin1(PF::GradientShapeLayerName)
-                                      << shape << QStringList { u"diamond gradient fill"_s }
-                                      << u"Rectangle {"_s;
 
     // Variants: attributes that used to be left out without a report
     QTest::newRow("faded_shape") << u"faded_shape"_s << QString::fromLatin1(FadedShapeLayerName)
