@@ -1017,6 +1017,8 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"adjustment layer %1"_s.arg(slintAdjustmentName(adjustment->adjustmentKey())));
         return;
     }
+    if (type == QPsdAbstractLayerItem::Shape)
+        reportShapeOmissions(static_cast<const QPsdShapeLayerItem *>(item));
 
     const auto blendMode = QPsdUnsupportedNames::effectiveBlendMode(item);
     if (!slintIsPlainBlend(blendMode) && !drawn.blend) {
