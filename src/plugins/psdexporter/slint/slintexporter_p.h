@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 
 QT_BEGIN_NAMESPACE
@@ -38,8 +39,8 @@ QT_BEGIN_NAMESPACE
 // masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
 // effects only the drop shadow of texts, the stroke of an image layer, the
 // shadows, glows, satin and overlays of an opaque rectangular one, the shadows,
-// edge glows and overlays of a rectangle shape, and the overlays of a path
-// shape. What Slint cannot draw stays unsupported: the layer keeps its native
+// edge glows and overlays of a rectangle shape, and the colour and gradient
+// overlays of a path shape. What Slint cannot draw stays unsupported: the layer keeps its native
 // element, only the attribute is left out and reported (reportUnsupported).
 // Nothing is baked from the Photoshop-merged composite.
 
@@ -96,6 +97,9 @@ QColor slintMixColor(const QColor &under, const QColor &color, qreal alpha);
 
 // slintshape.cpp: a diamond gradient fill that outputDiamondFill() draws
 bool slintDrawsDiamond(const QPsdShapeLayerItem *shape);
+// slintshape.cpp: the rectangle a shape without a path of its own fills,
+// relative to the layer's rect
+QRectF slintFilledRect(const QPsdShapeLayerItem *shape);
 
 // slintimage.cpp
 
@@ -276,6 +280,20 @@ private:
     // The diamond gradient fill of a rectangle shape, as children of the
     // shape's Rectangle: one linear gradient per quadrant (slintshape.cpp)
     void outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const;
+    // Calls add with the Rectangle to put a fill made of elements into: element,
+    // the Rectangle of the shape, or one below its border (slintshape.cpp)
+    void outputFillContent(const QPsdShapeLayerItem *shape, Element *element, const std::function<void(Element *)> &add) const;
+    // A tiled pattern (slintpattern.cpp)
+    struct Pattern {
+        QString id;
+        qreal scale = 1;
+        qreal angle = 0; // degrees, counterclockwise
+        QPointF phase;
+        qreal opacity = 1;
+    };
+    std::optional<Element> patternElement(const Pattern &pattern, const QRectF &area) const;
+    void outputPatternFill(const QPsdShapeLayerItem *shape, Element *element) const;
+    std::optional<Element> patternOverlayElement(const QPsdShapeLayerItem *shape, const QRectF &bounds, bool *hides) const;
     // The drop shadow of a rectangle shape without effect descriptors (Figma),
     // and the effects of a PSD shape on the output of outputShape()
     // (slinteffects.cpp)
@@ -304,10 +322,11 @@ private:
         bool gradientOverlay = false; // every gradient overlay of an image or shape layer
         bool fillHidden = false;  // a drawn overlay covers the fill of a shape layer
         bool diamondFill = false; // outputDiamondFill()
+        bool patternFill = false; // outputPatternFill()
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip
-        QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows(), outputShapeShadows()
+        QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows(), outputShapeShadows(), a pattern overlay
         bool blend = false;      // the blend mode, exactly (planBlend)
     };
     mutable Drawn drawn;

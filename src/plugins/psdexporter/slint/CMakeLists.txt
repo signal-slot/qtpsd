@@ -13,6 +13,7 @@ qt_internal_add_plugin(QPsdExporterSlintPlugin
         slintimage.cpp
         slintinnerglow.cpp
         slintmask.cpp
+        slintpattern.cpp
         slintshape.cpp
         slintstroke.cpp
         slinttext.cpp
