@@ -138,6 +138,15 @@ struct GlowSpec
     bool gradient = false;  // coloured by a gradient instead of a colour
 };
 
+// Sets members by name: designated initializers need C++20, which MSVC enforces
+template <typename T, typename Set>
+T with(const Set &set)
+{
+    T value;
+    set(value);
+    return value;
+}
+
 QVariant glowEffect(const GlowSpec &s = {})
 {
     return var(descriptor("OrGl", {
@@ -336,22 +345,22 @@ void tst_FlutterOuterGlow::reports_data()
 {
     const auto raster = [](const GlowSpec &s) { return QList<Layer> { rasterLayer({ { "OrGl", glowEffect(s) } }) }; };
     const Items plain { { "OrGl", glowEffect() } };
-    const Items screen { { "OrGl", glowEffect({ .mode = "Scrn" }) } };
+    const Items screen { { "OrGl", glowEffect(with<GlowSpec>([](auto &s) { s.mode = "Scrn"; })) } };
     const QString whole = u"outer glow effect"_s;
     const auto off = QVariant::fromValue(quint8(0));
 
     const QList<ReportRow> rows = {
         { "plain", raster({}), {}, true },
-        { "spread", raster({ .spread = 50 }), {}, true },
-        { "Screen", raster({ .mode = "Scrn" }), {}, true },
-        { "disabled", raster({ .enabled = false }), {}, false },
-        { "no opacity", raster({ .opacity = 0 }), {}, false },
+        { "spread", raster(with<GlowSpec>([](auto &s) { s.spread = 50; })), {}, true },
+        { "Screen", raster(with<GlowSpec>([](auto &s) { s.mode = "Scrn"; })), {}, true },
+        { "disabled", raster(with<GlowSpec>([](auto &s) { s.enabled = false; })), {}, false },
+        { "no opacity", raster(with<GlowSpec>([](auto &s) { s.opacity = 0; })), {}, false },
         // The parameter is left out, the glow is drawn
-        { "noise", raster({ .noise = 20 }), { whole + u" noise"_s }, true },
-        { "jitter", raster({ .jitter = 20 }), { whole + u" jitter"_s }, true },
-        { "contour", raster({ .curve = 20 }), { whole + u" contour"_s }, true },
-        { "Precise", raster({ .technique = "PrBL" }), { whole + u" technique precise"_s }, true },
-        { "Dissolve", raster({ .mode = "Dslv" }), { whole + u" blend mode Dissolve"_s }, true },
+        { "noise", raster(with<GlowSpec>([](auto &s) { s.noise = 20; })), { whole + u" noise"_s }, true },
+        { "jitter", raster(with<GlowSpec>([](auto &s) { s.jitter = 20; })), { whole + u" jitter"_s }, true },
+        { "contour", raster(with<GlowSpec>([](auto &s) { s.curve = 20; })), { whole + u" contour"_s }, true },
+        { "Precise", raster(with<GlowSpec>([](auto &s) { s.technique = "PrBL"; })), { whole + u" technique precise"_s }, true },
+        { "Dissolve", raster(with<GlowSpec>([](auto &s) { s.mode = "Dslv"; })), { whole + u" blend mode Dissolve"_s }, true },
         { "fill opacity", { rasterLayer(plain, { { "iOpa", QVariant::fromValue(quint8(128)) } }) },
           { whole + u" under fill opacity"_s }, true },
         // Out of reach of the backdrop: drawn as normal
@@ -359,7 +368,7 @@ void tst_FlutterOuterGlow::reports_data()
         { "Screen, layer opacity", { rasterLayer(screen, {}, QPsdBlend::Normal, 128) },
           { whole + u" blend mode Screen"_s }, true },
         // Left out as a whole
-        { "gradient", raster({ .gradient = true }), { whole }, false },
+        { "gradient", raster(with<GlowSpec>([](auto &s) { s.gradient = true; })), { whole }, false },
         { "transparency does not shape it", { rasterLayer(plain, { { "tsly", off } }) }, { whole }, false },
         { "Multiply layer", { rasterLayer(plain, {}, QPsdBlend::Multiply) }, { whole }, false },
         { "Linear Burn layer", { rasterLayer(plain, {}, QPsdBlend::LinearBurn) }, { whole }, false },
@@ -471,26 +480,26 @@ QList<CaptureRow> captureRows()
     const QColor back = PF::PixelLayerColor;
     const Sample middle { { 100, 100 }, Qt::white };
     const Sample inside { { 51, 100 }, Qt::white };
-    const Sample far { { 25, 100 }, back };
-    const GlowSpec hard { .spread = 100 };
+    const Sample beyond { { 25, 100 }, back };
+    const auto hard = with<GlowSpec>([](auto &s) { s.spread = 100; });
     const QColor dim(100, 60, 20);
     // Box of 10 pixels applied twice, 3.5 pixels out of a straight edge
     const double soft = 0.5 * 0.65 * 0.65;
     return {
         // A full spread is a hard band as wide as the size on every side
         { "spread", { rasterLayer({ { "OrGl", glowEffect(hard) } }) },
-          { middle, inside, far, { { 48, 100 }, Qt::red }, { { 41, 100 }, Qt::red }, { { 38, 100 }, back },
+          { middle, inside, beyond, { { 48, 100 }, Qt::red }, { { 41, 100 }, Qt::red }, { { 38, 100 }, back },
             { { 158, 100 }, Qt::red }, { { 161, 100 }, back }, { { 100, 41 }, Qt::red }, { { 100, 158 }, Qt::red } } },
         // Softened over the size; the range divides it
-        { "range 100", { rasterLayer({ { "OrGl", glowEffect({ .range = 100 }) } }) },
-          { middle, inside, far, { { 46, 100 }, normal(back, Qt::red, soft), 8 } } },
-        { "range 50", { rasterLayer({ { "OrGl", glowEffect({ .range = 50 }) } }) },
-          { middle, inside, far, { { 46, 100 }, normal(back, Qt::red, 2 * soft), 12 } } },
+        { "range 100", { rasterLayer({ { "OrGl", glowEffect(with<GlowSpec>([](auto &s) { s.range = 100; })) } }) },
+          { middle, inside, beyond, { { 46, 100 }, normal(back, Qt::red, soft), 8 } } },
+        { "range 50", { rasterLayer({ { "OrGl", glowEffect(with<GlowSpec>([](auto &s) { s.range = 50; })) } }) },
+          { middle, inside, beyond, { { 46, 100 }, normal(back, Qt::red, 2 * soft), 12 } } },
         // The glow's mode against the layer below, at the glow's opacity
-        { "screen", { rasterLayer({ { "OrGl", glowEffect({ .color = dim, .spread = 100, .opacity = 60, .mode = "Scrn" }) } }) },
-          { middle, inside, far, { { 45, 100 }, screened(back, dim, 0.6) } } },
-        { "screen, shape", { shapeLayer({ { "OrGl", glowEffect({ .color = dim, .spread = 100, .opacity = 60, .mode = "Scrn" }) } }) },
-          { middle, inside, far, { { 45, 100 }, screened(back, dim, 0.6) } } },
+        { "screen", { rasterLayer({ { "OrGl", glowEffect(with<GlowSpec>([&](auto &s) { s.color = dim; s.spread = 100; s.opacity = 60; s.mode = "Scrn"; })) } }) },
+          { middle, inside, beyond, { { 45, 100 }, screened(back, dim, 0.6) } } },
+        { "screen, shape", { shapeLayer({ { "OrGl", glowEffect(with<GlowSpec>([&](auto &s) { s.color = dim; s.spread = 100; s.opacity = 60; s.mode = "Scrn"; })) } }) },
+          { middle, inside, beyond, { { 45, 100 }, screened(back, dim, 0.6) } } },
         // Above the drop shadow (50 - 149 moved to 70 - 169), below the layer
         { "shadow", { rasterLayer({ { "DrSh", dropShadow() }, { "OrGl", glowEffect(hard) } }) },
           { middle, inside, { { 145, 100 }, Qt::white }, { { 155, 100 }, Qt::red }, { { 165, 100 }, Qt::black },
@@ -500,7 +509,7 @@ QList<CaptureRow> captureRows()
             { { 45, 100 }, Qt::red } } },
         // Below the layer: covered where the layer is opaque, and faded with it
         { "layer opacity", { rasterLayer({ { "OrGl", glowEffect(hard) } }, {}, QPsdBlend::Normal, 128) },
-          { far, { { 100, 100 }, normal(back, Qt::white, 128 / 255.0) }, { { 45, 100 }, normal(back, Qt::red, 128 / 255.0) } } },
+          { beyond, { { 100, 100 }, normal(back, Qt::white, 128 / 255.0) }, { { 45, 100 }, normal(back, Qt::red, 128 / 255.0) } } },
     };
 }
 }
