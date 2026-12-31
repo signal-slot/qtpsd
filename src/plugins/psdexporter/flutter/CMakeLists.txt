@@ -28,4 +28,6 @@ qt_internal_add_resource(QPsdExporterFlutterPlugin "flutter"
         psd_camera_raw.frag
         psd_diamond.dart
         psd_diamond.frag
+        psd_bevel.dart
+        psd_bevel.frag
 )

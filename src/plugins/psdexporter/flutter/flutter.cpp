@@ -22,6 +22,7 @@
 #include <QtGui/QPen>
 #include <QtGui/QRawFont>
 
+#include <QtPsdCore/QPsdBevlEffect>
 #include <QtPsdCore/QPsdOglwEffect>
 #include <QtPsdCore/QPsdSectionDividerSetting>
 #include <QtPsdCore/QPsdSofiEffect>
@@ -155,6 +156,10 @@ private:
     // what Flutter cannot draw is reported
     void outputOuterGlow(const QModelIndex &index, const Element &source, bool overElement,
                          Element *element, ImportData *imports) const;
+    // Bevel and Emboss of a raster or shape layer, drawn natively by PsdBevel
+    // (psd_bevel.dart and its fragment shader) around *element; what is not
+    // drawn is reported
+    void outputBevel(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     // Whether the exporter composites the layer apart from the layers below
     // it, where Photoshop blends its effects with them
     bool isApartFromBackdrop(const QModelIndex &index) const;
@@ -233,6 +238,8 @@ private:
     mutable bool m_needsCameraRawWidget = false;
     // A diamond gradient fill emitted a PsdDiamondGradient widget
     mutable bool m_needsDiamondWidget = false;
+    // A Bevel and Emboss effect emitted a PsdBevel widget
+    mutable bool m_needsBevelWidget = false;
 };
 
 Q_DECLARE_METATYPE(QPsdExporterFlutterPlugin::Element)
@@ -2625,14 +2632,16 @@ QString dartDouble(qreal value)
 // and restore(). The child must paint on that same canvas: a widget with a
 // compositing layer of its own (Opacity, ColorFiltered, ImageFiltered) ends
 // the canvas, so its content would miss the blend, opacity, clip or mask.
-// PsdAdjustment, PsdBlend and PsdCameraRaw belong to them: they capture their
-// children in paint(), which a child with a layer of its own could not repeat.
+// PsdAdjustment, PsdBlend, PsdCameraRaw and PsdBevel belong to them: they
+// capture their children in paint(), which a child with a layer of its own
+// could not repeat.
 bool isSaveLayerWidget(const QString &type)
 {
     static const QSet<QString> types = {
         u"PsdNativeBlend"_s, u"PsdLayerEffect"_s, u"PsdClipGroup"_s,
         u"PsdClipped"_s, u"PsdMaskGroup"_s, u"PsdMaskApply"_s,
         u"PsdAdjustment"_s, u"PsdBlend"_s, u"PsdCameraRaw"_s,
+        u"PsdBevel"_s,
     };
     return types.contains(type);
 }
@@ -3862,6 +3871,8 @@ void QPsdExporterFlutterPlugin::outputRasterEffects(const QModelIndex &index, El
 
     // Photoshop draws the inner shadow above all overlays
     outputInnerShadow(item, element, imports);
+    // Above it, as QPsdView draws it
+    outputBevel(item, element, imports);
 
     // Drop shadow: the content's alpha, choked by the spread, blurred,
     // coloured, offset and blended onto the backdrop behind the layer
@@ -4096,6 +4107,82 @@ bool hasLegacyOuterGlow(const QPsdAbstractLayerItem *item)
     });
 }
 
+// The enabled ebbl descriptor of the layer's lmfx / lfx2 effects, or empty
+QHash<QByteArray, QVariant> bevelDescriptor(const QPsdAbstractLayerItem *item)
+{
+    const auto effects = enabledFlutterEffects(item);
+    const bool enabled = std::any_of(effects.cbegin(), effects.cend(), [](const FlutterEffect *effect) {
+        return qstrcmp(effect->key, "ebbl") == 0;
+    });
+    return enabled ? innerEffectDescriptor(item, "ebbl") : QHash<QByteArray, QVariant>();
+}
+
+// A bevel stored only in the effects block of Photoshop 5
+bool hasLegacyBevel(const QPsdAbstractLayerItem *item)
+{
+    const auto info = item->record().additionalLayerInformation();
+    if (info.contains("lfx2") || info.contains("lmfx"))
+        return false;
+    const auto effects = item->effects();
+    return std::any_of(effects.cbegin(), effects.cend(), [](const QVariant &effect) {
+        return effect.metaType() == QMetaType::fromType<QPsdBevlEffect>()
+            && effect.value<QPsdBevlEffect>().isEnabled();
+    });
+}
+
+bool hasBevel(const QPsdAbstractLayerItem *item)
+{
+    return !bevelDescriptor(item).isEmpty() || hasLegacyBevel(item);
+}
+
+// The mode id of psd_bevel.frag (the numbering of psd_blend.frag), -1 for
+// Normal and for the modes it lacks
+int bevelBlendIndex(QPsdBlend::Mode mode)
+{
+    static const QList<QPsdBlend::Mode> modes = {
+        QPsdBlend::Multiply, QPsdBlend::Screen, QPsdBlend::Overlay, QPsdBlend::Darken, QPsdBlend::Lighten,
+        QPsdBlend::ColorDodge, QPsdBlend::ColorBurn, QPsdBlend::HardLight, QPsdBlend::SoftLight,
+        QPsdBlend::Difference, QPsdBlend::Exclusion, QPsdBlend::LinearBurn, QPsdBlend::LinearDodge,
+        QPsdBlend::VividLight, QPsdBlend::LinearLight, QPsdBlend::PinLight, QPsdBlend::HardMix,
+        QPsdBlend::Subtract, QPsdBlend::Divide, QPsdBlend::DarkerColor, QPsdBlend::LighterColor,
+        QPsdBlend::Hue, QPsdBlend::Saturation, QPsdBlend::Color, QPsdBlend::Luminosity,
+    };
+    return int(modes.indexOf(mode));
+}
+
+// A Container with only the first shadowed decoration of the element tree,
+// without its fill and border; nullopt when nothing has a shadow
+std::optional<FlutterElement> shadowOnly(const FlutterElement &element)
+{
+    for (const auto &value : element.properties) {
+        if (value.typeId() != qMetaTypeId<FlutterElement>())
+            continue;
+        FlutterElement e = value.value<FlutterElement>();
+        if (e.properties.contains("boxShadow"_L1) || e.properties.contains("shadows"_L1)) {
+            for (const auto &key : { "color"_L1, "gradient"_L1, "border"_L1 })
+                e.properties.remove(key);
+            const QVariant shape = e.properties.value("shape"_L1);
+            if (shape.typeId() == qMetaTypeId<FlutterElement>()) {
+                FlutterElement outline = shape.value<FlutterElement>();
+                outline.properties.remove("color"_L1);
+                outline.properties.remove("width"_L1);
+                e.properties.insert("shape"_L1, QVariant::fromValue(outline));
+            }
+            FlutterElement container;
+            container.type = "Container"_L1;
+            container.properties.insert("decoration"_L1, QVariant::fromValue(e));
+            return container;
+        }
+        if (const auto found = shadowOnly(e))
+            return found;
+    }
+    for (const auto &child : element.children) {
+        if (const auto found = shadowOnly(child))
+            return found;
+    }
+    return std::nullopt;
+}
+
 // Takes the shadows out of every decoration in the element tree; returns
 // whether there were any
 bool removeBoxShadows(FlutterElement *element)
@@ -4142,6 +4229,10 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
             // outputOuterGlow() reports what it leaves out
             drawn = model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Embed
                 && (type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape);
+        } else if (key == "ebbl") {
+            // outputBevel() reports what it leaves out
+            drawn = model()->layerHint(index).type == QPsdExporterTreeItemModel::ExportHint::Embed
+                && (type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape);
         } else if (key == "SoFi") {
             drawn = type != QPsdAbstractLayerItem::Folder;      // text: recoloured; reported where not normal
         } else if (key == "FrFX") {
@@ -4170,6 +4261,8 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
     // Photoshop 5 effects (lrFX without lfx2) are not in the list above
     if (hasLegacyOuterGlow(item))
         reportUnsupported(item, u"outer glow effect"_s);
+    if (hasLegacyBevel(item))
+        reportUnsupported(item, u"bevel and emboss effect"_s);
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
 
@@ -4340,6 +4433,111 @@ void QPsdExporterFlutterPlugin::outputOuterGlow(const QModelIndex &index, const 
     imports->insert("dart:ui as ui"_L1);
 }
 
+// Bevel and Emboss (ebbl) as a PsdBevel around the layer element, which
+// shades it while the app runs: the model of the QtQuick exporter's
+// bevel.frag (applyBevel()), fitted to Photoshop's composites of psd-zoo
+// bevel/*.psd. Drawn for what those files show: the technique Smooth of the
+// styles Inner Bevel, Emboss and Pillow Emboss (of the last two the half
+// inside the layer). Reported as a whole: Outer Bevel, Stroke Emboss, the
+// Chisel techniques, a size under one pixel, a layer whose transparency does
+// not shape its effects, and a shape with a layer mask or a vector mask
+// density or feather (they change the alpha after the bevel). Reported as a
+// part: the outer half of an Emboss or Pillow Emboss, Soften, a gloss contour
+// other than linear, Contour, Texture, the blend mode Dissolve and a Fill
+// below 100 %, which fades the drawn bevel.
+void QPsdExporterFlutterPlugin::outputBevel(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
+{
+    const auto data = bevelDescriptor(item);
+    if (data.isEmpty()) {
+        // Embedded layers have it reported by reportOmissions() as well
+        if (hasLegacyBevel(item))
+            reportUnsupported(item, u"bevel and emboss effect"_s);
+        return;
+    }
+    const auto number = [&data](const QByteArray &key, qreal low, qreal high, qreal defaultValue) {
+        return std::clamp(innerEffectNumber(data, key, defaultValue), low, high);
+    };
+    const auto enumeration = [&data](const QByteArray &key) { return data.value(key).value<QPsdEnum>().value(); };
+
+    const QByteArray style = enumeration("bvlS");
+    const qreal size = number("blur", 0, 250, 0);
+    qreal radius = 0;
+    if (style == "InrB")
+        radius = size;
+    else if (style == "Embs" || style == "PlEb")
+        radius = std::floor((size + 1) / 2);
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
+    if (enumeration("bvlT") != "SfBL" || radius < 1 || item->rect().isEmpty() || element->type.isEmpty()
+        || isMergedSourceLayer(item) || !item->transparencyShapesLayer()
+        || (shape && (!shape->layerMask().isNull() || shape->vectorMaskDensity() < 255 || shape->vectorMaskFeather() > 0))) {
+        reportUnsupported(item, u"bevel and emboss effect"_s);
+        return;
+    }
+
+    if (style == "Embs")
+        reportUnsupported(item, u"bevel and emboss effect emboss outer half"_s);
+    else if (style == "PlEb")
+        reportUnsupported(item, u"bevel and emboss effect pillow emboss outer half"_s);
+    if (innerEffectNumber(data, "Sftn") > 0)
+        reportUnsupported(item, u"bevel and emboss effect soften"_s);
+    if (innerEffectCurvedContour(data.value("TrnS")))
+        reportUnsupported(item, u"bevel and emboss effect gloss contour"_s);
+    if (data.value("useShape").toBool())
+        reportUnsupported(item, u"bevel and emboss effect contour"_s);
+    if (data.value("useTexture").toBool())
+        reportUnsupported(item, u"bevel and emboss effect texture"_s);
+    if (item->fillOpacity() < 1.0)
+        reportUnsupported(item, u"bevel and emboss effect under fill opacity"_s);
+
+    const auto blendMode = [&](const QByteArray &key, QPsdBlend::Mode defaultMode, const QString &what) {
+        QPsdBlend::Mode mode = QPsdBlend::from(enumeration(key));
+        if (mode == QPsdBlend::Invalid)
+            mode = defaultMode;
+        const int id = bevelBlendIndex(mode);
+        if (id < 0 && mode != QPsdBlend::Normal)    // drawn as normal
+            reportUnsupported(item, u"bevel and emboss effect %1 blend mode %2"_s.arg(what, flutterBlendName(mode)));
+        return id;
+    };
+    const auto color = [&](const QByteArray &key, const QColor &defaultColor) {
+        const QColor c = QtPsdGui::descriptorColor(data.value(key));
+        return colorValue(c.isValid() ? c : defaultColor);
+    };
+    qreal angle = innerEffectNumber(data, "lagl", 120);
+    qreal altitude = innerEffectNumber(data, "Lald", 30);
+    if (const auto *guiModel = model()->guiLayerTreeItemModel(); guiModel && data.value("uglg").toBool()) {
+        angle = guiModel->globalLightAngle();
+        altitude = guiModel->globalLightAltitude();
+    }
+
+    Element source = *element;
+    // The drop shadow of a shape is part of its decoration: it goes below in
+    // an element of its own, so only the shape is bevelled
+    const auto shadow = shape ? shadowOnly(*element) : std::nullopt;
+    if (shadow)
+        removeBoxShadows(&source);
+
+    Element bevel;
+    bevel.type = "PsdBevel"_L1;
+    bevel.properties.insert("radius"_L1, dartDouble(radius * unitScale));
+    bevel.properties.insert("depth"_L1, dartDouble(number("srgR", 1, 1000, 100) / 100 * (enumeration("bvlD") == "Out " ? -1 : 1)));
+    bevel.properties.insert("angle"_L1, dartDouble(std::fmod(angle, 360.0)));
+    bevel.properties.insert("altitude"_L1, dartDouble(std::clamp(altitude, 0.0, 90.0)));
+    bevel.properties.insert("highlightColor"_L1, color("hglC", Qt::white));
+    bevel.properties.insert("highlightOpacity"_L1, dartDouble(number("hglO", 0, 100, 75) / 100));
+    bevel.properties.insert("highlightMode"_L1, blendMode("hglM", QPsdBlend::Screen, u"highlight"_s));
+    bevel.properties.insert("shadowColor"_L1, color("sdwC", Qt::black));
+    bevel.properties.insert("shadowOpacity"_L1, dartDouble(number("sdwO", 0, 100, 75) / 100));
+    bevel.properties.insert("shadowMode"_L1, blendMode("sdwM", QPsdBlend::Multiply, u"shadow"_s));
+    // A stroked path paints beyond the layer box, its mitres up to four times
+    // the stroke width
+    if (shape && shape->pen().style() != Qt::NoPen)
+        bevel.properties.insert("pad"_L1, std::ceil(4 * computeStrokeWidth(shape->pen(), unitScale)) + 1);
+    bevel.properties.insert("child"_L1, QVariant::fromValue(source));
+    *element = shadow ? flutterStack({ flutterPositionedFill(*shadow), flutterPositionedFill(bevel) }, true) : bevel;
+    imports->insert(u"./psd_bevel.dart"_s);
+    m_needsBevelWidget = true;
+}
+
 bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload) const
 {
     const auto *item = model()->layerItem(index);
@@ -4382,6 +4580,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                 // glow above it goes over the element
                 Element source = element;
                 const bool shadowed = removeBoxShadows(&source);
+                outputBevel(item, &element, imports);
                 outputOuterGlow(index, source, shadowed, &element, imports);
             }
             outputStrokeEffect(item, &element, imports, exports);
@@ -4735,6 +4934,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
                     const auto *i = model()->layerItem(mergedIndex);
                     if (hasOuterGlow(i) || hasLegacyOuterGlow(i))
                         reportUnsupported(i, u"outer glow effect"_s);
+                    if (hasBevel(i))
+                        reportUnsupported(i, u"bevel and emboss effect"_s);
                     switch (i->type()) {
                     case QPsdAbstractLayerItem::Text: {
                         Element textElem;
@@ -4806,6 +5007,7 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             break; }
         case QPsdAbstractLayerItem::Shape: {
             outputShape(index, &component, &i, &x);
+            outputBevel(item, &component, &i);
             outputStrokeEffect(item, &component, &i, &x);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
@@ -4818,12 +5020,15 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
             if (item->satin().isEmpty() && item->innerGlow().isEmpty())
                 outputGradientOverlay(item, &component, &i);
             outputInnerShadow(item, &component, &i);
+            outputBevel(item, &component, &i);
             outputStrokeEffect(item, &component, &i, &x);
             existsPositioned = outputPositioned(index, &positionedElement);
             break; }
         default:
             break;
         }
+        if (hasBevel(item) && item->type() != QPsdAbstractLayerItem::Shape && item->type() != QPsdAbstractLayerItem::Image)
+            reportUnsupported(item, u"bevel and emboss effect"_s);
         // The box of a component has no room for it
         if (hasOuterGlow(item) || hasLegacyOuterGlow(item))
             reportUnsupported(item, u"outer glow effect"_s);
@@ -4947,6 +5152,7 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
     m_needsMaskWidget = false;
     m_needsCameraRawWidget = false;
     m_needsDiamondWidget = false;
+    m_needsBevelWidget = false;
     for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
         QModelIndex childIndex = model->index(i, 0, QModelIndex {});
         if (!traverseTree(childIndex, &container, &imports, &exports, std::nullopt))
@@ -4990,6 +5196,8 @@ bool QPsdExporterFlutterPlugin::exportTo(const QPsdExporterTreeItemModel *model,
         widgetFiles << "psd_camera_raw.dart"_L1 << "shaders/psd_camera_raw.frag"_L1;
     if (m_needsDiamondWidget)
         widgetFiles << "psd_diamond.dart"_L1 << "shaders/psd_diamond.frag"_L1;
+    if (m_needsBevelWidget)
+        widgetFiles << "psd_bevel.dart"_L1 << "shaders/psd_bevel.frag"_L1;
     for (const auto &file : std::as_const(widgetFiles)) {
         QFile src(":/flutter/"_L1 + QFileInfo(file).fileName());
         if (!src.open(QIODevice::ReadOnly))
