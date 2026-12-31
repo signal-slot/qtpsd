@@ -79,6 +79,9 @@ bool QPsdExporterSlintPlugin::exportTo(const QPsdExporterTreeItemModel *model, c
     }
 
     groupFolds.clear();
+    adjustPlans.clear();
+    adjustedBy.clear();
+    planAdjustments({});
 
     ImportData imports;
     ExportData exports;
@@ -294,8 +297,10 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             generated = outputImage(index, &element, imports);
             break; }
         case QPsdAbstractLayerItem::Adjustment:
-            // Slint has no adjustment layers and an adjustment has no
-            // element of its own: nothing is emitted, the layer is reported
+            // Slint has no adjustment layers: the layers beneath are written
+            // in the adjusted colours (planAdjustments), a masked adjustment
+            // is a Rectangle, and what is not drawn is reported
+            outputAdjustment(index, parent);
             reportOmissions(index);
             return true;
         default:
@@ -305,6 +310,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         if (item->type() != QPsdAbstractLayerItem::Folder) {
             const SlintBlendPlan blend = planBlend(index);
             applyBlend(blend, index, &element);
+            applyAdjustments(index, &element);
             drawn.groupClip = maskClip.has_value();
             drawn.layerMask = layerClip.has_value();
             drawn.blend = blend.exact;

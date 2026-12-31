@@ -66,6 +66,7 @@ QString slintAdjustmentName(const QByteArray &key)
         { "mixr", u"Channel Mixer"_s }, { "clrL", u"Color Lookup"_s }, { "nvrt", u"Invert"_s },
         { "post", u"Posterize"_s }, { "thrs", u"Threshold"_s }, { "grdm", u"Gradient Map"_s },
         { "selc", u"Selective Color"_s },
+        { "clrd", u"Clarity and Dehaze"_s }, { "grnA", u"Grain"_s },
     };
     const auto it = names.constFind(key);
     if (it != names.constEnd())
@@ -94,6 +95,7 @@ struct SlintBlendContent {
         Flat,   // color at alpha everywhere
         Opaque, // opaque everywhere, of unknown or several colours
         Any,    // anything drawn over what lies beneath
+        Adjust, // what lies beneath in adjusted colours (planAdjustments)
         Broken, // may remove what lies beneath (knockout)
     };
     Kind kind = Any;
@@ -101,14 +103,7 @@ struct SlintBlendContent {
     qreal alpha = 1;
     QPsdBlend::Mode mode = QPsdBlend::Normal;
     qreal fill = 1; // fill opacity
-};
-
-// The colours a layer is drawn in, as far as a fold depends on them
-enum class SlintSource {
-    Flat,     // every element has one colour
-    Gradient, // interpolated between stops
-    Pixels,   // an image of several colours
-    Other,    // a fill Slint does not draw by colour (pattern, emoji, ...)
+    const QPsdAdjustmentLayerItem *adjustment = nullptr; // Adjust only
 };
 
 struct SlintBlendLeaf {
@@ -266,6 +261,10 @@ static SlintBackdrop slintComposite(const QList<SlintBlendContent> &contents, Sl
             below = { below.isColor() || below.kind == SlintBackdrop::Opaque ? SlintBackdrop::Opaque
                                                                               : SlintBackdrop::Unknown };
             break;
+        case Content::Adjust:
+            if (below.isColor())
+                below.color = slintAdjustColors(c.adjustment, { below.color }).first();
+            break;
         case Content::Flat: {
             const bool covers = c.alpha >= 1;
             if (covers && (c.mode == QPsdBlend::Normal || below.kind == SlintBackdrop::Nothing)) {
@@ -319,7 +318,7 @@ bool slintHasSpecialBlending(const QPsdAbstractLayerItem *item)
         || record.imageData().header().depth() == 32;
 }
 
-static bool slintHasEffects(const QPsdAbstractLayerItem *item)
+bool slintHasEffects(const QPsdAbstractLayerItem *item)
 {
     return item->layerBlur() > 0 || !slintLayerEffects(item).isEmpty();
 }
@@ -327,14 +326,14 @@ static bool slintHasEffects(const QPsdAbstractLayerItem *item)
 // A group that draws more than its own layers: the background of an artboard,
 // or the content of a component master (outputFolder). A fold of the group
 // neither checks nor recolours these
-static bool slintDrawsMoreThanLayers(const QPsdAbstractLayerItem *item)
+bool slintDrawsMoreThanLayers(const QPsdAbstractLayerItem *item)
 {
     const auto *folder = static_cast<const QPsdFolderLayerItem *>(item);
     return (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent)
         || !folder->referencedComponent().isEmpty();
 }
 
-static bool slintHasMask(const QPsdAbstractLayerItem *item)
+bool slintHasMask(const QPsdAbstractLayerItem *item)
 {
     return !item->layerMask().isNull()
         || (item->type() != QPsdAbstractLayerItem::Shape
@@ -348,23 +347,12 @@ bool slintIsClipped(const QPsdExporterTreeItemModel *model, const QModelIndex &i
 }
 
 // A layer whose place or look the exported component can change at run time
-static bool slintIsChangeable(const QPsdExporterTreeItemModel::ExportHint &hint)
+bool slintIsChangeable(const QPsdExporterTreeItemModel::ExportHint &hint)
 {
     return !hint.id.isEmpty() && (hint.interactive || !hint.properties.isEmpty());
 }
 
-// The pixels of an image within area (image coordinates)
-struct SlintPixels {
-    bool empty = true;     // every pixel is transparent
-    bool opaque = true;    // every pixel is opaque
-    bool flat = true;      // every pixel has the same alpha
-    bool hard = true;      // no pixel is partly transparent
-    bool oneColor = true;  // the visible pixels have one colour
-    QRgb color = 0;        // the colour of the first visible pixel, with its alpha
-    QRect bounds;          // of the visible pixels
-};
-
-static SlintPixels slintScanPixels(const QImage &source, const QRect &area)
+SlintPixels slintScanPixels(const QImage &source, const QRect &area)
 {
     SlintPixels ret;
     const QRect rect = area & source.rect();
@@ -436,7 +424,7 @@ static qreal slintPenWidth(const QPsdShapeLayerItem *shape)
 
 // Which colours the element of a shape, image or text is written in; colors
 // takes those of a Flat source, with their alpha
-static SlintSource slintBlendSource(const QPsdAbstractLayerItem *item, const QGradient *gradient, QList<QRgb> *colors)
+SlintSource slintBlendSource(const QPsdAbstractLayerItem *item, const QGradient *gradient, QList<QRgb> *colors)
 {
     switch (item->type()) {
     case QPsdAbstractLayerItem::Image: {
@@ -552,6 +540,39 @@ QRect QPsdExporterSlintPlugin::blendBounds(const QModelIndex &index) const
     return rect;
 }
 
+// What the adjustment at index, as drawn, does to rect
+SlintBlendContent QPsdExporterSlintPlugin::adjustContent(const QModelIndex &index, const QRect &rect) const
+{
+    using Content = SlintBlendContent;
+    Content ret;
+    const SlintAdjustPlan plan = adjustPlans.value(index);
+    switch (plan.form) {
+    case SlintAdjustPlan::Nothing:
+        ret.kind = Content::None;
+        break;
+    case SlintAdjustPlan::Patch:
+        if (!plan.rect.intersects(rect)) {
+            ret.kind = Content::None;
+        } else if (plan.rect.contains(rect)) {
+            ret.kind = Content::Flat;
+            ret.color = plan.color;
+        }
+        break;
+    case SlintAdjustPlan::Recolor: {
+        // Clarity and Dehaze recolour some of the layers only, a clipped
+        // adjustment its base
+        const auto *adjustment = static_cast<const QPsdAdjustmentLayerItem *>(model()->layerItem(index));
+        if (!slintIsClipped(model(), index) && adjustment->adjustmentKey() != "clrd") {
+            ret.kind = Content::Adjust;
+            ret.adjustment = adjustment;
+        }
+        break; }
+    case SlintAdjustPlan::Omitted:
+        break;
+    }
+    return ret;
+}
+
 // What the layer at index, as exported, puts into rect
 SlintBlendContent QPsdExporterSlintPlugin::blendContent(const QModelIndex &index, const QRect &rect) const
 {
@@ -573,7 +594,7 @@ SlintBlendContent QPsdExporterSlintPlugin::blendContent(const QModelIndex &index
         || hint.type == QPsdExporterTreeItemModel::ExportHint::Merged || isMergedSource(index))
         return { Content::None };
     if (type == QPsdAbstractLayerItem::Adjustment)
-        return {};
+        return adjustContent(index, rect);
     // Effects may reach out of the layer
     if (slintHasEffects(item))
         return { slintHasKnockout(item) ? Content::Broken : Content::Any };
@@ -799,7 +820,8 @@ bool QPsdExporterSlintPlugin::blendLeaves(const QModelIndex &folder, qreal opaci
         if (!item || slintIsChangeable(hint))
             return false;
         if (!item->isVisible() || !hint.visible || hint.type == QPsdExporterTreeItemModel::ExportHint::Skip
-            || hint.type == QPsdExporterTreeItemModel::ExportHint::Merged || isMergedSource(index))
+            || hint.type == QPsdExporterTreeItemModel::ExportHint::Merged || isMergedSource(index)
+            || adjustPlans.value(index).form == SlintAdjustPlan::Nothing)
             continue;
         if (hint.type != QPsdExporterTreeItemModel::ExportHint::Embed
             || item->type() == QPsdAbstractLayerItem::Adjustment || slintHasEffects(item)
@@ -1011,7 +1033,7 @@ void QPsdExporterSlintPlugin::applyBlend(const SlintBlendPlan &plan, const QMode
         element->properties.insert("opacity"_L1, computeEffectiveOpacity(item).opacity * plan.opacityFactor);
 }
 
-// Reports what Slint cannot draw of a layer: an adjustment layer as a whole,
+// Reports what Slint cannot draw of a layer: an adjustment (planAdjustments),
 // a blend mode, a clipping mask, masks and the layer effects the output
 // functions did not draw (drawn). The layer's element is kept as it is.
 void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
@@ -1021,6 +1043,9 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
         return;
     const auto type = item->type();
     if (type == QPsdAbstractLayerItem::Adjustment) {
+        // Drawn in the colours of the layers beneath, or without effect
+        if (adjustPlans.value(index).exact)
+            return;
         const auto *adjustment = static_cast<const QPsdAdjustmentLayerItem *>(item);
         reportUnsupported(item, u"adjustment layer %1"_s.arg(slintAdjustmentName(adjustment->adjustmentKey())));
         return;
