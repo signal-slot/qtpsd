@@ -151,7 +151,9 @@ void tst_PsdExporterPolicyQtQuickOrphans::initTestCase()
 
 void tst_PsdExporterPolicyQtQuickOrphans::warpedText_data() { addVariants(); }
 
-// Warped text: the same Text as without the warp, the warp reported, no image
+// Warped text: no image. Where no shader runs (NoGPU, Qt for MCUs) the same
+// Text as without the warp, the warp reported. Qt Quick keeps the Text and
+// bends it at runtime with a ShaderEffect (textwarp.vert.qsb), unreported.
 void tst_PsdExporterPolicyQtQuickOrphans::warpedText()
 {
     QFETCH(int, exporter);
@@ -162,8 +164,14 @@ void tst_PsdExporterPolicyQtQuickOrphans::warpedText()
 
     const QString layer = QString::fromLatin1(WarpedTextLayerName);
     QVERIFY(r.code.contains(u"text: \"%1\""_s.arg(QLatin1StringView(PF::TextContent))));
-    QCOMPARE(r.code, base.code);
-    QVERIFY(PA::isReported(r.unsupported, layer, u"text warp"_s));
+    if (exporter == int(PA::QtQuick)) {
+        QVERIFY2(r.code.contains(u"vertexShader: \"textwarp.vert.qsb\""_s), qPrintable(r.code));
+        QVERIFY(!PA::isReported(r.unsupported, layer, u"text warp"_s));
+    } else {
+        QCOMPARE(r.code, base.code);
+        QVERIFY(PA::isReported(r.unsupported, layer, u"text warp"_s));
+    }
+    QVERIFY(!base.code.contains(u"textwarp"_s));
     QVERIFY(!PA::isReported(base.unsupported, layer, u"text warp"_s));
     QCOMPARE(r.images, base.images);
 }

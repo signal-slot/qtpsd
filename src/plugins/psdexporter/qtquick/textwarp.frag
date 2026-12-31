@@ -12,6 +12,7 @@ layout(std140, binding = 0) uniform buf {
     float hDistortion;
     vec2 reach;
     vec4 box;
+    vec4 sourceRect;
     vec4 row0ab;
     vec4 row0cd;
     vec4 row1ab;

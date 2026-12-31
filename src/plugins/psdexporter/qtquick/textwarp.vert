@@ -6,7 +6,12 @@
 // (QPsdQmlExporterPlugin::applyTextWarp) passes the geometry QPsdTextWarp
 // decoded: the box the warp maps, the horizontal distortion and the 4 x 4
 // control points of the bicubic Bezier patch, all in the coordinates of
-// this effect item (the layer.sourceRect of the text item), in pixels.
+// the text item, in pixels.
+//
+// Qt Quick gives the effect item the geometry of the text item, not of its
+// layer.sourceRect: the mesh spans the item while the texture spans the
+// sourceRect. 'sourceRect' is that rectangle, so the place of a vertex in the
+// unwarped text is sourceRect.xy + texture coordinate * sourceRect.zw.
 //
 // With (u, v) the position of the vertex in the box (0,0 top left, 1,1
 // bottom right) and B0..B3 the cubic Bernstein polynomials:
@@ -26,6 +31,7 @@ layout(std140, binding = 0) uniform buf {
     float hDistortion; // horizontal distortion / 100
     vec2 reach;        // how far outside the box (u, v) may go
     vec4 box;          // x, y, width, height of the warped box
+    vec4 sourceRect;   // x, y, width, height of layer.sourceRect
     // The control points, two per vector (x0, y0, x1, y1): rowAB holds
     // columns 0 and 1, rowCD columns 2 and 3 of a row, rows top to bottom
     vec4 row0ab;
@@ -52,7 +58,8 @@ vec2 rowPoint(vec4 ab, vec4 cd, vec4 b)
 void main()
 {
     qt_TexCoord0 = qt_MultiTexCoord0;
-    vec2 uv = (qt_Vertex.xy - box.xy) / box.zw;
+    vec2 place = sourceRect.xy + qt_MultiTexCoord0 * sourceRect.zw;
+    vec2 uv = (place - box.xy) / box.zw;
     uv = clamp(uv, -reach, vec2(1.0) + reach);
     float v = 0.5 + (uv.y - 0.5) * (1.0 + hDistortion * (2.0 * uv.x - 1.0));
     vec4 bu = bernstein(uv.x);
