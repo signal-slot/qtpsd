@@ -284,6 +284,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             break; }
         case QPsdAbstractLayerItem::Shape: {
             generated = outputShape(index, &element, imports);
+            outputShapeEffects(index, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
             generated = outputImage(index, &element, imports);
@@ -504,11 +505,13 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             switch (hint.baseElement) {
             case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Container:
                 generated = outputShape(index, &component, &i);
+                outputShapeEffects(index, &component);
                 break;
             case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button:
             case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button_Highlighted:
                 i["std-widgets.slint"].insert("Button");
                 generated = outputShape(index, &component, &i, "Button");
+                outputShapeEffects(index, &component);
                 break;
             default:
                 return true;

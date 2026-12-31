@@ -279,7 +279,8 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // shader, and so the outer glow (qtquick_outer_glow); NoGPU and Qt
         // for MCUs cannot.
         if (e != PA::Flutter) {
-            if (e != PA::QtQuick)
+            // Slint draws it as a drop shadow without offset
+            if (e != PA::QtQuick && e != PA::Slint)
                 add(e, PF::EffectsShapeId, u"outer glow effect"_s);
             if (e != PA::ReactNative && e != PA::LVGL)
                 add(e, PF::EffectsShapeId, u"stroke effect"_s);

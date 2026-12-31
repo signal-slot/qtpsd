@@ -9,6 +9,10 @@
 #include <QtPsdCore/qpsdiglweffect.h>
 #include <QtPsdCore/qpsdoglweffect.h>
 #include <QtPsdCore/qpsdshadoweffect.h>
+#include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+
+#include <cctype>
+#include <utility>
 
 QT_BEGIN_NAMESPACE
 
@@ -139,23 +143,362 @@ QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item)
     return ret;
 }
 
+QColor slintMixColor(const QColor &under, const QColor &color, qreal alpha)
+{
+    const auto mix = [alpha](int u, int c) { return qBound(0, qRound(u + (c - u) * alpha), 255); };
+    return QColor(mix(under.red(), color.red()), mix(under.green(), color.green()),
+                  mix(under.blue(), color.blue()), under.alpha());
+}
+
+// The number of hex digits of the colour whose # is at position at: 6, or 8
+// with an alpha (colorToSlint)
+static int slintColorDigits(const QString &brush, qsizetype at)
+{
+    int digits = 0;
+    while (at + 1 + digits < brush.size() && std::isxdigit(uchar(brush.at(at + 1 + digits).toLatin1())))
+        ++digits;
+    return digits;
+}
+
+// Is a written colour or gradient there, without a transparent part
+static bool slintBrushIsOpaque(const QString &brush)
+{
+    if (!brush.contains(u'#'))
+        return false; // no brush, or "transparent"
+    for (qsizetype at = brush.indexOf(u'#'); at >= 0; at = brush.indexOf(u'#', at + 1)) {
+        if (slintColorDigits(brush, at) != 6)
+            return false;
+    }
+    return true;
+}
+
+// The colour of a written brush that is one opaque colour
+static std::optional<QColor> slintBrushColor(const QString &brush)
+{
+    if (!brush.startsWith(u'#') || !slintBrushIsOpaque(brush))
+        return std::nullopt;
+    return QColor(brush);
+}
+
+// A written brush with a colour drawn over all of it. The mix is linear, so it
+// holds between the stops of a gradient too
+static QString slintMixBrush(QString brush, const QColor &color, qreal alpha)
+{
+    for (qsizetype at = brush.indexOf(u'#'); at >= 0; at = brush.indexOf(u'#', at + 1))
+        brush.replace(at, 7, slintMixColor(QColor(brush.mid(at, 7)), color, alpha).name());
+    return brush;
+}
+
 } // namespace SlintExport
 
 using namespace SlintExport;
 
+// ---- Effects of shape layers ------------------------------------------------
+// A Rectangle has drop-shadow-* and inner-shadow-*, each once: further ones are
+// Rectangles of the same size and border-radius behind or on top of it. A Path
+// has neither, so its shadows and glows stay reported (reportOmissions). The
+// colour and gradient overlays go into the background or fill.
+//
+// How size, spread and range become blur and spread is described at the shadows
+// of image layers (slintimage.cpp). As there, FemtoVG and Skia draw
+// inner-shadow-*; the software renderer of Slint 1.19 (MCUs) ignores it, so
+// inner shadows and inner glows are missing there.
+
 void QPsdExporterSlintPlugin::outputShapeShadow(const QPsdShapeLayerItem *shape, Element *element) const
 {
+    // The shadows in the effect descriptors of a PSD layer: outputShapeShadows()
+    const auto info = shape->record().additionalLayerInformation();
+    if (info.contains("lmfx") || info.contains("lfx2"))
+        return;
     const auto shapeShadow = parseDropShadow(shape->dropShadow());
     if (shapeShadow) {
         drawn.dropShadow = true;
-        if (shapeShadow->spread > 0.001)
-            reportUnsupported(shape, u"drop shadow spread"_s);
         element->properties.insert("drop-shadow-color", shapeShadow->color.name(QColor::HexArgb));
         const auto offset = dropShadowOffset(*shapeShadow, true);
         element->properties.insert("drop-shadow-offset-x", u"%1px"_s.ARGF(offset.x()));
         element->properties.insert("drop-shadow-offset-y", u"%1px"_s.ARGF(offset.y()));
         element->properties.insert("drop-shadow-blur", u"%1px"_s.ARGF(shapeShadow->blur));
+        // Figma's spread is a length
+        if (qAbs(shapeShadow->spread) > 0.001)
+            element->properties.insert("drop-shadow-spread", slintLength(shapeShadow->spread));
     }
+}
+
+// Draws the effects of a shape layer on element, the output of outputShape()
+void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, Element *element) const
+{
+    const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    if (!shape || SlintExport::slintLayerEffects(shape).isEmpty())
+        return;
+    const auto path = shape->pathInfo();
+    // The element with the fill: outputShape() puts a rectangle that is smaller
+    // than its layer, or that has another base element, inside element
+    Element *target = element;
+    switch (path.type) {
+    case QPsdAbstractLayerItem::PathInfo::Path:
+        break;
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+        if (!isFilledRect(path, shape) || element->type != "Rectangle"_L1) {
+            if (element->children.isEmpty())
+                return;
+            target = &element->children.first();
+        }
+        break;
+    default:
+        return;
+    }
+
+    const bool fillHidden = outputShapeOverlays(shape, target);
+    if (path.type != QPsdAbstractLayerItem::PathInfo::Path)
+        outputShapeShadows(shapeIndex, target);
+
+    // The fill opacity does not fade the effects. outputBase() leaves it out
+    // for layers with effects(), and reportOmissions() reports it
+    if ((drawn.colorOverlay || drawn.gradientOverlay || !drawn.imageEffects.isEmpty())
+        && shape->fillOpacity() < 1.0 && !computeEffectiveOpacity(shape).hasEffects) {
+        element->properties.remove("opacity");
+        if (shape->opacity() < 1.0)
+            element->properties.insert("opacity", shape->opacity());
+        if (!fillHidden)
+            reportUnsupported(shape, u"fill opacity"_s);
+    }
+}
+
+// Draws the colour and gradient overlays on target, the Rectangle or Path of a
+// shape. Returns whether they hide its fill.
+bool QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target) const
+{
+    const auto effects = SlintExport::slintLayerEffects(shape);
+    if (!effects.contains(SlintEffect::ColorOverlay) && !effects.contains(SlintEffect::GradientOverlay))
+        return false;
+    const bool isPath = target->type == "Path"_L1;
+    const QString key = isPath ? u"fill"_s : u"background"_s;
+    const QBrush brush = shape->brush();
+    if (shape->gradient()) {
+        // outputShape() wrote an approximation of the overlay as the fill
+        QString fill;
+        if (brush.gradient())
+            fill = slintGradientBrush(brush.gradient(), isPath ? SlintGradientTarget::PathFill : SlintGradientTarget::Background);
+        else if (brush.style() == Qt::SolidPattern)
+            fill = colorToSlint(brush.color());
+        if (!fill.isEmpty())
+            target->properties.insert(key, fill);
+        else if (isPath)
+            target->properties.insert(key, "transparent");
+        else
+            target->properties.remove(key);
+    }
+
+    // Without a fill the overlays cover the stroke only. "Blend Interior
+    // Effects as Group" (infx) fades them with the fill
+    if (brush.style() == Qt::NoBrush && shape->vscgPatternId().isEmpty())
+        return false;
+    if (shape->fillOpacity() < 1.0
+        && shape->record().additionalLayerInformation().value("infx").value<quint8>() != 0)
+        return false;
+
+    const ImageOverlays overlays(shape);
+    // An overlay covers the vector stroke too
+    const QString strokeKey = isPath ? u"stroke"_s : u"border-color"_s;
+    const bool stroked = target->properties.contains(isPath ? "stroke-width"_L1 : "border-width"_L1);
+    QRectF bounds = isPath ? shape->pathInfo().path.boundingRect() : shape->pathInfo().rect;
+    if (stroked && !isPath) // as outputShapeBorder()
+        bounds = adjustRectForStroke(bounds, shape->strokeAlignment(), slintStrokeWidth(shape->pen(), unitScale, true));
+    const QSizeF size(bounds.width() * horizontalScale, bounds.height() * verticalScale);
+    const auto gradientBrush = [&](const SlintOverlay &overlay, const std::optional<QColor> &under) {
+        QRectF box(QPointF(), size);
+        if (!overlay.alignWithLayer && !canvasSize().isEmpty()) {
+            const QPointF origin = shape->rect().topLeft() + bounds.topLeft();
+            box = QRectF(-origin.x() * horizontalScale, -origin.y() * verticalScale,
+                         canvasSize().width() * horizontalScale, canvasSize().height() * verticalScale);
+        }
+        return slintOverlayGradient(overlay, size, box, under);
+    };
+
+    QList<Element> onTop;
+    bool colorMissing = false;
+    bool gradientMissing = false;
+    bool hidden = false;
+    for (const SlintOverlay &overlay : overlays.drawn) {
+        const bool isColor = overlay.effect == SlintEffect::ColorOverlay;
+        const bool hides = overlay.hidesPixels();
+        const QString fill = target->properties.value(key).toString();
+        if (onTop.isEmpty()) {
+            // Mixed into the brush, or in place of it
+            QString mixed;
+            if (isColor && fill.contains(u'#')) {
+                mixed = slintMixBrush(fill, overlay.color, overlay.opacity);
+            } else if (isColor && hides) {
+                mixed = colorToSlint(overlay.color);
+            } else if (!isColor && !stroked) {
+                const auto under = slintBrushColor(fill);
+                if (hides && (slintBrushIsOpaque(fill) || !fill.contains(u'#')))
+                    mixed = gradientBrush(overlay, std::nullopt);
+                else if (under)
+                    mixed = gradientBrush(overlay, under);
+            }
+            if (!mixed.isEmpty()) {
+                target->properties.insert(key, mixed);
+                if (isColor && stroked) {
+                    target->properties.insert(strokeKey, slintMixBrush(target->properties.value(strokeKey).toString(),
+                                                                       overlay.color, overlay.opacity));
+                }
+                hidden = hidden || hides;
+                continue;
+            }
+        }
+        // On top of the Rectangle, where that has no transparent part
+        if (isPath || (fill.contains(u'#') && !slintBrushIsOpaque(fill))) {
+            (isColor ? colorMissing : gradientMissing) = true;
+            continue;
+        }
+        Element top;
+        top.type = "Rectangle";
+        top.properties.insert("width", u"parent.width"_s);
+        top.properties.insert("height", u"parent.height"_s);
+        QColor color = overlay.color;
+        color.setAlphaF(overlay.opacity);
+        top.properties.insert("background", isColor ? colorToSlint(color) : gradientBrush(overlay, std::nullopt));
+        onTop.append(top);
+        hidden = hidden || hides;
+    }
+    for (Element &top : onTop) {
+        if (target->properties.contains("border-radius"))
+            top.properties.insert("border-radius", target->properties.value("border-radius"));
+        target->children.append(top);
+    }
+    drawn.colorOverlay = overlays.color && !colorMissing;
+    drawn.gradientOverlay = overlays.gradient && !gradientMissing;
+    return hidden;
+}
+
+// Draws the drop shadows, outer glow, inner glow and inner shadows on target,
+// the Rectangle of a shape. Does nothing when that does not have the outline
+// Photoshop takes the effects from.
+void QPsdExporterSlintPlugin::outputShapeShadows(const QModelIndex &shapeIndex, Element *target) const
+{
+    const auto *shape = static_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
+    const auto *gui = model()->guiLayerTreeItemModel();
+    const auto effects = SlintExport::slintLayerEffects(shape);
+    const auto shadows = slintShadows(shape, gui->globalLightAngle());
+    if (shadows.isEmpty() || !effects.contains(shadows.constFirst().effect))
+        return; // no effects, or all of them switched off
+
+    if (!shape->layerMask().isNull() || shape->vectorMaskDensity() < 255 || shape->vectorMaskFeather() > 0
+        || shape->record().clipping() == QPsdLayerRecord::NonBase || !shape->transparencyShapesLayer()) {
+        return;
+    }
+    // A Slint shadow is as transparent as the background, and seen through it
+    const QString background = target->properties.value("background").toString();
+    if (!slintBrushIsOpaque(background))
+        return;
+    // A stroke outside the fill is part of the outline
+    const bool bordered = target->properties.contains("border-width");
+    if (shape->pen().style() != Qt::NoPen && shape->strokeAlignment() != QPsdShapeLayerItem::StrokeInside
+        && !(bordered && slintBrushIsOpaque(target->properties.value("border-color").toString()))) {
+        return;
+    }
+
+    const bool rgb = gui->colorMode() == QPsdFileHeader::RGB;
+    // What an inner effect blends with: the fill, unless something covers it
+    std::optional<QColor> inside;
+    if (rgb && !bordered && target->children.isEmpty() && !effects.contains(SlintEffect::PatternOverlay)
+        && !effects.contains(SlintEffect::Satin)
+        && (drawn.colorOverlay || !effects.contains(SlintEffect::ColorOverlay))
+        && (drawn.gradientOverlay || !effects.contains(SlintEffect::GradientOverlay))
+        && shape->fillOpacity() >= 1.0) {
+        inside = slintBrushColor(background);
+    }
+    const auto hint = model()->layerHint(shapeIndex);
+    const bool movable = !hint.id.isEmpty() && (hint.interactive || !hint.properties.isEmpty());
+    const QRectF outline = shape->pathInfo().rect.translated(shape->rect().topLeft());
+    const auto outerColor = [&](const SlintShadow &s, bool covered) -> std::optional<QColor> {
+        if (covered || !rgb || movable)
+            return slintNormalColor(s, std::nullopt);
+        const qreal reach = s.size + (bordered ? shape->pen().widthF() : 0);
+        const QRect area = outline.translated(s.offset).adjusted(-reach, -reach, reach, reach).toAlignedRect()
+                               .intersected(QRect(QPoint(0, 0), gui->size()));
+        const SlintBackdrop below = blendBackdrop(shapeIndex, area);
+        if (below.kind == SlintBackdrop::Nothing)
+            return s.color; // nothing to blend with
+        return slintNormalColor(s, below.isColor() ? std::make_optional(QColor(below.color)) : std::nullopt);
+    };
+
+    // The colours to draw with; an effect kind is drawn whole or not at all
+    QList<QColor> colors;
+    QList<SlintEffect> undrawn;
+    bool covered[2] = { false, false }; // [inner]: an effect below changes the backdrop
+    for (const SlintShadow &s : shadows) {
+        std::optional<QColor> color;
+        if (s.drawable)
+            color = s.inner() ? slintNormalColor(s, covered[1] ? std::nullopt : inside) : outerColor(s, covered[0]);
+        covered[s.inner()] = true;
+        if (!color && !undrawn.contains(s.effect))
+            undrawn.append(s.effect);
+        colors.append(color.value_or(QColor()));
+    }
+
+    // A Rectangle of the size of target
+    Element same;
+    same.type = "Rectangle";
+    same.properties.insert("width", u"parent.width"_s);
+    same.properties.insert("height", u"parent.height"_s);
+    if (target->properties.contains("border-radius"))
+        same.properties.insert("border-radius", target->properties.value("border-radius"));
+
+    QList<Element> behind; // bottom-most first
+    for (qsizetype i = 0; i < shadows.size(); ++i) {
+        const SlintShadow &s = shadows.at(i);
+        if (undrawn.contains(s.effect))
+            continue;
+        if (!drawn.imageEffects.contains(s.effect))
+            drawn.imageEffects.append(s.effect);
+        for (const QString &attribute : s.omitted)
+            reportUnsupported(shape, slintEffectName(s.effect) + u' ' + attribute);
+
+        QColor color = colors.at(i);
+        color.setAlphaF(s.opacity);
+        Element rect = same;
+        const QString prefix = s.inner() ? u"inner-shadow-"_s : u"drop-shadow-"_s;
+        rect.properties.insert(prefix + "color"_L1, colorToSlint(color));
+        rect.properties.insert(prefix + "offset-x"_L1, slintLength(s.offset.x() * horizontalScale));
+        rect.properties.insert(prefix + "offset-y"_L1, slintLength(s.offset.y() * verticalScale));
+        rect.properties.insert(prefix + "blur"_L1, slintLength(s.blur() * unitScale));
+        rect.properties.insert(prefix + "spread"_L1, slintLength(s.grow() * unitScale));
+        if (s.inner()) {
+            rect.properties.insert("background", "transparent");
+            target->children.append(rect);
+        } else {
+            // Slint draws a drop shadow only of a background; target hides it
+            rect.properties.insert("background", colorToSlint(colors.at(i)));
+            behind.append(rect);
+        }
+    }
+    if (behind.isEmpty())
+        return;
+
+    // The top-most one is the drop shadow of target itself
+    const Element nearest = behind.takeLast();
+    for (auto it = nearest.properties.cbegin(); it != nearest.properties.cend(); ++it) {
+        if (it.key().startsWith("drop-shadow-"_L1))
+            target->properties.insert(it.key(), it.value());
+    }
+    if (behind.isEmpty())
+        return;
+    // The group takes the place, the opacity and the exported id
+    Element group;
+    group.type = "Rectangle";
+    group.id = std::exchange(target->id, QString());
+    for (const char *key : { "x", "y", "width", "height", "opacity" }) {
+        if (target->properties.contains(QLatin1StringView(key)))
+            group.properties.insert(QLatin1StringView(key), target->properties.take(QLatin1StringView(key)));
+    }
+    target->properties.insert("width", u"parent.width"_s);
+    target->properties.insert("height", u"parent.height"_s);
+    group.children = behind;
+    group.children.append(*target);
+    *target = group;
 }
 
 QT_END_NAMESPACE

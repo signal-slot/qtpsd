@@ -255,7 +255,7 @@ void tst_PsdExporterSlintSilent::reported_data()
 
     // The policy fixtures
     QTest::newRow("effects_shape") << u"effects_shape"_s << QString::fromLatin1(PF::EffectsShapeLayerName)
-                                   << shape << QStringList { u"outer glow effect"_s, u"stroke effect"_s }
+                                   << shape << QStringList { u"stroke effect"_s }
                                    << u"Rectangle {"_s;
     QTest::newRow("text_stroke") << u"text_stroke"_s << QString::fromLatin1(PF::TextLayerName)
                                  << text << QStringList { u"stroke effect"_s } << policyText;
@@ -268,7 +268,7 @@ void tst_PsdExporterSlintSilent::reported_data()
     // Variants: attributes that used to be left out without a report
     QTest::newRow("faded_shape") << u"faded_shape"_s << QString::fromLatin1(FadedShapeLayerName)
                                  << shape
-                                 << QStringList { u"fill opacity"_s, u"stroke effect"_s, u"drop shadow spread"_s }
+                                 << QStringList { u"fill opacity"_s, u"stroke effect"_s }
                                  << u"Rectangle {"_s;
     QTest::newRow("decorated_text") << u"decorated_text"_s << QString::fromLatin1(DecoratedTextLayerName)
                                     << text

@@ -355,8 +355,8 @@ void tst_PsdExporterSlintBake::angleGradientStaysNative()
     QCOMPARE(exported.images.size(), 1);
 }
 
-// Outer glow and stroke effects on a shape are reported; the shape stays a
-// Rectangle with its fill
+// The outer glow of a shape is drawn, its stroke effect is reported; the shape
+// stays a Rectangle with its fill
 void tst_PsdExporterSlintBake::effectsShapeKeepsRectangle()
 {
     QString error;
@@ -367,7 +367,8 @@ void tst_PsdExporterSlintBake::effectsShapeKeepsRectangle()
     Exported exported;
     QVERIFY(exportTo(doc->model, dir, &exported));
     const QString layer = QString::fromLatin1(PF::EffectsShapeLayerName);
-    QVERIFY2(exported.reports.contains(Attribute { layer, u"outer glow effect"_s }), qPrintable(describe(exported.reports)));
+    QVERIFY2(!exported.reports.contains(Attribute { layer, u"outer glow effect"_s }), qPrintable(describe(exported.reports)));
+    QVERIFY2(exported.slint.contains("drop-shadow-color:"_L1), qPrintable(exported.slint));
     QVERIFY2(exported.reports.contains(Attribute { layer, u"stroke effect"_s }), qPrintable(describe(exported.reports)));
     QVERIFY2(exported.slint.contains(u"background: %1;"_s.arg(PF::EffectsShapeFillColor.name())), qPrintable(exported.slint));
     QCOMPARE(exported.images.size(), 1);
