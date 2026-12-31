@@ -30,32 +30,24 @@ using namespace Qt::Literals::StringLiterals;
 // rendered offscreen in-process and compared with the Photoshop-merged Image Data decoded by qtpsd, using the
 // metric of scripts/measure_exporter_similarity.sh (compareImages below is
 // the one of tst_psdexporter_similarity). The minimum is the score
-// measured on Linux offscreen minus 1.5 points (CI also runs Windows and macOS).
+// measured on Linux offscreen minus 1 to 1.5 points (CI also runs Windows and
+// macOS).
 //
-// Under the no-rasterization policy (owner, 2026-12-23) effects Qt Quick
-// items cannot draw are left out and reported instead of being baked into
-// the layer image; the rows marked "policy" were lowered to the score
-// measured then (software scene graph backend, MultiEffect stripped) minus
-// about 2 points. The lower score is the correct result, not a regression.
-// color_overlay and pattern_overlay_angle show the layer without its
-// overlay: their floor only guards that the export renders at all.
-// saveLayerImage() no longer bakes satin, inner glow and gradient overlay
-// into the layer image either (docs/export_policy.md); those rows, also
-// marked "policy", guard the measured score minus about 2 points.
-// Inner glow is drawn natively by a ShaderEffect (innerglow.frag.qsb),
-// which the software scene graph cannot run: there the layer shows without
-// its glow. The inner_glow rows guard that software score minus 1.5; the
-// shader's own score is measured by scripts/measure_exporter_similarity.sh
-// --exporters qtquick (100.00 for both files on Xvfb + Mesa) and covered
-// structurally by tst_psdexporter_qtquick_inner_glow.
+// The floors are those of the software scene graph backend (the one ctest
+// uses headless), with MultiEffect stripped. That backend cannot run
+// ShaderEffect or ShapePath.fillItem, which the exporter uses for colour
+// overlays, satin, inner glow and pattern overlays and strokes: the layer
+// shows there without the effect. The rows marked "software" guard that
+// lower score, not the fidelity of the effect; under Xvfb + Mesa GL they
+// measure 99.6 or more.
 struct Guard {
     const char *name;
     double minimum; // percent
 };
 
 static const Guard guards[] = {
-    {"color_overlay", 0.0},             // policy: 2.98 (MultiEffect colorization stripped)
-    {"color_overlay_blendmode", 53.4}, // policy: 55.44 (non-Normal overlay reported)
+    {"color_overlay", 0.0},             // software: 2.98 (coloroverlay.frag)
+    {"color_overlay_blendmode", 53.4}, // software: 55.44 (coloroverlay.frag)
     {"combined_3", 92.6},
     {"disabled", 98.5},
     {"drop_shadow", 93.2},
@@ -63,18 +55,18 @@ static const Guard guards[] = {
     {"drop_shadow_noise", 98.5},
     {"drop_shadow_spread", 98.5},
     {"global_light", 98.5},
-    {"gradient_overlay", 0.0}, // policy: gradient overlay omitted, see below
-    {"gradient_overlay2", 0.0}, // policy
-    {"inner_glow", 91.9}, // software: 93.40, see below
-    {"inner_glow_center", 13.8}, // software: 15.30, see below
+    {"gradient_overlay", 99.0},
+    {"gradient_overlay2", 99.0},
+    {"inner_glow", 91.9}, // software: 93.40 (innerglow.frag)
+    {"inner_glow_center", 13.8}, // software: 15.30 (innerglow.frag)
     {"inner_shadow", 93.2},
     {"knockout_deep", 98.5},
     {"knockout_shallow", 98.5},
-    {"multiple_effects", 19.6},        // policy: 21.62
+    {"multiple_effects", 19.6},        // software: 21.62
     {"multiple_styled_layers", 95.3},
     {"outer_glow", 98.5},
     {"outer_glow_spread", 98.5},
-    {"satin", 11.3}, // software: 12.86, the satin.frag passes need GL (99.95 there, qtquick_satin)
+    {"satin", 11.3}, // software: 12.86 (satin.frag; see also qtquick_satin)
     {"scaled", 93.2},
     {"stroke_center", 97.9},
     {"stroke_effect", 98.5},
@@ -87,10 +79,10 @@ static const Guard guards[] = {
     {"gradient_overlay_perceptual_radial", 97.0},
     {"gradient_overlay_smooth", 98.5},
     {"gradient_overlay_stripes", 98.5},
-    {"pattern_overlay_angle", 0.0},     // policy: 1.36 (pattern overlay reported)
-    {"stroke_gradient_smooth", 74.0},  // policy: 76.09 (gradient stroke reported)
-    {"stroke_gradient_stripes", 57.5}, // policy: 59.56 (gradient stroke reported)
-    {"stroke_pattern_angle", 89.2},    // policy: 91.27 (pattern stroke reported)
+    {"pattern_overlay_angle", 0.0},     // software: 1.36 (fillItem)
+    {"stroke_gradient_smooth", 99.0},
+    {"stroke_gradient_stripes", 99.0},
+    {"stroke_pattern_angle", 89.2},    // software: 91.27 (fillItem)
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)
