@@ -3,6 +3,12 @@
 
 #include "slintexporter_p.h"
 
+#include <QtPsdCore/QPsdTypeToolObjectSetting>
+
+#include <QtGui/QFontMetricsF>
+#include <QtGui/QRawFont>
+#include <QtGui/QTextLayout>
+
 #include <cmath>
 
 QT_BEGIN_NAMESPACE
@@ -45,6 +51,309 @@ std::optional<SlintTextRotation> slintTextRotation(const QPsdTextLayerItem *text
     return SlintTextRotation { t.map(bounds.topLeft()), bounds.size() * scale, text->rotationAngle() };
 }
 
+// Letter spacing of a run in document pixels
+static qreal slintLetterSpacing(const QPsdTextLayerItem::Run &run)
+{
+    const qreal ls = run.font.letterSpacing();
+    if (run.font.letterSpacingType() == QFont::AbsoluteSpacing)
+        return ls;
+    // The Figma importer stores 100 + value; Qt's default is 0
+    if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
+        return (ls - 100.0) / 100.0 * run.font.pointSizeF();
+    return 0;
+}
+
+// The text of a run as it is written: All Caps in capitals
+static QString slintRunText(const QPsdTextLayerItem::Run &run, const QString &text)
+{
+    return run.fontCaps == 2 ? text.toUpper() : text;
+}
+
+// Texts are measured this much larger, so that the advances are the font's own
+constexpr qreal slintMeasureScale = 32;
+
+// The face Slint draws a run with (setRunProperties() in outputText()), at
+// slintMeasureScale times its size
+static QFont slintMeasureFont(const QPsdTextLayerItem::Run &run)
+{
+    QFont font = run.font;
+    font.setPixelSize(qMax(1, qRound(run.font.pointSizeF() * slintMeasureScale)));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setCapitalization(QFont::MixedCase);
+    if (const int w = slintFontWeight(run); w > 0)
+        font.setWeight(QFont::Weight(w));
+    font.setItalic(run.font.italic() || run.fauxItalic);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, slintLetterSpacing(run) * slintMeasureScale);
+    return font;
+}
+
+// The height of a line of a Slint Text, which has no line height property
+static qreal slintNaturalLeading(const QPsdTextLayerItem::Run &run)
+{
+    return QFontMetricsF(slintMeasureFont(run)).height() / slintMeasureScale;
+}
+
+// Photoshop's line advance of a run
+static qreal slintLeading(const QPsdTextLayerItem::Run &run)
+{
+    if (run.lineHeight > 0)
+        return run.lineHeight;
+    if (run.autoLeading > 0)
+        return run.autoLeading * run.font.pointSizeF();
+    return slintNaturalLeading(run);
+}
+
+// Photoshop puts the first baseline of paragraph (box) text this far below the
+// top of the box: the height of the "d", or of the capitals without one
+static qreal slintAscenderHeight(const QPsdTextLayerItem::Run &run)
+{
+    QRawFont raw = QRawFont::fromFont(run.font);
+    if (!raw.isValid() || raw.unitsPerEm() <= 0)
+        return run.font.pointSizeF() * 0.75;
+    raw.setPixelSize(raw.unitsPerEm()); // no grid fitting
+    const QList<quint32> glyphs = raw.glyphIndexesForString(u"d"_s);
+    qreal height = 0;
+    if (glyphs.size() == 1 && glyphs.first() != 0)
+        height = -raw.boundingRect(glyphs.first()).top();
+    if (height <= 0)
+        height = raw.capHeight();
+    return height * run.font.pointSizeF() / raw.unitsPerEm();
+}
+
+// Text of Photoshop's type tool, whose lines slintLayoutText() places: its
+// textOrigin() is the first baseline of point text and textFrame() the box of
+// paragraph text. Texts of the Figma importer have no TySh data and other
+// conventions, and a rotated text box is turned as a whole.
+static bool slintPlacesLines(const QPsdTextLayerItem *text)
+{
+    const auto tysh = text->record().additionalLayerInformation().value("TySh").value<QPsdTypeToolObjectSetting>();
+    return tysh.transform().size() >= 6 && !slintTextRotation(text);
+}
+
+// One Text element: the part of a run in one line, or a paragraph that Slint
+// wraps itself. Document coordinates.
+struct SlintTextPiece {
+    qsizetype run = 0;  // index into runs()
+    QString text;
+    qreal baseline = 0; // of its first line
+    // The only run of its line is aligned in the text's box; the runs of a
+    // mixed line start at left
+    bool aligned = false;
+    bool wrap = false;
+    // Where the glyphs start and how far they advance (for what is drawn along
+    // a run, like decoration); not set for a Text of several lines
+    qreal left = 0;
+    qreal advance = 0;
+};
+
+struct SlintTextLayout {
+    QRectF box; // the horizontal extent lines are aligned in; the frame of paragraph text
+    QList<SlintTextPiece> pieces;
+    bool leading = false; // the line pitch inside a piece is not Photoshop's
+};
+
+// Places the lines and runs of a type tool text on Photoshop's baselines.
+// oneText: the lines of a single run stay in one Text at Slint's line pitch.
+static SlintTextLayout slintLayoutText(const QPsdTextLayerItem *text, bool oneText)
+{
+    SlintTextLayout ret;
+    const auto runs = text->runs();
+    const bool paragraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
+    ret.box = paragraph && text->textFrame().isValid() ? text->textFrame() : QRectF(text->bounds().toRect());
+
+    struct Part { qsizetype run; QString text; };
+    struct Line {
+        QList<Part> parts;
+        qreal leading = 0;
+        qreal ascender = 0;
+        qreal spaceBefore = 0;
+        qreal spaceAfter = 0;
+        bool startsParagraph = true;
+    };
+    QList<Line> lines(1);
+    const auto softBreaks = text->softLineBreaks();
+    qsizetype position = 0;
+    for (qsizetype r = 0; r < runs.size(); ++r) {
+        const auto &run = runs.at(r);
+        const QStringList texts = run.text.split(u'\n');
+        for (qsizetype i = 0; i < texts.size(); ++i) {
+            if (i > 0) {
+                Line next;
+                next.startsParagraph = !softBreaks.contains(position++);
+                lines.append(next);
+            }
+            Line &line = lines.last();
+            // A run that only starts with the line break before it, or ends
+            // with the text, has no part in the line
+            if (texts.at(i).isEmpty() && i + 1 == texts.size())
+                continue;
+            if (line.leading <= 0) {
+                line.spaceBefore = run.spaceBefore;
+                line.spaceAfter = run.spaceAfter;
+            }
+            line.leading = qMax(line.leading, slintLeading(run));
+            if (!texts.at(i).isEmpty()) {
+                line.ascender = qMax(line.ascender, slintAscenderHeight(run));
+                line.parts.append({ r, slintRunText(run, texts.at(i)) });
+                position += texts.at(i).size();
+            }
+        }
+    }
+    // White space at the end of a line is not drawn and does not count for
+    // the alignment
+    for (Line &line : lines) {
+        while (!line.parts.isEmpty()) {
+            QString &last = line.parts.last().text;
+            while (!last.isEmpty() && last.back().isSpace())
+                last.chop(1);
+            if (!last.isEmpty())
+                break;
+            line.parts.removeLast();
+        }
+    }
+    while (lines.size() > 1 && lines.last().parts.isEmpty())
+        lines.removeLast();
+
+    if (oneText && runs.size() == 1) {
+        // The property needs a single Text; empty lines count as well
+        QStringList texts;
+        for (const Line &line : std::as_const(lines))
+            texts.append(line.parts.isEmpty() ? QString() : line.parts.first().text);
+        Line &first = lines.first();
+        if (first.ascender <= 0)
+            first.ascender = slintAscenderHeight(runs.first());
+        first.parts = { { 0, texts.join(u'\n') } };
+        lines.resize(1);
+    }
+
+    qreal baseline = paragraph ? ret.box.top() + lines.first().ascender : text->textOrigin().y();
+    for (qsizetype l = 0; l < lines.size(); ++l) {
+        const Line &line = lines.at(l);
+        if (l > 0) {
+            baseline += line.leading;
+            if (line.startsParagraph)
+                baseline += lines.at(l - 1).spaceAfter + line.spaceBefore;
+        }
+        if (line.parts.isEmpty())
+            continue;
+        // Photoshop hides the lines that do not fit into the box
+        const auto hidden = [&] { return paragraph && !ret.pieces.isEmpty() && baseline > ret.box.bottom(); };
+        if (hidden())
+            break;
+
+        QString content;
+        QList<QTextLayout::FormatRange> formats;
+        for (const Part &part : line.parts) {
+            QTextLayout::FormatRange range;
+            range.start = content.size();
+            range.length = part.text.size();
+            range.format.setFont(slintMeasureFont(runs.at(part.run)));
+            formats.append(range);
+            content += part.text;
+        }
+        content.replace(u'\n', QChar::LineSeparator); // oneText
+        QTextLayout layout(content, formats.first().format.font());
+        QTextOption option;
+        option.setWrapMode(paragraph ? QTextOption::WordWrap : QTextOption::ManualWrap);
+        option.setUseDesignMetrics(true);
+        layout.setTextOption(option);
+        layout.setFormats(formats);
+        layout.beginLayout();
+        for (QTextLine textLine = layout.createLine(); textLine.isValid(); textLine = layout.createLine())
+            textLine.setLineWidth(paragraph ? ret.box.width() * slintMeasureScale : 8e6);
+        layout.endLayout();
+
+        // The horizontal position of a visual line in the box
+        const auto lineLeft = [&](const QTextLine &textLine, const QPsdTextLayerItem::Run &run) {
+            const qreal width = textLine.naturalTextWidth() / slintMeasureScale;
+            const auto align = Qt::Alignment(run.alignment & Qt::AlignHorizontal_Mask);
+            if (align & Qt::AlignRight)
+                return ret.box.right() - width;
+            if (align & Qt::AlignHCenter)
+                return ret.box.center().x() - width / 2;
+            return ret.box.left();
+        };
+
+        // One Text for the line or paragraph, unless Slint would wrap it at a
+        // pitch that leaves Photoshop's baselines
+        const auto &firstRun = runs.at(line.parts.first().run);
+        const qreal below = (layout.lineCount() - 1) * line.leading;
+        const bool offPitch = qAbs(below - (layout.lineCount() - 1) * slintNaturalLeading(firstRun)) >= 0.5;
+        if (line.parts.size() == 1 && (oneText || !offPitch)) {
+            const Part &part = line.parts.first();
+            const auto &run = firstRun;
+            SlintTextPiece piece;
+            piece.run = part.run;
+            piece.text = part.text;
+            piece.baseline = baseline;
+            piece.aligned = true;
+            piece.wrap = paragraph;
+            if (layout.lineCount() == 1) {
+                piece.left = lineLeft(layout.lineAt(0), run);
+                piece.advance = layout.lineAt(0).naturalTextWidth() / slintMeasureScale;
+            }
+            ret.pieces.append(piece);
+            ret.leading = ret.leading || offPitch;
+            baseline += below;
+            continue;
+        }
+        for (int v = 0; v < layout.lineCount(); ++v) {
+            const QTextLine textLine = layout.lineAt(v);
+            if (v > 0)
+                baseline += line.leading;
+            if (hidden())
+                break;
+            const qreal left = lineLeft(textLine, firstRun);
+            const int lineEnd = textLine.textStart() + textLine.textLength();
+            for (qsizetype p = 0; p < line.parts.size(); ++p) {
+                const int start = qMax(formats.at(p).start, textLine.textStart());
+                const int end = qMin(formats.at(p).start + formats.at(p).length, lineEnd);
+                if (start >= end)
+                    continue;
+                SlintTextPiece piece;
+                piece.run = line.parts.at(p).run;
+                piece.text = content.mid(start, end - start);
+                if (piece.text.trimmed().isEmpty())
+                    continue;
+                if (end == lineEnd) {
+                    while (piece.text.back().isSpace())
+                        piece.text.chop(1);
+                }
+                piece.baseline = baseline;
+                piece.aligned = line.parts.size() == 1;
+                const qreal x1 = textLine.cursorToX(start) / slintMeasureScale;
+                const qreal x2 = textLine.cursorToX(end) / slintMeasureScale;
+                piece.left = left + qMin(x1, x2);
+                piece.advance = qAbs(x2 - x1);
+                ret.pieces.append(piece);
+            }
+        }
+    }
+    if (ret.pieces.isEmpty()) {
+        // A blank text stays an (empty) Text
+        SlintTextPiece piece;
+        piece.baseline = baseline;
+        piece.aligned = true;
+        ret.pieces.append(piece);
+    }
+    return ret;
+}
+
+// An exported text or color property belongs to one Text element, and a
+// translatable text is one message
+static bool slintNeedsOneText(const QPsdExporterTreeItemModel::ExportHint &hint)
+{
+    if (hint.properties.contains("translatable"_L1))
+        return true;
+    return !hint.id.isEmpty() && (hint.properties.contains("text"_L1) || hint.properties.contains("color"_L1));
+}
+
+// The y of a Text whose first line has this baseline (relative to its parent)
+static QString slintBaselineY(qreal baseline)
+{
+    return u"%1 - self.font-metrics.ascent"_s.arg(slintLength(baseline));
+}
+
 } // namespace SlintExport
 
 using namespace SlintExport;
@@ -59,6 +368,9 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
     // Warped, transformed or list text and run features a Slint Text cannot
     // draw stay a native Text: the attributes are left out and reported
     reportTextOmissions(text);
+    if (slintPlacesLines(text)
+        && slintLayoutText(text, slintNeedsOneText(model()->layerHint(textIndex))).leading)
+        reportUnsupported(text, u"leading"_s);
 
     const bool translatable = model()->layerHint(textIndex).properties.contains("translatable"_L1);
     auto formatText = [translatable](const QString &literal) {
@@ -103,79 +415,139 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
         if (shadow->spread > 0.001)
             reportUnsupported(text, u"drop shadow spread"_s);
     }
-    if (runs.size() == 1) {
-        const auto run = runs.first();
-        QRect rect = computeTextBounds(text);
-        QString displayText = run.text.trimmed();
-        if (run.fontCaps == 2)
-            displayText = displayText.toUpper();
+    // What every Text of a run has, whatever its place
+    const auto setRunProperties = [&](Element *e, const QPsdTextLayerItem::Run &run, QString displayText) {
+        e->type = "Text";
         displayText.replace("\n"_L1, "\\n"_L1);
+        e->properties.insert("text", formatText(displayText));
+        e->properties.insert("font-family", u"\"%1\""_s.arg(run.font.family()));
+        e->properties.insert("font-size", slintLength(run.font.pointSizeF() * fontScaleFactor));
+        if (const int w = slintFontWeight(run); w > 0)
+            e->properties.insert("font-weight", w);
+        if (run.font.italic() || run.fauxItalic)
+            e->properties.insert("font-italic", true);
+        if (const qreal ls = slintLetterSpacing(run); qAbs(ls) > 0.01)
+            e->properties.insert("letter-spacing", slintLength(ls * fontScaleFactor));
+        e->properties.insert("color", colorToSlint(run.color));
+        e->properties.insert("horizontal-alignment",
+            horizontalAlignmentString(run.alignment, {"left"_L1, "right"_L1, "center"_L1, "left"_L1}));
+    };
+    const auto setVerticalAlignment = [](Element *e, const QPsdTextLayerItem::Run &run) {
+        const auto vAlign = verticalAlignmentString(run.alignment, {"top"_L1, "bottom"_L1, "center"_L1});
+        if (!vAlign.isEmpty())
+            e->properties.insert("vertical-alignment", vAlign);
+    };
+    // The drop shadow of a single run: a copy of its Text below it
+    const auto shadowOf = [&](Element shadowText) {
+        const auto offset = dropShadowOffset(*shadow, true);
+        shadowText.properties.insert("color", colorToSlint(shadow->color));
+        const auto move = [&shadowText](const QString &key, int by) {
+            const QString at = shadowText.properties.value(key).toString();
+            shadowText.properties.insert(key, at.isEmpty() ? u"%1px"_s.arg(by) : u"%1px + %2"_s.arg(by).arg(at));
+        };
+        move(u"x"_s, qRound(offset.x()));
+        move(u"y"_s, qRound(offset.y()));
+        return shadowText;
+    };
+    // slint doesn't support dropshadow for text
+    const auto setShadowStroke = [&](Element *e) {
+        e->properties.insert("stroke-width", slintLength(2 * unitScale));
+        e->properties.insert("stroke", shadow->color.name(QColor::HexArgb));
+    };
 
-        auto setTextProperties = [&](Element *e) {
-            e->type = "Text";
-            e->properties.insert("text", formatText(displayText));
-            e->properties.insert("font-family", u"\"%1\""_s.arg(run.font.family()));
-            e->properties.insert("font-size", u"%1px"_s.ARGF(run.font.pointSizeF() * fontScaleFactor));
-            if (const int w = slintFontWeight(run); w > 0)
-                e->properties.insert("font-weight", w);
-            if (run.font.italic() || run.fauxItalic)
-                e->properties.insert("font-italic", true);
-            if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
-                const qreal ls = run.font.letterSpacing();
-                if (qAbs(ls) > 0.01)
-                    e->properties.insert("letter-spacing", u"%1px"_s.ARGF(ls * fontScaleFactor));
-            } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
-                const qreal ls = run.font.letterSpacing();
-                if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
-                    e->properties.insert("letter-spacing", u"%1px"_s.ARGF((ls - 100.0) / 100.0 * run.font.pointSizeF() * fontScaleFactor));
+    if (slintPlacesLines(text)) {
+        const auto layout = slintLayoutText(text, slintNeedsOneText(model()->layerHint(textIndex)));
+        const QRectF box(layout.box.left() * horizontalScale, layout.box.top() * verticalScale,
+                         layout.box.width() * horizontalScale, layout.box.height() * verticalScale);
+        // origin: where the parent element of the Text is, in canvas pixels
+        const auto textElement = [&](const SlintTextPiece &piece, const QPointF &origin) {
+            const auto &run = runs.at(piece.run);
+            Element e;
+            setRunProperties(&e, run, piece.text);
+            // Measured positions in tenths of a pixel: font engines differ by less
+            const qreal x = piece.aligned ? box.left() : std::round(piece.left * horizontalScale * 10) / 10;
+            e.properties.insert("x", slintLength(x - origin.x()));
+            // FemtoVG draws glyphs on whole pixels: the baseline is a whole one
+            e.properties.insert("y", slintBaselineY(qRound(piece.baseline * verticalScale) - origin.y()));
+            if (!piece.aligned)
+                e.properties.insert("horizontal-alignment", "left");
+            else if (box.width() > 0)
+                e.properties.insert("width", slintLength(box.width()));
+            if (piece.wrap) {
+                e.properties.insert("wrap", "word-wrap");
+                e.properties.insert("overflow", "clip");
+                e.properties.insert("height", u"%1 - self.y"_s.arg(slintLength(box.bottom() - origin.y())));
             }
-            e->properties.insert("horizontal-alignment",
-                horizontalAlignmentString(run.alignment, {"left"_L1, "right"_L1, "center"_L1, "left"_L1}));
-            {
-                const auto vAlign = verticalAlignmentString(run.alignment, {"top"_L1, "bottom"_L1, "center"_L1});
-                if (!vAlign.isEmpty())
-                    e->properties.insert("vertical-alignment", vAlign);
-            }
-            if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText) {
-                e->properties.insert("overflow", "clip");
-                e->properties.insert("wrap", "word-wrap");
-            }
+            return e;
         };
 
+        // A clip or a TouchArea around the layer moves the element
+        // (traverseTree): its position has to be a plain length then
+        const auto hint = model()->layerHint(textIndex);
+        const bool touchable = hint.interactive && !hint.id.isEmpty();
+        const bool moved = touchable || slintMaskClip(text).has_value();
+        if (layout.pieces.size() == 1 && !shadow && !moved) {
+            const QRect rect = computeBaseRect(textIndex, layout.box.toAlignedRect());
+            // Zero but for a layer merged into another one
+            const QPoint origin = layout.box.toAlignedRect().topLeft() - rect.topLeft();
+            if (!outputBase(textIndex, element, imports, rect))
+                return false;
+            const Element e = textElement(layout.pieces.first(),
+                                          QPointF(origin.x() * horizontalScale, origin.y() * verticalScale));
+            element->type = e.type;
+            element->properties.remove("height"_L1);
+            element->properties.insert(e.properties);
+            return true;
+        }
+
+        // Several lines or runs: absolutely placed Texts in one Rectangle
+        element->type = "Rectangle";
+        // The TouchArea is the layer's rect, with the element in its corner
+        const QRect rect = touchable && !text->rect().isEmpty() ? text->rect() : layout.box.toAlignedRect();
+        if (!outputBase(textIndex, element, imports, rect))
+            return false;
+        const QPointF origin(rect.x() * horizontalScale, rect.y() * verticalScale);
+        QList<Element> elements;
+        for (const auto &piece : layout.pieces) {
+            elements.append(textElement(piece, origin));
+            if (drawn.dropShadow)
+                element->children.append(shadowOf(elements.last()));
+            else if (shadow)
+                setShadowStroke(&elements.last());
+        }
+        element->children += elements;
+        return true;
+    }
+
+    // Texts of the Figma importer keep the box Figma gives them
+    const QRect rect = computeTextBounds(text);
+    if (runs.size() == 1) {
+        const auto &run = runs.first();
+        Element e;
+        setRunProperties(&e, run, slintRunText(run, run.text.trimmed()));
+        setVerticalAlignment(&e, run);
+        if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText) {
+            e.properties.insert("overflow", "clip");
+            e.properties.insert("wrap", "word-wrap");
+        }
+        if (!outputBase(textIndex, element, imports, rect))
+            return false;
         if (shadow) {
             element->type = "Rectangle";
-            if (!outputBase(textIndex, element, imports, rect))
-                return false;
             element->properties.insert("background", "transparent");
-
-            Element shadowText;
-            setTextProperties(&shadowText);
-            shadowText.properties.insert("color", colorToSlint(shadow->color));
-            const auto offset = dropShadowOffset(*shadow, true);
-            shadowText.properties.insert("x", u"%1px"_s.ARGF(offset.x()));
-            shadowText.properties.insert("y", u"%1px"_s.ARGF(offset.y()));
-            shadowText.properties.insert("width", "100%");
-            shadowText.properties.insert("height", "100%");
-            element->children.append(shadowText);
-
-            Element mainText;
-            setTextProperties(&mainText);
-            mainText.properties.insert("color", colorToSlint(run.color));
-            mainText.properties.insert("width", "100%");
-            mainText.properties.insert("height", "100%");
-            element->children.append(mainText);
+            e.properties.insert("width", "100%");
+            e.properties.insert("height", "100%");
+            element->children.append(shadowOf(e));
+            element->children.append(e);
         } else {
-            setTextProperties(element);
-            if (!outputBase(textIndex, element, imports, rect))
-                return false;
-            element->properties.insert("color", colorToSlint(run.color));
+            element->type = e.type;
+            element->properties.insert(e.properties);
         }
     } else {
         element->type = "Rectangle";
         if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText)
             element->properties.insert("clip", true);
-        QRect multiRect = computeTextBounds(text);
-        if (!outputBase(textIndex, element, imports, multiRect))
+        if (!outputBase(textIndex, element, imports, rect))
             return false;
 
         Element verticalLayout;
@@ -189,48 +561,16 @@ bool QPsdExporterSlintPlugin::outputText(const QModelIndex &textIndex, Element *
 
         for (const auto &run : runs) {
             const auto texts = run.text.trimmed().split("\n");
-            bool first = true;
-            for (const auto &text : texts) {
-                if (first) {
-                    first = false;
-                } else {
+            for (qsizetype i = 0; i < texts.size(); ++i) {
+                if (i > 0) {
                     verticalLayout.children.append(horizontalLayout);
                     horizontalLayout.children.clear();
                 }
                 Element textElement;
-                textElement.type = "Text";
-                QString displayText = text;
-                if (run.fontCaps == 2)
-                    displayText = displayText.toUpper();
-                textElement.properties.insert("text", formatText(displayText));
-                textElement.properties.insert("font-family", u"\"%1\""_s.arg(run.font.family()));
-                textElement.properties.insert("font-size", u"%1px"_s.ARGF(run.font.pointSizeF() * fontScaleFactor));
-                if (const int w = slintFontWeight(run); w > 0)
-                    textElement.properties.insert("font-weight", w);
-                if (run.font.italic() || run.fauxItalic)
-                    textElement.properties.insert("font-italic", true);
-                if (run.font.letterSpacingType() == QFont::AbsoluteSpacing) {
-                    const qreal ls = run.font.letterSpacing();
-                    if (qAbs(ls) > 0.01)
-                        textElement.properties.insert("letter-spacing", u"%1px"_s.ARGF(ls * fontScaleFactor));
-                } else if (run.font.letterSpacingType() == QFont::PercentageSpacing) {
-                    const qreal ls = run.font.letterSpacing();
-                    if (ls > 0.01 && qAbs(ls - 100.0) > 0.01)
-                        textElement.properties.insert("letter-spacing", u"%1px"_s.ARGF((ls - 100.0) / 100.0 * run.font.pointSizeF() * fontScaleFactor));
-                }
-                textElement.properties.insert("color", colorToSlint(run.color));
-                textElement.properties.insert("horizontal-alignment",
-                    horizontalAlignmentString(run.alignment, {"left"_L1, "right"_L1, "center"_L1, "left"_L1}));
-                {
-                    const auto vAlign = verticalAlignmentString(run.alignment, {"top"_L1, "bottom"_L1, "center"_L1});
-                    if (!vAlign.isEmpty())
-                        textElement.properties.insert("vertical-alignment", vAlign);
-                }
-                if (shadow) {
-                    // slint doesn't support dropshadow for text
-                    textElement.properties.insert("stroke-width", slintLength(2 * unitScale));
-                    textElement.properties.insert("stroke", shadow->color.name(QColor::HexArgb));
-                }
+                setRunProperties(&textElement, run, slintRunText(run, texts.at(i)));
+                setVerticalAlignment(&textElement, run);
+                if (shadow)
+                    setShadowStroke(&textElement);
                 horizontalLayout.children.append(textElement);
             }
         }
@@ -281,23 +621,26 @@ void QPsdExporterSlintPlugin::reportTextOmissions(const QPsdTextLayerItem *text)
     for (const auto &run : runs)
         fullText += run.text;
     const bool multiLine = fullText.trimmed().contains(u'\n');
+    const bool placed = slintPlacesLines(text);
     for (const auto &run : runs) {
         if (run.fontCaps == 1)
             omit(u"small caps"_s);
         // A Slint Text has no text decoration, line height, justification,
-        // paragraph indents or paragraph spacing
+        // paragraph indents or paragraph spacing. outputText() places the
+        // lines of type tool text itself and reports the leading it cannot
+        // follow.
         if (run.underline)
             omit(u"underline"_s);
         if (run.strikethrough)
             omit(u"strikethrough"_s);
-        if (multiLine && run.lineHeight > 0)
+        if (multiLine && !placed && run.lineHeight > 0)
             omit(u"leading"_s);
         if ((run.alignment & Qt::AlignHorizontal_Mask) == Qt::AlignJustify)
             omit(u"text justification"_s);
         if (qAbs(run.firstLineIndent) > 0.001 || qAbs(run.startIndent) > 0.001
             || qAbs(run.endIndent) > 0.001)
             omit(u"paragraph indent"_s);
-        if (multiLine && (qAbs(run.spaceBefore) > 0.001 || qAbs(run.spaceAfter) > 0.001))
+        if (multiLine && !placed && (qAbs(run.spaceBefore) > 0.001 || qAbs(run.spaceAfter) > 0.001))
             omit(u"paragraph spacing"_s);
         if (qAbs(run.horizontalScale - 1.0) > 0.001 || qAbs(run.verticalScale - 1.0) > 0.001)
             omit(u"glyph scale"_s);

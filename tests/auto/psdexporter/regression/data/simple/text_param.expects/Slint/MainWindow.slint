@@ -19,9 +19,8 @@ export component MainWindow inherits Window {
         horizontal-alignment: center;
         letter-spacing: 5px;
         text: "";
-        vertical-alignment: center;
         x: 0px;
-        y: 0px;
+        y: 45px - self.font-metrics.ascent;
     }
     Rectangle {
         height: 100px;
@@ -54,13 +53,11 @@ export component MainWindow inherits Window {
         font-family: "Source Han Sans";
         font-size: 50px;
         font-weight: 500;
-        height: 12px;
         horizontal-alignment: center;
         letter-spacing: 5px;
         text: "shooting";
-        vertical-alignment: center;
         width: 239px;
         x: 30px;
-        y: 6px;
+        y: 64px - self.font-metrics.ascent;
     }
 }

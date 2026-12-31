@@ -48,7 +48,7 @@ static const Row rows[] = {
     {"document/artboards_three_sizes.psd", 99.50}, // measured 100.00, images 0, no reports
     {"document/artboards_two.psd", 99.50}, // measured 100.00, images 0, no reports
     {"document/blank_document.psd", 99.50}, // measured 100.00, images 1, no reports
-    {"document/dpi_300.psd", 97.08}, // measured 97.58, images 1, no reports
+    {"document/dpi_300.psd", 96.45}, // measured 96.95, 97.58 (floor 97.08) before the text baseline fix, ink overlap 79.67 to 94.24, images 1, no reports
     {"document/flattened.psd", 99.50}, // measured 100.00, images 1, no reports
     {"document/flattened_bg.psd", 99.50}, // measured 100.00, images 1, no reports
     {"document/foreground_background_color.psd", 99.50}, // measured 100.00, images 2, no reports
@@ -68,7 +68,7 @@ static const Row rows[] = {
     {"document/icc_prophoto_rgb.psd", 99.50}, // measured 100.00, images 2, no reports
     {"document/icc_srgb.psd", 99.50}, // measured 100.00, images 2, no reports
     {"document/pixel_aspect_nonsquare.psd", 99.50}, // measured 100.00, images 2, no reports
-    {"document/resolution_150dpi.psd", 96.53}, // measured 97.03, images 1, no reports
+    {"document/resolution_150dpi.psd", 95.60}, // measured 96.10, 97.03 (floor 96.53) before the text baseline fix, ink overlap 80.74 to 93.71, images 1, no reports
     {"document/resolution_600dpi.psd", 89.13}, // measured 89.63, images 1, no reports
     {"document/resolution_96dpi.psd", 99.50}, // measured 100.00, images 2, no reports
     {"canvas/1024.psd", 99.50}, // measured 100.00, images 2, no reports
@@ -77,10 +77,10 @@ static const Row rows[] = {
     {"canvas/4000.psd", 99.50}, // measured 100.00, images 2, no reports
     {"canvas/4000x3000.psd", 99.50}, // measured 100.00, images 2, no reports
     {"canvas/512.psd", 99.50}, // measured 100.00, images 2, no reports
-    {"canvas/landscape.psd", 97.67}, // measured 98.17, images 1, no reports
+    {"canvas/landscape.psd", 96.85}, // measured 97.35, 98.17 (floor 97.67) before the text baseline fix, ink overlap 87.06 to 91.40, images 1, no reports
     {"canvas/large.psd", 96.07}, // measured 96.57, images 1, no reports
     {"canvas/no_background.psd", 99.50}, // measured 100.00, images 1, no reports
-    {"canvas/portrait.psd", 95.89}, // measured 96.39, images 1, no reports
+    {"canvas/portrait.psd", 94.45}, // measured 94.95, 96.39 (floor 95.89) before the text baseline fix, ink overlap 88.03 to 92.37, images 1, no reports
     {"canvas/purple_bg.psd", 99.50}, // measured 100.00, images 1, no reports
     {"canvas/tall.psd", 99.50}, // measured 100.00, images 2, no reports
     {"canvas/transparent.psd", 99.50}, // measured 100.00, images 1, no reports

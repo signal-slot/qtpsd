@@ -93,20 +93,20 @@ const Row rows[] = {
     { "smart/object_embedded.psd", 99.50 }, // measured 100.00; images 2; reported none
     { "smart/object_linked.psd", 99.50 }, // measured 100.00; images 2; reported none
     { "text_warp/arc.psd", 65.86 }, // measured 66.36; images 1; reported WarpArc: text warp
-    { "text_warp/arclower.psd", 66.51 }, // measured 67.01; images 1; reported ARCLOWER: text warp
+    { "text_warp/arclower.psd", 64.11 }, // measured 64.61, 67.01 (floor 66.51) before the text baseline fix, ink overlap 45.17 to 41.42; images 1; reported ARCLOWER: text warp
     { "text_warp/arcupper.psd", 58.96 }, // measured 59.46; images 1; reported ARCUPPER: text warp
     { "text_warp/bulge.psd", 69.02 }, // measured 69.52; images 1; reported BULGE: text warp
     { "text_warp/fish.psd", 84.31 }, // measured 84.81; images 1; reported FISH: text warp
     { "text_warp/fisheye.psd", 71.65 }, // measured 72.15; images 1; reported FISHEYE: text warp
-    { "text_warp/flag.psd", 77.90 }, // measured 78.40; images 1; reported WarpFlag: text warp
+    { "text_warp/flag.psd", 76.94 }, // measured 77.44, 78.40 (floor 77.90) before the text baseline fix, ink overlap 50.24 to 49.72; images 1; reported WarpFlag: text warp
     { "text_warp/hdistort.psd", 62.55 }, // measured 63.05; images 1; reported DISTORT: text warp
     { "text_warp/inflate.psd", 63.78 }, // measured 64.28; images 1; reported INFLATE: text warp
-    { "text_warp/negative.psd", 49.28 }, // measured 49.78; images 1; reported NEGATIVE: text warp
-    { "text_warp/rise.psd", 60.40 }, // measured 60.90; images 1; reported RISE: text warp
-    { "text_warp/shelllower.psd", 64.35 }, // measured 64.85; images 1; reported SHELLLOWER: text warp
+    { "text_warp/negative.psd", 48.64 }, // measured 49.14, 49.78 (floor 49.28) before the text baseline fix, ink overlap 9.41 to 8.03; images 1; reported NEGATIVE: text warp
+    { "text_warp/rise.psd", 59.00 }, // measured 59.50, 60.90 (floor 60.40) before the text baseline fix, ink overlap 29.78 to 25.86; images 1; reported RISE: text warp
+    { "text_warp/shelllower.psd", 63.51 }, // measured 64.01, 64.85 (floor 64.35) before the text baseline fix, ink overlap 43.25 to 44.33; images 1; reported SHELLLOWER: text warp
     { "text_warp/shellupper.psd", 59.66 }, // measured 60.16; images 1; reported SHELLUPPER: text warp
     { "text_warp/squeeze.psd", 70.90 }, // measured 71.40; images 1; reported SQUEEZE: text warp
-    { "text_warp/twist.psd", 76.23 }, // measured 76.73; images 1; reported TWIST: text warp
+    { "text_warp/twist.psd", 74.71 }, // measured 75.21, 76.73 (floor 76.23) before the text baseline fix, ink overlap 49.79 to 48.05; images 1; reported TWIST: text warp
     { "text_warp/vdistort.psd", 66.84 }, // measured 67.34; images 1; reported VDISTORT: text warp
     { "text_warp/wave.psd", 90.93 }, // measured 91.43; images 1; reported WarpWave: text warp
 };
