@@ -23,3 +23,6 @@ target_compile_definitions(tst_psdexporter_flutter_outer_glow PRIVATE
     PSD_ZOO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../3rdparty/psd-zoo"
     PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../../../.."
 )
+
+# The fixtures use designated initializers, which MSVC only accepts as C++20.
+target_compile_features(tst_psdexporter_flutter_outer_glow PRIVATE cxx_std_20)

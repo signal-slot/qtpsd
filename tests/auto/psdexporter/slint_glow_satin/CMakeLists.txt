@@ -22,3 +22,6 @@ target_compile_definitions(tst_psdexporter_slint_glow_satin PRIVATE
     PSD_ZOO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../3rdparty/psd-zoo"
     PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../../../.."
 )
+
+# The fixtures use designated initializers, which MSVC only accepts as C++20.
+target_compile_features(tst_psdexporter_slint_glow_satin PRIVATE cxx_std_20)
