@@ -19,6 +19,7 @@ Item {
         Text {
             color: "#ffffffff"
             font.family: "Source Han Sans"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
@@ -36,6 +37,7 @@ Item {
         Text {
             color: "#ffffffff"
             font.family: "Source Han Sans"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 15
             font.pixelSize: 150
             font.weight: 500
