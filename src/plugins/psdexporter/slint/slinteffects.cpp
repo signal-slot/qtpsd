@@ -143,6 +143,12 @@ QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item)
     return ret;
 }
 
+bool slintHasOverlay(const QPsdAbstractLayerItem *item)
+{
+    const auto effects = slintLayerEffects(item);
+    return effects.contains(SlintEffect::ColorOverlay) || effects.contains(SlintEffect::GradientOverlay);
+}
+
 QColor slintMixColor(const QColor &under, const QColor &color, qreal alpha)
 {
     const auto mix = [alpha](int u, int c) { return qBound(0, qRound(u + (c - u) * alpha), 255); };
@@ -249,7 +255,19 @@ void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, 
         return;
     }
 
-    const bool fillHidden = outputShapeOverlays(shape, target);
+    if (slintHasOverlay(shape)) {
+        QList<Element> onTop;
+        outputShapeOverlays(shape, target, &onTop);
+        // The fill below, which outputShape() left to this function. No Path
+        // has a diamond that is drawn
+        if (!drawn.fillHidden && slintDrawsDiamond(shape))
+            outputDiamondFill(shape, target);
+        for (Element &top : onTop) {
+            if (target->properties.contains("border-radius"))
+                top.properties.insert("border-radius", target->properties.value("border-radius"));
+            target->children.append(top);
+        }
+    }
     if (path.type != QPsdAbstractLayerItem::PathInfo::Path)
         outputShapeShadows(shapeIndex, target);
 
@@ -260,18 +278,16 @@ void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, 
         element->properties.remove("opacity");
         if (shape->opacity() < 1.0)
             element->properties.insert("opacity", shape->opacity());
-        if (!fillHidden)
+        if (!drawn.fillHidden)
             reportUnsupported(shape, u"fill opacity"_s);
     }
 }
 
-// Draws the colour and gradient overlays on target, the Rectangle or Path of a
-// shape. Returns whether they hide its fill.
-bool QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target) const
+// Draws the colour and gradient overlays of a shape: in the brush of target, its
+// Rectangle or Path, or as the Rectangles onTop, which go over all of target
+void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target,
+                                                  QList<Element> *onTop) const
 {
-    const auto effects = SlintExport::slintLayerEffects(shape);
-    if (!effects.contains(SlintEffect::ColorOverlay) && !effects.contains(SlintEffect::GradientOverlay))
-        return false;
     const bool isPath = target->type == "Path"_L1;
     const QString key = isPath ? u"fill"_s : u"background"_s;
     const QBrush brush = shape->brush();
@@ -293,10 +309,16 @@ bool QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
     // Without a fill the overlays cover the stroke only. "Blend Interior
     // Effects as Group" (infx) fades them with the fill
     if (brush.style() == Qt::NoBrush && shape->vscgPatternId().isEmpty())
-        return false;
+        return;
     if (shape->fillOpacity() < 1.0
         && shape->record().additionalLayerInformation().value("infx").value<quint8>() != 0)
-        return false;
+        return;
+    // An overlay is as transparent as the diamond below it
+    if (brush.style() == Qt::TexturePattern) {
+        const auto lut = shape->fillGradient().lut;
+        if (std::any_of(lut.cbegin(), lut.cend(), [](QRgb c) { return qAlpha(c) != 255; }))
+            return;
+    }
 
     const ImageOverlays overlays(shape);
     // An overlay covers the vector stroke too
@@ -316,15 +338,13 @@ bool QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
         return slintOverlayGradient(overlay, size, box, under);
     };
 
-    QList<Element> onTop;
     bool colorMissing = false;
     bool gradientMissing = false;
-    bool hidden = false;
     for (const SlintOverlay &overlay : overlays.drawn) {
         const bool isColor = overlay.effect == SlintEffect::ColorOverlay;
         const bool hides = overlay.hidesPixels();
         const QString fill = target->properties.value(key).toString();
-        if (onTop.isEmpty()) {
+        if (onTop->isEmpty()) {
             // Mixed into the brush, or in place of it
             QString mixed;
             if (isColor && fill.contains(u'#')) {
@@ -344,7 +364,7 @@ bool QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
                     target->properties.insert(strokeKey, slintMixBrush(target->properties.value(strokeKey).toString(),
                                                                        overlay.color, overlay.opacity));
                 }
-                hidden = hidden || hides;
+                drawn.fillHidden = drawn.fillHidden || hides;
                 continue;
             }
         }
@@ -360,17 +380,11 @@ bool QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
         QColor color = overlay.color;
         color.setAlphaF(overlay.opacity);
         top.properties.insert("background", isColor ? colorToSlint(color) : gradientBrush(overlay, std::nullopt));
-        onTop.append(top);
-        hidden = hidden || hides;
-    }
-    for (Element &top : onTop) {
-        if (target->properties.contains("border-radius"))
-            top.properties.insert("border-radius", target->properties.value("border-radius"));
-        target->children.append(top);
+        onTop->append(top);
+        drawn.fillHidden = drawn.fillHidden || hides;
     }
     drawn.colorOverlay = overlays.color && !colorMissing;
     drawn.gradientOverlay = overlays.gradient && !gradientMissing;
-    return hidden;
 }
 
 // Draws the drop shadows, outer glow, inner glow and inner shadows on target,
@@ -431,7 +445,7 @@ void QPsdExporterSlintPlugin::outputShapeShadows(const QModelIndex &shapeIndex, 
     bool covered[2] = { false, false }; // [inner]: an effect below changes the backdrop
     for (const SlintShadow &s : shadows) {
         std::optional<QColor> color;
-        if (s.drawable)
+        if (s.drawable && !s.center)
             color = s.inner() ? slintNormalColor(s, covered[1] ? std::nullopt : inside) : outerColor(s, covered[0]);
         covered[s.inner()] = true;
         if (!color && !undrawn.contains(s.effect))

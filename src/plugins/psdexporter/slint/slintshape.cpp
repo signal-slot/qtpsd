@@ -18,8 +18,7 @@ static bool slintIsQuarterTurn(qreal degrees)
     return std::abs(std::remainder(degrees, 90.0)) < 1e-6;
 }
 
-// A diamond gradient fill that outputDiamondFill() draws
-static bool slintDrawsDiamond(const QPsdShapeLayerItem *shape)
+bool slintDrawsDiamond(const QPsdShapeLayerItem *shape)
 {
     if (shape->brush().style() != Qt::TexturePattern)
         return false;
@@ -135,8 +134,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     // Slint has no texture brush (a diamond gradient is drawn as four linear
     // ones, outputDiamondFill), no gradient beyond linear/radial/conical,
     // no gradient or pattern stroke and no mask on a vector element: the shape stays native, those attributes are left out
-    // and reported
-    reportShapeOmissions(shape);
+    // and reported (reportShapeOmissions)
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
@@ -180,7 +178,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             element2.properties.insert("border-radius",
                 slintLength(qMin(path.radius * horizontalScale, maxRadius)));
         }
-        if (!g && slintDrawsDiamond(shape))
+        // Below an overlay the diamond is drawn by outputShapeEffects()
+        if (!g && slintDrawsDiamond(shape) && !slintHasOverlay(shape))
             outputDiamondFill(shape, &element2);
         if (!filled || base != "Rectangle") {
             element->children.append(element2);
@@ -305,6 +304,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
 // box of the Rectangle or Path, |w sin a| + |h cos a| long.
 void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const
 {
+    drawn.diamondFill = true;
     const auto path = shape->pathInfo();
     const auto fill = shape->fillGradient();
     const QSizeF scale(horizontalScale, verticalScale);
@@ -423,7 +423,7 @@ void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape,
 }
 
 // Reports the fill, stroke and mask attributes of a shape layer that
-// outputShape() leaves out
+// outputShape() and outputShapeEffects() left out (reportOmissions)
 void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *shape) const
 {
     const auto path = shape->pathInfo();
@@ -444,12 +444,15 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
             || g->type() == QGradient::ConicalGradient;
         if (!supported)
             reportUnsupported(shape, gradientName(g));
-    } else if (shape->brush().style() == Qt::TexturePattern) {
+    }
+    // g can be a gradient overlay, below which the fill counts too, unless a
+    // drawn overlay hides it
+    if (!drawn.fillHidden) {
         // Only the diamond gradient is sampled into a texture brush
-        if (!slintDrawsDiamond(shape))
+        if (shape->brush().style() == Qt::TexturePattern && !drawn.diamondFill)
             reportUnsupported(shape, u"diamond gradient fill"_s);
-    } else if (shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty()) {
-        reportUnsupported(shape, u"pattern fill"_s);
+        else if (shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty())
+            reportUnsupported(shape, u"pattern fill"_s);
     }
 
     const QPen pen = shape->pen();

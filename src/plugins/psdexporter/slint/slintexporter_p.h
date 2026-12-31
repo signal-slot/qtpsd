@@ -39,10 +39,9 @@ QT_BEGIN_NAMESPACE
 // effects only the drop shadow of texts, the stroke of an image layer, the
 // shadows, glows, satin and overlays of an opaque rectangular one, the shadows,
 // edge glows and overlays of a rectangle shape, and the overlays of a path
-// shape. What Slint
-// cannot draw stays unsupported: the layer keeps its native element, only the
-// attribute is left out and reported (reportUnsupported). Nothing is baked from
-// the Photoshop-merged composite.
+// shape. What Slint cannot draw stays unsupported: the layer keeps its native
+// element, only the attribute is left out and reported (reportUnsupported).
+// Nothing is baked from the Photoshop-merged composite.
 
 // The helpers shared by the files of the exporter. A unity build merges these
 // files into one, so every helper has a name of its own in this namespace.
@@ -90,8 +89,13 @@ enum class SlintEffect {
 
 QString slintEffectName(SlintEffect effect);
 QList<SlintEffect> slintLayerEffects(const QPsdAbstractLayerItem *item);
+// Has the layer an enabled colour or gradient overlay
+bool slintHasOverlay(const QPsdAbstractLayerItem *item);
 // color drawn with the given alpha over under; the alpha of under stays
 QColor slintMixColor(const QColor &under, const QColor &color, qreal alpha);
+
+// slintshape.cpp: a diamond gradient fill that outputDiamondFill() draws
+bool slintDrawsDiamond(const QPsdShapeLayerItem *shape);
 
 // slintimage.cpp
 
@@ -277,7 +281,7 @@ private:
     // (slinteffects.cpp)
     void outputShapeShadow(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputShapeEffects(const QModelIndex &shapeIndex, Element *element) const;
-    bool outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target) const;
+    void outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target, QList<Element> *onTop) const;
     void outputShapeShadows(const QModelIndex &shapeIndex, Element *target) const;
     bool outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const;
     static const Element *imageElement(const Element &element);
@@ -298,6 +302,8 @@ private:
     struct Drawn {
         bool colorOverlay = false;    // every colour overlay of an image or shape layer
         bool gradientOverlay = false; // every gradient overlay of an image or shape layer
+        bool fillHidden = false;  // a drawn overlay covers the fill of a shape layer
+        bool diamondFill = false; // outputDiamondFill()
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip

@@ -36,6 +36,9 @@ private slots:
     void overlays_data();
     void overlays();
     void strokedOverlay();
+    void fillBelowOverlay_data();
+    void fillBelowOverlay();
+    void diamondBelowOverlay();
     void undrawn_data();
     void undrawn();
     void fillOpacity();
@@ -185,7 +188,16 @@ QByteArray outlineMask(Outline outline)
     return PD::rectangleVectorMask(PF::FeatureRect);
 }
 
-// A shape filled with rgb(40, 80, 200) at FeatureRect, 50 to 150
+// A pattern fill; the pattern itself is not in the file
+QVariant patternFill()
+{
+    return PD::var(PD::descriptor("null", {
+        { "Ptrn", PD::var(PD::descriptor("Ptrn", { { "Nm  ", u"Dots"_s },
+                                                   { "Idnt", u"5f0e4c5e-0000-1111-2222-333344445555"_s } })) },
+    }));
+}
+
+// A shape filled with rgb(40, 80, 200), or as more has it, at FeatureRect, 50 to 150
 PD::Layer shapeLayer(const PD::Items &fx, Outline outline = Rect, const QHash<QByteArray, QVariant> &more = {})
 {
     QHash<QByteArray, QVariant> info {
@@ -194,6 +206,8 @@ PD::Layer shapeLayer(const PD::Items &fx, Outline outline = Rect, const QHash<QB
         { "vmsk", outlineMask(outline) },
         { "lfx2", PD::effects(fx) },
     };
+    if (more.contains("PtFl") || more.contains("GdFl"))
+        info.remove("SoCo");
     info.insert(more);
     return PD::makeLayer("Subject", PF::FeatureRect, QColor(), info);
 }
@@ -329,8 +343,12 @@ void tst_PsdExporterSlintShapeEffects::shadows_data()
     // Multiply of red over the fill, rgb(40, 80, 200)
     QTest::newRow("inner shadow colour") << shadow("IrSh", Qt::red, "Mltp", {}) << "IrSh"_ba
         << QStringList { u"#28000080"_s, u"0px"_s, u"0px"_s, u"8.52px"_s, u"0px"_s } << none;
-    QTest::newRow("inner glow") << glow("IrGl", Qt::white, "Scrn", { 0, 10, 0, 50, 25 }) << "IrGl"_ba
-        << QStringList { u"#ffffff80"_s, u"0px"_s, u"0px"_s, u"3.46px"_s, u"5px"_s } << none;
+    // 0.8165 * 10
+    QTest::newRow("inner glow") << glow("IrGl", Qt::white, "Scrn", {}) << "IrGl"_ba
+        << QStringList { u"#ffffff80"_s, u"0px"_s, u"0px"_s, u"8.165px"_s, u"0px"_s } << none;
+    QTest::newRow("inner glow range") << glow("IrGl", Qt::white, "Scrn", { 0, 10, 0, 50, 25 }) << "IrGl"_ba
+        << QStringList { u"#ffffff80"_s, u"0px"_s, u"0px"_s, u"3.316px"_s, u"5px"_s }
+        << QStringList { u"inner glow effect range"_s };
 }
 
 // Size, spread, range and offset as properties, on a rectangle and on a circle,
@@ -427,6 +445,151 @@ void tst_PsdExporterSlintShapeEffects::strokedOverlay()
     QCOMPARE(e.reports, QStringList());
     QCOMPARE(value(shapeOutput(e.slint), u"border-color"_s), u"#7f8000"_s);
     QCOMPARE(value(shapeOutput(e.slint), u"background"_s), u"#14a864"_s);
+}
+
+void tst_PsdExporterSlintShapeEffects::fillBelowOverlay_data()
+{
+    QTest::addColumn<QByteArray>("fillKey");
+    QTest::addColumn<QVariant>("fill");
+    QTest::addColumn<PD::Items>("fx");
+    QTest::addColumn<Outline>("outline");
+    QTest::addColumn<QStringList>("more"); // info blocks: iOpa, infx, vstk
+    QTest::addColumn<QStringList>("reports");
+
+    const QString color = u"color overlay effect"_s;
+    const QString gradient = u"gradient overlay effect"_s;
+    const QString fillOpacity = u"fill opacity"_s;
+    const QStringList none;
+    const struct { const char *name; QByteArray key; QVariant value; QString report; } fills[] = {
+        { "pattern", "PtFl"_ba, patternFill(), u"pattern fill"_s },
+        { "diamond", "GdFl"_ba, PD::gradientFill(PF::GradientKind::Diamond), u"diamond gradient fill"_s },
+    };
+    for (const auto &f : fills) {
+        for (const Outline outline : { Rect, Circle, Triangle }) {
+            const bool isPath = outline == Triangle;
+            // A rectangle draws its diamond
+            const QStringList missing = f.key == "GdFl" && !isPath ? none : QStringList { f.report };
+            // reports without those of the fill
+            const auto row = [&](const char *name, const PD::Items &fx, const QStringList &reports,
+                                 bool fillHidden = false, const QStringList &more = {}) {
+                QStringList all = reports + (fillHidden ? none : missing);
+                all.sort();
+                QTest::addRow("%s, %s, %s", f.name, isPath ? "path" : outline == Rect ? "rectangle" : "circle", name)
+                    << f.key << f.value << fx << outline << more << all;
+            };
+            row("no overlay", {}, none);
+            row("translucent gradient", { { "GrFl", gradientOverlay(50) } }, isPath ? QStringList { gradient } : none);
+            row("translucent colour", { { "SoFi", colorOverlay(Qt::red, 50) } }, isPath ? QStringList { color } : none);
+            row("Multiply gradient", { { "GrFl", gradientOverlay(100, "Mltp") } }, { gradient });
+            row("Multiply colour", { { "SoFi", colorOverlay(Qt::red, 100, "Mltp") } }, { color });
+            row("diamond overlay", { { "GrFl", gradientOverlay(100, "Nrml", "Dmnd") } }, { gradient });
+            row("opaque gradient", { { "GrFl", gradientOverlay(100) } }, none, true);
+            row("opaque colour", { { "SoFi", colorOverlay(Qt::red, 100) } }, none, true);
+            row("Multiply gradient, opaque colour",
+                { { "GrFl", gradientOverlay(100, "Mltp") }, { "SoFi", colorOverlay(Qt::red, 100) } }, none, true);
+            // "Blend Interior Effects as Group" with a fill opacity: no overlay is drawn
+            row("grouped with the fill opacity", { { "GrFl", gradientOverlay(100) } },
+                { gradient }, false, { u"iOpa"_s, u"infx"_s });
+            row("fill opacity, translucent gradient", { { "GrFl", gradientOverlay(50) } },
+                isPath ? QStringList { gradient } : QStringList { fillOpacity }, false, { u"iOpa"_s });
+            row("fill opacity, opaque gradient", { { "GrFl", gradientOverlay(100) } }, none, true, { u"iOpa"_s });
+        }
+    }
+}
+
+// A fill that Slint cannot draw is reported, whatever overlay lies on it, unless
+// a drawn one hides it
+void tst_PsdExporterSlintShapeEffects::fillBelowOverlay()
+{
+    QFETCH(QByteArray, fillKey);
+    QFETCH(QVariant, fill);
+    QFETCH(PD::Items, fx);
+    QFETCH(Outline, outline);
+    QFETCH(QStringList, more);
+    QFETCH(QStringList, reports);
+
+    QHash<QByteArray, QVariant> info { { fillKey, fill } };
+    if (more.contains("iOpa"_L1))
+        info.insert("iOpa", QVariant::fromValue<quint8>(128));
+    if (more.contains("infx"_L1))
+        info.insert("infx", QVariant::fromValue<quint8>(1));
+    QTemporaryDir dir;
+    Exported e;
+    QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer(fx, outline, info) }, dir.path(), &e));
+    QCOMPARE(e.reports, reports);
+    // The element stays, and no other fill takes the place of the missing one
+    const QString shape = shapeOutput(e.slint);
+    QVERIFY(shape.contains(outline == Triangle ? "Path {"_L1 : "Rectangle {"_L1));
+    QVERIFY(!shape.contains("#2850c8"_L1));
+    QCOMPARE(syntaxError(dir.filePath(u"export/MainWindow.slint"_s)), QString());
+}
+
+// The four gradients of a diamond fill, below an overlay that lets it through
+// and above none; an opaque overlay takes their place
+void tst_PsdExporterSlintShapeEffects::diamondBelowOverlay()
+{
+    const QHash<QByteArray, QVariant> diamond { { "GdFl", PD::gradientFill(PF::GradientKind::Diamond) } };
+    const auto gradients = [](const QString &shape) { return shape.count("@linear-gradient("_L1); };
+    QTemporaryDir dir;
+    Exported e;
+    QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer({ { "SoFi", colorOverlay(Qt::green, 50) } }, Rect, diamond) },
+                         dir.path(), &e));
+    QString shape = shapeOutput(e.slint);
+    QCOMPARE(gradients(shape), 4);
+    QVERIFY(shape.indexOf("background: #00ff0080;"_L1) > shape.lastIndexOf("@linear-gradient("_L1));
+
+    QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer({ { "GrFl", gradientOverlay(100, "Mltp") } }, Rect, diamond) },
+                         dir.path(), &e));
+    QCOMPARE(gradients(shapeOutput(e.slint)), 4);
+
+    QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer({ { "SoFi", colorOverlay(Qt::green, 100) } }, Rect, diamond) },
+                         dir.path(), &e));
+    shape = shapeOutput(e.slint);
+    QCOMPARE(gradients(shape), 0);
+    QCOMPARE(value(shape, u"background"_s), u"#00ff00"_s);
+
+    // The overlay follows the transparency of the fill, which has no form here:
+    // the diamond is drawn, the overlay reported
+    auto fill = diamond.value("GdFl").value<QPsdDescriptor>();
+    auto fillData = fill.data();
+    auto grad = fillData.value("Grad").value<QPsdDescriptor>();
+    auto gradData = grad.data();
+    auto stops = gradData.value("Trns").toList();
+    auto stop = stops.last().value<QPsdDescriptor>();
+    auto stopData = stop.data();
+    stopData.insert("Opct", PD::unitFloat("#Prc", 0.0));
+    stop.setData(stopData);
+    stops.last() = PD::var(stop);
+    gradData.insert("Trns", stops);
+    grad.setData(gradData);
+    fillData.insert("Grad", PD::var(grad));
+    fillData.insert("Angl", PD::unitFloat("#Ang", 0.0));
+    fill.setData(fillData);
+    QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer({ { "SoFi", colorOverlay(Qt::green, 100) } }, Rect,
+                                                        { { "GdFl", PD::var(fill) } }) }, dir.path(), &e));
+    QCOMPARE(e.reports, QStringList { u"color overlay effect"_s });
+    QCOMPARE(gradients(shapeOutput(e.slint)), 4);
+
+    // Half of green over the diamond, black in the middle to white outside,
+    // within a circle: the corners show the layer below
+    const QString root = QDir::cleanPath(QStringLiteral(PROJECT_ROOT));
+    const QString reason = SlintCapture::skipReason(root);
+    if (!reason.isEmpty())
+        QSKIP(qPrintable(reason));
+    QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer({ { "SoFi", colorOverlay(Qt::green, 50) } }, Circle, diamond) },
+                         dir.path(), &e));
+    const QString png = dir.filePath(u"render.png"_s);
+    const auto r = SlintCapture::render(dir.filePath(u"export"_s), png, root, QSize(PF::CanvasWidth, PF::CanvasHeight));
+    QVERIFY2(r.ok, qPrintable(r.log.right(2000)));
+    const QImage image(png);
+    const auto close = [&image](int x, int y, const QColor &expected) {
+        const QColor c = image.pixelColor(x, y);
+        return qAbs(c.red() - expected.red()) <= 6 && qAbs(c.green() - expected.green()) <= 6
+            && qAbs(c.blue() - expected.blue()) <= 6;
+    };
+    QVERIFY(close(100, 100, QColor(0, 128, 0)));
+    QVERIFY(close(68, 68, QColor(127, 255, 127)));
+    QVERIFY(close(53, 53, PF::PixelLayerColor));
 }
 
 void tst_PsdExporterSlintShapeEffects::undrawn_data()
@@ -532,7 +695,7 @@ void tst_PsdExporterSlintShapeEffects::stacked()
         { "IrSh", shadow("IrSh", Qt::red, "Nrml", { 10, 0, 0, 100 }) },
     };
     QVERIFY(exportLayers({ PD::pixelLayer(), shapeLayer(fx) }, dir.path(), &e));
-    QCOMPARE(e.reports, QStringList());
+    QCOMPARE(e.reports, QStringList { u"inner glow effect choke"_s });
 
     const QString root = QDir::cleanPath(QStringLiteral(PROJECT_ROOT));
     const QString reason = SlintCapture::skipReason(root);
