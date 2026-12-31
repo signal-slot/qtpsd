@@ -8,17 +8,30 @@
 // text, shape, fill, gradient, stroke, effect or blend.
 //
 // Per file and effect mode (QtQuick and QtQuick NoGPU) the test asserts:
-//  1. every image file written maps to an allowed kind: a pixel (image) layer
-//     or its linked image, a pattern image of a layer with a pattern fill,
-//     stroke or overlay, the LUT/weight image of an adjustment layer, the merged
-//     image of a PSD without layers, the raster mask of a layer (applied at
-//     runtime). A mask image must be that mask and nothing else: the size of
-//     the mask's rectangle and the decoded values as alpha (scaled by the
-//     mask's density) on black. An image layer has its mask in the alpha of
-//     its own PNG and gets no mask image;
+//  1. every image file written maps to an allowed kind, and its content is what
+//     that kind holds (a file name alone allows nothing):
+//      - a pixel (image) layer or its linked image: the layer's own pixels,
+//        with at most its fill opacity and raster mask in the alpha;
+//      - a pattern tile: the pattern of that id as decoded from the file, at
+//        its own size;
+//      - a LUT: the lookup table of a Curves or Gradient Map adjustment
+//        (256x1) or of a diamond gradient fill (one row, one texel per entry
+//        of the decoded ramp), whatever the size of the layer;
+//      - an adjustment weight: the canvas-sized raster mask and clipping-base
+//        coverage of that adjustment;
+//      - the raster mask of a layer (applied at runtime): the size of the
+//        mask's rectangle and the decoded values as alpha (scaled by the
+//        mask's density) on black. An image layer has its mask in the alpha of
+//        its own PNG and gets no mask image;
+//      - the merged image of a PSD without layers.
+//     This runs over every PSD/PSB of psd-zoo (export only, nothing is
+//     rendered). No psd-zoo file has export hints, so no image is allowed for
+//     being marked as one;
 //  2. text layers stay Text items and shape layers stay native shapes (the
 //     exported QML still carries them);
 //  3. the omissions the exporter reports name an existing layer.
+//
+// 2 and 3 run over a representative list of files.
 //
 // tst_psdexporter_qtquick_mask_once compares the pixels of masked image layers
 // with Photoshop's.
@@ -33,11 +46,17 @@
 #include <QtPsdGui/QPsdShapeLayerItem>
 #include <QtPsdGui/QPsdTextLayerItem>
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdAdjustmentLayerItem>
+#include <QtPsdGui/QPsdFolderLayerItem>
+#include <QtPsdGui/qpsdadjustments.h>
 
+#include <QtCore/QDirIterator>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSet>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
+
+#include <memory>
 
 using namespace Qt::StringLiterals;
 namespace PA = PolicyAssert;
@@ -81,6 +100,11 @@ struct LayerFacts
     int maskDefaultColor = 255;
     QRect rect;             // layer rectangle
     QImage image;           // the layer's own picture (image layers)
+    QImage linkedImage;     // the decoded linked file (image layers), or null
+    double fillOpacity = 1.0;   // as saved into the PNG of an image layer
+    QList<QRgb> diamondLut;     // ramp of a diamond gradient fill
+    const QPsdAbstractLayerItem *item = nullptr;    // owned by Doc::models
+    const QPsdAbstractLayerItem *clipBase = nullptr;
 };
 
 class tst_QtQuickNoRasterize : public QObject
@@ -98,15 +122,25 @@ private slots:
     void knownOmissionsAreReported();
 
 private:
+    struct Models {
+        QPsdGuiLayerTreeItemModel gui;
+        QPsdExporterTreeItemModel exporter;
+    };
     struct Doc {
         bool ok = false;
+        std::shared_ptr<Models> models;
         QList<LayerFacts> layers;
         QSet<QString> names;
+        QSize canvas;
     };
-    static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
+    static void collect(const Models &models, const QModelIndex &parent,
                         QList<LayerFacts> *out);
     static Doc inspect(const QString &psd);
     static bool imageAllowed(const QString &dir, const QString &file, const Doc &doc, QString *why);
+    static bool isImageLayerPicture(const QImage &written, const LayerFacts &l, bool linked);
+    static bool isPatternTile(const QImage &written, const QString &id, const Doc &doc);
+    static bool isLut(const QImage &written, const LayerFacts &l);
+    static bool isWeight(const QImage &written, const LayerFacts &l, const Doc &doc);
     static bool isRasterMask(const QString &dir, const QString &file, const LayerFacts &l,
                              QString *why);
     static bool imageHasMask(const QString &dir, const LayerFacts &l, QString *why);
@@ -150,6 +184,46 @@ static const char *const maskedImageLayerFiles[] = {
     "mask/density.psd", "mask/feather.psd", "mask/mask_inverted.psd",
 };
 
+// Every PSD and PSB of psd-zoo, relative to it
+static QStringList zooFiles()
+{
+    const QDir zoo(QStringLiteral(PSD_ZOO_DIR));
+    QStringList found;
+    QDirIterator it(zoo.path(), { u"*.psd"_s, u"*.psb"_s }, QDir::Files,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext())
+        found << zoo.relativeFilePath(it.next());
+    found.sort();
+    return found;
+}
+
+// Known violations of the policy, both effect modes: the pattern fill layer
+// (no vector path) is written as the filled area at layer size instead of the
+// pattern tile. Each entry is one rejected image, named as the check reports it.
+static const struct {
+    const char *file;
+    const char *violation;
+} knownViolations[] = {
+    { "fill/pattern.psd", "images/pattern_fill.png (200x200, no allowed source layer)" },
+    { "fill/pattern_angle_0.psd", "images/pattern_fill_1.png (200x200, no allowed source layer)" },
+    { "fill/pattern_angle_30.psd", "images/pattern_fill_1.png (200x200, no allowed source layer)" },
+    { "fill/pattern_angle_45_scale_50.psd", "images/pattern_fill_1.png (200x200, no allowed source layer)" },
+    { "fill/pattern_angle_negative_scale_200.psd", "images/pattern_fill_1.png (200x200, no allowed source layer)" },
+    { "psb/pattern_fill.psb", "images/pattern_fill_1.png (200x200, no allowed source layer)" },
+};
+
+// Files whose export outside NoGPU writes an image of each content-checked
+// kind, so that the checks are known to have something to check
+static const struct {
+    const char *file;
+    const char *image;  // part of the image's path
+} writtenImages[] = {
+    { "shape/stroke_pattern_angle.psd", "images/pattern_" },
+    { "fill/gradient_diamond.psd", "_diamond_lut" },
+    { "adjustment/curves.psd", "_lut" },
+    { "adjustment/clipped.psd", "_weight" },
+};
+
 void tst_QtQuickNoRasterize::initTestCase()
 {
     m_zoo = QStringLiteral(PSD_ZOO_DIR);
@@ -158,14 +232,19 @@ void tst_QtQuickNoRasterize::initTestCase()
     QVERIFY(QPsdExporterPlugin::keys().contains("QtQuick"));
 }
 
-void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
+void tst_QtQuickNoRasterize::collect(const Models &models, const QModelIndex &parent,
                                      QList<LayerFacts> *out)
 {
+    const QPsdExporterTreeItemModel &model = models.exporter;
     for (int r = 0; r < model.rowCount(parent); ++r) {
         const QModelIndex idx = model.index(r, 0, parent);
         const auto *item = model.layerItem(idx);
         if (item) {
             LayerFacts f;
+            f.item = item;
+            const QModelIndex clipBase = models.gui.clippingMaskIndex(model.mapToSource(idx));
+            if (clipBase.isValid())
+                f.clipBase = models.gui.layerItem(clipBase);
             f.name = item->name();
             f.type = item->type();
             f.mask = item->layerMask();
@@ -176,6 +255,9 @@ void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, con
             f.rect = item->rect();
             f.hasEffects = !item->effects().isEmpty() || !item->dropShadow().isEmpty()
                     || item->border();
+            // The PNG of a layer without effects leaves the fill opacity to QML
+            if (f.hasEffects)
+                f.fillOpacity = item->fillOpacity();
             f.pattern = item->patternFill() != nullptr;
             if (item->patternFill())
                 f.patternIds << item->patternFill()->patternID();
@@ -186,8 +268,9 @@ void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, con
             if (item->type() == QPsdAbstractLayerItem::Image) {
                 const auto *image = static_cast<const QPsdImageLayerItem *>(item);
                 const auto linked = image->linkedFile();
-                f.image = linked.type.isEmpty() ? image->image() : image->linkedImage();
+                f.image = image->image();
                 if (!linked.type.isEmpty()) {
+                    f.linkedImage = image->linkedImage();
                     f.linked = true;
                     f.linkedName = linked.name;
                     f.linkedId = linked.uniqueId;
@@ -199,6 +282,9 @@ void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, con
                     f.pattern = true;
                 f.patternIds << shape->vscgPatternId() << shape->strokePatternId();
                 f.hasPath = shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None;
+                const auto gradient = shape->fillGradient();
+                if (gradient.type == "Dmnd")
+                    f.diamondLut = gradient.lut;
             } else if (item->type() == QPsdAbstractLayerItem::Text) {
                 const auto *text = static_cast<const QPsdTextLayerItem *>(item);
                 // Runs of different styles are separate Text items: keep the first
@@ -211,18 +297,29 @@ void tst_QtQuickNoRasterize::collect(const QPsdExporterTreeItemModel &model, con
             }
             out->append(f);
         }
-        collect(model, idx, out);
+        collect(models, idx, out);
     }
 }
 
 tst_QtQuickNoRasterize::Doc tst_QtQuickNoRasterize::inspect(const QString &psd)
 {
     Doc d;
-    QPsdGuiLayerTreeItemModel gui;
-    QPsdExporterTreeItemModel model;
-    model.setSourceModel(&gui);
+    d.models = std::make_shared<Models>();
+    QPsdExporterTreeItemModel &model = d.models->exporter;
+    model.setSourceModel(&d.models->gui);
     model.load(psd);
-    collect(model, QModelIndex(), &d.layers);
+    collect(*d.models, QModelIndex(), &d.layers);
+    // The canvas the exporter uses: the artboards' bounding box, if there are any
+    QRect artboards;
+    for (int r = 0; r < model.rowCount(); ++r) {
+        const auto *item = model.layerItem(model.index(r, 0));
+        if (item && item->type() == QPsdAbstractLayerItem::Folder) {
+            const QRect rect = static_cast<const QPsdFolderLayerItem *>(item)->artboardRect();
+            if (rect.isValid())
+                artboards |= rect;
+        }
+    }
+    d.canvas = artboards.isEmpty() ? model.size() : artboards.size();
     for (const auto &l : d.layers)
         d.names.insert(l.name.isEmpty() ? QString() : l.name);
     d.ok = true;
@@ -300,60 +397,170 @@ bool tst_QtQuickNoRasterize::imageHasMask(const QString &dir, const LayerFacts &
     return true;
 }
 
+// The alpha of the image layer l at pixel x, y of its picture: its own alpha,
+// times its fill opacity and its raster mask, each applied once.
+static int layerAlpha(const LayerFacts &l, const QImage &mask, const QRgb source, int x, int y)
+{
+    int alpha = qAlpha(source);
+    if (l.fillOpacity < 1.0)
+        alpha = qRound(alpha * l.fillOpacity);
+    if (l.mask.isNull())
+        return alpha;
+    const QPoint inMask = l.rect.topLeft() + QPoint(x, y) - l.maskTopLeft;
+    const int value = mask.valid(inMask) ? mask.constScanLine(inMask.y())[inMask.x()]
+                                         : l.maskDefaultColor;
+    return alpha * (255 - l.maskDensity * (255 - value) / 255) / 255;
+}
+
+// Whether the written picture is the image layer's own (or its linked file's)
+bool tst_QtQuickNoRasterize::isImageLayerPicture(const QImage &written, const LayerFacts &l,
+                                                 bool linked)
+{
+    const QImage source = (linked ? l.linkedImage : l.image).convertToFormat(QImage::Format_ARGB32);
+    if (source.isNull() || written.size() != source.size())
+        return false;
+    const QImage picture = written.convertToFormat(QImage::Format_ARGB32);
+    const QImage mask = l.mask.convertToFormat(QImage::Format_Grayscale8);
+    // A linked JPEG is written as JPEG again, which is not lossless
+    const bool lossy = linked && (l.linkedType.compare("jpg"_L1, Qt::CaseInsensitive) == 0
+                                  || l.linkedType.compare("jpeg"_L1, Qt::CaseInsensitive) == 0);
+    const int tolerance = lossy ? 8 : 0;
+    qint64 difference = 0;
+    for (int y = 0; y < picture.height(); ++y) {
+        for (int x = 0; x < picture.width(); ++x) {
+            const QRgb a = picture.pixel(x, y);
+            const QRgb b = source.pixel(x, y);
+            const int alpha = lossy ? 255 : layerAlpha(l, mask, b, x, y);
+            if (qAlpha(a) != alpha)
+                return false;
+            if (alpha == 0)
+                continue;
+            const int d = qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b))
+                    + qAbs(qBlue(a) - qBlue(b));
+            if (!lossy && d > 0)
+                return false;
+            difference += d;
+        }
+    }
+    return difference <= qint64(tolerance) * 3 * picture.width() * picture.height();
+}
+
+static bool samePixels(const QImage &written, const QImage &expected)
+{
+    return !expected.isNull() && written.size() == expected.size()
+            && written.convertToFormat(QImage::Format_ARGB32)
+                    == expected.convertToFormat(QImage::Format_ARGB32);
+}
+
+// The tile of the pattern as qtpsd decodes it: not the area the pattern fills
+bool tst_QtQuickNoRasterize::isPatternTile(const QImage &written, const QString &id, const Doc &doc)
+{
+    return samePixels(written, doc.models->gui.patternImage(id));
+}
+
+// A lookup table of one row: the Curves or Gradient Map table of an adjustment
+// layer, or the ramp of a diamond gradient fill
+bool tst_QtQuickNoRasterize::isLut(const QImage &written, const LayerFacts &l)
+{
+    if (written.height() != 1)
+        return false;
+    if (l.type == QPsdAbstractLayerItem::Adjustment) {
+        const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(l.item);
+        if (!adj)
+            return false;
+        const QImage lut = QtPsdGui::adjustmentShaderParams(adj).lut;
+        return written.width() == 256 && samePixels(written, lut);
+    }
+    if (l.diamondLut.isEmpty() || written.width() != l.diamondLut.size())
+        return false;
+    QImage lut(int(l.diamondLut.size()), 1, QImage::Format_ARGB32);
+    for (int i = 0; i < l.diamondLut.size(); ++i)
+        lut.setPixel(i, 0, l.diamondLut.at(i));
+    return samePixels(written, lut);
+}
+
+// Where an adjustment applies, over the canvas: its raster mask and the
+// coverage of the layer it is clipped to
+bool tst_QtQuickNoRasterize::isWeight(const QImage &written, const LayerFacts &l, const Doc &doc)
+{
+    const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(l.item);
+    if (!adj || written.size() != doc.canvas)
+        return false;
+    const QImage weight = QtPsdGui::adjustmentWeightMask(adj, l.clipBase, doc.canvas);
+    return !weight.isNull()
+            && written.convertToFormat(QImage::Format_Grayscale8)
+                    == weight.convertToFormat(QImage::Format_Grayscale8);
+}
+
 bool tst_QtQuickNoRasterize::imageAllowed(const QString &dir, const QString &file, const Doc &doc,
                                           QString *why)
 {
     const QFileInfo fi(file);
     const QString base = fi.completeBaseName();
+    const QImage written(dir + u'/' + file);
+    if (written.isNull()) {
+        *why = u"does not load"_s;
+        return false;
+    }
+    const QString size = u"%1x%2"_s.arg(written.width()).arg(written.height());
     if (doc.layers.isEmpty()) {
-        *why = u"merged image of a PSD without layers"_s;
-        return fi.fileName().startsWith(u"merged"_s);
+        *why = size + u", not the merged image of the PSD without layers"_s;
+        return fi.fileName().startsWith(u"merged"_s)
+                && samePixels(written, doc.models->gui.mergedImage());
     }
     const auto matches = [&](const QString &expectedFile) {
         const QFileInfo e(expectedFile);
         return base == e.completeBaseName() || stripCounter(base) == e.completeBaseName();
     };
-    // A raster mask, checked pixel by pixel; several layers may share a name
-    QString maskFailure;
+    // Each layer the name can stand for is tried; several may share a name
+    QStringList failures;
     for (const auto &l : doc.layers) {
-        if (l.mask.isNull() || l.type == QPsdAbstractLayerItem::Image
-                || !matches(Namer::fileName(l.name + u"_mask"_s)))
-            continue;
-        if (isRasterMask(dir, file, l, &maskFailure)) {
-            *why = u"raster mask of '%1'"_s.arg(l.name);
-            return true;
+        // The pattern tile is saved once per pattern id as "pattern_<id>"
+        if (l.pattern) {
+            for (const QString &id : l.patternIds) {
+                if (id.isEmpty() || !matches(Namer::fileName(u"pattern_"_s + id)))
+                    continue;
+                if (isPatternTile(written, id, doc))
+                    return true;
+                failures << u"not the tile of pattern %1"_s.arg(id);
+            }
+        }
+        if (!l.mask.isNull() && l.type != QPsdAbstractLayerItem::Image
+                && matches(Namer::fileName(l.name + u"_mask"_s))) {
+            QString maskFailure;
+            if (isRasterMask(dir, file, l, &maskFailure))
+                return true;
+            failures << maskFailure;
+        }
+        if (l.type == QPsdAbstractLayerItem::Image) {
+            const bool own = matches(Namer::fileName(l.name));
+            const bool linked = l.linked
+                    && matches(Namer::fileName(l.linkedName, l.linkedType, l.linkedId));
+            if ((own && isImageLayerPicture(written, l, false))
+                    || (linked && isImageLayerPicture(written, l, true)))
+                return true;
+            if (own || linked)
+                failures << u"not the pixels of image layer '%1' (layer %2x%3)"_s.arg(l.name)
+                        .arg(l.rect.width()).arg(l.rect.height());
+        }
+        if ((l.type == QPsdAbstractLayerItem::Adjustment
+             && matches(Namer::fileName(l.name + u"_lut"_s)))
+                || (!l.diamondLut.isEmpty()
+                    && matches(Namer::fileName(l.name + u"_diamond_lut"_s)))) {
+            if (isLut(written, l))
+                return true;
+            failures << u"not the lookup table of '%1'"_s.arg(l.name);
+        }
+        if (l.type == QPsdAbstractLayerItem::Adjustment
+                && matches(Namer::fileName(l.name + u"_weight"_s))) {
+            if (isWeight(written, l, doc))
+                return true;
+            failures << u"not the weight of adjustment '%1'"_s.arg(l.name);
         }
     }
-    for (const auto &l : doc.layers) {
-        switch (l.type) {
-        case QPsdAbstractLayerItem::Image:
-            if (matches(Namer::fileName(l.name)) || (l.linked
-                    && matches(Namer::fileName(l.linkedName, l.linkedType, l.linkedId)))) {
-                *why = u"image layer '%1'"_s.arg(l.name);
-                return true;
-            }
-            break;
-        case QPsdAbstractLayerItem::Adjustment:
-            if (matches(Namer::fileName(l.name + u"_lut"_s))
-                    || matches(Namer::fileName(l.name + u"_weight"_s))) {
-                *why = u"adjustment image of '%1'"_s.arg(l.name);
-                return true;
-            }
-            break;
-        default:
-            // The pattern tile is saved once per pattern id as "pattern_<id>"
-            if (l.pattern) {
-                for (const QString &id : l.patternIds) {
-                    if (!id.isEmpty() && matches(Namer::fileName(u"pattern_"_s + id))) {
-                        *why = u"pattern tile of '%1'"_s.arg(l.name);
-                        return true;
-                    }
-                }
-            }
-            break;
-        }
-    }
-    *why = maskFailure.isEmpty() ? u"no allowed source layer"_s : maskFailure;
+    failures.removeDuplicates();
+    *why = size + u", "_s + (failures.isEmpty() ? u"no allowed source layer"_s
+                                               : failures.join(u"; "_s));
     return false;
 }
 
@@ -361,9 +568,10 @@ void tst_QtQuickNoRasterize::imagesAreAllowedKinds_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<bool>("noGpu");
-    for (const char *f : files) {
-        QTest::newRow(qPrintable(QString::fromLatin1(f) + u" GPU"_s)) << QString::fromLatin1(f) << false;
-        QTest::newRow(qPrintable(QString::fromLatin1(f) + u" NoGPU"_s)) << QString::fromLatin1(f) << true;
+    const QStringList all = zooFiles();
+    for (const QString &f : all) {
+        QTest::newRow(qPrintable(f + u" GPU"_s)) << f << false;
+        QTest::newRow(qPrintable(f + u" NoGPU"_s)) << f << true;
     }
 }
 
@@ -386,7 +594,18 @@ void tst_QtQuickNoRasterize::imagesAreAllowedKinds()
         if (!imageAllowed(r.dir, image, doc, &why))
             violations << image + u" ("_s + why + u')';
     }
+    QString known;
+    for (const auto &k : knownViolations) {
+        if (file == QLatin1StringView(k.file) && violations.removeOne(QLatin1StringView(k.violation)))
+            known = QLatin1StringView(k.violation);
+    }
     QVERIFY2(violations.isEmpty(), qPrintable(u"images with no allowed source: "_s + violations.join(u", "_s)));
+    if (!noGpu) {
+        for (const auto &w : writtenImages) {
+            if (file == QLatin1StringView(w.file))
+                QVERIFY2(!r.images.filter(QLatin1StringView(w.image)).isEmpty(), w.image);
+        }
+    }
     // The mask check above has something to check on this file
     if (file == QLatin1StringView(maskImageFile))
         QVERIFY2(!r.images.filter(u"_mask"_s).isEmpty(), "no mask image was written");
@@ -406,6 +625,15 @@ void tst_QtQuickNoRasterize::imagesAreAllowedKinds()
         if (file == QLatin1StringView(masked)) {
             QCOMPARE(maskedImageLayers, 1);
             QVERIFY2(!r.code.contains(u"_rmask_"_s), qPrintable(r.code));
+        }
+    }
+
+    // Last, so that the checks above apply to these files too. An entry that no
+    // longer occurs makes the row an unexpected pass: remove it then.
+    for (const auto &k : knownViolations) {
+        if (file == QLatin1StringView(k.file)) {
+            QEXPECT_FAIL("", "pattern fill layer baked at layer size", Continue);
+            QVERIFY2(known.isEmpty(), qPrintable(known));
         }
     }
 }
