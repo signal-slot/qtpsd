@@ -208,7 +208,8 @@ void walk(const QPsdGuiLayerTreeItemModel &model, const QModelIndex &parent, QLi
 QString readDart(const QString &path)
 {
     QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+    // The exporter writes with QIODevice::Text: CRLF on Windows
+    return file.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(file.readAll()) : QString();
 }
 
 // The arguments of every PsdBevel(...) in the generated code, without its child
