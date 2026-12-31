@@ -121,6 +121,15 @@ protected:
                            Element *effect) const;
     void outputDiamondPathFill(const QModelIndex &shapeIndex, Element *element, ImportData *imports) const;
     mutable bool m_needsDiamondShader = false;
+
+    // Photoshop's Warp Text drawn natively outside NoGPU: the text element
+    // keeps its live Text and gets a ShaderEffect as its first layer.effect
+    // whose vertex stage (textwarp.vert.qsb, on a GridMesh) bends the layer
+    // texture along the patch of QPsdTextWarp. itemRect is the element's
+    // rectangle in the document. Returns false, with the reason reported,
+    // when the warp is left out.
+    bool applyTextWarp(const QPsdTextLayerItem *text, Element *element, const QRectF &itemRect) const;
+    mutable bool m_needsTextWarpShader = false;
     mutable int m_diamondCounter = 0;
     // Reports the layer effects of an image or shape layer that Qt Quick
     // items do not draw in the current effect mode (they are left out)

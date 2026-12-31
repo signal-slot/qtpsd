@@ -245,7 +245,7 @@ void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
     // it as drawn.
     if (!element.layers.isEmpty()) {
         element.layers.removeIf([](const Element &layer) {
-            return !isInnerShadowEffect(layer) && !isBevelEffect(layer);
+            return !isInnerShadowEffect(layer) && !isBevelEffect(layer) && !isTextWarpEffect(layer);
         });
         if (element.layers.isEmpty())
             element.properties.remove(u"layer.enabled"_s);
@@ -2609,6 +2609,119 @@ QHash<int, ListGeometry> listGeometries(const QList<QPsdTextLayerItem::Run> &run
 }
 } // namespace
 
+// The layer.effect applyTextWarp() adds
+static bool isTextWarpEffect(const QPsdQmlExporterPlugin::Element &layer)
+{
+    return layer.type == "ShaderEffect"_L1
+        && layer.properties.value("vertexShader"_L1).toString() == "\"textwarp.vert.qsb\""_L1;
+}
+
+// Photoshop's Warp Text, drawn at runtime: the element (a Text, or the Item
+// holding the Texts of several runs) is rendered unwarped into a layer and a
+// ShaderEffect, the first layer.effect of the element, draws that texture
+// on a GridMesh whose vertices textwarp.vert.qsb moves along the bicubic
+// patch of QPsdTextWarp (its 16 control points, mapped from text space into
+// the element). Nothing is written to an image: the Text stays live.
+// layer.sourceRect is the rectangle of the unwarped and the warped text
+// together, so the effect item holds all of the bent glyphs and the layer
+// effects that follow in the chain (a drop shadow, ...) see them uncut.
+// The software scene graph runs no ShaderEffect: the layer is off there and
+// the text shows flat.
+// Left out and reported: the warp in NoGPU and Qt for MCUs (no shader), a
+// warp QPsdTextWarp has no geometry for (its unsupportedReason()), and a
+// warp of rotated, skewed or glyph-scaled text, whose element carries a
+// transform the layer texture does not include.
+bool QPsdQmlExporterPlugin::applyTextWarp(const QPsdTextLayerItem *text, Element *element, const QRectF &itemRect) const
+{
+    const QPsdTextWarp warp = text->textWarp();
+    if (effectMode() == NoGPU || !supportsFontFamily()) {
+        reportUnsupported(text, u"text warp"_s);
+        return false;
+    }
+    if (!warp.isSupported()) {
+        const QString reason = warp.unsupportedReason();
+        reportUnsupported(text, reason.isEmpty() ? u"text warp"_s : reason);
+        return false;
+    }
+    const QTransform tm = text->transform();
+    const bool transformed = !qFuzzyIsNull(tm.m12()) || !qFuzzyIsNull(tm.m21())
+        || element->properties.contains("rotation"_L1)
+        || std::any_of(element->children.cbegin(), element->children.cend(),
+            [](const Element &child) { return child.type.startsWith("transform:"_L1); });
+    const QRectF textBox = warp.box();
+    const QList<QPointF> controlPoints = warp.controlPoints();
+    if (transformed || controlPoints.size() != 16 || textBox.isEmpty() || itemRect.isEmpty()) {
+        reportUnsupported(text, u"text warp"_s);
+        return false;
+    }
+
+    // Text space to the element's pixels
+    const auto toItem = [&](const QPointF &point) {
+        const QPointF d = tm.map(point) - itemRect.topLeft();
+        return QPointF(d.x() * horizontalScale, d.y() * verticalScale);
+    };
+    const QRectF box = QRectF(toItem(textBox.topLeft()), toItem(textBox.bottomRight())).normalized();
+    if (box.width() < 1 || box.height() < 1) {
+        reportUnsupported(text, u"text warp"_s);
+        return false;
+    }
+    // Where the warped box lies
+    QRectF warped;
+    const int samples = 32;
+    for (int j = 0; j <= samples; ++j) {
+        for (int i = 0; i <= samples; ++i) {
+            const QPointF p = toItem(warp.map(QPointF(textBox.x() + textBox.width() * i / samples,
+                                                      textBox.y() + textBox.height() * j / samples)));
+            warped |= QRectF(p, QSizeF(0.001, 0.001));
+        }
+    }
+    // Ink outside the box (overhangs, and metrics of the target's font that
+    // differ from Photoshop's): the element's own rectangle and a margin
+    const qreal pad = std::ceil(std::max(4.0, box.height() * 0.25));
+    const QRectF item(0, 0, itemRect.width() * horizontalScale, itemRect.height() * verticalScale);
+    const QRectF unwarped = (item | box).adjusted(-pad, -pad, pad, pad);
+    // The margin's ink moves with the polynomials continued, which stretch
+    // it at most a few times
+    const QRect source = (unwarped | warped.adjusted(-3 * pad, -3 * pad, 3 * pad, 3 * pad)).toAlignedRect();
+    const QPointF origin = source.topLeft();
+
+    const auto number = [](qreal value) { return QString::number(std::round(value * 1000) / 1000); };
+    Element effect;
+    effect.type = "ShaderEffect";
+    effect.properties.insert("vertexShader", u"\"textwarp.vert.qsb\""_s);
+    effect.properties.insert("fragmentShader", u"\"textwarp.frag.qsb\""_s);
+    effect.properties.insert("property real hDistortion", warp.horizontalDistortion() / 100.0);
+    effect.properties.insert("property point reach", u"Qt.point(%1, %2)"_s
+        .arg(number((box.left() - unwarped.left()) / box.width()),
+             number((box.top() - unwarped.top()) / box.height())));
+    effect.properties.insert("property vector4d box", u"Qt.vector4d(%1, %2, %3, %4)"_s
+        .arg(number(box.x() - origin.x()), number(box.y() - origin.y()),
+             number(box.width()), number(box.height())));
+    for (int j = 0; j < 4; ++j) {
+        for (int half = 0; half < 2; ++half) {
+            const QPointF a = toItem(controlPoints.at(j * 4 + half * 2)) - origin;
+            const QPointF b = toItem(controlPoints.at(j * 4 + half * 2 + 1)) - origin;
+            effect.properties.insert(u"property vector4d row%1%2"_s.arg(j).arg(half ? u"cd"_s : u"ab"_s),
+                u"Qt.vector4d(%1, %2, %3, %4)"_s.arg(number(a.x()), number(a.y()), number(b.x()), number(b.y())));
+        }
+    }
+    // A vertex every few pixels: the patch is drawn as straight pieces
+    Element mesh;
+    mesh.type = "mesh: GridMesh";
+    mesh.properties.insert("resolution", u"Qt.size(%1, %2)"_s
+        .arg(std::clamp(source.width() / 4, 16, 256)).arg(std::clamp(source.height() / 4, 8, 128)));
+    effect.children.append(mesh);
+
+    element->properties.insert("layer.sourceRect", u"Qt.rect(%1, %2, %3, %4)"_s
+        .arg(source.x()).arg(source.y()).arg(source.width()).arg(source.height()));
+    element->properties.insert("layer.smooth", true);
+    if (element->layers.isEmpty() && !element->properties.contains(u"layer.enabled"_s))
+        element->properties.insert("layer.enabled", innerGlowLayerEnabled);
+    element->layers.prepend(effect);
+    m_needsTextWarpShader = true;
+    return true;
+}
+
 bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const
 {
     const QPsdTextLayerItem *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
@@ -2620,10 +2733,15 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     // Effects of the text that a Text item does not draw (stroke, glows,
     // satin, bevel, gradient overlay, ...) are left out and reported
     reportUnsupportedEffects(textLayer);
-    // Warped text stays a Text: a Text item cannot bend its glyphs along
-    // Photoshop's warp, so the warp is left out and reported
-    if (text->isWarped())
-        reportUnsupported(textLayer, u"text warp"_s);
+    // Warped text stays a Text. Point text laid out as Photoshop does is
+    // bent at runtime by a shader (applyTextWarp()); the other layouts
+    // (rotated or vertical text, paragraph text, Qt for MCUs) leave the
+    // warp out and report it.
+    bool warpHandled = !text->isWarped();
+    const auto reportWarp = qScopeGuard([&] {
+        if (!warpHandled)
+            reportUnsupported(textLayer, u"text warp"_s);
+    });
     // Emoji stay characters of the Text. Qt Quick draws them through its
     // font fallback (a color emoji font of the target). The fonts of Qt for
     // MCUs (no font.family, no fallback to a color emoji font) cannot draw
@@ -2991,6 +3109,10 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             // No clip on Text — the bbox is a layout hint, not a render
             // bound; clipping crops descenders when Qt's metrics differ
             // slightly from Photoshop's.
+            if (!warpHandled) {
+                warpHandled = true;
+                applyTextWarp(text, element, rect.toRect());
+            }
             return true;
         }
 
@@ -3124,6 +3246,10 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 row.children.append(textElement);
             }
             element->children.append(row);
+        }
+        if (!warpHandled && !importedRotation) {
+            warpHandled = true;
+            applyTextWarp(text, element, rect.toRect());
         }
         return true;
     }

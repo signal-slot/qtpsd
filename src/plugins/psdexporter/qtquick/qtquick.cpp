@@ -39,6 +39,18 @@ protected:
     // Copy the bundled blend / adjustment / Camera Raw / inner glow / satin shaders into the output directory
     // when the traversal emitted ShaderEffect items that reference them.
     void onAfterExport(const ExportConfig & /*config*/) const override {
+        // The text warp shaders (vertex and fragment stage)
+        if (m_needsTextWarpShader) {
+            for (const auto name : { "textwarp.vert.qsb"_L1, "textwarp.frag.qsb"_L1 }) {
+                QFile shader(":/qtquick/"_L1 + name);
+                if (shader.open(QIODevice::ReadOnly)) {
+                    QFile output(dir.absoluteFilePath(name));
+                    if (output.open(QIODevice::WriteOnly))
+                        output.write(shader.readAll());
+                }
+            }
+            m_needsTextWarpShader = false;
+        }
         // The diamond gradient fill shader
         if (m_needsDiamondShader) {
             QFile shader(":/qtquick/diamond.frag.qsb"_L1);
