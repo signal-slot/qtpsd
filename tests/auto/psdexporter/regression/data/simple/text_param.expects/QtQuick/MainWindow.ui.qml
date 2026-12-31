@@ -20,6 +20,7 @@ Item {
             anchors.fill: parent
             color: "#ff000000"
             font.family: "Source Han Sans"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
@@ -59,6 +60,7 @@ Item {
         Text {
             color: "#ff000000"
             font.family: "Source Han Sans"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
