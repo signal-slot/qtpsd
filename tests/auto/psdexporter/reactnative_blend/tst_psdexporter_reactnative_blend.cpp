@@ -19,17 +19,18 @@ using namespace Qt::StringLiterals;
 // outer View or Svg where React Native has the mode: multiply, screen,
 // overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light,
 // difference, exclusion, hue, saturation, color and luminosity. Normal and
-// pass-through emit nothing. Linear burn/dodge, vivid/linear/pin light, hard
-// mix, darker/lighter color, subtract, divide and dissolve have no native
-// equivalent: the layer is kept, drawn Normal, and reported as
-// "layer '<name>': blend mode <mode>". Nothing is baked.
+// pass-through emit nothing. Linear dodge, linear/pin light, hard mix, lighter
+// color and subtract are react-native-svg filters, and so are divide and vivid
+// light on the web only (reported "on iOS and Android"). Linear burn, darker
+// color and dissolve are not drawn: the layer is kept, drawn Normal, and
+// reported as "layer '<name>': blend mode <mode>". Nothing is baked.
 //
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
 // against the file's Photoshop Image Data (the only ground truth) with the
 // metric of tst_psdexporter_similarity. structure() needs no toolchain;
 // render() QSKIPs without the capture toolchain (found via
 // $CONNECTED_DEPS_DIR/reactnative_capture). The floors are the measured
-// scores minus about two points; omitted modes have the lower floor.
+// scores minus about two points.
 // QTPSD_REACTNATIVE_REPORT=1 prints the scores instead of asserting.
 class tst_ReactNativeBlend : public QObject
 {
@@ -77,18 +78,19 @@ void tst_ReactNativeBlend::addRows()
     // to the group's siblings, so it blends with what lies below the group
     // (51.00 before)
     row("group/passthrough.psd", "multiply", "", 98.5); // 100.00
-    // Modes React Native lacks: the layer is kept drawn Normal and reported
+    // Modes mixBlendMode lacks: a react-native-svg filter, or drawn Normal and
+    // reported
     row("blend_mode/darkercolor.psd", "", "blend mode DarkerColor", 98.0); // 100.00
     row("blend_mode/dissolve.psd", "", "blend mode Dissolve", 67.0); // 68.86
-    row("blend_mode/divide.psd", "", "blend mode Divide", 36.0); // 38.32
-    row("blend_mode/hardmix.psd", "", "", 0.0); // 0.00 (a filter since reactnative_blend_arith)
-    row("blend_mode/lightercolor.psd", "", "", 13.0); // 15.15 (a filter since reactnative_blend_select)
+    row("blend_mode/divide.psd", "", "blend mode Divide", 98.0); // 100.00
+    row("blend_mode/hardmix.psd", "", "", 98.0); // 100.00 (a filter since reactnative_blend_arith)
+    row("blend_mode/lightercolor.psd", "", "", 98.0); // 100.00 (a filter since reactnative_blend_select)
     row("blend_mode/linearburn.psd", "", "blend mode LinearBurn", 98.0); // 100.00
-    row("blend_mode/lineardodge.psd", "", "", 0.0); // 0.00 (a filter since reactnative_blend_arith)
-    row("blend_mode/linearlight.psd", "", "", 36.0); // 38.32 (a filter since reactnative_blend_arith)
-    row("blend_mode/pinlight.psd", "", "", 36.0); // 38.32 (a filter since reactnative_blend_select)
-    row("blend_mode/subtract.psd", "", "", 0.0); // 0.00 (a filter since reactnative_blend_arith)
-    row("blend_mode/vividlight.psd", "", "blend mode VividLight", 27.0); // 28.97 (web filter since reactnative_blend_select; omitted on iOS and Android)
+    row("blend_mode/lineardodge.psd", "", "", 98.0); // 100.00 (a filter since reactnative_blend_arith)
+    row("blend_mode/linearlight.psd", "", "", 98.0); // 100.00 (a filter since reactnative_blend_arith)
+    row("blend_mode/pinlight.psd", "", "", 98.0); // 100.00 (a filter since reactnative_blend_select)
+    row("blend_mode/subtract.psd", "", "", 98.0); // 100.00 (a filter since reactnative_blend_arith)
+    row("blend_mode/vividlight.psd", "", "blend mode VividLight", 98.0); // 100.00 (web filter since reactnative_blend_select; omitted on iOS and Android)
 }
 
 static QString readComponents(const QString &exportDir)

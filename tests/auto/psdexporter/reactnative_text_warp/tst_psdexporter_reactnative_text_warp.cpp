@@ -25,9 +25,7 @@ using namespace Qt::StringLiterals;
 // Nothing is rasterized. Each file is exported, rendered with
 // scripts/reactnative2png.sh and scored against the file's Photoshop Image
 // Data (the only ground truth) with the metric of tst_psdexporter_similarity.
-// The floors are those of the earlier drawings (text on the baseline curve,
-// flat text); tst_psdexporter_reactnative_text_warp_glyphs checks the glyph
-// placement and has the floors of this drawing.
+// tst_psdexporter_reactnative_text_warp_glyphs checks the glyph placement.
 //
 // structure() needs no toolchain. render() QSKIPs without the capture
 // toolchain (tools/reactnative_capture, found via
@@ -55,30 +53,30 @@ void tst_ReactNativeTextWarp::addRows()
     QTest::addColumn<int>("drawing");
     QTest::addColumn<double>("floorScore");
 
-    // Floors: the scores measured with the earlier drawings (Chromium's text
-    // rasterization on a host with fonts-roboto) minus about 1.5 points
+    // Floors: the scores of this drawing (Chromium's text rasterization on a
+    // host with fonts-roboto) minus about 1.5 points
     const auto row = [](const char *name, const char *layer, Drawing drawing, double floorScore) {
         QTest::newRow(name) << u"text_warp/%1.psd"_s.arg(QLatin1StringView(name)) << QString::fromLatin1(layer)
                             << int(drawing) << floorScore;
     };
-    row("arc", "WarpArc", PerGlyph, 96.0);            // 97.57 (flat: 66.98)
-    row("negative", "NEGATIVE", PerGlyph, 97.1);      // 98.62 (flat: 48.99)
-    row("hdistort", "DISTORT", PerGlyph, 86.1);       // 87.64 (flat: 63.79)
-    row("arclower", "ARCLOWER", PerGlyph, 72.0);    // 73.57 (flat: 64.59)
-    row("arcupper", "ARCUPPER", PerGlyph, 69.5);    // 71.04 (flat: 60.53)
-    row("rise", "RISE", PerGlyph, 91.6);            // 93.15 (flat: 59.46)
-    row("flag", "WarpFlag", PerGlyph, 92.0);        // 93.56 (flat: 77.26)
-    row("bulge", "BULGE", PerGlyph, 67.5);              // 69.09
-    row("fish", "FISH", PerGlyph, 83.8);                // 85.35
-    row("fisheye", "FISHEYE", PerGlyph, 70.4);          // 71.92
-    row("inflate", "INFLATE", PerGlyph, 63.3);          // 64.80
-    row("shelllower", "SHELLLOWER", PerGlyph, 62.2);    // 63.78
-    row("shellupper", "SHELLUPPER", PerGlyph, 59.1);    // 60.62
-    row("squeeze", "SQUEEZE", PerGlyph, 70.3);          // 71.80
-    row("twist", "TWIST", PerGlyph, 73.3);              // 74.81
+    row("arc", "WarpArc", PerGlyph, 97.0);            // 98.65 (flat: 66.98)
+    row("negative", "NEGATIVE", PerGlyph, 97.1);      // 98.82 (flat: 48.99)
+    row("hdistort", "DISTORT", PerGlyph, 97.0);       // 98.67 (flat: 63.79)
+    row("arclower", "ARCLOWER", PerGlyph, 96.5);    // 98.29 (flat: 64.59)
+    row("arcupper", "ARCUPPER", PerGlyph, 97.5);    // 99.07 (flat: 60.53)
+    row("rise", "RISE", PerGlyph, 97.5);            // 99.18 (flat: 59.46)
+    row("flag", "WarpFlag", PerGlyph, 96.0);        // 97.68 (flat: 77.26)
+    row("bulge", "BULGE", PerGlyph, 95.5);              // 97.18
+    row("fish", "FISH", PerGlyph, 96.0);                // 97.52
+    row("fisheye", "FISHEYE", PerGlyph, 96.0);          // 97.54
+    row("inflate", "INFLATE", PerGlyph, 94.5);          // 96.41
+    row("shelllower", "SHELLLOWER", PerGlyph, 93.0);    // 94.72
+    row("shellupper", "SHELLUPPER", PerGlyph, 91.5);    // 93.14
+    row("squeeze", "SQUEEZE", PerGlyph, 95.5);          // 97.39
+    row("twist", "TWIST", PerGlyph, 96.5);              // 98.08
     // Flat native <Text>, the warp reported
     row("vdistort", "VDISTORT", Flat, 66.5);        // 68.05
-    row("wave", "WarpWave", PerGlyph, 91.2);            // 92.76
+    row("wave", "WarpWave", PerGlyph, 96.5);            // 98.09
 }
 
 static QString readComponents(const QString &exportDir)

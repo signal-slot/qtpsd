@@ -77,11 +77,11 @@ void tst_ReactNativeText::addRows()
     native("paragraph_spacing", 95.5);       // 97.60
     native("large_font", 94.0);              // 96.38
     native("small_font", 95.5);              // 97.82
-    native("all_caps", 77.5, { u"textTransform: 'uppercase',"_s });  // 79.92
+    native("all_caps", 96.0, { u"textTransform: 'uppercase',"_s });  // 98.24
     native("small_caps", 94.0, { u"fontVariant: ['small-caps'],"_s });  // 96.22
     // Lines drawn as Rects (tst_psdexporter_reactnative_text_decoration)
-    native("underline", 88.0, { u"<Rect fill=\"#000000\""_s });  // 90.00
-    native("strikethrough", 91.0, { u"<Rect fill=\"#000000\""_s });  // 93.33
+    native("underline", 90.0, { u"<Rect fill=\"#000000\""_s });  // 92.35
+    native("strikethrough", 93.0, { u"<Rect fill=\"#000000\""_s });  // 95.48
     native("baseline_shift", 95.5);          // 97.73
     native("mixed_fonts", 92.5);             // 94.63
     native("mixed_styles", 93.5);            // 95.84
@@ -105,15 +105,15 @@ void tst_ReactNativeText::addRows()
     const auto omitted = [](const char *file, const char *omission, double floorScore) {
         QTest::newRow(file) << QString::fromLatin1(file) << QString::fromUtf8(omission) << QStringList() << floorScore;
     };
-    omitted("text/bold.psd", "layer 'Bold': faux bold", 84.5);                            // 86.49
+    omitted("text/bold.psd", "layer 'Bold': faux bold", 97.0);                            // 99.13
     // text/italic, rotated, horizontal_scale and vertical_scale are drawn
     // with the transform style: tests/auto/psdexporter/reactnative_text_transform
     // text/vertical is drawn as a column: tests/auto/psdexporter/reactnative_text_vertical
-    // Drawn glyph by glyph under the warp (tst_psdexporter_reactnative_text_warp_glyphs
-    // has the scores of this drawing; the floors here are older)
-    omitted("text_warp/arc.psd", "layer 'WarpArc': text warp glyph shape", 96.0);          // 97.57
-    omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp glyph shape", 97.1);    // 98.62
-    omitted("text_warp/twist.psd", "layer 'TWIST': text warp glyph shape", 72.5);          // 74.81
+    // Drawn glyph by glyph under the warp (see also
+    // tst_psdexporter_reactnative_text_warp_glyphs)
+    omitted("text_warp/arc.psd", "layer 'WarpArc': text warp glyph shape", 96.5);          // 98.65
+    omitted("text_warp/negative.psd", "layer 'NEGATIVE': text warp glyph shape", 97.1);    // 98.82
+    omitted("text_warp/twist.psd", "layer 'TWIST': text warp glyph shape", 96.0);          // 98.08
 }
 
 static QString readComponents(const QString &exportDir)

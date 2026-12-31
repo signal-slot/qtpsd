@@ -16,10 +16,12 @@ using namespace Qt::StringLiterals;
 // An adjustment layer whose colour change React Native's filter style redoes
 // exactly is a View carrying the filter around the layers it changes: Invert
 // as invert(opacity), legacy Brightness/Contrast at 100 % opacity as a
-// contrast()/brightness() list (applyAdjustmentFilter()). Every other
-// adjustment (levels, curves, exposure, threshold, posterize, gradient map,
-// modern Brightness/Contrast, Black & White, Hue/Saturation, clarity, grain,
-// a masked or hidden one, ...) has no element and is reported as
+// contrast()/brightness() list (applyAdjustmentFilter()). Levels, Curves,
+// Exposure, Threshold, Posterize, Gradient Map and modern Brightness/Contrast,
+// masked ones included, are react-native-svg filters over the layers below
+// (outputAdjustmentPrimitives()), reported as "adjustment layer <kind> on iOS"
+// only. An adjustment that is not drawn (Black & White, Hue/Saturation,
+// clarity, grain, ...) has no element and is reported as
 // "adjustment layer <kind>". Nothing is baked.
 //
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
@@ -54,27 +56,27 @@ void tst_ReactNativeAdjustments::addRows()
         QTest::newRow(file) << QString::fromLatin1(file) << QString::fromLatin1(filter) << QString::fromLatin1(omission) << floorScore;
     };
     row("adjustment/black_white.psd", "", "adjustment layer Black & White", 8.0); // 9.80
-    row("adjustment/brightness.psd", "", "adjustment layer Brightness/Contrast", 47.5); // 49.02
+    row("adjustment/brightness.psd", "", "adjustment layer Brightness/Contrast", 98.5); // 100.00
     row("adjustment/brightness_legacy.psd", "contrast(0.7183) brightness(1.3922) contrast(2)", "", 98.5); // 100.00
     row("adjustment/clarity_clipped.psd", "", "adjustment layer Clarity and Dehaze", 98.5); // 100.00
     row("adjustment/clarity_dehaze.psd", "", "adjustment layer Clarity and Dehaze", 98.5); // 100.00
     row("adjustment/clarity_dehaze_both.psd", "", "adjustment layer Clarity and Dehaze", 96.0); // 97.56
-    row("adjustment/clarity_dehaze_max.psd", "", "adjustment layer Clarity and Dehaze", 38.5); // 40.35
-    row("adjustment/clarity_grain_stacked.psd", "invert(1)", "adjustment layer Clarity and Dehaze", 97.5); // 99.04
+    row("adjustment/clarity_dehaze_max.psd", "", "adjustment layer Clarity and Dehaze", 38.5); // 40.33
+    row("adjustment/clarity_grain_stacked.psd", "invert(1)", "adjustment layer Clarity and Dehaze", 97.5); // 99.05
     row("adjustment/clarity_negative.psd", "", "adjustment layer Clarity and Dehaze", 98.5); // 100.00
     row("adjustment/clarity_positive.psd", "", "adjustment layer Clarity and Dehaze", 98.5); // 100.00
     row("adjustment/clipped.psd", "contrast(0.7183) brightness(1.3922) contrast(1.25)", "", 98.5); // 100.00
     row("adjustment/color_balance.psd", "", "adjustment layer Color Balance", 98.5); // 100.00
     row("adjustment/color_lookup.psd", "", "adjustment layer Color Lookup", 98.5); // 100.00
     row("adjustment/curves.psd", "", "adjustment layer Curves", 98.5); // 100.00
-    row("adjustment/curves_perchannel.psd", "", "adjustment layer Curves", 88.5); // 90.02
-    row("adjustment/dehaze_negative.psd", "", "adjustment layer Clarity and Dehaze", 98.0); // 99.55
-    row("adjustment/dehaze_positive.psd", "", "adjustment layer Clarity and Dehaze", 89.0); // 90.58
+    row("adjustment/curves_perchannel.psd", "", "adjustment layer Curves", 98.5); // 100.00
+    row("adjustment/dehaze_negative.psd", "", "adjustment layer Clarity and Dehaze", 98.0); // 99.56
+    row("adjustment/dehaze_positive.psd", "", "adjustment layer Clarity and Dehaze", 89.0); // 90.60
     row("adjustment/disabled.psd", "", "adjustment layer Brightness/Contrast", 98.5); // 100.00
-    row("adjustment/exposure.psd", "", "adjustment layer Exposure", 0.0); // 0.00
-    row("adjustment/gradient_map.psd", "", "adjustment layer Gradient Map", 84.5); // 86.45
-    row("adjustment/gradient_map_custom.psd", "", "adjustment layer Gradient Map", 38.5); // 40.21
-    row("adjustment/gradient_map_perceptual.psd", "", "adjustment layer Gradient Map", 0.0); // 0.12
+    row("adjustment/exposure.psd", "", "adjustment layer Exposure", 98.5); // 100.00
+    row("adjustment/gradient_map.psd", "", "adjustment layer Gradient Map", 98.5); // 100.00
+    row("adjustment/gradient_map_custom.psd", "", "adjustment layer Gradient Map", 98.5); // 100.00
+    row("adjustment/gradient_map_perceptual.psd", "", "adjustment layer Gradient Map", 98.5); // 100.00
     row("adjustment/grain.psd", "", "adjustment layer Grain", 98.5); // 100.00
     row("adjustment/grain_blend_overlay.psd", "", "adjustment layer Grain", 98.5); // 100.00
     row("adjustment/grain_clipped.psd", "", "adjustment layer Grain", 98.0); // 99.98
@@ -86,14 +88,14 @@ void tst_ReactNativeAdjustments::addRows()
     row("adjustment/hue_saturation.psd", "", "adjustment layer Hue/Saturation", 98.5); // 100.00
     row("adjustment/invert.psd", "invert(1)", "", 98.5); // 100.00
     row("adjustment/levels.psd", "", "adjustment layer Levels", 98.5); // 100.00
-    row("adjustment/levels_perchannel.psd", "", "adjustment layer Levels", 36.5); // 38.32
+    row("adjustment/levels_perchannel.psd", "", "adjustment layer Levels", 98.5); // 100.00
     row("adjustment/photo_filter.psd", "", "adjustment layer Photo Filter", 98.5); // 100.00
-    row("adjustment/posterize.psd", "", "adjustment layer Posterize", 36.5); // 38.32
+    row("adjustment/posterize.psd", "", "adjustment layer Posterize", 98.5); // 100.00
     row("adjustment/selective_color.psd", "", "adjustment layer Selective Color", 98.5); // 100.00
     row("adjustment/selective_perchannel.psd", "", "adjustment layer Selective Color", 98.5); // 100.00
-    row("adjustment/threshold.psd", "", "adjustment layer Threshold", 0.0); // 0.00
+    row("adjustment/threshold.psd", "", "adjustment layer Threshold", 98.5); // 100.00
     row("adjustment/vibrance.psd", "", "adjustment layer Vibrance", 98.5); // 100.00
-    row("adjustment/with_mask.psd", "", "adjustment layer Brightness/Contrast", 67.5); // 69.47
+    row("adjustment/with_mask.psd", "", "adjustment layer Brightness/Contrast", 98.5); // 100.00
     row("document/artboard_with_text_and_adjustment.psd", "", "adjustment layer Grain", 98.5); // 100.00
     row("psb/clarity_and_grain.psb", "", "adjustment layer Clarity and Dehaze", 98.0); // 99.91
     row("psb/gradient_and_adjustment.psb", "invert(1)", "", 98.5); // 100.00
