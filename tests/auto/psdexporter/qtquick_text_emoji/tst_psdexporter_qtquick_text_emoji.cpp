@@ -288,8 +288,10 @@ void tst_QtQuickTextEmoji::warpedTextStaysText_data()
     addQmlTargets();
 }
 
-// text_warp/arc.psd: the warped text stays a Text, the warp is reported and
-// no image is written
+// text_warp/arc.psd: the warped text stays a Text and no image is written.
+// Qt Quick bends the Text at runtime with a ShaderEffect (see
+// tst_psdexporter_qtquick_text_warp); NoGPU and Qt for MCUs, which run no
+// shader, report the warp
 void tst_QtQuickTextEmoji::warpedTextStaysText()
 {
     QFETCH(int, exporter);
@@ -306,7 +308,13 @@ void tst_QtQuickTextEmoji::warpedTextStaysText()
     verifyNoTextImage(r, psd);
     if (QTest::currentTestFailed())
         return;
-    QVERIFY2(PA::isReported(r.unsupported, name, u"text warp"_s), qPrintable(name));
+    if (exporter == int(PA::QtQuick)) {
+        QVERIFY2(r.code.contains(u"vertexShader: \"textwarp.vert.qsb\""_s), qPrintable(r.code));
+        QVERIFY2(!PA::isReported(r.unsupported, name, u"text warp"_s), qPrintable(name));
+    } else {
+        QVERIFY2(!r.code.contains(u"textwarp"_s), qPrintable(r.code));
+        QVERIFY2(PA::isReported(r.unsupported, name, u"text warp"_s), qPrintable(name));
+    }
 }
 
 void tst_QtQuickTextEmoji::emojiTextStaysText_data()
