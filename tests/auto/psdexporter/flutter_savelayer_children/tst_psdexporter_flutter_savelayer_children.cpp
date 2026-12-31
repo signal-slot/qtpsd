@@ -153,6 +153,7 @@ static Nesting nesting(const QString &tree)
         u"PsdNativeBlend"_s, u"PsdLayerEffect"_s, u"PsdClipGroup"_s,
         u"PsdClipped"_s, u"PsdMaskGroup"_s, u"PsdMaskApply"_s,
         u"PsdAdjustment"_s, u"PsdBlend"_s, u"PsdCameraRaw"_s,
+        u"PsdBevel"_s,
     };
     static const QStringList compositing = {
         u"Opacity"_s, u"ColorFiltered"_s, u"ImageFiltered"_s,
@@ -277,7 +278,7 @@ void tst_FlutterSaveLayerChildren::structure()
 void tst_FlutterSaveLayerChildren::structureOfCategory_data()
 {
     QTest::addColumn<QString>("category");
-    for (const char *category : { "effect", "blend_mode", "group", "mask", "layer_comp" })
+    for (const char *category : { "bevel", "effect", "blend_mode", "group", "mask", "layer_comp" })
         QTest::newRow(category) << QString::fromLatin1(category);
 }
 
