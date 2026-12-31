@@ -220,6 +220,9 @@ protected:
 
     mutable int m_blendCounter = 0;
     mutable int m_maskCounter = 0;
+    // A raster layer mask multiplies a shape, text or group layer in a
+    // ShaderEffect running layermask.frag.qsb
+    mutable bool m_needsLayerMaskShader = false;
     mutable int m_adjustmentCounter = 0;
     // Clipping base layer (source model index) -> id of its element, for
     // the masks of the layers clipped to it
