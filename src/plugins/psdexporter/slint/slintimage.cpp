@@ -335,7 +335,11 @@ void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *imag
     const auto info = image->record().additionalLayerInformation();
     const qreal fill = image->fillOpacity();
     const bool interiorAsGroup = info.value("infx").value<quint8>() != 0;
-    const qreal opacity = image->opacity() * (interiorAsGroup ? fill : 1.0);
+    // The layer opacity of a stroked layer is on the Rectangle that holds the
+    // Image and the stroke (outputImage)
+    const auto *border = image->border();
+    const bool stroked = border && border->isEnable();
+    const qreal opacity = (stroked ? 1.0 : image->opacity()) * (interiorAsGroup ? fill : 1.0);
     element->properties.remove("opacity");
     if (opacity < 1.0)
         element->properties.insert("opacity", opacity);
@@ -661,7 +665,8 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
         && !effects.contains(SlintEffect::PatternOverlay)) {
         inside = slintUniformColor(pixels, pixels.rect());
     }
-    // How far the visible Image lies inside the layer's rect
+    // How far the part of the Image an inside stroke leaves visible lies inside
+    // the layer's rect
     const auto *border = drawn.stroke ? item->border() : nullptr;
     const qreal inset = border && border->position() == QPsdBorder::Inner ? border->size() : 0;
     bool satinCorners = false;
@@ -745,7 +750,7 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
         element->properties.insert("height", u"parent.height"_s);
     }
 
-    // Over the visible Image
+    // Over the visible part of the Image
     const auto place = [&](Element *rect) {
         rect->properties.insert("x", slintLength(inset * horizontalScale));
         rect->properties.insert("y", slintLength(inset * verticalScale));
@@ -879,6 +884,18 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
         if (!outputBase(imageIndex, &wrapper, imports))
             return false;
         QRect baseRect = computeBaseRect(imageIndex);
+        // The layer's opacity applies to the pixels and the stroke as one
+        // group. The fill opacity fades the pixels only: the saved image has it
+        // already, or the elements of the overlays do
+        wrapper.properties.remove("opacity");
+        if (image->opacity() < 1.0)
+            wrapper.properties.insert("opacity", image->opacity());
+        if (!overlays || overlays->drawn.isEmpty())
+            element->properties.remove("opacity");
+        // The Rectangle that has the border: the wrapper, whose own border lies
+        // below its children, or for an inside stroke one above the Image
+        Element above;
+        Element *stroke = &wrapper;
         switch (border->position()) {
         case QPsdBorder::Outer:
             // Expand wrapper outward; image stays at border offset inside
@@ -890,11 +907,13 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
             element->properties.insert("y", slintLength(bw));
             break;
         case QPsdBorder::Inner:
-            // Keep wrapper at original size; image shrinks inside the border
-            element->properties.insert("x", slintLength(bw));
-            element->properties.insert("y", slintLength(bw));
-            element->properties.insert("width", slintLength((baseRect.width() - 2 * border->size()) * horizontalScale));
-            element->properties.insert("height", slintLength((baseRect.height() - 2 * border->size()) * verticalScale));
+            // Wrapper and image at the original size, the border over the image
+            element->properties.insert("x", slintLength(0));
+            element->properties.insert("y", slintLength(0));
+            above.type = "Rectangle";
+            above.properties.insert("width", u"parent.width"_s);
+            above.properties.insert("height", u"parent.height"_s);
+            stroke = &above;
             break;
         case QPsdBorder::Center:
             // Expand wrapper by half stroke; image offset by half stroke
@@ -906,10 +925,12 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
             element->properties.insert("y", slintLength(bw / 2.0));
             break;
         }
-        wrapper.properties.insert("border-width", slintLength(bw));
-        wrapper.properties.insert("border-color", colorToSlint(border->color()));
-        wrapper.properties.insert("background", "transparent");
+        stroke->properties.insert("border-width", slintLength(bw));
+        stroke->properties.insert("border-color", colorToSlint(border->color()));
+        stroke->properties.insert("background", "transparent");
         wrapper.children.append(*element);
+        if (stroke == &above)
+            wrapper.children.append(above);
         *element = wrapper;
     }
     outputImageShadows(imageIndex, name, element);
