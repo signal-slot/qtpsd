@@ -24,9 +24,11 @@ Measure options:
   --exporters <list>  Comma separated: slint,lvgl (default), qtquick, flutter, reactnative
   --filter <x>        Only (re)measure files whose psd-zoo relative path matches the
                       bash glob <x> (e.g. 'blend_mode/*'), or is listed in the file <x>
-                      (one relative path per line). The other lines of each TSV are
-                      kept from the previous run in --out; files never measured are
-                      not listed. Without --filter everything is run.
+                      (one relative path per line). Into an --out without a TSV only
+                      those files are listed. Otherwise every file gets a line: the
+                      others keep the line of the previous TSV, and files it lacks
+                      get the score of a capture still in --out, or FAIL.
+                      Without --filter everything is run.
   --files <listfile>  Restrict the measured files AND the printed averages / TSV lines to the
                       psd-zoo relative paths listed in <listfile> (one per line). Applies
                       before --filter; implies --all's file universe for the lookup.
@@ -455,8 +457,8 @@ matches_composite() {
 }
 # retry_uniform <exporter>: a capture can be grabbed before a multi-pass effect chain has rendered.
 # Repeat the uniform captures one at a time with a longer delay. The repeated capture replaces the
-# first one only when it is not uniform; otherwise the score stays (real defect or uniform document).
-# Documents that really are that one colour (matches_composite) are not repeated.
+# first one when it is not uniform, or is the one colour of the document (matches_composite);
+# otherwise the score stays (real defect). First captures that already match are not repeated.
 retry_uniform() {
   local e="$1" f rel png log result
   local list="${out_dir}/logs/uniform_${e}.txt"
@@ -482,7 +484,8 @@ retry_uniform() {
     echo "== retry (uniform capture) ==" >> "${log}"
     if ! capture_one "${e}" "${exports_dir}/${rel}/$(type_of "${e}")/$(entry_of "${e}")" "${png%.png}.retry.png" "${log}" 1 < /dev/null; then
       result="retry failed, first capture kept"
-    elif is_uniform "${png%.png}.retry.png"; then
+    elif is_uniform "${png%.png}.retry.png" \
+        && ! matches_composite "${png%.png}.retry.png" "${images}/imagedata/${source_id}/${rel}.png"; then
       result="still uniform, first capture kept"
     else
       mv "${png%.png}.retry.png" "${png}"
