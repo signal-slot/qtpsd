@@ -59,6 +59,8 @@ private slots:
     void slantNotBroken();
     void missingFontFile();
     void listIndent();
+    void listMarkers_data();
+    void listMarkers();
     void allCapsSpacing();
     void dropShadow_data();
     void dropShadow();
@@ -94,8 +96,7 @@ struct Row { const char *file; double floor; double builtinFloor; };
 //   the All Caps capital spacing raised the score.
 // With the font file the glyphs and their place are Photoshop's, but the
 // metric does not always reward that: where an attribute is left out and
-// reported (the list marker) or
-// where LVGL's whole-pixel advances wrap a paragraph elsewhere, the sharper
+// reported or where LVGL's whole-pixel advances wrap a paragraph elsewhere, the sharper
 // glyphs overlap the composite less than the wider, blurrier Montserrat did,
 // and floor is below builtinFloor. The text gamma (textGamma below) takes the
 // excess ink off the glyphs, which costs seven files with wrapped or indented
@@ -103,6 +104,10 @@ struct Row { const char *file; double floor; double builtinFloor; };
 // (hyphenation, list_bullet_paragraph_box, list_nested,
 // list_numbered_paragraph_box, paragraph_box, paragraph_indent,
 // paragraph_spacing): their mean pixel difference is the same or smaller.
+// The list markers cost list_mixed_with_plain and list_numbered_nested_alpha
+// 0.29 and 0.36 points, while their mean pixel difference falls by a quarter
+// and a third. In the built-in Montserrat, whose digits are not Photoshop's,
+// they cost numbered lists up to 1.1 points.
 static const Row rows[] = {
     {"text/align_center.psd", 97.2, 90.2}, // 97.71, 90.73 (93.11 before the text gamma)
     {"text/align_justify.psd", 97.8, 96.9}, // 98.33, 97.46 (98.35 before the text gamma)
@@ -127,26 +132,26 @@ static const Row rows[] = {
     {"text/justify_all.psd", 98.1, 97.1}, // 98.52, 97.64 (98.60 before the text gamma)
     {"text/large_font.psd", 99.2, 56.1}, // 99.77, 56.64 (98.24 before the text gamma)
     {"text/leading.psd", 98.2, 91.9}, // 98.79, 92.45 (94.81 before the text gamma)
-    {"text/list_alpha_lower.psd", 96.4, 93.0}, // 96.92, 93.59 (90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart; 93.32 before the text gamma)
-    {"text/list_alpha_upper.psd", 96.4, 92.9}, // 96.99, 93.44 (92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart; 93.13 before the text gamma)
-    {"text/list_bullet.psd", 97.5, 92.6}, // 98.08, 93.15 (92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart; 94.00 before the text gamma)
-    {"text/list_bullet_bold_font.psd", 96.1, 88.0}, // 96.66, 88.58 (79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart; 95.88 before the text gamma)
-    {"text/list_bullet_centered.psd", 91.4, 89.8}, // 91.91, 90.39 (Montserrat 89.10 before the list lines were kept apart; 89.80 before the text gamma)
-    {"text/list_bullet_colored.psd", 97.8, 91.1}, // 98.34, 91.67 (89.89, 91.54 before the list indent was drawn; 98.16 before the text gamma)
-    {"text/list_bullet_paragraph_box.psd", 96.6, 94.7}, // 97.12, 95.24 (97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart; 97.82 before the text gamma)
-    {"text/list_bullet_three_tiers.psd", 94.8, 94.7}, // 95.34, 95.24 (91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart; 94.82 before the text gamma)
-    {"text/list_bullet_with_effect.psd", 97.6, 85.1}, // 98.19, 85.64 (87.97, 82.62 before the drop shadow was drawn; 79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart; 97.57 before the text gamma)
-    {"text/list_mixed_with_plain.psd", 96.9, 95.9}, // 97.42, 96.41 (93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart; 96.93 before the text gamma)
-    {"text/list_nested.psd", 94.7, 94.1}, // 95.28, 94.69 (92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart; 96.55 before the text gamma)
-    {"text/list_numbered.psd", 95.9, 92.7}, // 96.48, 93.24 (90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart; 92.84 before the text gamma)
-    {"text/list_numbered_long.psd", 97.3, 95.6}, // 97.85, 96.18 (92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart; 95.67 before the text gamma)
-    {"text/list_numbered_mixed_fonts.psd", 94.9, 89.9}, // 95.44, 90.46 (86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart; 94.80 before the text gamma)
-    {"text/list_numbered_nested_alpha.psd", 95.3, 94.9}, // 95.73, 95.49 (91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart; 95.83 before the text gamma)
-    {"text/list_numbered_paragraph_box.psd", 95.1, 93.8}, // 95.61, 94.35 (96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart; 96.97 before the text gamma)
-    {"text/list_numbered_zero_prefix.psd", 96.8, 93.3}, // 97.34, 93.81 (91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart; 95.23 before the text gamma)
-    {"text/list_roman_lower.psd", 95.5, 92.4}, // 96.02, 92.93 (91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart; 92.44 before the text gamma)
-    {"text/list_roman_upper.psd", 93.5, 91.0}, // 94.04, 91.56 (90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart; 90.49 before the text gamma)
-    {"text/list_two_layers.psd", 96.8, 92.8}, // 97.36, 93.39 (92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart; 94.57 before the text gamma)
+    {"text/list_alpha_lower.psd", 97.1, 93.6}, // 97.61, 94.17 (96.92, 93.59 before the list markers were drawn; 90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart; 93.32 before the text gamma)
+    {"text/list_alpha_upper.psd", 97.7, 93.5}, // 98.27, 94.04 (96.99, 93.44 before the list markers were drawn; 92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart; 93.13 before the text gamma)
+    {"text/list_bullet.psd", 98.3, 93.2}, // 98.84, 93.70 (98.08, 93.15 before the list markers were drawn; 92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart; 94.00 before the text gamma)
+    {"text/list_bullet_bold_font.psd", 97.6, 89.2}, // 98.13, 89.71 (96.66, 88.58 before the list markers were drawn; 79.15, 84.15 before the list indent was drawn; Montserrat 79.75 before the list lines were kept apart; 95.88 before the text gamma)
+    {"text/list_bullet_centered.psd", 97.3, 90.2}, // 97.86, 90.74 (91.91, 90.39 before the list markers were drawn; Montserrat 89.10 before the list lines were kept apart; 89.80 before the text gamma)
+    {"text/list_bullet_colored.psd", 99.4, 92.3}, // 99.96, 92.81 (98.34, 91.67 before the list markers were drawn; 89.89, 91.54 before the list indent was drawn; 98.16 before the text gamma)
+    {"text/list_bullet_paragraph_box.psd", 96.6, 94.6}, // 97.17, 95.17 (97.12, 95.24 before the list markers were drawn; 97.73, 95.69 before the list indent was drawn; Montserrat 95.72 before the list lines were kept apart; 97.82 before the text gamma)
+    {"text/list_bullet_three_tiers.psd", 95.4, 95.1}, // 95.90, 95.65 (95.34, 95.24 before the list markers were drawn; 91.46, 93.89 before the list indent was drawn; Montserrat 93.83 before the list lines were kept apart; 94.82 before the text gamma)
+    {"text/list_bullet_with_effect.psd", 98.9, 86.2}, // 99.43, 86.74 (98.19, 85.64 before the list markers were drawn; 87.97, 82.62 before the drop shadow was drawn; 79.28, 79.02 before the list indent was drawn; Montserrat 74.92 before the list lines were kept apart; 97.57 before the text gamma)
+    {"text/list_mixed_with_plain.psd", 96.6, 95.0}, // 97.13, 95.59 (97.42, 96.41 before the list markers were drawn; 93.53, 94.55 before the list indent was drawn; Montserrat 94.90 before the list lines were kept apart; 96.93 before the text gamma)
+    {"text/list_nested.psd", 95.7, 94.8}, // 96.22, 95.39 (95.28, 94.69 before the list markers were drawn; 92.45, 94.40 before the list indent was drawn; Montserrat 93.58 before the list lines were kept apart; 96.55 before the text gamma)
+    {"text/list_numbered.psd", 96.9, 92.4}, // 97.49, 92.92 (96.48, 93.24 before the list markers were drawn; 90.29, 90.83 before the list indent was drawn; Montserrat 89.58 before the list lines were kept apart; 92.84 before the text gamma)
+    {"text/list_numbered_long.psd", 97.4, 94.9}, // 97.95, 95.41 (97.85, 96.18 before the list markers were drawn; 92.72, 92.33 before the list indent was drawn; Montserrat 92.42 before the list lines were kept apart; 95.67 before the text gamma)
+    {"text/list_numbered_mixed_fonts.psd", 97.1, 90.6}, // 97.60, 91.17 (95.44, 90.46 before the list markers were drawn; 86.08, 88.05 before the list indent was drawn; Montserrat 85.01 before the list lines were kept apart; 94.80 before the text gamma)
+    {"text/list_numbered_nested_alpha.psd", 94.8, 93.8}, // 95.37, 94.39 (95.73, 95.49 before the list markers were drawn; 91.76, 93.96 before the list indent was drawn; Montserrat 94.42 before the list lines were kept apart; 95.83 before the text gamma)
+    {"text/list_numbered_paragraph_box.psd", 95.2, 93.8}, // 95.77, 94.36 (95.61, 94.35 before the list markers were drawn; 96.28, 95.10 before the list indent was drawn; Montserrat 94.88 before the list lines were kept apart; 96.97 before the text gamma)
+    {"text/list_numbered_zero_prefix.psd", 97.8, 93.5}, // 98.32, 94.09 (97.34, 93.81 before the list markers were drawn; 91.76, 92.67 before the list indent was drawn; Montserrat 90.93 before the list lines were kept apart; 95.23 before the text gamma)
+    {"text/list_roman_lower.psd", 97.1, 92.9}, // 97.65, 93.46 (96.02, 92.93 before the list markers were drawn; 91.12, 91.45 before the list indent was drawn; Montserrat 89.88 before the list lines were kept apart; 92.44 before the text gamma)
+    {"text/list_roman_upper.psd", 96.5, 93.6}, // 97.05, 94.12 (94.04, 91.56 before the list markers were drawn; 90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart; 90.49 before the text gamma)
+    {"text/list_two_layers.psd", 97.8, 92.6}, // 98.35, 93.17 (97.36, 93.39 before the list markers were drawn; 92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart; 94.57 before the text gamma)
     {"text/long_content.psd", 98.0, 98.1}, // 98.54, 98.68 (98.43 before the text gamma)
     {"text/mixed_fonts.psd", 97.3, 89.1}, // 97.80, 89.69 (93.83 before the text gamma)
     {"text/mixed_styles.psd", 96.2, 91.5}, // 96.74, 92.02 (93.82 before the text gamma)
@@ -846,10 +851,9 @@ void tst_LvglGuardText::missingFontFile()
 }
 
 // List items are drawn at Photoshop's indent (widest marker of the list plus
-// the list gap) while the marker itself stays left out and reported. A
-// one-level list is one label moved right; a nested list is a plain lv_obj
-// with one label per run of paragraphs at one indent, the nested items
-// further right than the top-level ones.
+// the list gap) beside their markers (listMarkers): a plain lv_obj with one
+// label per run of paragraphs at one indent, the nested items further right
+// than the top-level ones.
 void tst_LvglGuardText::listIndent()
 {
     const QString nested = m_zoo + u"/text/list_numbered_nested_alpha.psd"_s;
@@ -883,18 +887,20 @@ void tst_LvglGuardText::listIndent()
         return QString();
     };
 
-    // One level: the label starts right of the text origin (x 45)
+    // One level: the container starts at the text origin (x 45)
     {
         const LvglCapture::Export e = LvglCapture::exportLvgl(flat, tmp.path() + u"/flat"_s);
         QVERIFY2(e.ok, qPrintable(e.error));
         const QString c = code(tmp.path() + u"/flat"_s);
         const QString label = labelOf(c, u"Apples\\nPears\\nPlums"_s);
         QVERIFY2(!label.isEmpty(), qPrintable(c));
-        QVERIFY2(positions(c).value(label).x() > 45 + 18, qPrintable(c));
+        QCOMPARE(positions(c).value(u"obj_1"_s).x(), 45);
+        QVERIFY(c.contains(u"%1 = lv_label_create(obj_1)"_s.arg(label)));
+        QVERIFY2(positions(c).value(label).x() > 18, qPrintable(c));
         bool marker = false;
         for (const auto &u : std::as_const(e.report))
             marker = marker || u.attribute == "list marker"_L1;
-        QVERIFY(marker);
+        QVERIFY(!marker);
     }
     // Nested: a container with one label per indent, nested items further right
     {
@@ -917,8 +923,119 @@ void tst_LvglGuardText::listIndent()
         bool marker = false;
         for (const auto &u : std::as_const(e.report))
             marker = marker || u.attribute == "list marker"_L1;
-        QVERIFY(marker);
+        QVERIFY(!marker);
     }
+}
+
+// The markers of list items are native objects beside the text: an lv_label for
+// numbers and letters, a plain lv_obj for bullets (round, square or a ring). In
+// wrapped and centered text LVGL places them at run time, at the character
+// their item starts with. A marker that cannot be drawn is reported.
+void tst_LvglGuardText::listMarkers_data()
+{
+    QTest::addColumn<QString>("file");
+    // Changes the runs before the export
+    QTest::addColumn<QString>("change");
+    QTest::addColumn<QStringList>("labels");  // texts of the marker labels
+    QTest::addColumn<QStringList>("bullets"); // dot, square or ring
+    QTest::addColumn<QList<int>>("placed");   // characters, for run time placement
+    QTest::addColumn<bool>("reported");
+
+    const QStringList none;
+    const QList<int> fixed;
+    const auto row = [](const char *name, const char *file) -> QTestData & {
+        return QTest::newRow(name) << u"text/%1.psd"_s.arg(QLatin1StringView(file));
+    };
+    row("decimal", "list_numbered") << QString() << QStringList { u"1."_s, u"2."_s, u"3."_s } << none << fixed << false;
+    row("upper roman", "list_roman_upper") << QString() << QStringList { u"I."_s, u"II."_s, u"III."_s }
+                                           << none << fixed << false;
+    row("dots", "list_bullet_colored") << QString() << none << QStringList(3, u"dot"_s) << fixed << false;
+    row("tiers", "list_bullet_three_tiers") << QString() << none
+        << QStringList { u"dot"_s, u"square"_s, u"ring"_s, u"ring"_s, u"square"_s } << fixed << false;
+    // "One", "Two", "Three"
+    row("centered", "list_bullet_centered") << QString() << none << QStringList(3, u"dot"_s) << QList<int> { 0, 4, 8 } << false;
+    row("paragraph box", "list_bullet_paragraph_box") << QString() << none << QStringList(3, u"dot"_s)
+        << QList<int> { 0, 52, 97 } << false;
+    row("mixed", "list_mixed_with_plain") << QString() << QStringList { u"1."_s, u"2."_s, u"3."_s } << none << fixed << false;
+    // Not drawn
+    row("right-aligned", "list_bullet") << u"right"_s << none << none << fixed << true;
+    row("centered spans", "list_bullet_colored") << u"center"_s << none << none << fixed << true;
+    row("unknown bullet", "list_bullet") << u"glyph"_s << none << none << fixed << true;
+    // The other markers are
+    row("item without text", "list_bullet_colored") << u"empty"_s << none << QStringList(2, u"dot"_s) << fixed << true;
+}
+
+void tst_LvglGuardText::listMarkers()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, change);
+    QFETCH(QStringList, labels);
+    QFETCH(QStringList, bullets);
+    QFETCH(QList<int>, placed);
+    QFETCH(bool, reported);
+    if (!QFileInfo::exists(m_zoo + u"/"_s + file))
+        QSKIP("file is not in this psd-zoo checkout");
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(m_zoo + u"/"_s + file);
+    QPsdTextLayerItem *text = nullptr;
+    for (int i = 0; i < model.rowCount({}) && !text; ++i)
+        text = const_cast<QPsdTextLayerItem *>(dynamic_cast<const QPsdTextLayerItem *>(model.layerItem(model.index(i, 0, {}))));
+    QVERIFY(text);
+    auto runs = text->runs();
+    for (auto &run : runs) {
+        if (change == "right"_L1 || change == "center"_L1) {
+            run.alignment = (run.alignment & ~Qt::AlignHorizontal_Mask)
+                | (change == "right"_L1 ? Qt::AlignRight : Qt::AlignHCenter);
+        } else if (change == "glyph"_L1 && !run.listMarker.isEmpty()) {
+            run.listMarker = QChar(0xE000); // private use
+        }
+    }
+    if (change == "empty"_L1) {
+        QCOMPARE(runs.size(), 3);
+        runs[1].text = u"\n"_s;
+    }
+    if (!change.isEmpty())
+        text->setRuns(runs);
+
+    auto *exporter = QPsdExporterPlugin::plugin("LVGL");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    QFile f(tmp.filePath(u"main_screen.c"_s));
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString code = QString::fromUtf8(f.readAll());
+
+    QStringList drawnLabels;
+    QStringList drawnBullets;
+    QList<int> drawnPlaced;
+    const QStringList markers = code.split(u"/* list marker */"_s).mid(1);
+    for (const QString &rest : markers) {
+        const QString marker = rest.left(rest.indexOf(u'}'));
+        static const QRegularExpression label(uR"re(lv_label_set_text\(\w+, "([^"]*)"\))re"_s);
+        static const QRegularExpression place(uR"re(_place_marker\(\w+, (\d+)\))re"_s);
+        if (const auto m = label.match(marker); m.hasMatch())
+            drawnLabels << m.captured(1);
+        else if (marker.contains(u"style_border_color("_s))
+            drawnBullets << u"ring"_s;
+        else if (marker.contains(u"LV_RADIUS_CIRCLE"_s))
+            drawnBullets << u"dot"_s;
+        else
+            drawnBullets << u"square"_s;
+        if (const auto m = place.match(marker); m.hasMatch())
+            drawnPlaced << m.captured(1).toInt();
+    }
+    QCOMPARE(drawnLabels, labels);
+    QCOMPARE(drawnBullets, bullets);
+    QCOMPARE(drawnPlaced, placed);
+    bool omitted = false;
+    for (const auto &u : exporter->unsupportedAttributes())
+        omitted = omitted || (u.layerName == text->name() && u.attribute == "list marker"_L1);
+    QCOMPARE(omitted, reported);
 }
 
 // All Caps with the font's own file: the capital spacing (OpenType cpsp)
@@ -974,6 +1091,10 @@ void tst_LvglGuardText::dropShadow_data()
     QTest::newRow("spans") << u"text/mixed_styles.psd"_s << none << none << 1 << QStringList();
     // One container with several labels
     QTest::newRow("nested list") << u"text/list_nested.psd"_s << none << none << 1 << QStringList();
+    // The bullets cast it too
+    QTest::newRow("bullet list") << u"text/list_bullet.psd"_s
+                                 << QVariantMap { { u"mode"_s, u"Nrml"_s }, { u"color"_s, u"#ff0000"_s } } << none
+                                 << 1 << QStringList();
     // Not drawn: transformed and vertical text
     QTest::newRow("rotated") << u"text/rotated.psd"_s << none << none << 0 << whole;
     QTest::newRow("vertical") << u"text/vertical.psd"_s << none << none << 0 << whole;
@@ -1083,7 +1204,7 @@ void tst_LvglGuardText::dropShadow()
     const QString copy = code.mid(code.indexOf(u"lv_obj_t * %1 = "_s.arg(behind.last())),
                                   code.indexOf(u"lv_obj_t * %1 = "_s.arg(text))
                                       - code.indexOf(u"lv_obj_t * %1 = "_s.arg(behind.last())));
-    static const QRegularExpression color(u"text_color\\(\\w+, lv_color_hex\\((\\w+)\\)"_s);
+    static const QRegularExpression color(u"(?:text|bg|border)_color\\(\\w+, lv_color_hex\\((\\w+)\\)"_s);
     int colors = 0;
     for (auto c = color.globalMatch(copy); c.hasNext(); ++colors)
         QCOMPARE(c.next().captured(1), u"0x"_s + QColor(map.value(u"color"_s).toString()).name().mid(1));

@@ -33,6 +33,7 @@
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
+#include <QtGui/QRawFont>
 
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdPlacedLayerData>
@@ -49,6 +50,7 @@
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/qpsdadjustments.h>
 #include <QtPsdGui/qpsdguiglobal.h>
+#include <QtPsdGui/qpsdlistmarker.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -701,6 +703,23 @@ struct LvglTextTransform
     bool glyphScaleOmitted = false; // "glyph scale"
 };
 
+// Where the items of a text's lists stand (lvglListLayout), px from the
+// paragraph start
+struct LvglListLayout
+{
+    struct Marker
+    {
+        qsizetype run = 0;  // index of the item's first run
+        qreal x = 0;        // start of the marker's column
+        qreal textX = 0;    // start of the item's text
+        qreal column = 0;   // width of the marker
+        bool drawn = false; // else reported as "list marker"
+    };
+    QList<int> indents;     // per run, whole px; empty when none is drawn
+    QList<Marker> markers;
+    bool centered = false;  // else left-aligned
+};
+
 LvglTextTransform lvglTextTransform(const QPsdTextLayerItem *text)
 {
     LvglTextTransform r;
@@ -1278,14 +1297,28 @@ private:
     // drawn as the nearest native form is already reported (reportOmissions)
     void reportBlendRecipeOmission(const QPsdAbstractLayerItem *item, const BlendForm &form) const;
     bool outputText(const QModelIndex &textIndex, Element *element) const;
-    // The label or span group of the given runs of the text layer
-    bool outputTextRuns(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element) const;
-    // List paragraphs at different indents: one label or span group each
-    bool outputTextParts(const QModelIndex &textIndex, const QList<int> &indents, Element *element) const;
+    // The label or span group of the given runs of the text layer. baselines:
+    // the base line of each line before wrapping, canvas y, without the runs'
+    // baseline shift
+    bool outputTextRuns(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs, Element *element,
+                        QList<int> *baselines = nullptr) const;
+    // List paragraphs: one label or span group per indent, and the markers
+    bool outputTextParts(const QModelIndex &textIndex, const LvglListLayout &list, Element *element) const;
+    // Whether outputListMarker can draw the marker of the list item at run
+    bool listMarkerDrawn(const QPsdTextLayerItem *text, qsizetype run) const;
+    // The marker of a list item run as a native object: x is where its column
+    // starts, baseline the base line of its line, canvas coordinates
+    Element outputListMarker(const QModelIndex &textIndex, const QPsdTextLayerItem::Run &run, qreal x,
+                             qreal column, int baseline) const;
+    // Whether the runs need an lv_spangroup, else they are one lv_label
+    bool runsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs) const;
+    // Changes a run's color to the one its glyphs are painted with (the Normal
+    // color overlay over them) and returns their opacity, 0 to 1
+    qreal glyphPaint(const QPsdTextLayerItem *text, QColor *color) const;
     // Text whose runs differ in size, color, letter space or decoration:
     // an lv_spangroup with one span (child "lv_span") per run
     void outputTextSpans(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs,
-                         const QRect &rect, Element *element) const;
+                         const QRect &rect, Element *element, QList<int> *baselines) const;
     // How far the slant of faux italic reaches out of the text's lines, px: to
     // the left below the base line, to the right above it; 0 when none is drawn
     struct SlantRoom {
@@ -1300,6 +1333,7 @@ private:
     void outputPlainBox(const QRect &rect, Element *element) const;
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     mutable bool usesWarpText = false; // the <base>_warp_text helper is emitted (saveSource)
+    mutable bool usesPlaceMarker = false; // the <base>_place_marker helper is emitted (saveSource)
     mutable QString sourceBaseName; // baseName of the source being written (saveSource)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     // A custom path or an ellipse as an lv_canvas drawn with lv_draw_vector
@@ -1377,7 +1411,7 @@ private:
     const QGradient *gradientOverlay(const QPsdShapeLayerItem *shape, const QGradient *fillGradient,
                                      bool hasFill, bool hasPen) const;
     void reportOmissions(const QModelIndex &index) const;
-    void reportTextOmissions(const QPsdTextLayerItem *text) const;
+    void reportTextOmissions(const QPsdTextLayerItem *text, const LvglListLayout &list) const;
     // Rotation and scale of a finished point text element (lvglTextTransform)
     void applyTextTransform(const QPsdTextLayerItem *text, Element *element) const;
     // Sets drawn.flatColor for a layer whose visible pixels have the one
@@ -1619,6 +1653,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     exportedFonts.clear();
     usesVector = false;
     usesWarpText = false;
+    usesPlaceMarker = false;
     exportedMasks.clear();
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
@@ -3839,7 +3874,7 @@ static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs, bool ow
 // 4 bpp anti-aliasing; an lv_spangroup draws those per run. Every other text
 // attribute is left out and reported; the text itself is never drawn as an
 // image.
-void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) const
+void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text, const LvglListLayout &list) const
 {
     const auto isEmoji = [](char32_t c) {
         return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF);
@@ -3922,7 +3957,11 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text) 
         // them to the box (Justify Left/Center/Right/All, drawn left)
         if ((run.alignment & Qt::AlignHorizontal_Mask) == Qt::AlignJustify || run.justifyAll)
             omit(u"text justification"_s);
-        if (!run.listMarker.isEmpty())
+        // Drawn beside the text (outputListMarker) unless the list's indent
+        // or the marker itself cannot be
+        if (!run.listMarker.isEmpty()
+            && std::none_of(list.markers.cbegin(), list.markers.cend(), [&](const LvglListLayout::Marker &marker) {
+                   return marker.drawn && &runs.at(marker.run) == &run; }))
             omit(u"list marker"_s);
         for (const char32_t c : run.text.toUcs4()) {
             if (isEmoji(c)) {
@@ -3993,34 +4032,61 @@ void QPsdExporterLvglPlugin::applyTextTransform(const QPsdTextLayerItem *text, E
     attrs.insert("style_transform_pivot_y", QString::number(baselineFromTop));
 }
 
+// Whether the font of the run's text has the bullet itself
+static bool lvglTextFontHasBullet(const QPsdTextLayerItem::Run &run)
+{
+    QFont font = run.font;
+    font.setPixelSize(qMax(1, qRound(run.font.pointSizeF())));
+    return QRawFont::fromFont(font).supportsCharacter(run.listMarker.at(0));
+}
+
 // Width of the marker of a list item run at the whole pixel size of its
-// font. Photoshop draws bullets about as wide as U+2022 whatever the glyph
-// (QPsdTextLayerItem::Run::listBullet).
+// font. The column of a bullet is as wide as the bullet of the text's own
+// font or, where that has none (Roboto has no U+25AA and U+25E6), as the one
+// of Times New Roman, from which Photoshop then takes it: 717 and 726 of 2048
+// units (as QPsdTextItem, measured on psd-zoo text/list_bullet* and
+// list_nested).
 static qreal lvglListMarkerAdvance(const QPsdTextLayerItem::Run &run)
 {
-    QFont font = run.listMarkerFont;
-    font.setPixelSize(qMax(1, qRound(run.listMarkerFont.pointSizeF())));
-    const QFontMetricsF fm(font);
-    const qreal advance = fm.horizontalAdvance(run.listMarker);
-    if (run.listBullet) {
-        const qreal bullet = fm.horizontalAdvance(QChar(0x2022));
-        if (advance > bullet && bullet > 0)
-            return bullet;
+    const auto metrics = [](QFont font, qreal size) {
+        font.setPixelSize(qMax(1, qRound(size)));
+        font.setHintingPreference(QFont::PreferNoHinting);
+        return QFontMetricsF(font);
+    };
+    const qreal size = run.listMarkerFont.pointSizeF();
+    if (!run.listBullet)
+        return metrics(run.listMarkerFont, size).horizontalAdvance(run.listMarker);
+    const QChar bullet = run.listMarker.at(0);
+    if (lvglTextFontHasBullet(run)) {
+        QFont font = run.font;
+        font.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+        return metrics(font, run.font.pointSizeF()).horizontalAdvance(bullet);
     }
-    return advance;
+    switch (bullet.unicode()) {
+    case 0x2022:
+        return 717.0 / 2048.0 * size;
+    case 0x25AA:
+    case 0x25E6:
+        return 726.0 / 2048.0 * size;
+    default:
+        break;
+    }
+    // Photoshop draws other bullets about as wide as U+2022
+    const QFontMetricsF fm = metrics(run.listMarkerFont, size);
+    return qMin(fm.horizontalAdvance(run.listMarker), fm.horizontalAdvance(QChar(0x2022)));
 }
 
 // List paragraphs: Photoshop indents every line of a list item by the
 // widest marker of its list plus the list gap, from the paragraph start for a
 // top-level list; a nested list starts where the enclosing list's text
 // starts for bullets, one gap after the enclosing marker for numbered lists
-// (the geometry of the Flutter exporter). The marker itself is left out and
-// reported ("list marker"); the item's text is drawn at its indent: per run,
-// the indent in whole px. Empty when the text is no list or the indent is not
-// drawn: only left-aligned horizontal text that is not transformed, warped or
-// on a path, and in paragraph text only one indent for all paragraphs (the
-// box wraps every line at the same width).
-static QList<int> lvglListIndents(const QPsdTextLayerItem *text, bool transformed)
+// (the geometry of the Flutter exporter). Centered text moves right by the
+// same indent. The layout is empty when the text is no list or the indent is
+// not drawn: only left-aligned or, in point text of one indent, centered
+// horizontal text that is not transformed, warped or on a path, and in
+// paragraph text only one indent for all paragraphs (the box wraps every line
+// at the same width).
+static LvglListLayout lvglListLayout(const QPsdTextLayerItem *text, bool transformed)
 {
     const auto runs = text->runs();
     if (runs.isEmpty() || transformed || text->orientation() != Qt::Horizontal || text->isWarped()
@@ -4028,8 +4094,14 @@ static QList<int> lvglListIndents(const QPsdTextLayerItem *text, bool transforme
         return {};
     if (std::none_of(runs.cbegin(), runs.cend(), [](const QPsdTextLayerItem::Run &run) { return run.listId >= 0; }))
         return {};
+    const bool paragraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
+    const auto alignment = [](const QPsdTextLayerItem::Run &run) {
+        return run.alignment & Qt::AlignHorizontal_Mask & ~Qt::AlignAbsolute;
+    };
+    LvglListLayout layout;
+    layout.centered = !paragraph && alignment(runs.first()) == Qt::AlignHCenter;
     for (const auto &run : runs) {
-        if ((run.alignment & Qt::AlignHorizontal_Mask & ~Qt::AlignAbsolute) != Qt::AlignLeft)
+        if (alignment(run) != (layout.centered ? Qt::AlignHCenter : Qt::AlignLeft))
             return {};
     }
     struct Geometry { qreal widest = 0; qreal markerX = 0; qreal textX = 0; bool bullet = false; bool placed = false; };
@@ -4052,15 +4124,127 @@ static QList<int> lvglListIndents(const QPsdTextLayerItem *text, bool transforme
         g.textX = g.markerX + g.widest + run.listGap;
         g.placed = true;
     }
-    QList<int> indents;
-    for (const auto &run : runs)
-        indents.append(run.listId >= 0 ? qRound(lists.value(run.listId).textX) : 0);
-    if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText
+    for (qsizetype i = 0; i < runs.size(); ++i) {
+        const auto &run = runs.at(i);
+        const Geometry g = lists.value(run.listId);
+        layout.indents.append(run.listId >= 0 ? qRound(g.textX) : 0);
+        if (run.listId >= 0 && !run.listMarker.isEmpty())
+            layout.markers.append({ i, g.markerX, g.textX, lvglListMarkerAdvance(run), false });
+    }
+    const auto &indents = layout.indents;
+    if ((paragraph || layout.centered)
         && std::any_of(indents.cbegin(), indents.cend(), [&](int i) { return i != indents.first(); }))
         return {};
     if (std::all_of(indents.cbegin(), indents.cend(), [](int i) { return i == 0; }))
         return {};
-    return indents;
+    return layout;
+}
+
+// The marker of a list item as a run of its own: upright, at its own weight
+// and on the unshifted base line, as QPsdTextItem draws it
+static QPsdTextLayerItem::Run lvglListMarkerRun(const QPsdTextLayerItem::Run &run)
+{
+    QPsdTextLayerItem::Run marker = run;
+    marker.text = run.listMarker;
+    marker.font = run.listBullet ? run.font : run.listMarkerFont;
+    marker.fontCaps = 0;
+    marker.fauxBold = false;
+    marker.fauxItalic = false;
+    marker.underline = false;
+    marker.strikethrough = false;
+    marker.baselineShift = 0;
+    return marker;
+}
+
+static QtPsdGui::BulletShape lvglBulletShape(const QPsdTextLayerItem::Run &run)
+{
+    if (!run.listBullet)
+        return {};
+    const bool bold = run.fauxBold || run.font.bold() || run.originalFontName.contains("Bold"_L1, Qt::CaseInsensitive);
+    return QtPsdGui::bulletShape(run.listMarker.at(0), run.listMarkerFont.pointSizeF(), bold);
+}
+
+bool QPsdExporterLvglPlugin::listMarkerDrawn(const QPsdTextLayerItem *text, qsizetype index) const
+{
+    const auto runs = text->runs();
+    // A line of a span group is not found at run time (<base>_place_marker),
+    // which wrapped and centered lines need
+    if ((text->textType() == QPsdTextLayerItem::TextType::ParagraphText
+         || (runs.first().alignment & Qt::AlignHorizontal_Mask) == Qt::AlignHCenter)
+        && runsNeedSpans(runs))
+        return false;
+    // An item without text has no line
+    QString item;
+    for (qsizetype i = index; i < runs.size() && !item.contains(u'\n'); ++i)
+        item += runs.at(i).text;
+    if (item.section(u'\n', 0, 0).trimmed().isEmpty())
+        return false;
+    const auto &run = runs.at(index);
+    if (lvglBulletShape(run).kind != QtPsdGui::BulletShapeKind::None)
+        return true;
+    // Any other marker is text in the font of the item's text, which has to
+    // have its characters; the built-in Montserrat has those of ASCII
+    if (ttfFace(run.font).isValid()) {
+        QFont font = run.font;
+        font.setPixelSize(qMax(1, qRound(run.font.pointSizeF())));
+        const QRawFont raw = QRawFont::fromFont(font);
+        return std::all_of(run.listMarker.cbegin(), run.listMarker.cend(), [&](QChar c) { return raw.supportsCharacter(c); });
+    }
+    return std::all_of(run.listMarker.cbegin(), run.listMarker.cend(), [](QChar c) {
+        return c.unicode() >= 0x20 && c.unicode() < 0x7f; });
+}
+
+// Photoshop's bullets are small shapes (QtPsdGui::bulletShape) centered in
+// their column: a plain lv_obj, round, square or with a round border. A number
+// or letter is an lv_label in the font of the item's text.
+QPsdExporterLvglPlugin::Element QPsdExporterLvglPlugin::outputListMarker(
+        const QModelIndex &textIndex, const QPsdTextLayerItem::Run &run, qreal x, qreal column, int baseline) const
+{
+    const auto *text = static_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    QColor color = run.color;
+    const qreal alpha = glyphPaint(text, &color) * run.color.alphaF();
+    const QString colorValue = u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0'));
+    const QString opa = QString::number(qRound(alpha * 255));
+
+    Element marker;
+    marker.note = u"list marker"_s;
+    const QtPsdGui::BulletShape shape = lvglBulletShape(run);
+    if (shape.kind != QtPsdGui::BulletShapeKind::None) {
+        const int size = qMax(1, qRound(shape.size));
+        const QPointF center(x + column / 2 + shape.dx, baseline + shape.dy);
+        outputPlainBox(QRect(qRound(center.x() - size / 2.0), qRound(center.y() - size / 2.0), size, size), &marker);
+        marker.attributes.insert("clickable", "false");
+        if (shape.kind != QtPsdGui::BulletShapeKind::Square)
+            marker.attributes.insert("style_radius", "LV_RADIUS_CIRCLE");
+        if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
+            marker.attributes.insert("style_border_width", QString::number(qMax(1, qRound(shape.stroke))));
+            marker.attributes.insert("style_border_color", colorValue);
+            marker.attributes.insert("style_border_opa", opa);
+        } else {
+            marker.attributes.insert("style_bg_color", colorValue);
+            marker.attributes.insert("style_bg_opa", opa);
+        }
+        return marker;
+    }
+
+    const auto markerRun = lvglListMarkerRun(run);
+    const RunFont font = runFont(markerRun);
+    marker.type = "lv_label";
+    marker.attributes.insert("x", QString::number(qRound(x)));
+    marker.attributes.insert("y", QString::number(baseline - (font.metrics.lineHeight - font.metrics.baseLine)));
+    marker.attributes.insert("width", "LV_SIZE_CONTENT"_L1);
+    marker.attributes.insert("height", QString::number(font.metrics.lineHeight));
+    marker.attributes.insert("long_mode", "LV_LABEL_LONG_MODE_CLIP"_L1);
+    marker.attributes.insert("text", run.listMarker);
+    marker.attributes.insert("style_text_color", colorValue);
+    if (alpha < 1.0)
+        marker.attributes.insert("style_text_opa", opa);
+    marker.attributes.insert("style_text_font",
+                             shiftedFont(font.value, 0, false,
+                                         glyphTable(text, markerRun, font, color, flatBackdrop(textIndex))));
+    if (const int space = lvglRunLetterSpace(markerRun, ttfFace(markerRun.font).isValid()); space != 0)
+        marker.attributes.insert("style_text_letter_space", QString::number(space));
+    return marker;
 }
 
 bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *element) const
@@ -4081,10 +4265,12 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
     // (traverseTree) and is exactly its box: no room beside it
     } transformAtEnd { this, text, element, !(hint.interactive && !toSnakeCase(hint.id).isEmpty()) };
 
-    reportTextOmissions(text);
+    LvglListLayout list = lvglListLayout(text, lvglTextTransform(text).drawn);
+    for (auto &marker : list.markers)
+        marker.drawn = listMarkerDrawn(text, marker.run);
+    reportTextOmissions(text, list);
 
-    const QList<int> indents = lvglListIndents(text, lvglTextTransform(text).drawn);
-    if (indents.isEmpty()) {
+    if (list.indents.isEmpty()) {
         if (!outputTextRuns(textIndex, text->runs(), element))
             return false;
         // Warped text: the label's glyphs are placed along the warp at run
@@ -4105,36 +4291,30 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
         }
         return true;
     }
-    if (std::any_of(indents.cbegin(), indents.cend(), [&](int i) { return i != indents.first(); }))
-        return outputTextParts(textIndex, indents, element);
-
-    // One indent for every paragraph: the label or span group starts that
-    // much further right (a paragraph box keeps its right edge)
-    if (!outputTextRuns(textIndex, text->runs(), element))
-        return false;
-    auto &attrs = element->attributes;
-    attrs.insert("x", QString::number(attrs.value("x"_L1).toInt() + indents.first()));
-    bool fixedWidth = false;
-    const int width = attrs.value("width"_L1).toInt(&fixedWidth);
-    if (fixedWidth && text->textType() == QPsdTextLayerItem::TextType::ParagraphText)
-        attrs.insert("width", QString::number(qMax(1, width - indents.first())));
-    return true;
+    return outputTextParts(textIndex, list, element);
 }
 
-// List paragraphs at different indents (nested lists, or plain paragraphs
-// and list items in one text): the layer is a plain lv_obj with one label or
-// span group per run of consecutive paragraphs at one indent, each at its
-// indent and its first baseline where Photoshop's leading puts it
-bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const QList<int> &indents, Element *element) const
+// List paragraphs: the layer is a plain lv_obj with one label or span group
+// per run of consecutive paragraphs at one indent (nested lists, or plain
+// paragraphs and list items in one text, have several), each at its indent and
+// its first baseline where Photoshop's leading puts it, and the markers of the
+// items (outputListMarker) on the lines of that text. Where a line starts is
+// known here for left-aligned point text; LVGL tells it at run time where it
+// wraps or centers the lines (<base>_place_marker).
+bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const LvglListLayout &list, Element *element) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     const auto runs = text->runs();
+    const QList<int> &indents = list.indents;
+    const bool paragraph = text->textType() == QPsdTextLayerItem::TextType::ParagraphText;
+    const QRect rect = computeTextBounds(text);
     const auto leadingOf = [](const QPsdTextLayerItem::Run &run) {
         return run.lineHeight > 0 ? run.lineHeight : run.autoLeading * run.font.pointSizeF();
     };
     const auto isBreak = [](QChar c) { return c == u'\n' || c == u'\r' || c == QChar(0x2029); };
 
     QList<Element> parts;
+    QList<Element> markers;
     qreal baselineOffset = 0; // from the first baseline to the part's first line
     qsizetype start = 0;
     while (start < runs.size()) {
@@ -4146,8 +4326,12 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
         // breaks before its first glyph move it down
         qreal partOffset = baselineOffset;
         bool glyphSeen = false;
+        int breaks = 0;          // in the part so far
+        int breaksBefore = 0;    // before its first glyph
+        QList<int> breaksAt;     // at the start of each run
         for (qsizetype i = start; i < end; ++i) {
             const QString &t = runs.at(i).text;
+            breaksAt.append(breaks);
             for (qsizetype c = 0; c < t.size(); ++c) {
                 if (isBreak(t.at(c))) {
                     if (t.at(c) == u'\r' && c + 1 < t.size() && t.at(c + 1) == u'\n')
@@ -4155,8 +4339,11 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
                     // The next line is the leading of its first run lower
                     const auto &next = c + 1 < t.size() || i + 1 >= runs.size() ? runs.at(i) : runs.at(i + 1);
                     baselineOffset += leadingOf(next);
-                    if (!glyphSeen)
+                    ++breaks;
+                    if (!glyphSeen) {
                         partOffset = baselineOffset;
+                        breaksBefore = breaks;
+                    }
                 } else if (!t.at(c).isSpace()) {
                     glyphSeen = true;
                 }
@@ -4164,14 +4351,52 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
         }
         if (glyphSeen) {
             Element part;
-            if (!outputTextRuns(textIndex, partRuns, &part))
+            QList<int> baselines;
+            if (!outputTextRuns(textIndex, partRuns, &part, &baselines))
                 return false;
             if (!part.type.isEmpty()) {
                 auto &attrs = part.attributes;
                 // The layer's opacity is the container's
                 attrs.remove("style_opa"_L1);
-                attrs.insert("x", QString::number(attrs.value("x"_L1).toInt() + indents.at(start)));
+                // Where the paragraphs start, left of the indent
+                qreal paragraphX = attrs.value("x"_L1).toInt();
+                if (list.centered) {
+                    // The lines are centered on the text origin and moved
+                    // right by the indent; the label is as wide on both sides
+                    const qreal textX = list.markers.isEmpty() ? indents.at(start) : list.markers.first().textX;
+                    const int x = qRound(text->textOrigin().x() + textX) - attrs.value("width"_L1).toInt() / 2;
+                    attrs.insert("x", QString::number(x));
+                    paragraphX = x - textX;
+                } else {
+                    attrs.insert("x", QString::number(qRound(paragraphX) + indents.at(start)));
+                    // A paragraph box keeps its right edge
+                    bool fixedWidth = false;
+                    const int width = attrs.value("width"_L1).toInt(&fixedWidth);
+                    if (fixedWidth && paragraph)
+                        attrs.insert("width", QString::number(qMax(1, width - indents.at(start))));
+                }
                 attrs.insert("y", QString::number(attrs.value("y"_L1).toInt() + qRound(partOffset)));
+                for (const auto &m : list.markers) {
+                    if (!m.drawn || m.run < start || m.run >= end || baselines.isEmpty())
+                        continue;
+                    const bool placed = paragraph || list.centered;
+                    const int line = placed ? 0 : breaksAt.at(m.run - start) - breaksBefore;
+                    Element marker = outputListMarker(textIndex, runs.at(m.run), paragraphX + m.x, m.column,
+                                                      baselines.at(qBound(0, line, int(baselines.size()) - 1))
+                                                          + qRound(partOffset));
+                    if (placed) {
+                        // The item's first character, counted in the label's text
+                        QString before;
+                        for (qsizetype i = start; i < m.run; ++i)
+                            before += runs.at(i).fontCaps == 2 ? runs.at(i).text.toUpper() : runs.at(i).text;
+                        qsizetype blank = 0;
+                        while (blank < before.size() && before.at(blank).isSpace())
+                            ++blank;
+                        marker.attributes.insert("place_marker", QString::number(before.mid(blank).toUcs4().size()));
+                        usesPlaceMarker = true;
+                    }
+                    markers.append(marker);
+                }
                 addSlantRoom(text, partRuns, &part);
                 parts.append(part);
             }
@@ -4179,24 +4404,37 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
         start = end;
     }
 
-    // The container covers the parts: as wide as a centered label's box
-    // (outputText) from the text's left edge, as high as the parts reach. It
-    // clips them: the slant of the first glyphs gets its room.
-    const QRect rect = computeTextBounds(text);
+    // The container covers the parts, which it clips: one as wide as its text
+    // has room for twice the text's box, as a centered label (outputTextRuns).
+    // The slant of the first and last glyphs gets its room, and so does what
+    // LVGL draws beside and below a label's own box (a quarter of its font's
+    // line height) in a paragraph's.
+    const SlantRoom room = slantRoom(runs);
+    const int overhang = paragraph ? runFont(runs.first()).metrics.lineHeight / 4 : 0;
+    int left = rect.x() - room.left;
+    int right = rect.x() + rect.width() * 2;
     int top = rect.y();
     int bottom = rect.y() + rect.height();
     for (const Element &part : std::as_const(parts)) {
+        const int x = part.attributes.value("x"_L1).toInt();
         const int y = part.attributes.value("y"_L1).toInt();
+        bool fixedWidth = false;
+        int width = part.attributes.value("width"_L1).toInt(&fixedWidth);
+        if (!fixedWidth)
+            width = rect.width() * 2;
+        // The markers of centered lines stand left of them
+        left = qMin(left, list.centered ? x - indents.first() - 1 : x);
+        right = qMax(right, x + width + room.right);
         top = qMin(top, y);
         bottom = qMax(bottom, y + part.attributes.value("height"_L1).toInt());
     }
     element->type = "lv_obj";
-    const int left = rect.x() - slantRoom(text->runs()).left;
-    const QRect box(left, top, rect.x() + rect.width() * 2 - left, bottom - top);
+    const QRect box(left, top, right + overhang - left, bottom + overhang - top);
     if (!outputBase(textIndex, element, box))
         return false;
     outputPlainBox(box, element);
-    for (Element &part : parts) {
+    // The text first: <base>_place_marker takes the first child for it
+    for (Element &part : parts + markers) {
         part.attributes.insert("x", QString::number(part.attributes.value("x"_L1).toInt() - left));
         part.attributes.insert("y", QString::number(part.attributes.value("y"_L1).toInt() - top));
         element->children.append(part);
@@ -4204,23 +4442,52 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
     return true;
 }
 
+bool QPsdExporterLvglPlugin::runsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs) const
+{
+    // Runs drawn from different font files (runFont) need a span each, too
+    return lvglRunsNeedSpans(runs, ttfFace(runs.first().font).isValid())
+        || std::any_of(runs.cbegin(), runs.cend(), [&](const QPsdTextLayerItem::Run &run) {
+               return ttfFace(run.font).path != ttfFace(runs.first().font).path;
+           });
+}
+
+qreal QPsdExporterLvglPlugin::glyphPaint(const QPsdTextLayerItem *text, QColor *color) const
+{
+    // With effects, the fill opacity applies to the glyphs only, not to
+    // style_opa (displayOpacity)
+    const qreal fill = computeEffectiveOpacity(text).hasEffects ? qBound(0.0, text->fillOpacity(), 1.0) : 1.0;
+    // A Normal color overlay paints the glyph shapes with its color at its
+    // opacity, over the glyphs at the fill opacity: for one text color that
+    // is one color and one opacity
+    const auto overlay = lvglNormalColorOverlay(text);
+    if (!overlay)
+        return fill;
+    drawn.colorOverlay = true;
+    const QColor c(overlay->nativeColor());
+    const qreal o = qBound(0.0, overlay->opacity(), 1.0);
+    const qreal alpha = o + fill * (1.0 - o);
+    if (alpha > 0) {
+        const auto mix = [&](int t, int v) {
+            return qBound(0, qRound((v * o + t * fill * (1.0 - o)) / alpha), 255);
+        };
+        *color = QColor(mix(color->red(), c.red()), mix(color->green(), c.green()), mix(color->blue(), c.blue()));
+    }
+    return alpha;
+}
+
 bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs,
-                                            Element *element) const
+                                            Element *element, QList<int> *baselines) const
 {
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     if (runs.isEmpty())
         return true;
 
-    // Runs drawn from different font files (runFont) need a span each, too
-    const bool facesDiffer = std::any_of(runs.cbegin(), runs.cend(), [&](const QPsdTextLayerItem::Run &run) {
-        return ttfFace(run.font).path != ttfFace(runs.first().font).path;
-    });
-    if (lvglRunsNeedSpans(runs, ttfFace(runs.first().font).isValid()) || facesDiffer) {
+    if (runsNeedSpans(runs)) {
         element->type = "lv_spangroup";
         const QRect rect = computeTextBounds(text);
         if (!outputBase(textIndex, element, rect))
             return false;
-        outputTextSpans(textIndex, runs, rect, element);
+        outputTextSpans(textIndex, runs, rect, element, baselines);
         return true;
     }
 
@@ -4240,25 +4507,7 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
 
     const auto &firstRun = runs.first();
     QColor color = firstRun.color;
-    // With effects, the fill opacity applies to the glyphs only, not to
-    // style_opa (displayOpacity)
-    const qreal fill = computeEffectiveOpacity(text).hasEffects ? qBound(0.0, text->fillOpacity(), 1.0) : 1.0;
-    qreal textAlpha = fill;
-    // A Normal color overlay paints the glyph shapes with its color at its
-    // opacity, over the glyphs at the fill opacity: for one text color that
-    // is one color and one opacity
-    if (const auto overlay = lvglNormalColorOverlay(text)) {
-        const QColor c(overlay->nativeColor());
-        const qreal o = qBound(0.0, overlay->opacity(), 1.0);
-        textAlpha = o + fill * (1.0 - o);
-        if (textAlpha > 0) {
-            const auto mix = [&](int t, int v) {
-                return qBound(0, qRound((v * o + t * fill * (1.0 - o)) / textAlpha), 255);
-            };
-            color = QColor(mix(color.red(), c.red()), mix(color.green(), c.green()), mix(color.blue(), c.blue()));
-        }
-        drawn.colorOverlay = true;
-    }
+    const qreal textAlpha = glyphPaint(text, &color);
     element->attributes.insert("style_text_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
     if (textAlpha < 1.0)
         element->attributes.insert("style_text_opa", QString::number(qRound(textAlpha * 255)));
@@ -4334,6 +4583,12 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
         element->attributes.insert("height", QString::number(lineCount * (metrics.lineHeight + lineSpace) - lineSpace));
     }
 
+    if (baselines) {
+        const int first = element->attributes.value("y"_L1).toInt() + labelFont.metrics.lineHeight - labelFont.metrics.baseLine;
+        for (qsizetype line = 0; line <= fullText.count(u'\n'); ++line)
+            baselines->append(first + int(line) * (labelFont.metrics.lineHeight + lineSpace));
+    }
+
     // Baseline shift of the runs (one for all, lvglRunsNeedSpans): the
     // label is that much higher (a positive shift is up, as in Photoshop).
     // A transform turns about the unshifted baseline (applyTextTransform),
@@ -4353,7 +4608,7 @@ bool QPsdExporterLvglPlugin::outputTextRuns(const QModelIndex &textIndex, const 
 // its run's color, Montserrat size, letter space and decoration. A span
 // keeps the line breaks of its run: the group does not break between spans.
 void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const QList<QPsdTextLayerItem::Run> &runs,
-                                             const QRect &rect, Element *element) const
+                                             const QRect &rect, Element *element, QList<int> *baselines) const
 {
     const auto *text = static_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     usesSpans = true;
@@ -4388,30 +4643,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
     const auto &firstRun = runs.at(firstIndex);
     const RunFont groupFont = runFont(firstRun);
 
-    // With effects, the fill opacity applies to the glyphs only; a Normal
-    // color overlay paints every glyph with its color over them (see
-    // outputText)
-    const qreal fill = computeEffectiveOpacity(text).hasEffects ? qBound(0.0, text->fillOpacity(), 1.0) : 1.0;
-    qreal textAlpha = fill;
-    const auto overlay = lvglNormalColorOverlay(text);
-    qreal o = 0;
-    QColor overlayColor;
-    if (overlay) {
-        overlayColor = QColor(overlay->nativeColor());
-        o = qBound(0.0, overlay->opacity(), 1.0);
-        textAlpha = o + fill * (1.0 - o);
-        drawn.colorOverlay = true;
-    }
-    const auto glyphColor = [&](QColor color) {
-        if (overlay && textAlpha > 0) {
-            const auto mix = [&](int t, int v) {
-                return qBound(0, qRound((v * o + t * fill * (1.0 - o)) / textAlpha), 255);
-            };
-            color = QColor(mix(color.red(), overlayColor.red()), mix(color.green(), overlayColor.green()),
-                           mix(color.blue(), overlayColor.blue()));
-        }
-        return color;
-    };
+    QColor firstColor = firstRun.color;
+    const qreal textAlpha = glyphPaint(text, &firstColor); // the same for every run
 
     element->attributes.insert("style_text_font", groupFont.value);
     if (textAlpha < 1.0)
@@ -4475,7 +4708,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
         Element span;
         span.type = "lv_span";
         span.attributes.insert("text", piece);
-        const QColor color = glyphColor(run.color);
+        QColor color = run.color;
+        glyphPaint(text, &color);
         span.attributes.insert("style_text_color", u"0x%1"_s.arg(color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
         // A translucent run color: the span's own text opacity replaces
         // the group's
@@ -4541,6 +4775,14 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
             height += line.lineHeight + lineSpace;
         element->attributes.insert("y", QString::number(qRound(text->textOrigin().y()) - lines.first().baselineFromTop));
         element->attributes.insert("height", QString::number(height - lineSpace));
+    }
+
+    if (baselines) {
+        int y = element->attributes.value("y"_L1).toInt();
+        for (const Line &line : std::as_const(lines)) {
+            baselines->append(y + line.baselineFromTop);
+            y += line.lineHeight + lineSpace;
+        }
     }
 
     // The group draws its spans inside its box: shifted glyphs get as much
@@ -5559,6 +5801,15 @@ bool QPsdExporterLvglPlugin::textShadowObjects(const QPsdTextLayerItem *text, co
             e->attributes.insert("style_text_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
         if (e->type == "lv_label"_L1 || e->type == "lv_spangroup"_L1)
             e->attributes.insert("style_text_opa", QString::number(opa));
+        // A bullet (outputListMarker)
+        if (e->attributes.contains("style_bg_color"_L1)) {
+            e->attributes.insert("style_bg_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+            e->attributes.insert("style_bg_opa", QString::number(opa));
+        }
+        if (e->attributes.contains("style_border_color"_L1)) {
+            e->attributes.insert("style_border_color", u"0x%1"_s.arg(s.color.rgb() & 0xFFFFFF, 6, 16, QChar('0')));
+            e->attributes.insert("style_border_opa", QString::number(opa));
+        }
         if (e->attributes.contains("style_text_font"_L1))
             e->attributes.insert("style_text_font", shadowFont(e->attributes.value("style_text_font"_L1)));
         for (Element &child : e->children)
@@ -7383,7 +7634,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
     for (auto it = attrs.constBegin(); it != attrs.constEnd(); ++it) {
         const QString &key = it.key();
         const QString &value = it.value();
-        if (key == "x"_L1 || key == "y"_L1 || key == "width"_L1 || key == "height"_L1 || key == "warp_text"_L1)
+        if (key == "x"_L1 || key == "y"_L1 || key == "width"_L1 || key == "height"_L1 || key == "warp_text"_L1
+            || key == "place_marker"_L1)
             continue;
         if (key == "hidden"_L1) {
             if (value == "true"_L1)
@@ -7516,6 +7768,10 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
     // text and text styles are set
     if (attrs.contains("warp_text"_L1))
         out << ipad << sourceBaseName << "_warp_text(" << var << ", " << attrs.value("warp_text"_L1) << ");\n";
+
+    // The marker of a list item in wrapped or centered text (outputTextParts)
+    if (attrs.contains("place_marker"_L1))
+        out << ipad << sourceBaseName << "_place_marker(" << var << ", " << attrs.value("place_marker"_L1) << ");\n";
 
     // The draw lines of a vector path, or of a vector mask (outputNativeMasks)
     if (!element.vector.isEmpty()) {
@@ -7790,6 +8046,20 @@ static const lv_font_t * )" << n << R"(_shifted_font()" << n << R"(_shifted_font
     return &shifted->font;
 }
 )";
+    }
+    if (usesPlaceMarker) {
+        out << "\n/* Moves a list marker, placed for the top left of the label that is its\n";
+        out << " * parent's first child, to where the label draws its character `letter`: the\n";
+        out << " * start of the marker's item, after LVGL wrapped and aligned the lines */\n";
+        out << "static void " << baseName << "_place_marker(lv_obj_t * marker, uint32_t letter)\n";
+        out << "{\n";
+        out << "    lv_obj_t * label = lv_obj_get_child(lv_obj_get_parent(marker), 0);\n";
+        out << "    lv_point_t pos;\n";
+        out << "    lv_obj_update_layout(label);\n";
+        out << "    lv_label_get_letter_pos(label, letter, &pos);\n";
+        out << "    lv_obj_set_pos(marker, lv_obj_get_style_x(marker, LV_PART_MAIN) + pos.x,\n";
+        out << "                   lv_obj_get_style_y(marker, LV_PART_MAIN) + pos.y);\n";
+        out << "}\n";
     }
     if (usesWarpText) {
         const QString n = baseName;
