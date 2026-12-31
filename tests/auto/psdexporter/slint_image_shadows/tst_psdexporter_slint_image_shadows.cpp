@@ -75,8 +75,7 @@ QVariant shadow(const QByteArray &key, const QColor &color = Qt::black, double c
 }
 
 // A white Screen glow of size 10
-QVariant glow(const QByteArray &key, double range = 100, const QByteArray &source = "SrcE",
-              const QColor &color = Qt::white)
+QVariant glow(const QByteArray &key, double range = 100, const QColor &color = Qt::white)
 {
     return PD::var(PD::descriptor(key, {
         { "enab", true },
@@ -90,7 +89,7 @@ QVariant glow(const QByteArray &key, double range = 100, const QByteArray &sourc
         { "ShdN", PD::unitFloat("#Prc", 0.0) },
         { "TrnS", contour() },
         { "Inpr", PD::unitFloat("#Prc", range) },
-        { "glwS", PD::enumValue("IGSr", source) },
+        { "glwS", PD::enumValue("IGSr", "SrcE") },
     }));
 }
 
@@ -155,9 +154,9 @@ void tst_PsdExporterSlintImageShadows::zoo_data()
     // Comments: the score before the shadows were drawn, then the measured
     // score and channel difference (slint-viewer 1.19.1, FemtoVG). What is left
     // of the difference: the Screen glow over the drop shadow in combined_3,
-    // the 12 pixels at the rounded corners of the stroke in multiple_effects,
-    // the centre glow in inner_glow_center. Where the layer covers the canvas or the glow is
-    // Screen on white, Photoshop shows no effect and neither may the export.
+    // the 12 pixels at the rounded corners of the stroke in multiple_effects.
+    // Where the layer covers the canvas or the glow is Screen on white,
+    // Photoshop shows no effect and neither may the export.
     QTest::newRow("drop_shadow") << u"drop_shadow.psd"_s << 99.50 << 12 << none; // 94.76 -> 100.00, 7
     QTest::newRow("drop_shadow_knockout") << u"drop_shadow_knockout.psd"_s << 99.50 << 8 << none; // 91.62 -> 100.00, 3
     QTest::newRow("drop_shadow_spread") << u"drop_shadow_spread.psd"_s << 99.50 << 2 << none; // 100.00 -> 100.00, 0
@@ -168,8 +167,8 @@ void tst_PsdExporterSlintImageShadows::zoo_data()
     QTest::newRow("combined_3") << u"combined_3.psd"_s << 97.13 << 255 << QStringList { u"Multi Effects: outer glow effect"_s }; // 94.11 -> 97.63, 45
     QTest::newRow("multiple_styled_layers") << u"multiple_styled_layers.psd"_s << 99.50 << 9 << none; // 96.87 -> 100.00, 4
     QTest::newRow("inner_shadow") << u"inner_shadow.psd"_s << 99.50 << 10 << none; // 94.73 -> 100.00, 5
-    QTest::newRow("inner_glow") << u"inner_glow.psd"_s << 99.50 << 36 << none; // 93.40 -> 100.00, 31
-    QTest::newRow("inner_glow_center") << u"inner_glow_center.psd"_s << 14.80 << 255 << QStringList { u"Inner Glow Center: inner glow effect"_s }; // 15.30 -> 15.30, 164
+    QTest::newRow("inner_glow") << u"inner_glow.psd"_s << 99.50 << 36 << QStringList { u"Inner Glow Layer: inner glow effect range"_s }; // 93.40 -> 100.00, 31
+    QTest::newRow("inner_glow_center") << u"inner_glow_center.psd"_s << 99.50 << 8 << none; // 15.30 -> 100.00, 6
     QTest::newRow("outer_glow") << u"outer_glow.psd"_s << 99.50 << 2 << none; // 100.00 -> 100.00, 0
     QTest::newRow("outer_glow_spread") << u"outer_glow_spread.psd"_s << 99.50 << 2 << none; // 100.00 -> 100.00, 0
 }
@@ -214,23 +213,24 @@ void tst_PsdExporterSlintImageShadows::properties()
     Exported e;
     QVERIFY(exportLayers({ PD::pixelLayer(), imageLayer({ { "DrSh", shadow("DrSh", Qt::black, 50) },
                                                           { "IrGl", glow("IrGl", 25) } }) }, &e));
-    QCOMPARE(e.reports, QStringList());
+    QCOMPARE(e.reports, QStringList { u"inner glow effect range"_s });
     QCOMPARE(value(e.slint, u"drop-shadow-color"_s), u"#00000080"_s);
     QCOMPARE(value(e.slint, u"drop-shadow-offset-x"_s), u"0px"_s);
     QCOMPARE(value(e.slint, u"drop-shadow-offset-y"_s), u"10px"_s);
     // Half of the size spreads, the other half blurs: 0.852 * 5
     QCOMPARE(value(e.slint, u"drop-shadow-spread"_s), u"5px"_s);
     QCOMPARE(value(e.slint, u"drop-shadow-blur"_s), u"4.26px"_s);
-    // 10 * (1 - sqrt(0.25)), 0.852 * 10 * 0.25^0.65
+    // 10 * (1 - sqrt(0.25)), 0.8165 * 10 * 0.25^0.65
     QCOMPARE(value(e.slint, u"inner-shadow-color"_s), u"#ffffff80"_s);
     QCOMPARE(value(e.slint, u"inner-shadow-spread"_s), u"5px"_s);
-    QCOMPARE(value(e.slint, u"inner-shadow-blur"_s), u"3.46px"_s);
+    QCOMPARE(value(e.slint, u"inner-shadow-blur"_s), u"3.316px"_s);
     // Behind the image and on top of it
     const auto image = e.slint.lastIndexOf("Image {"_L1);
     QVERIFY(e.slint.indexOf("drop-shadow-color"_L1) < image);
     QVERIFY(e.slint.indexOf("inner-shadow-color"_L1) > image);
 
     // What a box shadow lacks is reported, the shadow stays
+    e = {};
     QVERIFY(exportLayers({ PD::pixelLayer(), imageLayer({ { "DrSh", shadow("DrSh", Qt::black, 0, 50) },
                                                           { "IrSh", shadow("IrSh", Qt::black, 0, 0, 200) } }) }, &e));
     QCOMPARE(e.reports, QStringList({ u"drop shadow effect noise"_s, u"inner shadow effect contour"_s }));
@@ -275,21 +275,18 @@ void tst_PsdExporterSlintImageShadows::alphaShape()
 void tst_PsdExporterSlintImageShadows::screenGlow_data()
 {
     QTest::addColumn<QByteArray>("key");
-    QTest::addColumn<QByteArray>("source");
     QTest::addColumn<bool>("uniform");
     QTest::addColumn<QString>("color"); // empty: reported
     // Screen of yellow over rgb(90, 160, 230) and over rgb(200, 40, 40)
-    QTest::newRow("outer") << "OrGl"_ba << "SrcE"_ba << true << u"#ffffe680"_s;
-    QTest::newRow("outer, two colours below") << "OrGl"_ba << "SrcE"_ba << false << QString();
-    QTest::newRow("inner") << "IrGl"_ba << "SrcE"_ba << true << u"#ffff2880"_s;
-    QTest::newRow("inner, centre source") << "IrGl"_ba << "SrcC"_ba << true << QString();
+    QTest::newRow("outer") << "OrGl"_ba << true << u"#ffffe680"_s;
+    QTest::newRow("outer, two colours below") << "OrGl"_ba << false << QString();
+    QTest::newRow("inner") << "IrGl"_ba << true << u"#ffff2880"_s;
 }
 
 // Slint has no Screen: a glow that is not white needs one known colour below
 void tst_PsdExporterSlintImageShadows::screenGlow()
 {
     QFETCH(QByteArray, key);
-    QFETCH(QByteArray, source);
     QFETCH(bool, uniform);
     QFETCH(QString, color);
 
@@ -300,7 +297,7 @@ void tst_PsdExporterSlintImageShadows::screenGlow()
         background.channels.setChannelData(QPsdChannelInfo::Red, red);
     }
     Exported e;
-    QVERIFY(exportLayers({ background, imageLayer({ { key, glow(key, 100, source, Qt::yellow) } }) }, &e));
+    QVERIFY(exportLayers({ background, imageLayer({ { key, glow(key, 100, Qt::yellow) } }) }, &e));
     const bool inner = key == "IrGl";
     QCOMPARE(value(e.slint, inner ? u"inner-shadow-color"_s : u"drop-shadow-color"_s), color);
     QCOMPARE(e.reports, color.isEmpty()

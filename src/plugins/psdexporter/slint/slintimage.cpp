@@ -430,17 +430,22 @@ struct SlintShadow {
     qreal size = 0;
     qreal spread = 0;       // spread or choke, 0-1
     qreal range = 1;        // glows, 0-1
-    bool drawable = true;   // false: a centre-source or gradient glow
+    bool center = false;    // an inner glow from the centre (centerGlowElement)
+    bool drawable = true;   // false: a gradient glow, a centre glow with omitted attributes
     QStringList omitted;    // attributes a box shadow has no form for
 
     bool inner() const { return effect == SlintEffect::InnerShadow || effect == SlintEffect::InnerGlow; }
-    qreal blur() const { return 2 * 0.426 * size * (1 - spread) * std::pow(range, 0.65); }
+    qreal blur() const
+    {
+        const qreal full = effect == SlintEffect::InnerGlow ? slintTriangleBlur(size) : 2 * 0.426 * size;
+        return full * (1 - spread) * std::pow(range, 0.65);
+    }
     qreal grow() const { return size * spread + size * (1 - spread) * (1 - std::sqrt(range)); }
 };
 
 using SlintDescriptorData = QHash<QByteArray, QVariant>;
 
-static qreal slintEffectNumber(const SlintDescriptorData &data, const QByteArray &key, qreal defaultValue)
+qreal slintEffectNumber(const SlintDescriptorData &data, const QByteArray &key, qreal defaultValue)
 {
     const QVariant v = data.value(key);
     if (v.metaType() == QMetaType::fromType<QPsdUnitFloat>())
@@ -450,8 +455,21 @@ static qreal slintEffectNumber(const SlintDescriptorData &data, const QByteArray
     return ok && std::isfinite(number) ? number : defaultValue;
 }
 
-// Is a contour (TrnS) the linear default
-static bool slintLinearContour(const QVariant &contour)
+std::optional<QColor> slintEffectColor(const QVariant &color)
+{
+    const auto descriptor = color.value<QPsdDescriptor>();
+    const auto data = descriptor.data();
+    if (descriptor.classID() == "Grsc")
+        return QColor::fromHsvF(0, 0, 1 - qBound(0.0, slintEffectNumber(data, "Gry ", 0) / 100, 1.0)).toRgb();
+    if (descriptor.classID() != "RGBC")
+        return std::nullopt;
+    return QColor::fromRgbF(qBound(0.0, slintEffectNumber(data, "Rd  ", 0) / 255, 1.0),
+                            qBound(0.0, slintEffectNumber(data, "Grn ", 0) / 255, 1.0),
+                            qBound(0.0, slintEffectNumber(data, "Bl  ", 0) / 255, 1.0));
+}
+
+// Is a contour (TrnS, MpgS of a satin) the linear default
+bool slintLinearContour(const QVariant &contour)
 {
     const auto points = contour.value<QPsdDescriptor>().data().value("Crv ").toList();
     return std::all_of(points.cbegin(), points.cend(), [](const QVariant &point) {
@@ -493,18 +511,10 @@ static QList<SlintShadow> slintShadows(const QPsdAbstractLayerItem *item, qreal 
                 continue;
             SlintShadow s;
             s.effect = kind.effect;
-            const auto color = data.value("Clr ").value<QPsdDescriptor>();
-            const auto rgb = color.data();
-            s.color = QColor::fromRgbF(qBound(0.0, slintEffectNumber(rgb, "Rd  ", 0) / 255, 1.0),
-                                       qBound(0.0, slintEffectNumber(rgb, "Grn ", 0) / 255, 1.0),
-                                       qBound(0.0, slintEffectNumber(rgb, "Bl  ", 0) / 255, 1.0));
-            const bool gray = color.classID() == "Grsc";
-            if (gray)
-                s.color = QColor::fromHsvF(0, 0, 1 - qBound(0.0, slintEffectNumber(rgb, "Gry ", 0) / 100, 1.0)).toRgb();
-            // A gradient glow has no colour; CMYK and Lab colours need the
-            // document's profile
-            s.drawable = (gray || color.classID() == "RGBC")
-                && data.value("glwS").value<QPsdEnum>().value() != "SrcC";
+            // A gradient glow has no colour
+            const auto color = slintEffectColor(data.value("Clr "));
+            s.color = color.value_or(QColor());
+            s.drawable = color.has_value();
             s.blendMode = QPsdBlend::from(data.value("Md  ").value<QPsdEnum>().value());
             s.opacity = qBound(0.0, slintEffectNumber(data, "Opct", 100) / 100, 1.0);
             s.size = qBound(0.0, slintEffectNumber(data, "blur", 0), 250.0);
@@ -526,6 +536,16 @@ static QList<SlintShadow> slintShadows(const QPsdAbstractLayerItem *item, qreal 
                 s.omitted.append(u"noise"_s);
             if (!slintLinearContour(data.value("TrnS")))
                 s.omitted.append(u"contour"_s);
+            if (s.effect == SlintEffect::InnerGlow) {
+                // Only the plain blur is Photoshop's; the edge glow comes close
+                // with these, the centre glow has no form for them
+                if (s.spread > 0)
+                    s.omitted.append(u"choke"_s);
+                if (s.range < 1)
+                    s.omitted.append(u"range"_s);
+                s.center = data.value("glwS").value<QPsdEnum>().value() == "SrcC";
+                s.drawable = s.drawable && (!s.center || s.omitted.isEmpty());
+            }
             ret.append(s);
         }
     }
@@ -586,6 +606,8 @@ static std::optional<QColor> slintNormalColor(const SlintShadow &s, const std::o
             return QColor::fromRgbF(screen(backdrop->redF(), s.color.redF()),
                                     screen(backdrop->greenF(), s.color.greenF()),
                                     screen(backdrop->blueF(), s.color.blueF()));
+    } else if (s.effect == SlintEffect::InnerGlow && backdrop) {
+        return slintEffectBlend(s.blendMode, *backdrop, s.color);
     }
     return std::nullopt;
 }
@@ -608,7 +630,9 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
     const auto *item = model()->layerItem(imageIndex);
     const auto *gui = model()->guiLayerTreeItemModel();
     const auto shadows = slintShadows(item, gui->globalLightAngle());
-    if (shadows.isEmpty() || !SlintExport::slintLayerEffects(item).contains(shadows.constFirst().effect))
+    const auto effects = SlintExport::slintLayerEffects(item);
+    const bool satinEnabled = effects.contains(SlintEffect::Satin);
+    if (!satinEnabled && (shadows.isEmpty() || !effects.contains(shadows.constFirst().effect)))
         return; // no effects, or all of them switched off
 
     // The effects follow the layer's alpha: it has to be the whole rect. A
@@ -633,11 +657,17 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
     // What an inner effect blends with: the pixels, unless an effect that is
     // drawn between them changes the colour
     std::optional<QColor> inside;
-    const auto effects = SlintExport::slintLayerEffects(item);
     if (rgb && !effects.contains(SlintEffect::ColorOverlay) && !effects.contains(SlintEffect::GradientOverlay)
-        && !effects.contains(SlintEffect::PatternOverlay) && !effects.contains(SlintEffect::Satin)) {
+        && !effects.contains(SlintEffect::PatternOverlay)) {
         inside = slintUniformColor(pixels, pixels.rect());
     }
+    // How far the visible Image lies inside the layer's rect
+    const auto *border = drawn.stroke ? item->border() : nullptr;
+    const qreal inset = border && border->position() == QPsdBorder::Inner ? border->size() : 0;
+    bool satinCorners = false;
+    auto satin = satinEnabled ? satinElement(item, inside, inset, &satinCorners) : std::nullopt;
+    if (satinEnabled)
+        inside.reset();
     // What an outer effect blends with: the first layer below that reaches
     // into the effect's area, if it is an unmodified image of one colour there
     const auto backdrop = [&](const SlintShadow &s) -> std::optional<QColor> {
@@ -684,7 +714,7 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
             undrawn.append(s.effect);
         colors.append(color.value_or(QColor()));
     }
-    if (std::all_of(shadows.cbegin(), shadows.cend(),
+    if (!satin && std::all_of(shadows.cbegin(), shadows.cend(),
                     [&](const SlintShadow &s) { return undrawn.contains(s.effect); })) {
         return;
     }
@@ -701,12 +731,9 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
     image->properties.remove("opacity");
     // An exported id names the whole
     group.id = std::exchange(image->id, QString());
-    const auto *border = element == image ? nullptr : item->border();
     const qreal outset = !border ? 0
         : border->position() == QPsdBorder::Outer ? border->size()
         : border->position() == QPsdBorder::Center ? border->size() / 2.0 : 0;
-    // How far the visible Image lies inside the layer's rect
-    const qreal inset = border && border->position() == QPsdBorder::Inner ? border->size() : 0;
     element->properties.insert("x", slintLength(-outset * horizontalScale));
     element->properties.insert("y", slintLength(-outset * verticalScale));
     // Sizes follow the group, whose size an export hint can make a property
@@ -718,7 +745,22 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
         element->properties.insert("height", u"parent.height"_s);
     }
 
+    // Over the visible Image
+    const auto place = [&](Element *rect) {
+        rect->properties.insert("x", slintLength(inset * horizontalScale));
+        rect->properties.insert("y", slintLength(inset * verticalScale));
+        rect->properties.insert("width", less(u"parent.width"_s, 2 * inset * horizontalScale));
+        rect->properties.insert("height", less(u"parent.height"_s, 2 * inset * verticalScale));
+    };
+
     QList<Element> onTop;
+    if (satin) {
+        drawn.imageEffects.append(SlintEffect::Satin);
+        if (satinCorners)
+            reportUnsupported(item, u"satin effect corners"_s);
+        place(&*satin);
+        onTop.append(*satin);
+    }
     for (qsizetype i = 0; i < shadows.size(); ++i) {
         const SlintShadow &s = shadows.at(i);
         if (undrawn.contains(s.effect))
@@ -730,12 +772,15 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
 
         QColor color = colors.at(i);
         color.setAlphaF(s.opacity);
+        if (s.center) {
+            Element rect = centerGlowElement(color, s.size, inset);
+            place(&rect);
+            onTop.append(rect);
+            continue;
+        }
         Element rect;
         rect.type = "Rectangle";
-        rect.properties.insert("x", slintLength(inset * horizontalScale));
-        rect.properties.insert("y", slintLength(inset * verticalScale));
-        rect.properties.insert("width", less(u"parent.width"_s, 2 * inset * horizontalScale));
-        rect.properties.insert("height", less(u"parent.height"_s, 2 * inset * verticalScale));
+        place(&rect);
         const QString prefix = s.inner() ? u"inner-shadow-"_s : u"drop-shadow-"_s;
         rect.properties.insert(prefix + "color"_L1, colorToSlint(color));
         rect.properties.insert(prefix + "offset-x"_L1, slintLength(s.offset.x() * horizontalScale));
@@ -776,9 +821,9 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
         // The gradient overlay is drawn here or reported by reportOmissions
         name = saveLayerImage(image, LayerImageEffects::OmitInnerEffectsAndGradientOverlayDrawnNatively);
     } else {
-        // The inner glow is drawn by outputImageShadows() or reported by
-        // reportOmissions()
-        name = saveLayerImage(image, LayerImageEffects::OmitEffectsCallerReportsInnerGlow);
+        // The inner glow and the satin are drawn by outputImageShadows() or
+        // reported by reportOmissions()
+        name = saveLayerImage(image, LayerImageEffects::OmitInnerEffectsDrawnNatively);
     }
     if (name.isEmpty())
         return true;
