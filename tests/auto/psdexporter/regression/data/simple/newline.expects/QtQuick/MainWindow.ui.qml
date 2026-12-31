@@ -20,6 +20,7 @@ Item {
             anchors.fill: parent
             color: "#ffeac3c3"
             font.family: "Source Han Sans"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 5
             font.pixelSize: 50
             font.weight: 500
@@ -33,6 +34,7 @@ Item {
         Text {
             color: "#ffeac3c3"
             font.family: "Source Han Sans"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 3
             font.pixelSize: 30
             font.weight: 500
@@ -59,6 +61,7 @@ Item {
                 Text {
                     color: "#ffeac3c3"
                     font.family: "Koz Go Pr6N"
+                    font.hintingPreference: Font.PreferNoHinting
                     font.letterSpacing: 3
                     font.pixelSize: 30
                     renderType: Text.NativeRendering
@@ -70,6 +73,7 @@ Item {
                 Text {
                     color: "#ffeac3c3"
                     font.family: "Koz Go Pr6N"
+                    font.hintingPreference: Font.PreferNoHinting
                     font.letterSpacing: 1.6
                     font.pixelSize: 16
                     renderType: Text.NativeRendering
@@ -81,6 +85,7 @@ Item {
                 Text {
                     color: "#ffeac3c3"
                     font.family: "Koz Go Pr6N"
+                    font.hintingPreference: Font.PreferNoHinting
                     font.letterSpacing: 3
                     font.pixelSize: 30
                     renderType: Text.NativeRendering
@@ -96,6 +101,7 @@ Item {
                 Text {
                     color: "#ffeac3c3"
                     font.family: "Koz Go Pr6N"
+                    font.hintingPreference: Font.PreferNoHinting
                     font.letterSpacing: 3
                     font.pixelSize: 30
                     renderType: Text.NativeRendering
@@ -107,6 +113,7 @@ Item {
                 Text {
                     color: "#ffeac3c3"
                     font.family: "Source Han Sans"
+                    font.hintingPreference: Font.PreferNoHinting
                     font.letterSpacing: 1.8
                     font.pixelSize: 18
                     font.weight: 500
@@ -121,6 +128,7 @@ Item {
         Text {
             color: "#ffeac3c3"
             font.family: "Koz Go Pr6N"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 3
             font.pixelSize: 30
             height: 102
@@ -139,6 +147,7 @@ Item {
         Text {
             color: "#ffeac3c3"
             font.family: "Koz Go Pr6N"
+            font.hintingPreference: Font.PreferNoHinting
             font.letterSpacing: 2.39063
             font.pixelSize: 24
             height: 116

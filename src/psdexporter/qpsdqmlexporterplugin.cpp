@@ -2421,6 +2421,15 @@ bool isRigidRotation(const QTransform &m)
         && qAbs(m.m11() * m.m21() + m.m12() * m.m22()) < eps && m.m11() * m.m22() - m.m12() * m.m21() > 0;
 }
 
+// The font as the exported Text draws it: without hinting
+// (useGrayscaleTextAntialiasing()), so advances measured with it are the
+// drawn ones
+QFont unhinted(QFont font)
+{
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
+}
+
 // Font metrics of a run at the pixel size the Text gets, in whole pixels.
 // Hinted font engines (FreeType with fontconfig on Linux) round the ascent
 // and descent up to whole pixels; unhinted ones (FreeType on macOS) report
@@ -2428,7 +2437,7 @@ bool isRigidRotation(const QTransform &m)
 // depend on the engine.
 struct RunMetrics
 {
-    explicit RunMetrics(const QFont &font) : fm(font) {}
+    explicit RunMetrics(const QFont &font) : fm(unhinted(font)) {}
     qreal ascent() const { return std::ceil(fm.ascent() - 1.0 / 64); }
     qreal descent() const { return std::ceil(fm.descent() - 1.0 / 64); }
     qreal lineSpacing() const { return std::round(fm.lineSpacing()); }
@@ -2552,7 +2561,7 @@ QFont listMarkerPixelFont(const QPsdTextLayerItem::Run &run)
 {
     QFont font = run.listMarkerFont;
     font.setPixelSize(std::max(1, qRound(run.listMarkerFont.pointSizeF())));
-    return font;
+    return unhinted(font);
 }
 
 // Width of the marker of a list item run. Bullets are drawn about as wide
@@ -2630,6 +2639,20 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     // them, so the glyphs are reported there.
     if (!supportsFontFamily() && hasEmoji(text))
         reportUnsupported(textLayer, u"emoji glyphs"_s);
+
+    // A Text has no anti-aliasing methods, so Strong is reported. None is
+    // not mapped to antialiasing: false but reported too: the glyph
+    // cache of Qt Quick's GPU renderer places a 1-bit glyph by the floor of
+    // its left bearing though its bitmap starts at the rounded one, which
+    // moves some letters (N, o, A, but not h or r) a pixel left. No position
+    // of the Text corrects that, so anti-aliased glyphs are closer.
+    if (supportsFontFamily()) {
+        const auto method = text->antiAliasMethod();
+        if (method == QPsdTextLayerItem::AntiAliasMethod::None)
+            reportUnsupported(textLayer, u"anti-aliasing None"_s);
+        else if (method == QPsdTextLayerItem::AntiAliasMethod::Strong)
+            reportUnsupported(textLayer, u"anti-aliasing Strong"_s);
+    }
 
     const bool translatable = model()->layerHint(textIndex).properties.contains("translatable"_L1);
     auto formatText = [translatable](const QString &literal) {
@@ -2951,7 +2974,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 // The box of computeTextBounds(), for the scaled font
                 QFont scaledFont = run.font;
                 scaledFont.setPixelSize(qRound(run.font.pointSizeF()));
-                const QFontMetrics sfm(scaledFont);
+                const QFontMetrics sfm(unhinted(scaledFont));
                 rect = QRectF(rect.x(), text->textOrigin().y() - sfm.ascent(), rect.width(),
                               lineCount > 1 ? fm.ascent() + fm.descent() + (lineCount - 1) * leading
                                             : sfm.height());
@@ -7393,6 +7416,10 @@ void useGrayscaleTextAntialiasing(QPsdQmlExporterPlugin::Element *element)
         element->properties.insert("style", "Text.Raised"_L1);
         element->properties.insert("styleColor", "\"transparent\""_L1);
     }
+    // Photoshop does not hint its glyphs: hinting changes their shapes and
+    // advances
+    if (element->type == "Text"_L1)
+        element->properties.insert("font.hintingPreference", "Font.PreferNoHinting"_L1);
     for (auto &child : element->children)
         useGrayscaleTextAntialiasing(&child);
     for (auto &layer : element->layers)

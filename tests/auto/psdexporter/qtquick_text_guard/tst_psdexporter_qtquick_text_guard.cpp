@@ -43,7 +43,9 @@
 // list rows were put on Photoshop's pixels: a and b are the scores without
 // that tolerance before and after (<exporter>_strict_scores.tsv of
 // scripts/measure_exporter_similarity.sh). The placement itself is guarded by
-// tst_psdexporter_qtquick_text_placement.
+// tst_psdexporter_qtquick_text_placement. Those marked "unhinted, strict
+// a -> b" were lowered in the same way when the exporter turned hinting off
+// (tst_psdexporter_qtquick_text_hinting).
 class tst_QtQuickTextGuard : public QObject
 {
     Q_OBJECT
@@ -77,7 +79,7 @@ static const Row rows[] = {
     {"text/align_justify.psd", 98.7},
     {"text/align_left.psd", 93.3},
     {"text/align_right.psd", 91.7},
-    {"text/all_caps.psd", 95.7},
+    {"text/all_caps.psd", 94.9}, // was 95.7; unhinted, strict 71.42 -> 76.80
     {"text/anti_alias_crisp.psd", 94.8},
     {"text/anti_alias_none.psd", 98.9},
     {"text/anti_alias_sharp.psd", 93.6},
@@ -131,11 +133,11 @@ static const Row rows[] = {
     {"text/rotated.psd", 97.5},
     {"text/single_text_layer.psd", 93},
     {"text/small_caps.psd", 94.5},
-    {"text/small_font.psd", 97.4},
+    {"text/small_font.psd", 95.4}, // was 97.4; unhinted, strict 57.45 -> 69.94
     {"text/strikethrough.psd", 96.6},
-    {"text/tracking.psd", 95.5},
+    {"text/tracking.psd", 94.5}, // was 95.5; unhinted, strict 68.42 -> 81.86
     {"text/underline.psd", 94.2},
-    {"text/vertical.psd", 94.7},
+    {"text/vertical.psd", 93.8}, // was 94.7; unhinted, strict 50.11 -> 54.78
     {"text/vertical_scale.psd", 95.4},
     {"text/white_on_black.psd", 98.9},
     {"text/with_color.psd", 99},
