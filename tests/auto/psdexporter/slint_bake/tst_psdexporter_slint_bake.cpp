@@ -318,7 +318,8 @@ void tst_PsdExporterSlintBake::adjustmentEmitsNothing()
 }
 
 // The diamond gradient has no Slint brush: the shape stays a Rectangle at
-// its place without a fill, and no image is drawn for it
+// its place, filled by one linear gradient per quadrant, and no image is drawn
+// for it (scored in tst_psdexporter_slint_diamond)
 void tst_PsdExporterSlintBake::diamondGradientShapeKeepsRectangle()
 {
     QString error;
@@ -328,12 +329,13 @@ void tst_PsdExporterSlintBake::diamondGradientShapeKeepsRectangle()
     QTemporaryDir dir;
     Exported exported;
     QVERIFY(exportTo(doc->model, dir, &exported));
-    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::GradientShapeLayerName), u"diamond gradient fill"_s } }));
+    QCOMPARE(exported.reports, QList<Attribute>());
     QCOMPARE(exported.images.size(), 1); // the pixel layer
     QCOMPARE(exported.slint.count(QRegularExpression(u"\\bImage \\{"_s)), 1);
-    // A Rectangle at the shape's place, without any fill
+    // A Rectangle at the shape's place
     QVERIFY2(exported.slint.contains("Rectangle {"_L1), qPrintable(exported.slint));
-    QVERIFY2(!exported.slint.contains("background:"_L1), qPrintable(exported.slint));
+    QCOMPARE(exported.slint.count("background: @linear-gradient("_L1), 4);
+    QCOMPARE(exported.slint.count("background:"_L1), 4);
     QVERIFY2(exported.slint.contains(u"x: %1px;"_s.arg(PF::GradientShapeRect.x())), qPrintable(exported.slint));
     QVERIFY2(exported.slint.contains(u"width: %1px;"_s.arg(PF::GradientShapeRect.width())), qPrintable(exported.slint));
 }

@@ -3,7 +3,127 @@
 
 #include "slintexporter_p.h"
 
+#include <QtCore/QtMath>
+#include <QtGui/QPolygonF>
+#include <algorithm>
+#include <cmath>
+
 QT_BEGIN_NAMESPACE
+
+namespace SlintExport {
+
+// The diamond is the same after a quarter turn
+static bool slintIsQuarterTurn(qreal degrees)
+{
+    return std::abs(std::remainder(degrees, 90.0)) < 1e-6;
+}
+
+// A diamond gradient fill that outputDiamondFill() draws
+static bool slintDrawsDiamond(const QPsdShapeLayerItem *shape)
+{
+    if (shape->brush().style() != Qt::TexturePattern)
+        return false;
+    const auto fill = shape->fillGradient();
+    if (fill.type != "Dmnd" || fill.lut.isEmpty() || !(fill.extent > 0))
+        return false;
+    switch (shape->pathInfo().type) {
+    case QPsdAbstractLayerItem::PathInfo::Rectangle:
+    case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+    case QPsdAbstractLayerItem::PathInfo::None:
+        break;
+    default:
+        return false;
+    }
+    // The slanted edges of turned quadrants are anti-aliased: without a seam
+    // only when they overlap, which shows through translucent colours
+    return slintIsQuarterTurn(fill.angle)
+        || std::all_of(fill.lut.cbegin(), fill.lut.cend(), [](QRgb c) { return qAlpha(c) == 255; });
+}
+
+// Appends the positions between the entries from and to of lut that linear
+// interpolation needs to stay within one level of it
+static void slintRampPositions(const QList<QRgb> &lut, qsizetype from, qsizetype to, QList<qreal> *positions)
+{
+    qreal worst = 1;
+    qsizetype split = -1;
+    const QRgb a = lut.at(from);
+    const QRgb b = lut.at(to);
+    for (qsizetype i = from + 1; i < to; ++i) {
+        const qreal f = qreal(i - from) / (to - from);
+        const QRgb c = lut.at(i);
+        const auto off = [f](int c0, int c1, int value) { return std::abs(c0 + (c1 - c0) * f - value); };
+        const qreal d = qMax(qMax(off(qRed(a), qRed(b), qRed(c)), off(qGreen(a), qGreen(b), qGreen(c))),
+                             qMax(off(qBlue(a), qBlue(b), qBlue(c)), off(qAlpha(a), qAlpha(b), qAlpha(c))));
+        if (d > worst) {
+            worst = d;
+            split = i;
+        }
+    }
+    // Whether translucent colours are mixed premultiplied is up to the
+    // renderer: short steps make no difference
+    if (split < 0 && qAlpha(a) != qAlpha(b) && to - from > lut.size() / 64)
+        split = (from + to) / 2;
+    if (split < 0)
+        return;
+    slintRampPositions(lut, from, split, positions);
+    positions->append(qreal(split) / (lut.size() - 1));
+    slintRampPositions(lut, split, to, positions);
+}
+
+// The stops of a @linear-gradient whose line runs from position t0 to
+// position t1 (t0 < t1) of the sampled gradient, which pads outside 0..1
+static QString slintRampStops(const QPsdShapeLayerItem::FillGradient &fill, qreal t0, qreal t1)
+{
+    const auto &lut = fill.lut;
+    const qsizetype last = lut.size() - 1;
+    const auto colorAt = [&](qreal t) {
+        return colorToSlint(QColor::fromRgba(lut.at(qRound64(qBound<qreal>(0, t, 1) * last))));
+    };
+    QStringList stops;
+    const auto add = [&](qreal t, qreal colorT) {
+        stops.append(colorAt(colorT) + " "_L1 + slintPathNumber((t - t0) / (t1 - t0) * 100) + "%"_L1);
+    };
+    QList<qreal> positions;
+    if (fill.stripes) {
+        positions = fill.breaks;
+        std::sort(positions.begin(), positions.end());
+    } else {
+        positions.append(0);
+        if (last > 0)
+            slintRampPositions(lut, 0, last, &positions);
+        positions.append(1);
+    }
+    const qreal step = fill.stripes && last > 0 ? 1.0 / last : 0;
+    add(t0, t0);
+    for (qreal t : std::as_const(positions)) {
+        if (t <= t0 || t >= t1)
+            continue;
+        if (fill.stripes)
+            add(t, t - step); // a hard edge: both colours at one position
+        add(t, t + step);
+    }
+    add(t1, t1);
+    return stops.join(", "_L1);
+}
+
+// The part of polygon where normal . p >= offset
+static QPolygonF slintHalfPlane(const QPolygonF &polygon, const QPointF &normal, qreal offset)
+{
+    QPolygonF ret;
+    for (qsizetype i = 0; i < polygon.size(); ++i) {
+        const QPointF a = polygon.at(i);
+        const QPointF b = polygon.at((i + 1) % polygon.size());
+        const qreal da = QPointF::dotProduct(normal, a) - offset;
+        const qreal db = QPointF::dotProduct(normal, b) - offset;
+        if (da >= 0)
+            ret.append(a);
+        if ((da >= 0) != (db >= 0))
+            ret.append(a + (b - a) * (da / (da - db)));
+    }
+    return ret;
+}
+
+} // namespace SlintExport
 
 using namespace SlintExport;
 
@@ -12,7 +132,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(model()->layerItem(shapeIndex));
     const auto path = shape->pathInfo();
 
-    // Slint has no texture brush, no gradient beyond linear/radial/conical,
+    // Slint has no texture brush (a diamond gradient is drawn as four linear
+    // ones, outputDiamondFill), no gradient beyond linear/radial/conical,
     // no gradient or pattern stroke and no mask on a vector element: the shape stays native, those attributes are left out
     // and reported
     reportShapeOmissions(shape);
@@ -59,6 +180,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             element2.properties.insert("border-radius",
                 slintLength(qMin(path.radius * horizontalScale, maxRadius)));
         }
+        if (!g && slintDrawsDiamond(shape))
+            outputDiamondFill(shape, &element2);
         if (!filled || base != "Rectangle") {
             element->children.append(element2);
         } else {
@@ -155,14 +278,148 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         } else if (shape->brush().style() == Qt::SolidPattern) {
             element2.properties.insert("background", colorToSlint(shape->brush().color()));
         }
-        // No gradient and no solid colour (a pattern fill, a diamond
-        // gradient or no fill at all): the rectangle stays without a fill
+        // No gradient and no solid colour (a pattern fill or no fill at all):
+        // the rectangle stays without a fill
+        if (!g && slintDrawsDiamond(shape)) {
+            outputDiamondFill(shape, &element2);
+            // The place and the opacity are those of the outer element
+            element2.properties.insert("x", "0px");
+            element2.properties.insert("y", "0px");
+            element2.properties.remove("opacity");
+        }
         element->children.append(element2);
         break; }
     default:
         break;
     }
     return true;
+}
+
+// Photoshop's diamond has the position t = (|u| + |v|) / extent, with u and v
+// the distances from the centre along the gradient's turned axes. It samples
+// at the integer pixel coordinates, half a pixel off the pixel centres (the
+// Image Data of psd-zoo fill/gradient_diamond.psd and
+// gradient_interp_perceptual_diamond.psd is exactly symmetric around pixel
+// (100, 100)). Inside a quadrant of the axes t is linear, so that each one is
+// a @linear-gradient. Slint lays its line through the centre of the bounding
+// box of the Rectangle or Path, |w sin a| + |h cos a| long.
+void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const
+{
+    const auto path = shape->pathInfo();
+    const auto fill = shape->fillGradient();
+    const QSizeF scale(horizontalScale, verticalScale);
+    const auto scaled = [&](const QPointF &p) { return QPointF(p.x() * scale.width(), p.y() * scale.height()); };
+
+    // The filled rectangle, relative to the layer's rect
+    const QRectF rect = path.type == QPsdAbstractLayerItem::PathInfo::None
+        ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
+    const QRectF area(0, 0, rect.width() * scale.width(), rect.height() * scale.height());
+    if (area.isEmpty())
+        return;
+
+    Element *parent = element;
+    Element content;
+    const bool hasBorder = element->properties.contains("border-width");
+    if (hasBorder) {
+        // The element is the outline of the stroke, which lies on the fill
+        const QRectF outline = adjustRectForStroke(rect, shape->strokeAlignment(),
+                                                   slintStrokeWidth(shape->pen(), unitScale, true));
+        const QPointF offset = scaled(rect.topLeft() - outline.topLeft());
+        content.type = "Rectangle";
+        content.properties.insert("x", slintLength(offset.x()));
+        content.properties.insert("y", slintLength(offset.y()));
+        content.properties.insert("width", slintLength(area.width()));
+        content.properties.insert("height", slintLength(area.height()));
+        if (element->properties.contains("border-radius"))
+            content.properties.insert("border-radius", element->properties.value("border-radius"));
+        parent = &content;
+    }
+    if (parent->properties.contains("border-radius"))
+        parent->properties.insert("clip", true);
+
+    const QPointF center = scaled(fill.center + QPointF(0.5, 0.5) - rect.topLeft());
+    const bool upright = slintIsQuarterTurn(fill.angle);
+    const qreal angle = upright ? 0 : qDegreesToRadians(fill.angle);
+    // u and v per pixel of the export
+    const QPointF u(std::cos(angle) / scale.width(), -std::sin(angle) / scale.height());
+    const QPointF v(std::sin(angle) / scale.width(), std::cos(angle) / scale.height());
+
+    // Upright quadrants meet between two pixels: those whose centre is left of
+    // (above) the gradient's belong to the left (top) ones
+    const QPointF origin = scaled(QPointF(shape->rect().topLeft()) + rect.topLeft());
+    const auto edge = [](qreal origin, qreal center, qreal size) {
+        return qBound<qreal>(0, std::ceil(origin + center - 0.5 - 1e-3) - origin, size);
+    };
+    const QPointF split(edge(origin.x(), center.x(), area.width()), edge(origin.y(), center.y(), area.height()));
+
+    for (int sv : { -1, 1 }) {
+        for (int su : { -1, 1 }) {
+            QPolygonF polygon;
+            if (upright) {
+                polygon = QRectF(QPointF(su < 0 ? 0 : split.x(), sv < 0 ? 0 : split.y()),
+                                 QPointF(su < 0 ? split.x() : area.width(), sv < 0 ? split.y() : area.height()));
+            } else {
+                // One pixel further below the quadrants that are drawn later
+                const auto cut = [&](const QPointF &axis, int sign) {
+                    const QPointF n = axis * sign / std::hypot(axis.x(), axis.y());
+                    polygon = slintHalfPlane(polygon, n, QPointF::dotProduct(n, center) - (sign < 0 ? 1 : 0));
+                };
+                polygon = QPolygonF({ area.topLeft(), area.topRight(), area.bottomRight(), area.bottomLeft() });
+                cut(u, su);
+                cut(v, sv);
+            }
+            const QRectF box = polygon.boundingRect();
+            if (box.width() < 0.01 || box.height() < 0.01)
+                continue;
+
+            // The change of t per pixel, and along the line of the gradient
+            const QPointF slope = (u * su + v * sv) / fill.extent;
+            const qreal steepness = std::hypot(slope.x(), slope.y());
+            const QPointF direction = slope / steepness;
+            const qreal length = std::abs(box.width() * direction.x()) + std::abs(box.height() * direction.y());
+            const qreal middle = QPointF::dotProduct(slope, box.center() - center);
+            const qreal half = length * steepness / 2;
+            qreal degrees = qRadiansToDegrees(std::atan2(direction.x(), -direction.y()));
+            if (degrees < 0)
+                degrees += 360;
+            const QString brush = u"@linear-gradient(%1deg, %2)"_s
+                .arg(slintPathNumber(degrees), slintRampStops(fill, middle - half, middle + half));
+
+            Element quadrant;
+            quadrant.properties.insert("x", slintLength(box.x()));
+            quadrant.properties.insert("y", slintLength(box.y()));
+            quadrant.properties.insert("width", slintLength(box.width()));
+            quadrant.properties.insert("height", slintLength(box.height()));
+            if (upright) {
+                quadrant.type = "Rectangle";
+                quadrant.properties.insert("background", brush);
+            } else {
+                quadrant.type = "Path";
+                quadrant.properties.insert("fill", brush);
+                for (qsizetype i = 0; i < polygon.size(); ++i) {
+                    Element point;
+                    point.type = i == 0 ? u"MoveTo"_s : u"LineTo"_s;
+                    point.properties.insert("x", slintPathNumber(polygon.at(i).x() - box.x()));
+                    point.properties.insert("y", slintPathNumber(polygon.at(i).y() - box.y()));
+                    quadrant.children.append(point);
+                }
+            }
+            parent->children.append(quadrant);
+        }
+    }
+
+    if (hasBorder) {
+        element->children.append(content);
+        Element border;
+        border.type = "Rectangle";
+        border.properties.insert("width", "100%");
+        border.properties.insert("height", "100%");
+        for (const auto &key : { "border-width"_L1, "border-color"_L1 })
+            border.properties.insert(key, element->properties.take(key));
+        if (element->properties.contains("border-radius"))
+            border.properties.insert("border-radius", element->properties.value("border-radius"));
+        element->children.append(border);
+    }
 }
 
 // Reports the fill, stroke and mask attributes of a shape layer that
@@ -189,7 +446,8 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
             reportUnsupported(shape, gradientName(g));
     } else if (shape->brush().style() == Qt::TexturePattern) {
         // Only the diamond gradient is sampled into a texture brush
-        reportUnsupported(shape, u"diamond gradient fill"_s);
+        if (!slintDrawsDiamond(shape))
+            reportUnsupported(shape, u"diamond gradient fill"_s);
     } else if (shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty()) {
         reportUnsupported(shape, u"pattern fill"_s);
     }

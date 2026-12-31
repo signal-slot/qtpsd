@@ -107,12 +107,9 @@ void tst_PsdExporterPolicySlint::keptAndReported_data()
                       { { "lyid", layerId(PF::FeatureLayerId) } }, QPsdBlend::Normal, 128)),
         PF::DissolveLayerName, "blend mode Dissolve");
 
-    // Shape fills Slint has no native gradient for
+    // (A diamond gradient fill of a rectangle is drawn natively, see
+    // tst_psdexporter_slint_diamond.)
     QString e;
-    const QString baseShape = writeCase(d, u"shape_base.psd"_s,
-        shape(PF::GradientShapeLayerName, {}, solidFill()));
-    row("diamond gradient fill", PF::writeGradientShape(d, PF::GradientKind::Diamond, &e),
-        baseShape, PF::GradientShapeLayerName, "diamond gradient fill");
 
     // Outer glow on a shape
     row("outer glow", writeCase(d, u"glow.psd"_s,
