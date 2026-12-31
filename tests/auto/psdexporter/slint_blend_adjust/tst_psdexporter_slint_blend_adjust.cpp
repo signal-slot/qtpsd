@@ -319,10 +319,14 @@ QList<Case> cases()
         { u"colorize: #5a6400;"_s });
 
     // ---- What lies between
+    // The backdrop is the inverted colour, 165 95 25
     ret.append({ "adjustment beneath", { background(), invert(true), flat("Orange", inner, orange, B::Multiply) },
+                 {}, { u"colorize: #a55f19;"_s, u"colorize: #a53c00;"_s }, {}, false, {} });
+    // The Invert is not drawn over the colours, so what it gives is unknown
+    ret.append({ "adjustment beneath, not drawn", { varied(), invert(true), flat("Orange", inner, orange, B::Multiply) },
                  { u"Invert: adjustment layer Invert"_s, u"Orange: blend mode Multiply"_s }, {}, { u"colorize"_s }, false, {} });
     ret.append({ "hidden adjustment beneath", { background(), invert(false), flat("Orange", inner, orange, B::Multiply) },
-                 { u"Invert: adjustment layer Invert"_s }, { u"colorize: #5a6400;"_s }, {}, false, {} });
+                 {}, { u"colorize: #5a6400;"_s }, {}, false, {} });
     ret.append({ "effect beneath", { background(), flat("Framed", QRect(0, 0, 20, 20), orange, B::Normal, 255,
                      { { "lfx2", PD::effects({ { "FrFX", PD::stroke(Qt::red, 4.0) } }) } }),
                                      flat("Orange", inner, orange, B::Multiply) },
@@ -359,7 +363,7 @@ QList<Case> cases()
                      flat("Glass", QRect(60, 60, 20, 20), Qt::white, B::Normal, 128) }) },
                  { u"Blended: group blend mode Difference"_s }, {}, { u"colorize"_s }, false, {} });
     ret.append({ "group with an adjustment", { background(), group("Blended", B::Multiply, { flat("Orange", inner, orange), invert(true) }) },
-                 { u"Blended: group blend mode Multiply"_s, u"Invert: adjustment layer Invert"_s }, {}, { u"colorize"_s }, false, {} });
+                 { u"Blended: group blend mode Multiply"_s }, { u"colorize: #005fff;"_s }, {}, false, {} });
     ret.append({ "group over several colours", { varied(), group("Blended", B::Multiply, { flat("Orange", inner, orange) }) },
                  { u"Blended: group blend mode Multiply"_s }, {}, { u"colorize"_s }, false, {} });
 
