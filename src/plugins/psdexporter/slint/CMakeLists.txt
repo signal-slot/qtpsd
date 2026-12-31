@@ -6,6 +6,7 @@ qt_internal_add_plugin(QPsdExporterSlintPlugin
     PLUGIN_TYPE psdexporter
     SOURCES
         slint.cpp
+        slintadjust.cpp
         slintblend.cpp
         slinteffects.cpp
         slintexporter_p.h

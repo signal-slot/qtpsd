@@ -219,7 +219,6 @@ void tst_PsdExporterSlintSilent::initTestCase()
         { u"effects_shape"_s, PF::writeEffectsShape(dir, &error) },
         { u"text_stroke"_s, PF::writeTextStroke(dir, &error) },
         { u"dissolve"_s, PF::writeDissolve(dir, &error) },
-        { u"levels"_s, PF::writeAdjustment(dir, &error) },
         { u"faded_shape"_s, writeFadedShape(dir, &error) },
         { u"decorated_text"_s, writeDecoratedText(dir, &error) },
         { u"framed_pixel"_s, writeFramedPixel(dir, &error) },
@@ -261,9 +260,9 @@ void tst_PsdExporterSlintSilent::reported_data()
                                  << text << QStringList { u"stroke effect"_s } << policyText;
     QTest::newRow("dissolve") << u"dissolve"_s << QString::fromLatin1(PF::DissolveLayerName)
                               << image << QStringList { u"blend mode Dissolve"_s } << u"Image {"_s;
-    // An adjustment layer has no element of its own
-    QTest::newRow("levels") << u"levels"_s << QString::fromLatin1(PF::LevelsLayerName)
-                            << adjustment << QStringList { u"adjustment layer Levels"_s } << QString();
+    // An adjustment that is not drawn has no element of its own
+    QTest::newRow("grain") << u"adjustment/grain.psd"_s << u"Grain 1"_s
+                           << adjustment << QStringList { u"adjustment layer Grain"_s } << QString();
 
     // Variants: attributes that used to be left out without a report
     QTest::newRow("faded_shape") << u"faded_shape"_s << QString::fromLatin1(FadedShapeLayerName)

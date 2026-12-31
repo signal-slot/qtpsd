@@ -21,8 +21,8 @@ namespace PF = PolicyFixtures;
 // is reported (QPsdExporterPlugin::unsupportedAttributes() and
 // unsupported_attributes.txt), and nothing is baked: no <name>_baked.png, no
 // merged.png for a layered document, and no image for anything but the image
-// layers. An adjustment layer has no element of its own: it is reported and
-// emits nothing.
+// layers. An adjustment layer has no element of its own: the layers beneath it
+// are written in the adjusted colours, or it is reported.
 //
 // Inputs: psd-zoo files and the PsdWriter fixtures of ../shared/policyfixtures.h.
 // No pixel is compared: these tests check what is kept, reported and written.
@@ -97,7 +97,7 @@ private slots:
     void zoo();
     void multiplyKeepsImageLayer();
     void dissolveKeepsImageLayer();
-    void adjustmentEmitsNothing();
+    void adjustmentRecoloursLayer();
     void diamondGradientShapeKeepsRectangle();
     void angleGradientStaysNative();
     void effectsShapeKeepsRectangle();
@@ -165,14 +165,18 @@ void tst_PsdExporterSlintBake::zoo_data()
             << (QByteArrayView(file) == "dissolve" ? u"blend mode %1"_s.arg(QLatin1StringView(name)) : QString());
     }
     const std::pair<const char *, const char *> adjustments[] = {
-        { "invert", "Invert" }, { "threshold", "Threshold" }, { "exposure", "Exposure" },
-        { "black_white", "Black & White" }, { "brightness_legacy", "Brightness/Contrast" },
-        { "posterize", "Posterize" }, { "levels_perchannel", "Levels" },
-        { "brightness", "Brightness/Contrast" }, { "gradient_map_custom", "Gradient Map" },
+        // Drawn in the colours of the layers beneath
+        // (tst_psdexporter_slint_adjustments)
+        { "invert", "" }, { "threshold", "" }, { "exposure", "" }, { "brightness_legacy", "" },
+        { "posterize", "" }, { "levels_perchannel", "" }, { "gradient_map_custom", "" },
+        // Also drawn, but only close to Photoshop
+        { "black_white", "Black & White" }, { "brightness", "Brightness/Contrast" },
+        { "grain", "Grain" },
     };
     for (const auto &[file, name] : adjustments) {
         const QString path = u"adjustment/%1.psd"_s.arg(QLatin1StringView(file));
-        QTest::newRow(qPrintable(path)) << path << u"adjustment layer %1"_s.arg(QLatin1StringView(name));
+        QTest::newRow(qPrintable(path)) << path
+            << (*name ? u"adjustment layer %1"_s.arg(QLatin1StringView(name)) : QString());
     }
     QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"clipping mask"_s;
     QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
@@ -300,8 +304,9 @@ void tst_PsdExporterSlintBake::dissolveKeepsImageLayer()
     QCOMPARE(exported.images.size(), 2);
 }
 
-// An adjustment layer is reported and emits nothing: no element, no image
-void tst_PsdExporterSlintBake::adjustmentEmitsNothing()
+// An adjustment layer over one colour changes the colour of the layer's element
+// and emits nothing of its own: no element, no image
+void tst_PsdExporterSlintBake::adjustmentRecoloursLayer()
 {
     QString error;
     const QString path = PF::writeAdjustment(fixtureDir.path(), &error);
@@ -310,8 +315,9 @@ void tst_PsdExporterSlintBake::adjustmentEmitsNothing()
     QTemporaryDir dir;
     Exported exported;
     QVERIFY(exportTo(doc->model, dir, &exported));
-    QCOMPARE(exported.reports, (QList<Attribute> { { QString::fromLatin1(PF::LevelsLayerName), u"adjustment layer Levels"_s } }));
-    QCOMPARE(exported.reportLines, QStringList { QString::fromLatin1(PF::LevelsLayerName) + u"\tadjustment layer Levels"_s });
+    QVERIFY2(exported.reports.isEmpty(), qPrintable(describe(exported.reports)));
+    // 90 160 230 with 20 to 235 stretched to 0 to 255
+    QVERIFY2(exported.slint.contains("colorize: #53a6f9;"_L1), qPrintable(exported.slint));
     // Only the pixel layer
     QCOMPARE(countElements(exported.slint), 1);
     QCOMPARE(exported.images.size(), 1);

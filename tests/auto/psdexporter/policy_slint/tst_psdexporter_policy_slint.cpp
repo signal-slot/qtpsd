@@ -123,10 +123,14 @@ void tst_PsdExporterPolicySlint::keptAndReported_data()
         writeCase(d, u"text_base.psd"_s, textLayer(PF::TextLayerName, {})),
         PF::TextLayerName, "stroke effect");
 
-    // Adjustment layer: no element, no image, only the report
-    row("adjustment", PF::writeAdjustment(d, &e),
-        writeCase(d, u"adj_base.psd"_s, shape(PF::LevelsLayerName, {}, solidFill())),
-        PF::LevelsLayerName, "adjustment layer Levels", false);
+    // An adjustment that is no change of colours: no element, no image, only
+    // the report (others: tst_psdexporter_slint_adjustments)
+    const char *const grain = "Policy Grain";
+    row("adjustment", writeCase(d, u"grain.psd"_s, makeLayer(grain, QRect(), QColor(),
+            { { "lyid", layerId(PF::FeatureLayerId) },
+              { "grnA", var(descriptor("null", { { "grainAmount", 40 } })) } })),
+        writeCase(d, u"adj_base.psd"_s, shape(grain, {}, solidFill())),
+        grain, "adjustment layer Grain", false);
 }
 
 void tst_PsdExporterPolicySlint::keptAndReported()
