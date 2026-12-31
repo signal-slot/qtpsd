@@ -3839,7 +3839,7 @@ void QPsdQmlExporterPlugin::reportOuterGlow(const QPsdAbstractLayerItem *item) c
 // else noise, a contour other than linear and the technique Precise. On the
 // software scene graph no ShaderEffect runs: the layer shows without its glow.
 void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *item, Element element,
-                                                bool drawable, Element *parent) const
+                                                bool drawable, bool textInMaskItem, Element *parent) const
 {
     const auto effects = effectMode() == NoGPU ? QList<ShadowGlowEffect>() : shadowGlowEffects(item, 120.0);
     const auto it = std::find_if(effects.cbegin(), effects.cend(), [](const ShadowGlowEffect &e) {
@@ -3883,6 +3883,9 @@ void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *ite
         if (element.properties.contains(key))
             layer.properties.insert(key, element.properties.take(key));
     }
+    // A text in the Item of its raster mask has the opacity itself
+    if (textInMaskItem && element.children.last().properties.contains(u"opacity"_s))
+        layer.properties.insert(u"opacity"_s, element.children.last().properties.take(u"opacity"_s));
     // The element in a touch area repeats the opacity of the touch area; left
     // there it would fade the coverage
     if (element.type == "MouseArea"_L1 && !element.children.isEmpty())
@@ -3970,9 +3973,10 @@ void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *ite
         return effect;
     };
 
-    // The drop shadow outputBase() gave the layer. (A touch area holds the
-    // layer's element as its child.)
-    Element *shadowed = element.type == "MouseArea"_L1 && !element.children.isEmpty()
+    // The drop shadow outputBase() gave the layer. (A touch area and the
+    // Item of a text's raster mask hold the layer's element as their last
+    // child.)
+    Element *shadowed = textInMaskItem || (element.type == "MouseArea"_L1 && !element.children.isEmpty())
         ? &element.children.last() : &element;
     const auto isDropShadow = [](const Element &e) {
         return e.properties.contains("shadowEnabled"_L1) || e.type == "GE.DropShadow"_L1;
@@ -6669,6 +6673,26 @@ static bool savedImageHasLayerMask(const QPsdAbstractLayerItem *item,
                                             : reader.read().hasAlphaChannel();
 }
 
+// Whether the raster mask hides any of the layer: not when every mask pixel
+// shows the layer, and so does the default colour or no part of the layer
+// rect lies outside the mask rect
+static bool layerMaskHidesPixels(const QPsdAbstractLayerItem *item)
+{
+    if (item->layerMaskDensity() == 0)
+        return false;
+    const QRect maskRect(item->layerMaskRect().topLeft(), item->layerMask().size());
+    if (item->layerMaskDefaultColor() < 255
+        && (item->rect().isEmpty() || !maskRect.contains(item->rect())))
+        return true;
+    const QImage mask = item->layerMask().convertToFormat(QImage::Format_Grayscale8);
+    for (int y = 0; y < mask.height(); ++y) {
+        const uchar *line = mask.constScanLine(y);
+        if (std::any_of(line, line + mask.width(), [](uchar value) { return value < 255; }))
+            return true;
+    }
+    return false;
+}
+
 // The Dissolve blend mode of a leaf layer, drawn by applyDissolve() outside
 // NoGPU (Qt for MCUs runs in NoGPU) on an element that is drawn itself (an
 // element without a type of its own carries no layer effect).
@@ -6844,9 +6868,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         // shown outside its rect, full density) is a rectangular clip: the
         // layer goes into a clip: true Item at the mask rect, which every
         // scene graph backend draws (the software one and NoGPU run no
-        // MultiEffect). Only for a plain leaf layer: no layer effect,
+        // shader). Only for a plain leaf layer: no layer effect,
         // blend, clipping group, id or anchors that the wrapper would
-        // change; the others take the MultiEffect mask below.
+        // change; the others take the shader mask below.
         bool clippedToMaskRect = false;
         if (!item->layerMask().isNull() && !maskInImage
             && item->type() != QPsdAbstractLayerItem::Folder
@@ -6889,13 +6913,40 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             }
         }
 
-        // Apply raster layer mask via MultiEffect (all layer types, but not
-        // an image layer that has it in its picture)
-        if (!item->layerMask().isNull() && !maskInImage && !clippedToMaskRect) {
-            imports->insert("QtQuick.Effects");
+        const bool touchWrapped = !id.isEmpty()
+            && (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea);
+
+        // Record the id the clipped layers above refer to
+        const auto registerClipBase = [&](Element *base) {
+            // (a base inside inlined master content re-registers the
+            // master's index, which does not grow the hash: it takes a
+            // name of its own so that it repeats no other base's id)
+            if (!touchWrapped && base->id.isEmpty()) {
+                if (!id.isEmpty())
+                    base->id = id;
+                else if (m_inlinedInstanceDepth > 0)
+                    base->id = u"_clipbase_i%1"_s.arg(m_maskCounter++);
+                else
+                    base->id = u"_clipbase_%1"_s.arg(m_clipBaseIds.size());
+            }
+            m_clipBaseIds.insert(QPersistentModelIndex(sourceIndex), touchWrapped ? id : base->id);
+        };
+        bool clipBaseRegistered = false;
+        bool textInMaskItem = false; // element is the Item around a masked text
+
+        // The raster layer mask multiplies the layer in a ShaderEffect
+        // running layermask.frag.qsb (all layer types, but not an image
+        // layer that has it in its picture). NoGPU (and Qt for MCUs) runs no
+        // shader: the layer is drawn unmasked, and a mask that hides any of
+        // it is reported.
+        const bool runtimeMask = !item->layerMask().isNull() && !maskInImage && !clippedToMaskRect;
+        if (runtimeMask && effectMode() == NoGPU) {
+            if (layerMaskHidesPixels(item))
+                reportUnsupported(item, u"layer mask"_s);
+        } else if (runtimeMask) {
             const QString maskId = u"_rmask_%1"_s.arg(m_maskCounter++);
-            // MultiEffect stretches its mask source over the masked item and
-            // masks with the source's alpha channel. The item covers the
+            // The shader stretches its mask source over the masked item and
+            // takes the source's alpha channel. The item covers the
             // layer rect; an item with an empty rect fills its parent.
             QRect frame = item->rect();
             for (QModelIndex up = index.parent(); frame.isEmpty(); up = up.parent()) {
@@ -6905,6 +6956,32 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                     break;
                 }
                 frame = upItem->rect();
+            }
+            // A Text has the box of its font, turned with the text, not the
+            // layer rect: the mask goes on an Item around it that covers the
+            // canvas from the parent's origin on. (Not for a text placed by
+            // anchors or a touch area, whose position is not known here.)
+            if (item->type() == QPsdAbstractLayerItem::Text && !touchWrapped
+                && element.properties.contains(u"x"_s) && element.properties.contains(u"y"_s)) {
+                const QPoint inParent = computeBaseRect(index).topLeft() + artboardChildOffset(index);
+                frame = QRect(item->rect().topLeft() - inParent, canvasSize());
+                Element wrapper;
+                wrapper.type = "Item";
+                wrapper.properties.insert("x", 0);
+                wrapper.properties.insert("y", 0);
+                wrapper.properties.insert("width", frame.width() * horizontalScale);
+                wrapper.properties.insert("height", frame.height() * verticalScale);
+                // The text element keeps its id: the exported property alias
+                // and the layers clipped to it refer to the text, not to
+                // this Item. The Item sits at the parent's origin, so the
+                // text's position is still the one in the parent.
+                if (isClipBase) {
+                    registerClipBase(&element);
+                    clipBaseRegistered = true;
+                }
+                wrapper.children.append(element);
+                element = wrapper;
+                textInMaskItem = true;
             }
             // Photoshop's mask has its own rect; outside it the default
             // color applies. Density scales how much the mask hides. The
@@ -6984,10 +7061,15 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                 element.children.prepend(maskItem);
 
                 Element effect;
-                effect.type = "MultiEffect";
-                effect.properties.insert("maskEnabled", true);
-                effect.properties.insert("maskSource", maskId);
+                effect.type = "ShaderEffect";
+                effect.properties.insert("fragmentShader", u"\"layermask.frag.qsb\""_s);
+                effect.properties.insert("property var maskSource", maskId);
+                // The software scene graph runs no ShaderEffect: it shows the
+                // layer without its mask, as for the other shader effects
+                if (element.layers.isEmpty() && !element.properties.contains(u"layer.enabled"_s))
+                    element.properties.insert("layer.enabled", innerGlowLayerEnabled);
                 element.layers.append(effect);
+                m_needsLayerMaskShader = true;
             }
         }
 
@@ -6995,8 +7077,6 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         // ShaderEffectSource over this element's area, is the mask of the
         // layer. Both elements are children of the same item, so the area
         // is this element's offset from the base.
-        const bool touchWrapped = !id.isEmpty()
-            && (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea);
         if (isClipped) {
             const QString baseId = m_clipBaseIds.value(QPersistentModelIndex(clipBaseSourceIndex));
             // An element without a type of its own (nothing drawn, or
@@ -7075,21 +7155,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         // Dissolve layer would follow the dither.
         const bool glowDrawable = !isClipped && !drawsDissolve(item, element);
 
-        // Record the id the clipped layers above refer to
-        if (isClipBase) {
-            // (a base inside inlined master content re-registers the
-            // master's index, which does not grow the hash: it takes a
-            // name of its own so that it repeats no other base's id)
-            if (!touchWrapped && element.id.isEmpty()) {
-                if (!id.isEmpty())
-                    element.id = id;
-                else if (m_inlinedInstanceDepth > 0)
-                    element.id = u"_clipbase_i%1"_s.arg(m_maskCounter++);
-                else
-                    element.id = u"_clipbase_%1"_s.arg(m_clipBaseIds.size());
-            }
-            m_clipBaseIds.insert(QPersistentModelIndex(sourceIndex), touchWrapped ? id : element.id);
-        }
+        if (isClipBase && !clipBaseRegistered)
+            registerClipBase(&element);
 
         if (!id.isEmpty()) {
             if (hint.interactive || hint.baseElement == QPsdExporterTreeItemModel::ExportHint::NativeComponent::TouchArea) {
@@ -7103,13 +7170,13 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                 element.properties.remove("y");
                 element.properties.remove("visible");
                 touchArea.children.append(element);
-                appendWithOuterGlow(item, touchArea, glowDrawable, parent);
+                appendWithOuterGlow(item, touchArea, glowDrawable, textInMaskItem, parent);
             } else {
-                appendWithOuterGlow(item, element, glowDrawable, parent);
+                appendWithOuterGlow(item, element, glowDrawable, textInMaskItem, parent);
             }
             exports->insert(id);
         } else {
-            appendWithOuterGlow(item, element, glowDrawable, parent);
+            appendWithOuterGlow(item, element, glowDrawable, textInMaskItem, parent);
         }
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Native: {

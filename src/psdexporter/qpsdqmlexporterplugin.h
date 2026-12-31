@@ -221,9 +221,10 @@ protected:
     // layer, blended with what lies below by applyBlendModes().
     // appendWithOuterGlow() appends a layer's element, and its glow, to
     // `parent`; without `drawable`, or when the glow cannot be expressed, the
-    // glow is reported as left out.
+    // glow is reported as left out. With `textInMaskItem` the element is the
+    // Item of a raster mask and the layer's Text its last child.
     void appendWithOuterGlow(const QPsdAbstractLayerItem *item, Element element, bool drawable,
-                             Element *parent) const;
+                             bool textInMaskItem, Element *parent) const;
     void reportOuterGlow(const QPsdAbstractLayerItem *item) const;
     // Blends the glows among the children of the Item of `folder` (invalid:
     // the document) with the children below them, or leaves them out where
@@ -240,6 +241,9 @@ protected:
 
     mutable int m_blendCounter = 0;
     mutable int m_maskCounter = 0;
+    // A raster layer mask multiplies a shape, text or group layer in a
+    // ShaderEffect running layermask.frag.qsb
+    mutable bool m_needsLayerMaskShader = false;
     mutable int m_adjustmentCounter = 0;
     // Clipping base layer (source model index) -> id of its element, for
     // the masks of the layers clipped to it
