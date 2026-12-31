@@ -115,20 +115,24 @@ void tst_LvglTextSpans::colors()
     // Montserrat 24's 27 px line height, three lines high, the first
     // baseline on the text origin
     const QString group = r.code.mid(r.code.indexOf(u"lv_spangroup_create("_s));
-    QVERIFY(group.contains(u"lv_obj_set_style_text_align(obj_1, LV_TEXT_ALIGN_LEFT, 0);"_s));
-    QVERIFY(group.contains(u"lv_obj_set_style_text_line_space(obj_1, 2, 0);"_s));
-    QVERIFY(group.contains(u"lv_obj_set_size(obj_1, LV_SIZE_CONTENT, 85);"_s));
+    QVERIFY(group.contains(u"lv_obj_set_style_text_align(obj_2, LV_TEXT_ALIGN_LEFT, 0);"_s));
+    QVERIFY(group.contains(u"lv_obj_set_style_text_line_space(obj_2, 2, 0);"_s));
+    QVERIFY(group.contains(u"lv_obj_set_size(obj_2, LV_SIZE_CONTENT, 85);"_s));
 
     // The header asks for LV_USE_SPAN
     QVERIFY(r.header.contains(u"#if !LV_USE_SPAN"_s));
     QVERIFY(r.header.contains(u"#error"_s));
 
-    // Narrowed report: colors are drawn; the font family and the list
-    // marker are still left out
+    // Narrowed report: colors and the list markers, each in its run's color,
+    // are drawn; the font family is still left out
     const QStringList omitted = reported(r.e, u"Red Green Blue"_s);
     QVERIFY2(!omitted.contains(u"mixed run styles"_s), qPrintable(omitted.join(u", "_s)));
     QVERIFY2(omitted.contains(u"font family Roboto-Regular"_s), qPrintable(omitted.join(u", "_s)));
-    QVERIFY2(omitted.contains(u"list marker"_s), qPrintable(omitted.join(u", "_s)));
+    QVERIFY2(!omitted.contains(u"list marker"_s), qPrintable(omitted.join(u", "_s)));
+    QCOMPARE(r.code.count(u"/* list marker */"_s), 3);
+    for (const auto color : { "0xdc0000"_L1, "0x009600"_L1, "0x0000dc"_L1 })
+        QVERIFY2(r.code.contains(QRegularExpression(u"_set_style_bg_color\\(obj_\\d+, lv_color_hex\\(%1\\)"_s.arg(color))),
+                 qPrintable(r.code));
 }
 
 // Regression data simple/newline.psd: "文字列中に 別フォント" mixes 30, 16 and
