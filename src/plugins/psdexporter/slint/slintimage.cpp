@@ -32,28 +32,6 @@ QT_BEGIN_NAMESPACE
 
 namespace SlintExport {
 
-// One enabled colour or gradient overlay of a layer
-struct SlintOverlay {
-    SlintEffect effect = SlintEffect::ColorOverlay;
-    bool drawable = false;
-    qreal opacity = 1;
-    QColor color; // colour overlay
-    // Gradient overlay, as QPsdAbstractLayerItem::gradientOverlayImage() has it
-    QtPsdGui::GradientSpec spec;
-    QByteArray type = "Lnr ";
-    qreal angle = 90;           // degrees, counterclockwise from the right
-    qreal scale = 1;
-    QPointF offset;             // fractions of the reference box
-    bool alignWithLayer = true; // the reference box: the layer, or the canvas
-
-    bool hidesPixels() const
-    {
-        return opacity >= 1 && (effect == SlintEffect::ColorOverlay
-            || std::all_of(spec.alphaStops.cbegin(), spec.alphaStops.cend(),
-                           [](const auto &stop) { return stop.opacity >= 1; }));
-    }
-};
-
 using SlintOverlayData = QHash<QByteArray, QVariant>;
 
 static qreal slintOverlayNumber(const SlintOverlayData &data, const QByteArray &key, qreal defaultValue)
@@ -204,8 +182,10 @@ static QGradientStops slintOverlayStops(const QList<QRgb> &colors)
 // The brush of a gradient overlay for a picture of the given size. box is the
 // gradient's reference box in the coordinates of the picture. Slint measures a
 // gradient by the picture alone, so scale, offset and the reference box go into
-// the stops, and an off-centre radial or conic gradient names its centre.
-static QString slintOverlayGradient(const SlintOverlay &overlay, const QSizeF &picture, const QRectF &box)
+// the stops, and an off-centre radial or conic gradient names its centre. With
+// under, an opaque colour, the stops are the overlay mixed into that colour.
+QString slintOverlayGradient(const SlintOverlay &overlay, const QSizeF &picture, const QRectF &box,
+                             const std::optional<QColor> &under)
 {
     const qreal angle = qDegreesToRadians(overlay.angle);
     const QPointF direction(std::cos(angle), -std::sin(angle));
@@ -221,6 +201,8 @@ static QString slintOverlayGradient(const SlintOverlay &overlay, const QSizeF &p
     const QList<QRgb> lut = QtPsdGui::sampleGradientLut(overlay.spec, LutSize);
     const auto colorAt = [&](qreal t) {
         QRgb c = lut.at(qRound(qBound<qreal>(0, t, 1) * (LutSize - 1)));
+        if (under)
+            return slintMixColor(*under, QColor(c), qAlpha(c) / 255.0 * overlay.opacity).rgba();
         return qRgba(qRed(c), qGreen(c), qBlue(c), qRound(qAlpha(c) * overlay.opacity));
     };
     // position maps 0..1 along Slint's gradient to Photoshop's
@@ -280,39 +262,33 @@ static bool slintHasPartialAlpha(const QImage &image)
 
 using namespace SlintExport;
 
-struct QPsdExporterSlintPlugin::ImageOverlays {
-    QList<SlintOverlay> drawn; // bottom-most first
-    bool color = false;        // the colour overlays are drawn, all of them
-    bool gradient = false;     // the gradient overlays are drawn, all of them
-
-    explicit ImageOverlays(const QPsdAbstractLayerItem *item)
-    {
-        // Without "Transparency Shapes Layer" overlays do not follow the alpha
-        if (!item->transparencyShapesLayer())
-            return;
-        const auto overlays = slintOverlays(item);
-        // What an opaque overlay hides needs no element
-        const auto hiding = std::find_if(overlays.crbegin(), overlays.crend(), [](const SlintOverlay &overlay) {
-            return overlay.drawable && overlay.hidesPixels();
-        });
-        const qsizetype first = overlays.size() - 1 - std::distance(overlays.crbegin(), hiding); // -1: none hides
-        bool colorMissing = false;
-        bool gradientMissing = false;
-        for (qsizetype i = 0; i < overlays.size(); ++i) {
-            const SlintOverlay &overlay = overlays.at(i);
-            const bool isColor = overlay.effect == SlintEffect::ColorOverlay;
-            (isColor ? color : gradient) = true;
-            if (i < first)
-                continue;
-            if (overlay.drawable)
-                drawn.append(overlay);
-            else
-                (isColor ? colorMissing : gradientMissing) = true;
-        }
-        color = color && !colorMissing;
-        gradient = gradient && !gradientMissing;
+QPsdExporterSlintPlugin::ImageOverlays::ImageOverlays(const QPsdAbstractLayerItem *item)
+{
+    // Without "Transparency Shapes Layer" overlays do not follow the alpha
+    if (!item->transparencyShapesLayer())
+        return;
+    const auto overlays = slintOverlays(item);
+    // What an opaque overlay hides needs no element
+    const auto hiding = std::find_if(overlays.crbegin(), overlays.crend(), [](const SlintOverlay &overlay) {
+        return overlay.drawable && overlay.hidesPixels();
+    });
+    const qsizetype first = overlays.size() - 1 - std::distance(overlays.crbegin(), hiding); // -1: none hides
+    bool colorMissing = false;
+    bool gradientMissing = false;
+    for (qsizetype i = 0; i < overlays.size(); ++i) {
+        const SlintOverlay &overlay = overlays.at(i);
+        const bool isColor = overlay.effect == SlintEffect::ColorOverlay;
+        (isColor ? color : gradient) = true;
+        if (i < first)
+            continue;
+        if (overlay.drawable)
+            drawn.append(overlay);
+        else
+            (isColor ? colorMissing : gradientMissing) = true;
     }
-};
+    color = color && !colorMissing;
+    gradient = gradient && !gradientMissing;
+}
 
 // Draws the overlays on element, the Image of the layer. name is its file, which
 // has the layer's pixels without the fill opacity.
@@ -421,23 +397,6 @@ void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *imag
 
 namespace SlintExport {
 
-struct SlintShadow {
-    SlintEffect effect = SlintEffect::DropShadow;
-    QColor color;
-    QPsdBlend::Mode blendMode = QPsdBlend::Normal;
-    qreal opacity = 1;
-    QPointF offset;         // layer pixels
-    qreal size = 0;
-    qreal spread = 0;       // spread or choke, 0-1
-    qreal range = 1;        // glows, 0-1
-    bool drawable = true;   // false: a centre-source or gradient glow
-    QStringList omitted;    // attributes a box shadow has no form for
-
-    bool inner() const { return effect == SlintEffect::InnerShadow || effect == SlintEffect::InnerGlow; }
-    qreal blur() const { return 2 * 0.426 * size * (1 - spread) * std::pow(range, 0.65); }
-    qreal grow() const { return size * spread + size * (1 - spread) * (1 - std::sqrt(range)); }
-};
-
 using SlintDescriptorData = QHash<QByteArray, QVariant>;
 
 static qreal slintEffectNumber(const SlintDescriptorData &data, const QByteArray &key, qreal defaultValue)
@@ -461,7 +420,7 @@ static bool slintLinearContour(const QVariant &contour)
 }
 
 // The enabled shadows and glows of a layer (lmfx, else lfx2), bottom-most first
-static QList<SlintShadow> slintShadows(const QPsdAbstractLayerItem *item, qreal globalLightAngle)
+QList<SlintShadow> slintShadows(const QPsdAbstractLayerItem *item, qreal globalLightAngle)
 {
     QList<SlintShadow> ret;
     const auto info = item->record().additionalLayerInformation();
@@ -568,7 +527,7 @@ static bool slintIsOpaque(const QImage &image)
 // its own blend mode. Multiply in black and Screen in white are the same as
 // Normal over anything; other colours need the one colour they blend with,
 // where Photoshop's mix of backdrop and blend result is again a Normal blend.
-static std::optional<QColor> slintNormalColor(const SlintShadow &s, const std::optional<QColor> &backdrop)
+std::optional<QColor> slintNormalColor(const SlintShadow &s, const std::optional<QColor> &backdrop)
 {
     if (slintIsPlainBlend(s.blendMode))
         return s.color;
