@@ -283,8 +283,11 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             generated = outputText(index, &element, imports);
             break; }
         case QPsdAbstractLayerItem::Shape: {
+            const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
             generated = outputShape(index, &element, imports);
+            outputVectorStroke(shape, &element);
             outputShapeEffects(index, &element);
+            outputStrokeEffect(shape, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
             generated = outputImage(index, &element, imports);
