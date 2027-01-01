@@ -26,6 +26,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QTemporaryDir>
+#include <QtGui/QImageReader>
 #include <QtGui/QPainter>
 #include <QtTest/QtTest>
 
@@ -218,6 +219,86 @@ QList<QImage> layerImages(const QString &psd)
     return images;
 }
 
+// A PSD without layers, of a size of its own: a merged image whose colors
+// change along x
+QString writeWideNoLayers(const QString &dir, const QImage &merged)
+{
+    const int w = merged.width();
+    const int h = merged.height();
+    QByteArray planes(qsizetype(w) * h * 3, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const QRgb p = merged.pixel(x, y);
+            const qsizetype i = qsizetype(y) * w + x;
+            planes[i] = char(qRed(p));
+            planes[i + qsizetype(w) * h] = char(qGreen(p));
+            planes[i + 2 * qsizetype(w) * h] = char(qBlue(p));
+        }
+    }
+    QPsdImageData data;
+    data.setWidth(w);
+    data.setHeight(h);
+    data.setOpacity(255);
+    data.setImageData(planes);
+
+    QPsdFileHeader header = PolicyFixtures::detail::header();
+    header.setWidth(w);
+    header.setHeight(h);
+    QPsdWriter writer;
+    writer.setFileHeader(header);
+    writer.setColorModeData(QPsdColorModeData());
+    writer.setImageResources(QPsdImageResources());
+    writer.setLayerAndMaskInformation(QPsdLayerAndMaskInformation());
+    writer.setImageData(data);
+    writer.setUseRawBytes(false);
+    const QString path = dir + u"/nolayers.psd"_s;
+    return writer.write(path) ? path : QString();
+}
+
+// A vmsk of one closed triangle in the 200x200 document of the fixtures
+QByteArray triangleVectorMask(int width)
+{
+    using namespace PolicyFixtures::detail;
+    const auto record = [](quint16 type, const QByteArray &body) {
+        QByteArray b = u16(type) + body;
+        b.append(QByteArray(26 - b.size(), '\0'));
+        return b;
+    };
+    QByteArray out = u32(3) + u32(0);
+    out += record(6, {});
+    out += record(8, u16(0));
+    out += record(0, u16(3) + u16(0xffff) + u16(0));
+    for (const QPoint &p : { QPoint(0, 0), QPoint(width, 0), QPoint(0, 3) }) {
+        const QByteArray point = pathNumber(double(p.y()) / PolicyFixtures::CanvasHeight)
+                + pathNumber(double(p.x()) / PolicyFixtures::CanvasWidth);
+        out += record(1, point + point + point);
+    }
+    return out;
+}
+
+// exportWith() with layer hints, which `hint` sets on the loaded model
+PolicyAssert::ExportResult exportHinted(const QString &psd, QTemporaryDir *out,
+                                        const std::function<void(QPsdExporterTreeItemModel *)> &hint)
+{
+    PolicyAssert::ExportResult r;
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    hint(&model);
+    auto *exporter = QPsdExporterPlugin::plugin("LVGL");
+    if (!exporter)
+        return r;
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    r.ok = exporter->exportTo(&model, out->path(), config);
+    r.dir = out->path();
+    r.images = PolicyAssert::listImageFiles(r.dir);
+    r.unsupported = PolicyAssert::readUnsupportedReport(r.dir);
+    r.code = PolicyAssert::readGeneratedCode(r.dir);
+    return r;
+}
+
 } // namespace
 
 class tst_LvglImagePolicy : public QObject
@@ -240,6 +321,12 @@ private slots:
     void wideImageNeedingOneObjectIsReported_data();
     void wideImageNeedingOneObjectIsReported();
     void buttonTextSourceIsReported();
+    void wideMergedImageIsSplit_data();
+    void wideMergedImageIsSplit();
+    void wideButtonImageIsReported_data();
+    void wideButtonImageIsReported();
+    void wideVectorPathMask_data();
+    void wideVectorPathMask();
 };
 
 void tst_LvglImagePolicy::initTestCase()
@@ -536,6 +623,130 @@ void tst_LvglImagePolicy::buttonTextSourceIsReported()
     QVERIFY2(PolicyAssert::isReported(PolicyAssert::readUnsupportedReport(out.path()),
                                       model.layerName(text), u"button text source"_s),
              "text source not reported");
+}
+
+void tst_LvglImagePolicy::wideMergedImageIsSplit_data()
+{
+    QTest::addColumn<int>("width");
+    QTest::addColumn<int>("tiles");
+
+    QTest::newRow("widest unsplit") << 16383 << 1;
+    QTest::newRow("one px over") << 16384 << 2;
+    QTest::newRow("widest PSD") << 30000 << 2;
+}
+
+// The merged image of a PSD without layers is cut like a layer image
+void tst_LvglImagePolicy::wideMergedImageIsSplit()
+{
+    QFETCH(int, width);
+    QFETCH(int, tiles);
+
+    QImage merged(width, 3, QImage::Format_ARGB32);
+    for (int y = 0; y < merged.height(); ++y) {
+        for (int x = 0; x < width; ++x)
+            merged.setPixel(x, y, qRgb(x % 256, x / 251 % 256, y * 80));
+    }
+    QTemporaryDir psdDir;
+    const QString psd = writeWideNoLayers(psdDir.path(), merged);
+    QVERIFY(!psd.isEmpty());
+
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = PolicyAssert::exportWith(PolicyAssert::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images.size(), tiles);
+    for (const QString &image : r.images) {
+        Allowed allowed;
+        allowed.names.insert(u"merged.png"_s);
+        QVERIFY2(isAllowedFile(image, allowed), qPrintable(image));
+    }
+    if (tiles > 1)
+        checkTiles(r, { merged });
+    else
+        QCOMPARE(imageObjects(r.code).size(), 1);
+    QCOMPARE(imageObjects(r.code).size(), tiles);
+    QVERIFY(r.unsupported.isEmpty());
+}
+
+void tst_LvglImagePolicy::wideButtonImageIsReported_data()
+{
+    QTest::addColumn<int>("width");
+
+    QTest::newRow("widest unreported") << 16383;
+    QTest::newRow("one px over") << 16384;
+}
+
+// A Native Button shows one image: a wide one stays whole and is reported
+void tst_LvglImagePolicy::wideButtonImageIsReported()
+{
+    QFETCH(int, width);
+    namespace PF = PolicyFixtures;
+
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = PF::detail::write(psdDir.path(), u"button.psd"_s,
+                                          { wideLayer("face", width, 1), wideLayer("button", 10, 2) },
+                                          PF::detail::mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = exportHinted(psd, &out, [](QPsdExporterTreeItemModel *model) {
+        QModelIndex face, button;
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const QModelIndex index = model->index(row, 0);
+            (model->layerName(index) == u"face"_s ? face : button) = index;
+        }
+        auto hint = model->layerHint(button);
+        hint.type = QPsdExporterTreeItemModel::ExportHint::Native;
+        hint.baseElement = QPsdExporterTreeItemModel::ExportHint::NativeComponent::Button;
+        hint.imageSource = model->layerName(face);
+        model->setLayerHint(button, hint);
+    });
+    QVERIFY(r.ok);
+    QCOMPARE(r.images, QStringList { u"images/face.png"_s });
+    QCOMPARE(QImageReader(r.dir + u"/images/face.png"_s).size().width(), width);
+    QVERIFY2(r.code.contains(u"lv_button_create"_s), qPrintable(r.code));
+    QCOMPARE(imageObjects(r.code).size(), 1);
+    QCOMPARE(PolicyAssert::isReported(r.unsupported, u"face"_s, u"image width over 16383 px"_s),
+             width > 16383);
+}
+
+void tst_LvglImagePolicy::wideVectorPathMask_data()
+{
+    QTest::addColumn<int>("layerWidth");
+    QTest::addColumn<int>("pathWidth");
+
+    // Widths that are exact in the 8.24 path numbers of a 200 px document
+    QTest::newRow("path drawn") << 200 << 16375;
+    QTest::newRow("path over") << 200 << 16400;
+    QTest::newRow("wide layer") << 16384 << 16384;
+}
+
+// A vector path mask is drawn into an ARGB8888 buffer of the path's width:
+// a wider one is left out and reported, the layer image stays
+void tst_LvglImagePolicy::wideVectorPathMask()
+{
+    QFETCH(int, layerWidth);
+    QFETCH(int, pathWidth);
+    namespace PF = PolicyFixtures;
+
+    QTemporaryDir psdDir;
+    QString error;
+    const QString psd = PF::detail::write(
+            psdDir.path(), u"mask.psd"_s,
+            { wideLayer("masked", layerWidth, 1, { { "vmsk", triangleVectorMask(pathWidth) } }) },
+            PF::detail::mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    QTemporaryDir out;
+    const PolicyAssert::ExportResult r = PolicyAssert::exportWith(PolicyAssert::LVGL, psd, &out);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.images, QStringList { u"images/masked.png"_s });
+    QCOMPARE(imageObjects(r.code).size(), 1);
+    const bool over = pathWidth > 16383;
+    QCOMPARE(r.code.contains(u"lv_draw_buf_create(%1, 3, LV_COLOR_FORMAT_ARGB8888"_s.arg(pathWidth)),
+             !over);
+    QCOMPARE(PolicyAssert::isReported(r.unsupported, u"masked"_s, u"image width over 16383 px"_s), over);
+    QCOMPARE(PolicyAssert::isReported(r.unsupported, u"masked"_s, u"vector mask"_s), over);
 }
 
 QTEST_MAIN(tst_LvglImagePolicy)
