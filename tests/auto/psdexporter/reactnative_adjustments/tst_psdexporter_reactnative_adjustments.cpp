@@ -17,12 +17,12 @@ using namespace Qt::StringLiterals;
 // exactly is a View carrying the filter around the layers it changes: Invert
 // as invert(opacity), legacy Brightness/Contrast at 100 % opacity as a
 // contrast()/brightness() list (applyAdjustmentFilter()). Levels, Curves,
-// Exposure, Threshold, Posterize, Gradient Map and modern Brightness/Contrast,
-// masked ones included, are react-native-svg filters over the layers below
-// (outputAdjustmentPrimitives()), reported as "adjustment layer <kind> on iOS"
-// only. An adjustment that is not drawn (Black & White, Hue/Saturation,
-// clarity, grain, ...) has no element and is reported as
-// "adjustment layer <kind>". Nothing is baked.
+// Exposure, Threshold, Posterize, Gradient Map, Black & White and modern
+// Brightness/Contrast, masked ones included, are react-native-svg filters over
+// the layers below (outputAdjustmentPrimitives()), reported as "adjustment
+// layer <kind> on iOS" (a Black & White tint is not drawn and is reported too).
+// An adjustment that is not drawn (Hue/Saturation, clarity, grain, ...) has no
+// element and is reported as "adjustment layer <kind>". Nothing is baked.
 //
 // Each file is exported, rendered with scripts/reactnative2png.sh and scored
 // against the file's Photoshop Image Data (the only ground truth) with the
@@ -55,7 +55,7 @@ void tst_ReactNativeAdjustments::addRows()
     const auto row = [](const char *file, const char *filter, const char *omission, double floorScore) {
         QTest::newRow(file) << QString::fromLatin1(file) << QString::fromLatin1(filter) << QString::fromLatin1(omission) << floorScore;
     };
-    row("adjustment/black_white.psd", "", "adjustment layer Black & White", 8.0); // 9.80
+    row("adjustment/black_white.psd", "", "adjustment layer Black & White", 98.5); // 100.00
     row("adjustment/brightness.psd", "", "adjustment layer Brightness/Contrast", 98.5); // 100.00
     row("adjustment/brightness_legacy.psd", "contrast(0.7183) brightness(1.3922) contrast(2)", "", 98.5); // 100.00
     row("adjustment/clarity_clipped.psd", "", "adjustment layer Clarity and Dehaze", 98.5); // 100.00

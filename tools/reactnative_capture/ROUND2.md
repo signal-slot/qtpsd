@@ -1,7 +1,7 @@
 # React Native exporter, round 2 (psd-zoo)
 
-Round 2 result: **90.18% -> 98.77%** average over all 445 psd-zoo files (FAIL = 0 in
-both). 99 files went up, 4 went down (all explained below) and 342 are identical. The
+Round 2 result: **90.18% -> 98.98%** average over all 445 psd-zoo files (FAIL = 0 in
+both). 100 files went up, 4 went down (all explained below) and 341 are identical. The
 baseline notes come first, the final measurement follows them.
 
 # Round 2 baseline
@@ -71,13 +71,14 @@ All 71 files are covered: rows 1–9 hold 16 + 3 + 9 + 11 + 2 + 4 + 16 + 9 + 1 =
 Measurement note, not a docs/ report. Ground truth is only the Photoshop-merged
 composite (Image Data) stored in each psd-zoo file. Nothing from psd-tools or ag-psd was used.
 
-- Commit measured: `9bfea194` (main, with the later React Native items: Pin Light, Vivid Light and Lighter Color, SVG-filter adjustments, per-glyph warped text and the corrected overlay report; last `reactnative/` change `cae1d415`). It replaces the earlier final at `6ef0060d` (96.31%).
+- Commit measured: `7ee3c3eb` (main, which is also the last `reactnative/` change; it follows `311e9d03`, which draws Black & White adjustments as an SVG filter). It replaces the earlier finals at `6ef0060d` (96.31%) and `9bfea194` (98.77%).
 - psd-zoo submodule: `4ac396b1e5d1c7ecfa247e98e66991dcd03a0e9a`
 - Setup and command as for the baseline, with the default `--out` (`build/check/similarity/psd-zoo-exporters`)
 - Per-file scores: `round2_final_psd-zoo.tsv`
 - Compare: `scripts/measure_exporter_similarity.sh --compare tools/reactnative_capture/round2_baseline_psd-zoo.tsv tools/reactnative_capture/round2_final_psd-zoo.tsv`
   (exit status 1: it lists 3 files down by more than the default 0.05; 4 with `--threshold 0.0001`)
-- Against the earlier final (`6ef0060d`): 29 files up, **none down** (also at `--threshold 0.0001`), 416 identical.
+- Against the final at `9bfea194`: only `adjustment/black_white.psd` differs (9.80 -> 100.00), **none down** (also at `--threshold 0.0001`), 444 identical.
+- Against the earlier final (`6ef0060d`): 30 files up, **none down** (also at `--threshold 0.0001`), 415 identical.
 
 ## Averages
 
@@ -85,11 +86,11 @@ composite (Image Data) stored in each psd-zoo file. Nothing from psd-tools or ag
 |---|---|---|---|---|
 | baseline | 445 | **90.18%** | 0 | 71 |
 | earlier final (`6ef0060d`) | 445 | 96.31% | 0 | 27 |
-| final | 445 | **98.77%** | 0 | 4 |
+| final | 445 | **98.98%** | 0 | 3 |
 
 The final average is above both earlier ones and no file FAILs. 15 files are "fully
 baked" (`merged.png`: PSDs without layers, allowed by policy), none partially. The
-strict score (no 3x3 neighbourhood search) of the final is 92.81%.
+strict score (no 3x3 neighbourhood search) of the final is 93.02%.
 
 ## Per category
 
@@ -97,7 +98,7 @@ strict score (no 3x3 neighbourhood search) of the final is 92.81%.
 |---|---|---|---|---|---|---|---|
 | text_warp | 17 | 68.50% | 78.71% | 95.79% | +27.29 | 16 | 1 |
 | effect | 37 | 72.95% | 99.91% | 99.91% | +26.95 | 13 | 0 |
-| adjustment | 41 | 74.82% | 81.66% | 96.00% | +21.18 | 15 | 2 |
+| adjustment | 41 | 74.82% | 81.66% | 98.20% | +23.38 | 15 | 1 |
 | blend_mode | 28 | 76.00% | 91.12% | 98.89% | +22.89 | 9 | 1 |
 | fill | 34 | 88.30% | 99.67% | 99.67% | +11.37 | 4 | 0 |
 | text | 67 | 91.92% | 96.47% | 96.47% | +4.55 | 12 | 0 |
@@ -117,7 +118,7 @@ the whole image against Image Data (`magick compare -metric MAE`, normalised; lo
 is closer). "Strict" is the project metric without its 3x3 neighbourhood search.
 "Baseline" values come from a rebuild of the baseline commit `ee656872` made for the
 earlier final, which reproduced its four scores exactly; the final values were measured
-again on `9bfea194` and equal the earlier final's.
+again on `7ee3c3eb` and equal the earlier finals'.
 
 | File | Score | Omitted (layer: attribute) | Strict | MAE | Cause |
 |---|---|---|---|---|---|
@@ -134,19 +135,23 @@ about 97. Its score without the search is 21-25, against 44-50 for the final. Th
 text drops are this effect, not a worse export. Nothing was tuned to hide them; the
 metric is unchanged, and no guard floor was lowered.
 
-## Still under 90% (4 files)
+## Still under 90% (3 files)
 
 Each logs the omission that accounts for it.
 
-| File | Score | Omitted (layer: attribute) |
-|---|---|---|
-| adjustment/black_white | 9.80 | 'Black & White 1': adjustment layer Black & White |
-| adjustment/clarity_dehaze_max | 40.33 | 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze |
-| text_warp/vdistort | 68.05 | 'VDISTORT': text warp |
-| blend_mode/dissolve | 68.86 | 'Dissolve Layer': blend mode Dissolve |
+| File | Score | Omitted (layer: attribute) | Why it stays |
+|---|---|---|---|
+| adjustment/clarity_dehaze_max | 40.33 | 'Clarity and dehaze 1': adjustment layer Clarity and Dehaze | Clarity and Dehaze is a local, image-dependent contrast operation with no React Native or react-native-svg equivalent. |
+| text_warp/vdistort | 68.05 | 'VDISTORT': text warp | The file uses vertical distortion, which is not drawn: `src/psdgui/qpsdtextwarp.cpp` records that Photoshop's composite fits none of the vertical distortion models tried. |
+| blend_mode/dissolve | 68.86 | 'Dissolve Layer': blend mode Dissolve | Dissolve is Photoshop's random noise pattern; React Native has no such blend mode and cannot reproduce the noise natively. |
+
+`adjustment/black_white` (9.80 before) is now drawn by an SVG filter and scores 100.00.
+It has one backdrop colour, so it does not tell the exporter's min/mid/max formula apart
+from PsdGui's.
 
 The capture is react-native-web in Chromium, so scores show web behaviour. Some native
 drawing is platform-limited, and several files that score 100 here report it: the
-SVG-filter adjustments are omitted on iOS (`adjustment layer <kind> on iOS`), Vivid
-Light and Divide on iOS and Android, and `filter: invert` / `contrast` is documented as
-Android-only.
+SVG-filter adjustments, Black & White included, are omitted on iOS (`adjustment layer
+<kind> on iOS`), Vivid Light and Divide on iOS and Android, and `filter: invert` /
+`contrast` is documented as Android-only. A Black & White tint is not drawn on any
+platform (`adjustment layer Black & White tint`); `adjustment/black_white` has no tint.
