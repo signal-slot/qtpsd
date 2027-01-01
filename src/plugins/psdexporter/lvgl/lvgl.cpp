@@ -1351,6 +1351,10 @@ private:
     // R2: a single-colour box-shaped layer whose blend mode is not drawn
     // otherwise as blend-mode rectangles fitted on the colours beneath it
     bool appendBlendFit(const QModelIndex &index, const Element &element, Element *parent) const;
+    // Draws the finished, opaque box of a Dissolve layer as opaque dots
+    // through a mask filled at run time (see the definition)
+    void outputDissolve(const QModelIndex &index, Element *element) const;
+    mutable bool usesDissolve = false; // the <base>_dissolve helper is emitted (saveSource)
     // "blend mode <mode>" ("group blend mode <mode>") of item
     void reportBlendOmission(const QPsdAbstractLayerItem *item, QPsdBlend::Mode mode) const;
     // The blend mode of item, whose multi-pass form was not drawn; one only
@@ -1746,6 +1750,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     usesVector = false;
     usesWarpText = false;
     usesPlaceMarker = false;
+    usesDissolve = false;
     exportedMasks.clear();
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
@@ -2467,6 +2472,42 @@ QImage QPsdExporterLvglPlugin::backdropComposite(const QModelIndex &index, const
     return composite.convertToFormat(QImage::Format_ARGB32);
 }
 
+// Dissolve. Photoshop shows each pixel of the layer either opaque or not at
+// all, as many of them as the layer's alpha times its opacity. The generated
+// code fills an A8 mask of the layer's box at run time, 255 where a hash of
+// the pixel's canvas position is below the opacity and 0 elsewhere, and sets
+// it as style_bitmap_mask_src of the layer, which is drawn opaque. Nothing is
+// written as an image. The density and the hard dots are Photoshop's, the
+// pattern of its noise is not, so the blend mode stays reported
+// (reportOmissions).
+// Only for a layer that is opaque over its square-cornered box (clipsToBox):
+// a mask cannot make the translucent pixels of an image opaque. Any other
+// layer, and the base of a clipping group, whose opacity belongs to the whole
+// group, stays translucent.
+void QPsdExporterLvglPlugin::outputDissolve(const QModelIndex &index, Element *element) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!item || item->type() == QPsdAbstractLayerItem::Folder
+        || item->record().blendMode() != QPsdBlend::Dissolve || !clipsToBox(index, *element))
+        return;
+    auto &attrs = element->attributes;
+    const int opa = attrs.value("style_opa").toInt();
+    if (opa <= 0 || opa >= 255 || attrs.value("style_radius", u"0"_s) != "0"_L1)
+        return; // nothing to dissolve, or antialiased corners
+    // The touch area around an interactive layer has the opacity as well
+    if (const auto hint = model()->layerHint(index); hint.interactive && !hint.id.isEmpty())
+        return;
+    if (index.row() > 0) {
+        const auto *above = model()->layerItem(model()->index(index.row() - 1, 0, index.parent()));
+        if (above && above->record().clipping() == QPsdLayerRecord::NonBase)
+            return;
+    }
+    attrs.remove("style_opa");
+    attrs.insert("dissolve_mask", QStringList { attrs.value("x"), attrs.value("y"), attrs.value("width"),
+                                                attrs.value("height"), QString::number(opa) }.join(u", "_s));
+    usesDissolve = true;
+}
+
 // R2. A layer of one opaque colour s over its whole box (clipsToBox: an image
 // layer whose pixels are all s, or a shape with the solid fill s) changes
 // each colour b beneath it to blend(b, s) mixed with b at the layer
@@ -2713,6 +2754,8 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
         if (item->type() != QPsdAbstractLayerItem::Folder)
             reportOmissions(index);
 
+        outputDissolve(index, &element);
+
         if (element.type.isEmpty()) {
             if (item->type() == QPsdAbstractLayerItem::Text)
                 reportNoElement(index, u"text"_s); // no text runs
@@ -2867,6 +2910,8 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
 
         if (item->type() != QPsdAbstractLayerItem::Folder)
             reportOmissions(index);
+
+        outputDissolve(index, &element);
 
         if (element.type.isEmpty()) {
             if (item->type() == QPsdAbstractLayerItem::Text)
@@ -8279,6 +8324,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
                 out << ipad << "lv_obj_add_flag(" << var << ", LV_OBJ_FLAG_HIDDEN);\n";
         } else if (key == "blend_mode"_L1) {
             out << ipad << "lv_obj_set_style_blend_mode(" << var << ", " << value << ", 0);\n";
+        } else if (key == "dissolve_mask"_L1) {
+            out << ipad << sourceBaseName << "_dissolve(" << var << ", " << value << ");\n";
         } else if (key == "scrollbar_mode"_L1) {
             if (value == "off"_L1)
                 out << ipad << "lv_obj_set_scrollbar_mode(" << var << ", LV_SCROLLBAR_MODE_OFF);\n";
@@ -8965,6 +9012,39 @@ static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend
         out << "    lv_draw_buf_destroy((lv_draw_buf_t *)lv_event_get_user_data(e));\n";
         out << "}\n";
         out << "#endif\n";
+    }
+
+    if (usesDissolve) {
+        out << "\nstatic void " << baseName << "_dissolve_delete_cb(lv_event_t * e)\n";
+        out << R"({
+    lv_draw_buf_destroy((lv_draw_buf_t *)lv_event_get_user_data(e));
+}
+
+/* Photoshop's Dissolve: shows opa of 255 pixels of obj and hides the others,
+ * chosen by a hash of their position. x, y, w and h are the box of obj on the
+ * canvas. Without memory for the mask obj is drawn translucent instead. */
+)";
+        out << "static void " << baseName << "_dissolve(lv_obj_t * obj, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t opa)\n";
+        out << R"({
+    lv_draw_buf_t * mask = lv_draw_buf_create((uint32_t)w, (uint32_t)h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+    if (mask == NULL) {
+        lv_obj_set_style_opa(obj, (lv_opa_t)opa, 0);
+        return;
+    }
+    for (int32_t row = 0; row < h; ++row) {
+        uint8_t * dst = mask->data + (uint32_t)row * mask->header.stride;
+        for (int32_t col = 0; col < w; ++col) {
+            uint32_t n = ((uint32_t)(x + col) * 0x8da6b343u) ^ ((uint32_t)(y + row) * 0xd8163841u);
+            n = (n ^ (n >> 15)) * 0x2c1b3c6du;
+            n = (n ^ (n >> 12)) * 0x297a2d39u;
+            n ^= n >> 15;
+            dst[col] = n % 255u < opa ? 255 : 0;
+        }
+    }
+    lv_obj_set_style_bitmap_mask_src(obj, mask, 0);
+)";
+        out << "    lv_obj_add_event_cb(obj, " << baseName << "_dissolve_delete_cb, LV_EVENT_DELETE, mask);\n";
+        out << "}\n";
     }
 
     out << "\nlv_obj_t * " << baseName << "_create(lv_obj_t * parent)\n";
