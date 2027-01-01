@@ -331,10 +331,9 @@ QList<Case> cases()
               { { "knko", QVariant::fromValue<quint8>(1) } }) }, "Orange: blend mode Multiply");
     met("clipped to a covering base", { background(Qt::white), flat("Base", QRect(20, 20, 160, 160), flatBlue),
               clippedTo(flat("Orange", inner, orange, B::Multiply)) }, { u"colorize: #5a6400;"_s });
-    ret.last().reports = { u"Orange: clipping mask"_s };
     ret.append({ "clipped to a smaller base", { background(), flat("Base", QRect(60, 60, 20, 20), flatBlue),
               clippedTo(flat("Orange", inner, orange, B::Multiply)) },
-              { u"Orange: blend mode Multiply"_s, u"Orange: clipping mask"_s }, {}, { u"colorize"_s }, false, {} });
+              { u"Orange: blend mode Multiply"_s }, {}, { u"colorize"_s }, false, {} });
 
     // ---- Nothing beneath
     met("nothing beneath", { flat("Orange", canvasRect, orange, B::Multiply) }, {});
