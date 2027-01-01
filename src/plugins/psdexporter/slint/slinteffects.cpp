@@ -10,6 +10,7 @@
 #include <QtPsdCore/qpsdoglweffect.h>
 #include <QtPsdCore/qpsdshadoweffect.h>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
+#include <QtPsdGui/QPsdPatternFill>
 
 #include <cctype>
 #include <utility>
@@ -203,7 +204,8 @@ using namespace SlintExport;
 // A Rectangle has drop-shadow-* and inner-shadow-*, each once: further ones are
 // Rectangles of the same size and border-radius behind or on top of it. A Path
 // has neither, so its shadows and glows stay reported (reportOmissions). The
-// colour and gradient overlays go into the background or fill.
+// colour and gradient overlays go into the background or fill, the pattern
+// overlay of a rectangle on top of it.
 //
 // How size, spread and range become blur and spread is described at the shadows
 // of image layers (slintimage.cpp). As there, FemtoVG and Skia draw
@@ -255,13 +257,17 @@ void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, 
         return;
     }
 
-    if (slintHasOverlay(shape)) {
+    if (slintHasOverlay(shape) || shape->patternFill()) {
         QList<Element> onTop;
         outputShapeOverlays(shape, target, &onTop);
         // The fill below, which outputShape() left to this function. No Path
-        // has a diamond that is drawn
-        if (!drawn.fillHidden && slintDrawsDiamond(shape))
-            outputDiamondFill(shape, target);
+        // has a diamond or a pattern that is drawn
+        if (!drawn.fillHidden) {
+            if (slintDrawsDiamond(shape))
+                outputDiamondFill(shape, target);
+            else if (path.type != QPsdAbstractLayerItem::PathInfo::Path)
+                outputPatternFill(shape, target);
+        }
         for (Element &top : onTop) {
             if (target->properties.contains("border-radius"))
                 top.properties.insert("border-radius", target->properties.value("border-radius"));
@@ -283,8 +289,9 @@ void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, 
     }
 }
 
-// Draws the colour and gradient overlays of a shape: in the brush of target, its
-// Rectangle or Path, or as the Rectangles onTop, which go over all of target
+// Draws the colour, gradient and pattern overlays of a shape: in the brush of
+// target, its Rectangle or Path, or as the Rectangles onTop, which go over all
+// of target
 void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target,
                                                   QList<Element> *onTop) const
 {
@@ -338,6 +345,21 @@ void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
         return slintOverlayGradient(overlay, size, box, under);
     };
 
+    // The pattern overlay lies below the others, as a Rectangle of its own. It
+    // is only as opaque as what it covers
+    const bool covered = std::any_of(overlays.drawn.cbegin(), overlays.drawn.cend(),
+                                     [](const SlintOverlay &o) { return o.hidesPixels(); });
+    if (!isPath && !covered
+        && (brush.style() != Qt::SolidPattern || brush.color().alpha() == 255)
+        && (!brush.gradient() || slintBrushIsOpaque(target->properties.value(key).toString()))) {
+        bool hides = false;
+        if (const auto pattern = patternOverlayElement(shape, bounds, &hides)) {
+            onTop->append(*pattern);
+            drawn.imageEffects.append(SlintEffect::PatternOverlay);
+            drawn.fillHidden = drawn.fillHidden || hides;
+        }
+    }
+
     bool colorMissing = false;
     bool gradientMissing = false;
     for (const SlintOverlay &overlay : overlays.drawn) {
@@ -383,6 +405,9 @@ void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
         onTop->append(top);
         drawn.fillHidden = drawn.fillHidden || hides;
     }
+    // Below an overlay that hides it nothing of the pattern overlay is missing
+    if (covered && drawn.fillHidden && shape->patternFill())
+        drawn.imageEffects.append(SlintEffect::PatternOverlay);
     drawn.colorOverlay = overlays.color && !colorMissing;
     drawn.gradientOverlay = overlays.gradient && !gradientMissing;
 }

@@ -20,6 +20,7 @@
 
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
 #include <QtCore/QFileInfo>
@@ -83,10 +84,13 @@ void collect(QPsdExporterTreeItemModel *model, const QModelIndex &parent, Allowe
                 out->add(linkedName);
         }
 
-        // The tile of a pattern fill, saved once per pattern id
+        // The tile of a pattern fill or a pattern overlay, saved once per
+        // pattern id
         if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
-            const QString id = shape->vscgPatternId();
-            if (!id.isEmpty()) {
+            for (const QString &id : { shape->vscgPatternId(),
+                                       shape->patternFill() ? shape->patternFill()->patternID() : QString() }) {
+                if (id.isEmpty())
+                    continue;
                 const QString base = u"pattern_%1"_s.arg(id);
                 out->names.insert(Namer::name(base, u"PNG"_s), 1);
                 out->names.insert(Namer::name(base, u"PNG"_s, id.toUtf8()), 1);

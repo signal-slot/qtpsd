@@ -122,6 +122,13 @@ static QPolygonF slintHalfPlane(const QPolygonF &polygon, const QPointF &normal,
     return ret;
 }
 
+QRectF slintFilledRect(const QPsdShapeLayerItem *shape)
+{
+    const auto path = shape->pathInfo();
+    return path.type == QPsdAbstractLayerItem::PathInfo::None
+        ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
+}
+
 } // namespace SlintExport
 
 using namespace SlintExport;
@@ -132,9 +139,10 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     const auto path = shape->pathInfo();
 
     // Slint has no texture brush (a diamond gradient is drawn as four linear
-    // ones, outputDiamondFill), no gradient beyond linear/radial/conical and
-    // no gradient or pattern stroke: the shape stays native, those attributes
-    // are left out and reported (reportShapeOmissions)
+    // ones, outputDiamondFill, and a pattern as a tiled Image,
+    // outputPatternFill), no gradient beyond linear/radial/conical and no
+    // gradient or pattern stroke: the shape stays native, those attributes are
+    // left out and reported (reportShapeOmissions)
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
@@ -178,9 +186,13 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             element2.properties.insert("border-radius",
                 slintLength(qMin(path.radius * horizontalScale, maxRadius)));
         }
-        // Below an overlay the diamond is drawn by outputShapeEffects()
-        if (!g && slintDrawsDiamond(shape) && !slintHasOverlay(shape))
-            outputDiamondFill(shape, &element2);
+        // Below an overlay these are drawn by outputShapeEffects()
+        if (!g && !slintHasOverlay(shape) && !shape->patternFill()) {
+            if (slintDrawsDiamond(shape))
+                outputDiamondFill(shape, &element2);
+            else
+                outputPatternFill(shape, &element2);
+        }
         if (!filled || base != "Rectangle") {
             element->children.append(element2);
         } else {
@@ -199,7 +211,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
                 element->properties.insert("fill", brush);
         } else {
             outputPathStroke(shape, element);
-            // A texture brush (diamond gradient) or a pattern fill is left out
+            // A texture brush (diamond gradient) or a pattern fill is left
+            // out: Slint clips to rectangles only
             if (shape->brush().style() == Qt::SolidPattern)
                 element->properties.insert("fill", colorToSlint(shape->brush().color()));
             else
@@ -277,16 +290,50 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         } else if (shape->brush().style() == Qt::SolidPattern) {
             element2.properties.insert("background", colorToSlint(shape->brush().color()));
         }
-        // No gradient and no solid colour (a pattern fill or no fill at all):
-        // the rectangle stays without a fill
-        if (!g && slintDrawsDiamond(shape))
-            outputDiamondFill(shape, &element2);
+        // No gradient, solid colour or pattern: the rectangle stays without a
+        // fill
+        if (!g) {
+            if (slintDrawsDiamond(shape))
+                outputDiamondFill(shape, &element2);
+            else
+                outputPatternFill(shape, &element2);
+        }
         element->children.append(element2);
         break; }
     default:
         break;
     }
     return true;
+}
+
+void QPsdExporterSlintPlugin::outputFillContent(const QPsdShapeLayerItem *shape, Element *element,
+                                                const std::function<void(Element *)> &add) const
+{
+    if (!element->properties.contains("border-width")) {
+        add(element);
+        return;
+    }
+    // The element is the outline of the stroke, which lies on the fill
+    const QRectF rect = slintFilledRect(shape);
+    const QRectF outline = adjustRectForStroke(rect, shape->strokeAlignment(),
+                                               slintStrokeWidth(shape->pen(), unitScale, true));
+    Element content;
+    content.type = "Rectangle";
+    outputRect(rect.translated(-outline.topLeft()), &content);
+    if (element->properties.contains("border-radius"))
+        content.properties.insert("border-radius", element->properties.value("border-radius"));
+    add(&content);
+    element->children.append(content);
+
+    Element border;
+    border.type = "Rectangle";
+    border.properties.insert("width", "100%");
+    border.properties.insert("height", "100%");
+    for (const auto &key : { "border-width"_L1, "border-color"_L1 })
+        border.properties.insert(key, element->properties.take(key));
+    if (element->properties.contains("border-radius"))
+        border.properties.insert("border-radius", element->properties.value("border-radius"));
+    element->children.append(border);
 }
 
 // Photoshop's diamond has the position t = (|u| + |v|) / extent, with u and v
@@ -300,37 +347,15 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
 void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const
 {
     drawn.diamondFill = true;
-    const auto path = shape->pathInfo();
     const auto fill = shape->fillGradient();
     const QSizeF scale(horizontalScale, verticalScale);
     const auto scaled = [&](const QPointF &p) { return QPointF(p.x() * scale.width(), p.y() * scale.height()); };
 
     // The filled rectangle, relative to the layer's rect
-    const QRectF rect = path.type == QPsdAbstractLayerItem::PathInfo::None
-        ? QRectF(QPointF(), QSizeF(shape->rect().size())) : path.rect;
+    const QRectF rect = slintFilledRect(shape);
     const QRectF area(0, 0, rect.width() * scale.width(), rect.height() * scale.height());
     if (area.isEmpty())
         return;
-
-    Element *parent = element;
-    Element content;
-    const bool hasBorder = element->properties.contains("border-width");
-    if (hasBorder) {
-        // The element is the outline of the stroke, which lies on the fill
-        const QRectF outline = adjustRectForStroke(rect, shape->strokeAlignment(),
-                                                   slintStrokeWidth(shape->pen(), unitScale, true));
-        const QPointF offset = scaled(rect.topLeft() - outline.topLeft());
-        content.type = "Rectangle";
-        content.properties.insert("x", slintLength(offset.x()));
-        content.properties.insert("y", slintLength(offset.y()));
-        content.properties.insert("width", slintLength(area.width()));
-        content.properties.insert("height", slintLength(area.height()));
-        if (element->properties.contains("border-radius"))
-            content.properties.insert("border-radius", element->properties.value("border-radius"));
-        parent = &content;
-    }
-    if (parent->properties.contains("border-radius"))
-        parent->properties.insert("clip", true);
 
     const QPointF center = scaled(fill.center + QPointF(0.5, 0.5) - rect.topLeft());
     const bool upright = slintIsQuarterTurn(fill.angle);
@@ -347,6 +372,7 @@ void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape,
     };
     const QPointF split(edge(origin.x(), center.x(), area.width()), edge(origin.y(), center.y(), area.height()));
 
+    QList<Element> quadrants;
     for (int sv : { -1, 1 }) {
         for (int su : { -1, 1 }) {
             QPolygonF polygon;
@@ -399,22 +425,15 @@ void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape,
                     quadrant.children.append(point);
                 }
             }
-            parent->children.append(quadrant);
+            quadrants.append(quadrant);
         }
     }
 
-    if (hasBorder) {
-        element->children.append(content);
-        Element border;
-        border.type = "Rectangle";
-        border.properties.insert("width", "100%");
-        border.properties.insert("height", "100%");
-        for (const auto &key : { "border-width"_L1, "border-color"_L1 })
-            border.properties.insert(key, element->properties.take(key));
-        if (element->properties.contains("border-radius"))
-            border.properties.insert("border-radius", element->properties.value("border-radius"));
-        element->children.append(border);
-    }
+    outputFillContent(shape, element, [&](Element *parent) {
+        if (parent->properties.contains("border-radius"))
+            parent->properties.insert("clip", true);
+        parent->children.append(quadrants);
+    });
 }
 
 // Reports the fill and stroke attributes of a shape layer that outputShape()
@@ -446,7 +465,7 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
         // Only the diamond gradient is sampled into a texture brush
         if (shape->brush().style() == Qt::TexturePattern && !drawn.diamondFill)
             reportUnsupported(shape, u"diamond gradient fill"_s);
-        else if (shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty())
+        else if (shape->brush().style() == Qt::NoBrush && !shape->vscgPatternId().isEmpty() && !drawn.patternFill)
             reportUnsupported(shape, u"pattern fill"_s);
     }
 
