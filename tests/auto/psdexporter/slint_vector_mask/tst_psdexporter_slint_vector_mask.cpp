@@ -9,11 +9,11 @@
 using namespace Qt::StringLiterals;
 
 // Vector masks below full density (psd-zoo mask/vector_mask_density) or with
-// a feather (mask/vector_mask_feather): Slint can only clip hard to a path.
-// Per the export policy (owner, 2026-12-23) the layer stays a native shape
-// clipped hard to the mask, the density or feather is left out and reported,
-// and no image is drawn for it. Hard vector masks keep their native element
-// and report nothing.
+// a feather (mask/vector_mask_feather) on a solid rectangle: a second fill
+// below the shape and the shadow of a Rectangle draw them natively
+// (tst_psdexporter_slint_layer_masks scores them), nothing is reported and no
+// image is drawn. Hard vector masks keep their native element and report
+// nothing.
 class tst_PsdExporterSlintVectorMask : public QObject
 {
     Q_OBJECT
@@ -56,15 +56,15 @@ QString tst_PsdExporterSlintVectorMask::exportFile(const QString &file, QTempora
 void tst_PsdExporterSlintVectorMask::softMask_data()
 {
     QTest::addColumn<QString>("file");
-    QTest::addColumn<QString>("attribute");
-    QTest::newRow("vector_mask_density") << u"mask/vector_mask_density.psd"_s << u"vector mask density"_s;
-    QTest::newRow("vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"vector mask feather"_s;
+    QTest::addColumn<QString>("property");
+    QTest::newRow("vector_mask_density") << u"mask/vector_mask_density.psd"_s << u"background: #0080ff7f;"_s;
+    QTest::newRow("vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"drop-shadow-blur: 30px;"_s;
 }
 
 void tst_PsdExporterSlintVectorMask::softMask()
 {
     QFETCH(QString, file);
-    QFETCH(QString, attribute);
+    QFETCH(QString, property);
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString slint = exportFile(file, &dir);
@@ -76,10 +76,8 @@ void tst_PsdExporterSlintVectorMask::softMask()
     QCOMPARE(slint.count(QRegularExpression(u"\\bImage \\{"_s)), 1);
     QCOMPARE(QDir(dir.filePath(u"images"_s)).entryList(QDir::Files).size(), 1);
 
-    const auto reports = plugin->unsupportedAttributes();
-    QCOMPARE(reports.size(), 1);
-    QCOMPARE(reports.first().attribute, attribute);
-    QVERIFY(!reports.first().layerName.isEmpty());
+    QVERIFY2(slint.contains(property), qPrintable(slint));
+    QVERIFY2(plugin->unsupportedAttributes().isEmpty(), qPrintable(file));
 }
 
 void tst_PsdExporterSlintVectorMask::hardMaskStaysNative_data()

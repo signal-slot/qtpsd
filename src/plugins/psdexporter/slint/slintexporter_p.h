@@ -34,8 +34,10 @@ QT_BEGIN_NAMESPACE
 
 // What Slint draws natively: Normal blending, and another blend mode only where
 // the colours beneath are known (planBlend), no adjustment layers, no
-// clipping masks, no layer masks on vector elements, texts or groups, vector
-// masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
+// clipping masks, layer masks on vector elements, texts and groups and vector
+// masks only as a (rounded) rectangular clip (layerMaskClip, slintMaskClip),
+// the density and feather of a vector mask on solid shapes only
+// (outputSoftVectorMask), and of the layer
 // effects only the drop shadow of texts, the stroke of an image layer, the
 // shadows, glows, satin and overlays of an opaque rectangular one, the shadows,
 // edge glows and overlays of a rectangle shape, and the overlays of a path
@@ -172,6 +174,12 @@ struct SlintClip {
     qreal radii[4] = { 0, 0, 0, 0 }; // top-left, top-right, bottom-right, bottom-left
 };
 
+// What the layer mask of a shape, text or group does (layerMaskClip)
+struct SlintLayerMask {
+    bool hidesNothing = false; // opaque all over the layer, or no mask
+    std::optional<SlintClip> clip; // the mask as a clip; not set: no native form
+};
+
 std::optional<SlintClip> slintMaskClip(const QPsdAbstractLayerItem *item);
 bool slintFolderClips(const QPsdAbstractLayerItem *item);
 
@@ -179,6 +187,8 @@ bool slintFolderClips(const QPsdAbstractLayerItem *item);
 QString slintBlendName(QPsdBlend::Mode mode);
 bool slintIsPlainBlend(QPsdBlend::Mode mode);
 QString slintAdjustmentName(const QByteArray &key);
+bool slintHasSpecialBlending(const QPsdAbstractLayerItem *item);
+bool slintIsClipped(const QPsdExporterTreeItemModel *model, const QModelIndex &index);
 QModelIndex slintComponentMaster(const QPsdExporterTreeItemModel *model, const QString &name,
                                  const QModelIndex &parent = {});
 
@@ -297,6 +307,14 @@ private:
                                         qreal inset, bool *corners) const;
     void outputClip(const SlintExport::SlintClip &clip, Element *element) const;
     void wrapInClip(const QModelIndex &index, const SlintExport::SlintClip &clip, Element *element) const;
+    // Layer masks, and the density and feather of a shape's vector mask
+    // (slintmask.cpp)
+    QRect maskArea(const QModelIndex &index) const;
+    SlintExport::SlintLayerMask layerMaskClip(const QModelIndex &index) const;
+    bool exportsProperties(const QModelIndex &index) const;
+    std::optional<SlintExport::SlintClip> drawnLayerClip(const QModelIndex &index) const;
+    bool drawsAllLimits(const QModelIndex &index) const;
+    void outputSoftVectorMask(const QModelIndex &index, Element *element) const;
     // What the output functions drew of the current layer's attributes,
     // reset by traverseTree() for every layer it emits
     struct Drawn {
@@ -307,6 +325,9 @@ private:
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
         bool groupClip = false;  // the vector mask drawn as a native clip
+        bool layerMask = false;  // the layer mask drawn as a native clip
+        bool vectorMaskDensity = false; // outputSoftVectorMask()
+        bool vectorMaskFeather = false; // outputSoftVectorMask()
         QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows(), outputShapeShadows()
         bool blend = false;      // the blend mode, exactly (planBlend)
     };

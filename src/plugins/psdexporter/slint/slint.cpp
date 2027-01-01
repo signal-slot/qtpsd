@@ -229,6 +229,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         // layer's element is wrapped in a clipping Rectangle (wrapInClip)
         const auto maskClip = slintMaskClip(item);
         const bool wrapClip = maskClip && !(item->type() == QPsdAbstractLayerItem::Folder && slintFolderClips(item));
+        const auto layerClip = drawnLayerClip(index);
         switch (item->type()) {
         case QPsdAbstractLayerItem::Folder: {
             // A blend mode over a known colour recolours the group's layers
@@ -239,13 +240,14 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                 groupFolds.append(*blend.fold);
             // Reported before the children, which reset drawn
             drawn.groupClip = maskClip.has_value();
+            drawn.layerMask = layerClip.has_value();
             drawn.blend = blend.exact;
             reportOmissions(index);
             if (!id.isEmpty()) {
                 generated = outputFolder(index, &element, imports, exports);
             } else {
                 // A clipped folder keeps its element: flattening would drop the clip
-                const bool needsClip = maskClip.has_value();
+                const bool needsClip = maskClip || layerClip;
                 if (needsClip) {
                     generated = outputFolder(index, &element, imports, exports);
                 } else {
@@ -285,6 +287,8 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         case QPsdAbstractLayerItem::Shape: {
             generated = outputShape(index, &element, imports);
             outputShapeEffects(index, &element);
+            if (generated && !exportsProperties(index))
+                outputSoftVectorMask(index, &element);
             break; }
         case QPsdAbstractLayerItem::Image: {
             generated = outputImage(index, &element, imports);
@@ -302,6 +306,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
             const SlintBlendPlan blend = planBlend(index);
             applyBlend(blend, index, &element);
             drawn.groupClip = maskClip.has_value();
+            drawn.layerMask = layerClip.has_value();
             drawn.blend = blend.exact;
             reportOmissions(index);
         }
@@ -324,6 +329,8 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         }
         if (wrapClip)
             wrapInClip(index, *maskClip, &element);
+        if (layerClip)
+            wrapInClip(index, *layerClip, &element);
 
         if (!hint.visible || !item->isVisible())
             element.properties.insert("visible", "false");
@@ -334,10 +341,10 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                 if (!hint.visible || !item->isVisible())
                     touchArea.properties.insert("visible", "false");
                 element.id = QString();
-                if (wrapClip) {
+                if (wrapClip || layerClip) {
                     // The clipping wrapper keeps the mask's offset in the
                     // TouchArea, which sits at the layer origin
-                    outputRect(QRectF(maskClip->rect.topLeft(), QSizeF()), &element, true);
+                    outputRect(QRectF((layerClip ? layerClip : maskClip)->rect.topLeft(), QSizeF()), &element, true);
                 } else if (item->type() == QPsdAbstractLayerItem::Folder) {
                     element.properties.remove("x");
                     element.properties.remove("y");
