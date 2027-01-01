@@ -1434,6 +1434,22 @@ private:
     // (lvglFitAdjustment). Sets adjustmentExact when the stack gives the
     // adjustment's result exactly; otherwise it stays reported.
     void outputAdjustment(const QModelIndex &index, Element *parent) const;
+    // Clarity/Dehaze as one radial MULTIPLY overlay per covered element (see
+    // the definition)
+    struct RadialOverlay {
+        qsizetype child = 0;  // the covered element in the parent's children
+        int radius = 1;       // px around the centre of its box
+        QList<LvglGradientStop> stops;
+    };
+    struct RadialOverlays {
+        QList<RadialOverlay> overlays; // bottom to top
+        double cost = 0;      // as lvglAdjustmentCost
+    };
+    std::optional<RadialOverlays> radialAdjustment(const QModelIndex &index, const QModelIndexList &covered,
+                                                   const QImage &before, const QImage &after, int step,
+                                                   const Element &parent) const;
+    void outputRadialAdjustment(const QPsdAbstractLayerItem *layer, const RadialOverlays &radial,
+                                Element *parent) const;
     // The canvas area of what the adjustment at index changes: the visible
     // layers beneath it up to its nearest isolated group
     // withAdjustments: the adjustment layers drawn beneath (drawnAdjustments)
@@ -3055,6 +3071,204 @@ QModelIndexList QPsdExporterLvglPlugin::adjustmentCovered(const QModelIndex &ind
     return r;
 }
 
+// Clarity/Dehaze changes a colour by where it lies, which no flat rectangle
+// gives. Where the covered layers are plain boxes (rounded ones and circles
+// too) and what it does to each depends on the distance from the centre of its
+// box only, a MULTIPLY rectangle with a radial bg_grad right above each of
+// them draws it. Right above, so that the overlay of one layer does not reach
+// the layers above it. A stop is the model's output / input there (before,
+// after: the covered layers' composite without and with the adjustment). The
+// layers keep their own colours.
+// nullopt, for the flat stack (outputAdjustment), when:
+// - the adjustment has a mask or a clipping base;
+// - parent holds anything but one plain object per covered layer;
+// - a colour gets brighter, which MULTIPLY cannot do;
+// - the drawn colours miss the model's: off by more than 4 levels on average
+//   or by more than 12 on over 5% of a layer's pixels.
+std::optional<QPsdExporterLvglPlugin::RadialOverlays> QPsdExporterLvglPlugin::radialAdjustment(
+        const QModelIndex &index, const QModelIndexList &covered, const QImage &before, const QImage &after,
+        int step, const Element &parent) const
+{
+    const auto *layer = model()->layerItem(index);
+    if (layer->record().clipping() == QPsdLayerRecord::NonBase
+        || !QtPsdGui::adjustmentWeightMask(static_cast<const QPsdAdjustmentLayerItem *>(layer), nullptr, before.size()).isNull()
+        || !backdropCopy(index, parent, QPoint()))
+        return std::nullopt;
+
+    RadialOverlays result;
+    for (qsizetype i = 0; i < parent.children.size(); ++i) {
+        if (parent.children.at(i).attributes.value("hidden") != "true"_L1)
+            result.overlays.append({ i, 1, {} });
+    }
+    if (result.overlays.size() != covered.size())
+        return std::nullopt;
+
+    // The layer each pixel shows: 1 is the bottom one, 0 none or a mixture
+    QList<quint16> owner(qsizetype(before.width()) * before.height(), 0);
+    QList<QRect> boxes;
+    for (qsizetype n = 0; n < covered.size(); ++n) {
+        const QModelIndex &c = covered.at(covered.size() - 1 - n); // covered runs top to bottom
+        const auto *item = model()->layerItem(c);
+        const Element &e = parent.children.at(result.overlays.at(n).child);
+        const QRect box(e.attributes.value("x").toInt(), e.attributes.value("y").toInt(),
+                        e.attributes.value("width").toInt(), e.attributes.value("height").toInt());
+        if (n >= 0xFFFF || !e.id.isEmpty() || box != item->rect() || displayOpacity(item)
+            || !lvglIsPlainBlend(item->record().blendMode()) || !clipsToBox(c, e))
+            return std::nullopt;
+        boxes.append(box);
+        const QImage image = item->image().convertToFormat(QImage::Format_ARGB32);
+        const QRect shown = QRect(box.topLeft(), image.size()) & before.rect();
+        for (int y = shown.top(); y <= shown.bottom(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y - box.y()));
+            quint16 *owners = owner.data() + qsizetype(y) * before.width();
+            for (int x = shown.left(); x <= shown.right(); ++x) {
+                const int alpha = qAlpha(line[x - box.x()]);
+                if (alpha > 0)
+                    owners[x] = alpha == 255 ? quint16(n + 1) : 0;
+            }
+        }
+    }
+
+    qint64 total = 0;
+    for (qsizetype n = 0; n < boxes.size(); ++n) {
+        RadialOverlay &overlay = result.overlays[n];
+        const QRect &box = boxes.at(n);
+        const QPoint centre = box.topLeft() + QPoint(box.width() / 2, box.height() / 2);
+        const QRect scan = box & before.rect();
+        const auto eachPixel = [&](auto f) { // f(distance from the centre, input, output)
+            for (int y = scan.top(); y <= scan.bottom(); y += step) {
+                const QRgb *in = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+                const QRgb *out = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+                const quint16 *owners = owner.constData() + qsizetype(y) * before.width();
+                for (int x = scan.left(); x <= scan.right(); x += step) {
+                    if (owners[x] == n + 1)
+                        f(std::hypot(x - centre.x(), y - centre.y()), in[x], out[x]);
+                }
+            }
+        };
+        const auto channels = [](QRgb c) { return std::array<int, 3> { qRed(c), qGreen(c), qBlue(c) }; };
+
+        double reach = 0;
+        qint64 pixels = 0;
+        bool brighter = false;
+        eachPixel([&](double r, QRgb in, QRgb out) {
+            reach = qMax(reach, r);
+            ++pixels;
+            const auto x = channels(in);
+            const auto y = channels(out);
+            for (int c = 0; c < 3; ++c)
+                brighter |= y[c] > x[c] + 1; // 1: rounding
+        });
+        if (brighter || reach > 32767) // LVGL's radius is an int16_t
+            return std::nullopt;
+        if (pixels == 0)
+            continue; // nothing of it shows
+        overlay.radius = qMax(1, int(std::ceil(reach)));
+
+        // LVGL reads the gradient at r * 256 / radius, 0 to 255. Each channel
+        // of a stop is the least-squares m of output = (input * m) >> 8 over
+        // the pixels around it; an input of 0 stays 0 whatever m is
+        struct Bin {
+            std::array<double, 3> product {};
+            std::array<double, 3> square {};
+            double position = 0;
+            qint64 count = 0;
+        };
+        constexpr int binCount = 64;
+        std::array<Bin, binCount> bins;
+        const auto position = [&](double r) { return qMin(255.0, r * 256 / overlay.radius); };
+        eachPixel([&](double r, QRgb in, QRgb out) {
+            const double p = position(r);
+            Bin &bin = bins[int(p) * binCount / 256];
+            const auto x = channels(in);
+            const auto y = channels(out);
+            for (int c = 0; c < 3; ++c) {
+                bin.product[c] += x[c] * (y[c] + 0.5);
+                bin.square[c] += x[c] * x[c];
+            }
+            bin.position += p;
+            ++bin.count;
+        });
+        QList<LvglGradientStop> ramp;
+        for (const Bin &bin : bins) {
+            if (bin.count == 0)
+                continue;
+            std::array<int, 3> m;
+            for (int c = 0; c < 3; ++c)
+                m[c] = bin.square[c] > 0 ? qBound(0, qRound(bin.product[c] * 256 / bin.square[c]), 255) : 255;
+            ramp.append({ qRound(bin.position / bin.count), qRgb(m[0], m[1], m[2]) & 0xFFFFFF, 255 });
+        }
+        if (ramp.size() == 1)
+            ramp.append({ 255, ramp.first().rgb, 255 }); // lv_grad_init_stops needs two
+        overlay.stops = lvglCapGradientStops(ramp);
+
+        // The colours this draws against the model's
+        std::array<std::array<int, 3>, 256> drawn;
+        for (int p = 0; p < 256; ++p) {
+            const auto m = lvglGradientRampAt(overlay.stops, p);
+            drawn[p] = { int(m[0]), int(m[1]), int(m[2]) };
+        }
+        double error = 0;
+        qint64 off = 0;
+        eachPixel([&](double r, QRgb in, QRgb out) {
+            const auto &m = drawn[int(position(r))];
+            const auto x = channels(in);
+            const auto y = channels(out);
+            std::array<int, 3> v;
+            int worst = 0;
+            for (int c = 0; c < 3; ++c) {
+                v[c] = (x[c] * m[c]) >> 8;
+                worst = qMax(worst, qAbs(v[c] - y[c]));
+            }
+            error += worst;
+            off += worst > 12;
+            result.cost += lvglColourDistance(qRgb(v[0], v[1], v[2]), out);
+        });
+        if (error > 4.0 * pixels || off * 20 > pixels)
+            return std::nullopt;
+        total += pixels;
+    }
+    if (total == 0)
+        return std::nullopt;
+    result.cost *= 65536.0 / total;
+    return result;
+}
+
+void QPsdExporterLvglPlugin::outputRadialAdjustment(const QPsdAbstractLayerItem *layer, const RadialOverlays &radial,
+                                                    Element *parent) const
+{
+    // Top to bottom: an insertion moves only the children above it
+    for (auto it = radial.overlays.crbegin(); it != radial.overlays.crend(); ++it) {
+        if (it->stops.isEmpty())
+            continue;
+        const auto &base = parent->children.at(it->child).attributes;
+        const int width = base.value("width").toInt();
+        const int height = base.value("height").toInt();
+        GradientDef grad;
+        grad.name = generateGradientName(layer->name());
+        grad.type = GradientDef::Radial;
+        grad.p1x = width / 2;
+        grad.p1y = height / 2;
+        grad.p2x = grad.p1x + it->radius;
+        grad.p2y = grad.p1y;
+        grad.stops = it->stops;
+        exportedGradients.append(grad);
+
+        Element e;
+        e.type = "lv_obj";
+        for (const char *key : { "x", "y", "width", "height" })
+            e.attributes.insert(QLatin1StringView(key), base.value(QLatin1StringView(key)));
+        e.attributes.insert("style_bg_opa", "255");
+        e.attributes.insert("style_bg_grad", grad.name);
+        e.attributes.insert("style_border_width", "0");
+        e.attributes.insert("style_radius", base.value("style_radius", u"0"_s));
+        e.attributes.insert("style_pad_all", "0");
+        e.attributes.insert("scrollbar_mode", "off");
+        e.attributes.insert("blend_mode", "LV_BLEND_MODE_MULTIPLY");
+        parent->children.insert(it->child + 1, e);
+    }
+}
+
 // LVGL has no adjustment layers, but its blend modes give
 // y = clamp(||((x * m) >> 8) - d1| - d2| + b) per channel as plain colour
 // rectangles drawn over the layers beneath: MULTIPLY with m, DIFFERENCE with
@@ -3065,7 +3279,8 @@ QModelIndexList QPsdExporterLvglPlugin::adjustmentCovered(const QModelIndex &ind
 // channel's input -> output pairs, weighted by how often the colour occurs,
 // are fitted jointly, so kinds that mix channels (Hue/Saturation, Black &
 // White, Gradient Map, Threshold, ...) are fitted too. Clarity/Dehaze looks
-// at neighbours: it is fitted on the composite of the covered layers. The
+// at neighbours: it is fitted on the composite of the covered layers, and
+// drawn as radial overlays where they come closer (radialAdjustment). The
 // layer opacity is part of the fitted function, so the objects are opaque. A
 // layer mask, or the coverage of a clipping base that is not clipped
 // natively, becomes the objects' L8 bitmap mask (an allowed adjustment
@@ -3101,6 +3316,7 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
     const int step = qMax(1, int(std::sqrt(double(canvas.width()) * canvas.height() / 262144.0)));
     std::array<LvglChannelSamples, 3> samples;
     QList<LvglColourSample> colours; // the covered colours with their targets
+    std::optional<RadialOverlays> radial;
     if (key == "clrd") {
         // The covered layers composited as they lie, then filtered; each
         // opaque pixel of the covered area is a sample
@@ -3158,6 +3374,7 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
             samples[2].add(qBlue(in), qBlue(out), w, true);
             colours.append({ in, out, w });
         }
+        radial = radialAdjustment(index, covered, before, after, step, *parent);
     } else {
         // The colours of a covered layer are counted under the adjustments
         // drawn between it and this one: group g lies beneath the first g
@@ -3281,6 +3498,11 @@ void QPsdExporterLvglPlugin::outputAdjustment(const QModelIndex &index, Element 
                 cost = neutralCost;
             }
         }
+    }
+    if (radial && radial->cost < qMin(cost, identityCost)) {
+        outputRadialAdjustment(layer, *radial, parent);
+        drawnAdjustments.insert(layer);
+        return; // adjustmentExact stays false: only sampled, as below
     }
     if (fit->identityError <= 0 || fit->error * 4 > fit->identityError * 3 || cost > identityCost)
         return;
