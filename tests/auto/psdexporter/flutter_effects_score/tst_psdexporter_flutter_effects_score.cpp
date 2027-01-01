@@ -48,14 +48,15 @@ private:
 
 struct Row { const char *file; double floor; };
 
-// Floors are the measured score minus 1.5 (Linux offscreen, scripts/flutter2png.sh). A floor of 0 is smoke only.
+// Floors are at most 1.5 below the measured score; raised ones are the score minus 0.5
+// (Linux offscreen, scripts/flutter2png.sh). A floor of 0 is smoke only.
 static const Row rows[] = {
     {"effect/color_overlay.psd", 98.5},
     {"effect/color_overlay_blendmode.psd", 98.5},
-    {"effect/combined_3.psd", 95.2},
+    {"effect/combined_3.psd", 98.93},
     {"effect/disabled.psd", 98.5},
-    {"effect/drop_shadow.psd", 97.2},
-    {"effect/drop_shadow_knockout.psd", 96.3},
+    {"effect/drop_shadow.psd", 98.21},
+    {"effect/drop_shadow_knockout.psd", 97.31},
     {"effect/drop_shadow_noise.psd", 98.5},
     {"effect/drop_shadow_spread.psd", 98.5},
     {"effect/global_light.psd", 98.5},
@@ -72,13 +73,13 @@ static const Row rows[] = {
     {"effect/inner_shadow.psd", 98.5},
     {"effect/knockout_deep.psd", 98.5},
     {"effect/knockout_shallow.psd", 98.5},
-    {"effect/multiple_effects.psd", 98.2},
-    {"effect/multiple_styled_layers.psd", 97.7},
+    {"effect/multiple_effects.psd", 99.21},
+    {"effect/multiple_styled_layers.psd", 98.74},
     {"effect/outer_glow.psd", 98.5},
     {"effect/outer_glow_spread.psd", 98.5},
     {"effect/pattern_overlay_angle.psd", 98.46},
-    {"effect/satin.psd", 98.4},
-    {"effect/scaled.psd", 97.2},
+    {"effect/satin.psd", 99.48},
+    {"effect/scaled.psd", 98.21},
     {"effect/stroke_center.psd", 98.5},
     {"effect/stroke_effect.psd", 98.5},
     {"effect/stroke_gradient.psd", 98.5},
