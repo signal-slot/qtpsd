@@ -132,9 +132,9 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     const auto path = shape->pathInfo();
 
     // Slint has no texture brush (a diamond gradient is drawn as four linear
-    // ones, outputDiamondFill), no gradient beyond linear/radial/conical,
-    // no gradient or pattern stroke and no mask on a vector element: the shape stays native, those attributes are left out
-    // and reported (reportShapeOmissions)
+    // ones, outputDiamondFill), no gradient beyond linear/radial/conical and
+    // no gradient or pattern stroke: the shape stays native, those attributes
+    // are left out and reported (reportShapeOmissions)
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:
@@ -267,8 +267,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
             return false;
         Element element2;
         element2.type = "Rectangle";
-        if (!outputBase(shapeIndex, &element2, imports))
-            return false;
+        // Inside the element, which has the layer's place and opacity
+        outputRect(QRect(QPoint(0, 0), computeBaseRect(shapeIndex).size()), &element2, true);
         const auto *g = effectiveGradient(shape);
         if (g) {
             const QString brush = slintGradientBrush(g, SlintGradientTarget::Background);
@@ -279,13 +279,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         }
         // No gradient and no solid colour (a pattern fill or no fill at all):
         // the rectangle stays without a fill
-        if (!g && slintDrawsDiamond(shape)) {
+        if (!g && slintDrawsDiamond(shape))
             outputDiamondFill(shape, &element2);
-            // The place and the opacity are those of the outer element
-            element2.properties.insert("x", "0px");
-            element2.properties.insert("y", "0px");
-            element2.properties.remove("opacity");
-        }
         element->children.append(element2);
         break; }
     default:
@@ -422,8 +417,8 @@ void QPsdExporterSlintPlugin::outputDiamondFill(const QPsdShapeLayerItem *shape,
     }
 }
 
-// Reports the fill, stroke and mask attributes of a shape layer that
-// outputShape() and outputShapeEffects() left out (reportOmissions)
+// Reports the fill and stroke attributes of a shape layer that outputShape()
+// and outputShapeEffects() left out (reportOmissions)
 void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *shape) const
 {
     const auto path = shape->pathInfo();
@@ -506,13 +501,6 @@ void QPsdExporterSlintPlugin::reportShapeOmissions(const QPsdShapeLayerItem *sha
                 }
             }
         }
-    }
-
-    if (shape->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
-        if (shape->vectorMaskDensity() < 255)
-            reportUnsupported(shape, u"vector mask density"_s);
-        if (shape->vectorMaskFeather() > 0)
-            reportUnsupported(shape, u"vector mask feather"_s);
     }
 }
 
