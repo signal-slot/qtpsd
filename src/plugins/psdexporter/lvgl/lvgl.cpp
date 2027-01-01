@@ -1479,6 +1479,8 @@ private:
     const QGradient *gradientOverlay(const QPsdShapeLayerItem *shape, const QGradient *fillGradient,
                                      bool hasFill, bool hasPen) const;
     void reportOmissions(const QModelIndex &index) const;
+    // A Native Button that shows its image source instead of its own layer
+    void reportButtonLayerOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text, const LvglListLayout &list) const;
     // Rotation and scale of a finished point text element (lvglTextTransform)
     void applyTextTransform(const QPsdTextLayerItem *text, Element *element) const;
@@ -2874,6 +2876,7 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
                 if (!id.isEmpty() && hint.properties.contains("visible"))
                     exports->append({id, "bool"});
                 parent->children.append(element);
+                reportButtonLayerOmissions(index);
                 break;
             }
         }
@@ -3149,6 +3152,58 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         && item->fillOpacity() < 1.0 && computeEffectiveOpacity(item).hasEffects) {
         reportUnsupported(item, u"fill opacity"_s);
     }
+}
+
+// The lv_button of a Native Button with an image source takes the layer's
+// bounds, opacity and visibility; the layer's own content, blend mode and
+// everything reportOmissions() covers are not drawn
+void QPsdExporterLvglPlugin::reportButtonLayerOmissions(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    switch (item->type()) {
+    case QPsdAbstractLayerItem::Shape: {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        if (shape->brush().style() != Qt::NoBrush || !shape->vscgPatternId().isEmpty())
+            reportUnsupported(item, u"fill"_s);
+        if (shape->pen().style() != Qt::NoPen)
+            reportUnsupported(item, u"stroke"_s);
+        break; }
+    case QPsdAbstractLayerItem::Image: {
+        const auto *image = static_cast<const QPsdImageLayerItem *>(item);
+        // Fully transparent pixels show nothing
+        const QImage pixels = image->image().convertToFormat(QImage::Format_ARGB32);
+        bool painted = false;
+        for (int y = 0; y < pixels.height() && !painted; ++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+            painted = std::any_of(line, line + pixels.width(), [](QRgb p) { return qAlpha(p) > 0; });
+        }
+        if (painted)
+            reportUnsupported(item, u"layer image"_s);
+        break; }
+    case QPsdAbstractLayerItem::Text:
+        if (!static_cast<const QPsdTextLayerItem *>(item)->runs().isEmpty())
+            reportUnsupported(item, u"text"_s);
+        break;
+    default:
+        break;
+    }
+
+    // Blend modes with an exact LVGL form, the native ones included; the
+    // others are reported by reportOmissions()
+    if (const BlendForm form = nativeBlendMode(index); form.recipe != BlendForm::None)
+        reportBlendRecipeOmission(item, form);
+    // reportOmissions() reports a shape's and a group's fill opacity
+    if ((item->type() == QPsdAbstractLayerItem::Image || item->type() == QPsdAbstractLayerItem::Text)
+        && item->fillOpacity() < 1.0 && computeEffectiveOpacity(item).hasEffects) {
+        reportUnsupported(item, u"fill opacity"_s);
+    }
+    // Nothing was drawn (drawn is empty): every mask and effect is reported,
+    // the layer mask of an image layer too, which its PNG would have held
+    if (item->type() == QPsdAbstractLayerItem::Image && !item->layerMask().isNull()
+        && lvglLayerMaskBox(item).kind != LvglMaskBox::RevealsAll) {
+        reportUnsupported(item, u"layer mask"_s);
+    }
+    reportOmissions(index);
 }
 
 // The visible non-adjustment layers at and inside index
