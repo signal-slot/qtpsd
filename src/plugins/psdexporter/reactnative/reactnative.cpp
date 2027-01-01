@@ -1989,10 +1989,43 @@ QFont listMarkerPixelFont(const QPsdTextLayerItem::Run &run)
     return font;
 }
 
+// The advance of `character` at `pixelSize` in the design metrics of `font`,
+// 0 when the font itself lacks the character
+qreal ownGlyphAdvance(const QFont &font, QChar character, qreal pixelSize)
+{
+    QRawFont raw = QRawFont::fromFont(font);
+    if (!raw.isValid() || raw.unitsPerEm() <= 0 || !raw.supportsCharacter(character))
+        return 0;
+    raw.setPixelSize(raw.unitsPerEm());
+    const auto advances = raw.advancesForGlyphIndexes(raw.glyphIndexesForString(character));
+    return advances.size() == 1 ? advances.first().x() * pixelSize / raw.unitsPerEm() : 0;
+}
+
 // Width of the marker of a list item run. Photoshop draws bullets about as
 // wide as "\u2022" whatever the glyph (QPsdTextLayerItem::Run::listBullet).
 qreal listMarkerAdvance(const QPsdTextLayerItem::Run &run)
 {
+    // The column of a bullet shape is as wide as the glyph Photoshop takes it
+    // from, as in QPsdTextItem: the text's own font when it has the glyph,
+    // else Times New Roman (its hmtx, whatever font stands in for it). The
+    // dots of psd-zoo text/list_bullet (24 px) are centred 4.04 px and those
+    // of list_bullet_bold_font 4.39 px right of the paragraph start, half the
+    // advance of Roboto's bullets, not of Times New Roman's (4.20 px)
+    if (run.listBullet && run.listMarker.size() == 1
+        && QtPsdGui::bulletShape(run.listMarker.at(0), run.listMarkerFont.pointSizeF()).kind != QtPsdGui::BulletShapeKind::None) {
+        const qreal own = ownGlyphAdvance(run.font, run.listMarker.at(0), run.listMarkerFont.pointSizeF());
+        if (own > 0)
+            return own;
+        switch (run.listMarker.at(0).unicode()) {
+        case 0x2022:
+            return 717.0 / 2048.0 * run.listMarkerFont.pointSizeF();
+        case 0x25AA:
+        case 0x25E6:
+            return 726.0 / 2048.0 * run.listMarkerFont.pointSizeF();
+        default:
+            break;
+        }
+    }
     const QFontMetricsF fm(listMarkerPixelFont(run));
     const qreal advance = fm.horizontalAdvance(run.listMarker);
     if (run.listBullet) {
@@ -2437,15 +2470,26 @@ void QPsdExporterReactNativePlugin::outputListItems(const QPsdTextLayerItem *tex
             const auto [a, d] = lineAscentDescent(first.font, px);
             const qreal half = lineHeight > 0 ? (lineHeight - a - d) / 2.0 : 0;
             const qreal baselineY = half + a;
-            const qreal bulletAdvance = QFontMetricsF(listMarkerPixelFont(first)).horizontalAdvance(QChar(0x2022));
+            const qreal bulletAdvance = listMarkerAdvance(first);
             const qreal size = shape.size * fontScaleFactor;
+            // Layout rounds the box to whole pixels, which moved the small
+            // shape up to 0.6 px. Its top edge is laid out on the item's
+            // baseline (a whole pixel below the row's top, as in
+            // outputText()), so it is rounded as the text beside it; the
+            // transform, which is not rounded, takes the centre of the
+            // rounded box from there to Photoshop's place
+            const int box = std::max(1, qRound(size));
+            const qreal dotX = (g.markerX + bulletAdvance / 2 + shape.dx) * horizontalScale - box / 2.0;
             Element dot;
             dot.type = "View"_L1;
             dot.styles.append({"position"_L1, "'absolute'"_L1});
-            dot.styles.append({"left"_L1, num((g.markerX + bulletAdvance / 2 + shape.dx) * horizontalScale - size / 2)});
-            dot.styles.append({"top"_L1, num(baselineY + shape.dy * verticalScale - size / 2)});
+            dot.styles.append({"left"_L1, qRound(dotX)});
+            dot.styles.append({"top"_L1, qFloor(baselineY)});
             dot.styles.append({"width"_L1, num(size)});
             dot.styles.append({"height"_L1, num(size)});
+            dot.styles.append({"transform"_L1, u"[{ translateX: %1 }, { translateY: %2 }]"_s
+                                                   .arg(num(dotX - qRound(dotX)))
+                                                   .arg(num(shape.dy * verticalScale - box / 2.0))});
             if (shape.kind != QtPsdGui::BulletShapeKind::Square)
                 dot.styles.append({"borderRadius"_L1, num(size / 2)});
             if (shape.kind == QtPsdGui::BulletShapeKind::Ring) {
