@@ -59,8 +59,9 @@ static SlintOverlay slintColorOverlay(const QPsdSofiEffect &effect)
 {
     SlintOverlay ret;
     ret.color = QColor(effect.nativeColor());
+    ret.blendMode = effect.blendMode();
     ret.opacity = qBound(0.0, effect.opacity(), 1.0);
-    ret.drawable = ret.color.isValid() && slintOverlayBlendsNormally(effect.blendMode(), ret.color);
+    ret.drawable = ret.color.isValid() && slintOverlayBlendsNormally(ret.blendMode, ret.color);
     return ret;
 }
 
@@ -73,8 +74,8 @@ static SlintOverlay slintColorOverlay(const SlintOverlayData &data)
     if (!stops.isEmpty())
         ret.color = stops.constFirst().color;
     ret.opacity = qBound(0.0, slintOverlayNumber(data, "Opct", 100) / 100, 1.0);
-    ret.drawable = ret.color.isValid()
-        && slintOverlayBlendsNormally(QPsdBlend::from(data.value("Md  ").value<QPsdEnum>().value()), ret.color);
+    ret.blendMode = QPsdBlend::from(data.value("Md  ").value<QPsdEnum>().value());
+    ret.drawable = ret.color.isValid() && slintOverlayBlendsNormally(ret.blendMode, ret.color);
     return ret;
 }
 
@@ -258,6 +259,118 @@ static bool slintHasPartialAlpha(const QImage &image)
     return false;
 }
 
+// ---- Colour overlays with a blend mode -------------------------------------
+
+static bool slintIsOpaque(const QImage &image);
+
+// The layer's pixels as saveLayerImage() takes them, before scaling and masks
+static QImage slintOverlaySource(const QPsdImageLayerItem *image)
+{
+    const QImage linked = image->linkedFile().type.isEmpty() ? QImage() : image->linkedImage();
+    return (linked.isNull() ? image->image() : linked).convertToFormat(QImage::Format_ARGB32);
+}
+
+// The one colour of all pixels that are not fully transparent. No tolerance:
+// a PSD stores straight colour, so a layer of one colour holds equal values
+static std::optional<QColor> slintVisibleColor(const QImage &argb)
+{
+    std::optional<QRgb> color;
+    for (int y = 0; y < argb.height(); ++y) {
+        const auto *line = reinterpret_cast<const QRgb *>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            if (qAlpha(line[x]) == 0)
+                continue;
+            if (!color)
+                color = line[x] | 0xff000000;
+            else if (*color != (line[x] | 0xff000000))
+                return std::nullopt;
+        }
+    }
+    if (!color)
+        return std::nullopt;
+    return QColor(*color);
+}
+
+// Whether the Image of the layer is opaque all over the layer's rect
+static bool slintIsOpaqueRectangle(const QPsdImageLayerItem *image, const QImage &source)
+{
+    if (image->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        || image->record().clipping() == QPsdLayerRecord::NonBase
+        || !image->layerMask().isNull() || !slintIsOpaque(source)) {
+        return false;
+    }
+    // image-fit: contain leaves bars for another aspect ratio
+    if (image->imageFit() != QPsdImageLayerItem::Fit && image->imageFit() != QPsdImageLayerItem::Unspecified)
+        return true;
+    const QSizeF box = image->rect().size();
+    const QSizeF fitted = QSizeF(source.size()).scaled(box, Qt::KeepAspectRatio);
+    return box.width() - fitted.width() <= 0.5 && box.height() - fitted.height() <= 0.5;
+}
+
+// Makes the colour overlays with a blend mode drawable where one colour or a
+// black or white veil gives Photoshop's result
+static void slintResolveBlendOverlays(const QPsdImageLayerItem *image, QList<SlintOverlay> *overlays)
+{
+    if (std::all_of(overlays->cbegin(), overlays->cend(), [](const SlintOverlay &overlay) {
+            return overlay.effect != SlintEffect::ColorOverlay || overlay.drawable;
+        })) {
+        return;
+    }
+    const auto header = image->record().imageData().header();
+    // An overlay blends with the pixels alone only when the fill opacity does
+    // not let the backdrop through them
+    const bool interiorAsGroup = image->record().additionalLayerInformation().value("infx").value<quint8>() != 0;
+    if (header.colorMode() != QPsdFileHeader::RGB || header.depth() == 32
+        || (image->fillOpacity() < 1.0 && !interiorAsGroup)) {
+        return;
+    }
+    const QImage source = slintOverlaySource(image);
+    // The colour beneath the next overlay, while it is one colour. A pattern
+    // overlay lies beneath all colour and gradient overlays
+    std::optional<QColor> base;
+    if (!slintLayerEffects(image).contains(SlintEffect::PatternOverlay))
+        base = slintVisibleColor(source);
+    std::optional<bool> rectangle;
+    for (SlintOverlay &overlay : *overlays) {
+        if (overlay.effect != SlintEffect::ColorOverlay) {
+            base.reset();
+            continue;
+        }
+        if (!overlay.color.isValid()) {
+            base.reset();
+        } else if (overlay.drawable) {
+            if (overlay.opacity >= 1)
+                base = overlay.color;
+            else if (base)
+                base = slintMixColor(*base, overlay.color, overlay.opacity);
+        } else if (const auto mixed = base ? slintBlendOverColor(overlay.blendMode, *base, overlay.color, overlay.opacity)
+                                           : std::nullopt) {
+            base = mixed;
+            overlay.color = *mixed;
+            overlay.opacity = 1;
+            overlay.drawable = true;
+        } else {
+            base.reset();
+            // Grey g: Multiply x (1 - o (1 - g)) is black at o (1 - g),
+            // Screen x + o g (1 - x) is white at o g, whatever x is
+            const bool multiply = overlay.blendMode == QPsdBlend::Multiply;
+            const QColor grey = overlay.color.toRgb();
+            if ((!multiply && overlay.blendMode != QPsdBlend::Screen)
+                || grey.red() != grey.green() || grey.green() != grey.blue()) {
+                continue;
+            }
+            if (!rectangle)
+                rectangle = slintIsOpaqueRectangle(image, source);
+            if (!*rectangle)
+                continue;
+            overlay.opacity *= multiply ? 1 - grey.redF() : grey.redF();
+            overlay.color = multiply ? QColor(Qt::black) : QColor(Qt::white);
+            overlay.onRectangle = true;
+            overlay.drawable = true;
+        }
+    }
+}
+
 } // namespace SlintExport
 
 using namespace SlintExport;
@@ -267,7 +380,9 @@ QPsdExporterSlintPlugin::ImageOverlays::ImageOverlays(const QPsdAbstractLayerIte
     // Without "Transparency Shapes Layer" overlays do not follow the alpha
     if (!item->transparencyShapesLayer())
         return;
-    const auto overlays = slintOverlays(item);
+    auto overlays = slintOverlays(item);
+    if (item->type() == QPsdAbstractLayerItem::Image)
+        slintResolveBlendOverlays(static_cast<const QPsdImageLayerItem *>(item), &overlays);
     // What an opaque overlay hides needs no element
     const auto hiding = std::find_if(overlays.crbegin(), overlays.crend(), [](const SlintOverlay &overlay) {
         return overlay.drawable && overlay.hidesPixels();
@@ -363,6 +478,13 @@ void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *imag
         }
         Element top = layer;
         top.properties.insert("colorize", brush);
+        if (overlay.onRectangle) {
+            top = Element();
+            top.type = "Rectangle";
+            for (const char *key : { "x", "y", "width", "height" })
+                top.properties.insert(QLatin1StringView(key), layer.properties.value(QLatin1StringView(key)));
+            top.properties.insert("background", brush);
+        }
         element->children.append(top);
         // Photoshop mixes the overlay into the pixels before it applies their
         // alpha; two images on top of each other cover more where it is partial

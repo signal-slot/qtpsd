@@ -190,6 +190,14 @@ static bool slintBlendIsExact(const SlintBlendFold &fold, qreal fillOpacity)
     }
 }
 
+std::optional<QColor> slintBlendOverColor(QPsdBlend::Mode mode, const QColor &base, const QColor &color, qreal opacity)
+{
+    const SlintBlendFold fold { mode, base.rgb() };
+    if (!slintBlendIsExact(fold, 1.0))
+        return std::nullopt;
+    return slintMixColor(base, QColor(slintBlendColor(fold, color.rgb())), opacity);
+}
+
 // Over white, whatever the source: the source itself
 static bool slintBlendKeepsSource(const SlintBlendFold &fold)
 {

@@ -45,7 +45,7 @@ struct ScoreRow {
 // Floors are the measured score minus 0.5
 const ScoreRow scoreRows[] = {
     { "color_overlay", 99.50, "" }, // measured 100.00
-    { "color_overlay_blendmode", 54.94, "ColorOverlayBlend: color overlay effect" }, // measured 55.44, Overlay blend mode
+    { "color_overlay_blendmode", 99.50, "" }, // measured 100.00, Overlay blend mode
     { "gradient_overlay", 99.50, "" }, // measured 100.00
     { "gradient_overlay2", 99.50, "" }, // measured 100.00
     { "multiple_effects", 99.50, "" }, // measured 100.00

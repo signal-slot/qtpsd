@@ -108,6 +108,8 @@ struct SlintOverlay {
     bool drawable = false;
     qreal opacity = 1;
     QColor color; // colour overlay
+    QPsdBlend::Mode blendMode = QPsdBlend::Normal; // colour overlay
+    bool onRectangle = false; // drawn as a Rectangle over an opaque rectangular layer
     // Gradient overlay, as QPsdAbstractLayerItem::gradientOverlayImage() has it
     QtPsdGui::GradientSpec spec;
     QByteArray type = "Lnr ";
@@ -164,6 +166,10 @@ bool slintLinearContour(const QVariant &contour);
 
 // slintinnerglow.cpp
 std::optional<QColor> slintEffectBlend(QPsdBlend::Mode mode, const QColor &backdrop, const QColor &color);
+
+// slintblend.cpp: color over base with the blend mode and opacity, as one
+// colour; nullopt where the blend arithmetic is not known to be Photoshop's
+std::optional<QColor> slintBlendOverColor(QPsdBlend::Mode mode, const QColor &base, const QColor &color, qreal opacity);
 
 // slintmask.cpp
 
