@@ -9,6 +9,7 @@
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QImage>
 #include <QtGui/QPainterPath>
+#include <QtGui/QPainterPathStroker>
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
@@ -16,6 +17,15 @@
 #include <QtTest/QtTest>
 
 using namespace Qt::StringLiterals;
+
+static constexpr int ShadowDistance = 20;
+
+// Spread is a fraction of the size, as PsdGui decodes it from Photoshop
+struct Shadow {
+    qreal distance = ShadowDistance;
+    qreal spread = 0;
+    qreal size = 0;
+};
 
 // Drop shadows of Flutter shape layers.
 //
@@ -37,6 +47,8 @@ private slots:
     void decorations();
     void capture_data();
     void capture();
+    void outline_data();
+    void outline();
 
 private:
     struct Case {
@@ -53,17 +65,17 @@ private:
         QSize canvas;
     };
     static void addRows(bool interactive);
-    Export exportCase(const QString &name, bool shadow);
+    Export exportCase(const QString &name, bool shadow, const Shadow &parameters = {},
+                      const QString &key = {});
 
     QHash<QString, Case> m_cases;
     QHash<QString, Export> m_exports;
     QTemporaryDir m_out;
     FlutterCapture::Batch m_batch;
+    FlutterCapture::Batch m_outlineBatch;
 };
 
 namespace {
-
-constexpr int ShadowDistance = 20;
 
 QModelIndex findShape(const QPsdExporterTreeItemModel &model, const QString &name, const QModelIndex &parent = {})
 {
@@ -130,9 +142,11 @@ void tst_FlutterShapeShadow::initTestCase()
 }
 
 // Exports the case into a directory of its own, with or without the shadow
-tst_FlutterShapeShadow::Export tst_FlutterShapeShadow::exportCase(const QString &name, bool shadow)
+tst_FlutterShapeShadow::Export tst_FlutterShapeShadow::exportCase(const QString &name, bool shadow,
+                                                                  const Shadow &parameters,
+                                                                  const QString &rowKey)
 {
-    const QString key = shadow ? name : name + "_plain"_L1;
+    const QString key = !rowKey.isEmpty() ? rowKey : shadow ? name : name + "_plain"_L1;
     if (m_exports.contains(key))
         return m_exports.value(key);
 
@@ -156,7 +170,8 @@ tst_FlutterShapeShadow::Export tst_FlutterShapeShadow::exportCase(const QString 
     if (shadow) {
         // Light from the left (180 degrees): the shadow falls to the right
         shape->setDropShadow({ { "color"_L1, "#ff0000"_L1 }, { "opacity"_L1, 1.0 }, { "angle"_L1, 180.0 },
-                               { "distance"_L1, ShadowDistance }, { "spread"_L1, 0.0 }, { "size"_L1, 0.0 } });
+                               { "distance"_L1, parameters.distance }, { "spread"_L1, parameters.spread },
+                               { "size"_L1, parameters.size } });
     }
     if (c.interactive) {
         auto hint = model.layerHint(index);
@@ -223,9 +238,8 @@ void tst_FlutterShapeShadow::decorations()
         QVERIFY2(!decoration.contains("shadows:"_L1), qPrintable(code));
         boxShadows += decoration.contains("boxShadow: ["_L1);
     }
-    // An interactive path shape without a pattern has its shadow in the box
-    // around the Material
-    const bool shapeDecoration = c.pathOutline && (c.pattern || !c.interactive);
+    // A path shape casts the shadow of its outline
+    const bool shapeDecoration = c.pathOutline;
     QCOMPARE(shapeShadows, shapeDecoration ? 1 : 0);
     QCOMPARE(boxShadows, shapeDecoration ? 0 : 1);
 
@@ -292,6 +306,129 @@ void tst_FlutterShapeShadow::capture()
     // A layer as large as the canvas has no room beside it
     if (e.outline.boundingRect().right() + ShadowDistance < e.canvas.width())
         QVERIFY(shadowPixels > 0);
+}
+
+// A hard shadow is the path outline grown by spread * size pixels on every
+// side and moved by the distance, also when the shape takes taps
+void tst_FlutterShapeShadow::outline_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<qreal>("distance");
+    QTest::addColumn<qreal>("spread");
+    QTest::addColumn<qreal>("size");
+
+    // Distance 0 leaves a ring around the shape, visible on all four sides
+    QTest::newRow("path_spread") << u"path"_s << 0.0 << 1.0 << 8.0;
+    QTest::newRow("two_paths_spread") << u"two_paths"_s << 0.0 << 1.0 << 8.0;
+    QTest::newRow("path_part_spread") << u"path"_s << 20.0 << 0.5 << 16.0;
+    QTest::newRow("pattern_path_spread") << u"pattern_path"_s << 0.0 << 1.0 << 8.0;
+    QTest::newRow("path_interactive") << u"path_interactive"_s << 20.0 << 0.0 << 0.0;
+    QTest::newRow("path_interactive_spread") << u"path_interactive"_s << 0.0 << 1.0 << 8.0;
+}
+
+void tst_FlutterShapeShadow::outline()
+{
+    QFETCH(QString, name);
+    QFETCH(qreal, distance);
+    QFETCH(qreal, spread);
+    QFETCH(qreal, size);
+    if (FlutterCapture::flutterExecutable().isEmpty())
+        QSKIP("Flutter SDK is not available (set FLUTTER, CONNECTED_DEPS_DIR or put flutter on PATH)");
+
+    const auto exportRow = [this](const QString &row, const QString &name, const Shadow &shadow, bool withShadow) {
+        const QString dart = exportCase(name, withShadow, shadow, "outline_"_L1 + row).dart;
+        if (dart.isEmpty() || !m_cases.value(name).interactive)
+            return dart;
+        // flutter2png.sh calls MainWindow() without arguments: make the tap
+        // handler of the generated widget optional
+        QString code = readText(dart);
+        code.replace("required this.onGoTap"_L1, "this.onGoTap"_L1);
+        QFile file(dart);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+            return QString();
+        file.write(code.toUtf8());
+        return dart;
+    };
+    if (!m_outlineBatch.isPrepared()) {
+        const struct { const char *row; const char *name; Shadow shadow; } rows[] = {
+            { "path_spread", "path", { 0, 1.0, 8 } },
+            { "two_paths_spread", "two_paths", { 0, 1.0, 8 } },
+            { "path_part_spread", "path", { 20, 0.5, 16 } },
+            { "pattern_path_spread", "pattern_path", { 0, 1.0, 8 } },
+            { "path_interactive", "path_interactive", { 20, 0.0, 0 } },
+            { "path_interactive_spread", "path_interactive", { 0, 1.0, 8 } },
+        };
+        for (const auto &r : rows) {
+            const QString row = QString::fromLatin1(r.row);
+            const QString name = QString::fromLatin1(r.name);
+            const Shadow shadow = r.shadow;
+            m_outlineBatch.add(row, [=] { return exportRow(row, name, shadow, true); });
+            m_outlineBatch.add(row + "_plain"_L1, [=] { return exportRow(row + "_plain"_L1, name, shadow, false); });
+        }
+        m_outlineBatch.prepare(QStringLiteral(PROJECT_ROOT));
+    }
+    const QString row = QString::fromLatin1(QTest::currentDataTag());
+    const FlutterCapture::Result with = m_outlineBatch.result(row);
+    QVERIFY2(with.ok, qPrintable(with.log.right(3000)));
+    const FlutterCapture::Result without = m_outlineBatch.result(row + "_plain"_L1);
+    QVERIFY2(without.ok, qPrintable(without.log.right(3000)));
+    if (qEnvironmentVariableIsSet("SHADOW_KEEP"))
+        QFile::copy(with.png, qEnvironmentVariable("SHADOW_KEEP") + u'/' + row + ".png"_L1);
+    const QImage shadowed = QImage(with.png).convertToFormat(QImage::Format_RGB32);
+    const QImage plain = QImage(without.png).convertToFormat(QImage::Format_RGB32);
+    const Export e = exportCase(name, true, {}, "outline_"_L1 + row);
+    QCOMPARE(shadowed.size(), e.canvas);
+    QCOMPARE(plain.size(), e.canvas);
+
+    // A partial spread leaves a blur around the grown edge, as wide as the rest
+    // of the size (Flutter's sigma for that radius)
+    const qreal grown = spread * size;
+    const qreal sigma = size > grown ? (size - grown) * 0.57735 + 0.5 : 0;
+    const auto dilated = [&e, distance](qreal by) {
+        QPainterPath path = e.outline;
+        if (by > 0) {
+            QPainterPathStroker stroker;
+            stroker.setWidth(2 * by);
+            stroker.setJoinStyle(Qt::RoundJoin);
+            path = path.united(stroker.createStroke(path));
+        }
+        return path.translated(distance, 0);
+    };
+    const QPainterPath solid = dilated(qMax(0.0, grown - sigma));
+    const QPainterPath reach = dilated(grown + 3 * sigma);
+    int expected = 0;
+    int missing = 0;
+    int stray = 0;
+    int darkened = 0;
+    QRect red;
+    for (int y = 0; y < plain.height(); ++y) {
+        for (int x = 0; x < plain.width(); ++x) {
+            // Two pixels clear of the anti-aliased edges
+            const QRectF around(x - 2, y - 2, 5, 5);
+            const bool changed = shadowed.pixel(x, y) != plain.pixel(x, y);
+            if (changed)
+                red |= QRect(x, y, 1, 1);
+            if (e.outline.contains(around)) {
+                darkened += changed;
+            } else if (!e.outline.intersects(around)) {
+                if (solid.contains(around)) {
+                    ++expected;
+                    // Pure red where the shadow is hard, mostly red where blurred
+                    const QRgb pixel = shadowed.pixel(x, y);
+                    missing += sigma > 0 ? qGreen(pixel) >= 128 : pixel != qRgb(255, 0, 0);
+                } else if (!reach.intersects(around)) {
+                    stray += changed;
+                }
+            }
+        }
+    }
+    const QByteArray found = QStringLiteral("expected %1, missing %2, stray %3, changed %4,%5 %6x%7")
+            .arg(expected).arg(missing).arg(stray).arg(red.x()).arg(red.y()).arg(red.width()).arg(red.height()).toLatin1();
+    qInfo("%s", found.constData());
+    QVERIFY2(expected > 0, found);
+    QVERIFY2(missing == 0, found);
+    QVERIFY2(stray == 0, found);
+    QCOMPARE(darkened, 0);
 }
 
 QTEST_MAIN(tst_FlutterShapeShadow)

@@ -2315,6 +2315,10 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
 
     QVariantList listDropShadow;
     const auto shadow = parseDropShadow(shape->dropShadow());
+    const bool freePath = path.type == QPsdAbstractLayerItem::PathInfo::Path;
+    // Pixels a path shadow grows by: Photoshop's spread is a fraction of the
+    // size, and the rest of the size is the blur
+    const qreal choke = shadow && freePath ? std::clamp(shadow->spread, 0.0, 1.0) * shadow->blur : 0.0;
     if (shadow) {
         Element effect;
         effect.type = "BoxShadow"_L1;
@@ -2323,22 +2327,29 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         const auto angle = M_PI - shadow->angleRad;
         const auto distance = shadow->distance * unitScale;
         effect.properties.insert("offset"_L1, u"Offset.fromDirection(%1, %2)"_s.arg(angle).arg(distance));
-        effect.properties.insert("spreadRadius"_L1, shadow->spread * unitScale);
-        effect.properties.insert("blurRadius"_L1, shadow->blur * unitScale);
+        // spreadRadius would move a path outline instead of growing it:
+        // QtPsdPathBorder grows it (below)
+        effect.properties.insert("spreadRadius"_L1, freePath ? 0.0 : shadow->spread * unitScale);
+        effect.properties.insert("blurRadius"_L1, (shadow->blur - choke) * unitScale);
 
         listDropShadow.append(QVariant::fromValue(effect));
     }
 
     // The shape element is drawn over a diamond or pattern fill, so its shadow
-    // goes into an element of its own below the fill
+    // goes into an element of its own below the fill. So does a shadow with a
+    // grown outline, which the shape's own fill must not use.
     std::optional<Element> fillShadow;
-    if ((diamondFill || patternFill) && !listDropShadow.isEmpty()) {
+    if ((diamondFill || patternFill || choke > 0) && !listDropShadow.isEmpty()) {
         Element shadowDecoration;
         shadowDecoration.type = decorationElement.type;
         if (decorationElement.type == "ShapeDecoration"_L1) {
             Element outline;
             outline.type = "QtPsdPathBorder"_L1;
             outputPathProp(path.path, &outline, imports, exports);
+            if (choke > 0) {
+                outline.properties.insert("spread"_L1, choke * unitScale);
+                outline.properties.insert("blur"_L1, (shadow->blur - choke) * unitScale);
+            }
             shadowDecoration.properties.insert("shape"_L1, QVariant::fromValue(outline));
             shadowDecoration.properties.insert("shadows"_L1, listDropShadow);
         } else {
@@ -2349,6 +2360,15 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         fillShadow.emplace();
         fillShadow->type = "Container"_L1;
         fillShadow->properties.insert("decoration"_L1, QVariant::fromValue(shadowDecoration));
+        listDropShadow.clear();
+    }
+
+    // A path shape's own decoration casts the shadow of its outline, also
+    // when it takes taps. An interactive rectangle has it around the Material.
+    if (!listDropShadow.isEmpty() && (freePath || !(!id.isEmpty() && hint.interactive))) {
+        // ShapeDecoration and BoxDecoration name the list differently
+        decorationElement.properties.insert(decorationElement.type == "ShapeDecoration"_L1
+                                                ? "shadows"_L1 : "boxShadow"_L1, listDropShadow);
         listDropShadow.clear();
     }
 
@@ -2385,17 +2405,12 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
             *element = materialElement;
         }
     } else {
-        if (!listDropShadow.isEmpty()) {
-            // ShapeDecoration and BoxDecoration name the list differently
-            decorationElement.properties.insert(decorationElement.type == "ShapeDecoration"_L1
-                                                    ? "shadows"_L1 : "boxShadow"_L1, listDropShadow);
-        }
         containerElement.properties.insert("decoration"_L1, QVariant::fromValue(decorationElement));
 
         *element = containerElement;
     }
 
-    if (diamondFill) {
+    if (diamondFill || (fillShadow && !patternFill)) {
         Element stack;
         stack.type = "Stack"_L1;
         stack.properties.insert("clipBehavior"_L1, "Clip.none"_L1);
@@ -2407,7 +2422,8 @@ bool QPsdExporterFlutterPlugin::outputShape(const QModelIndex &shapeIndex, Eleme
         };
         if (fillShadow)
             append(*fillShadow);
-        append(*diamondFill);
+        if (diamondFill)
+            append(*diamondFill);
         append(*element);
         *element = stack;
     }
