@@ -141,17 +141,19 @@ Item {
             font.family: "Koz Go Pr6N"
             font.letterSpacing: 2.39063
             font.pixelSize: 24
-            height: 116
+            height: 115
             horizontalAlignment: Text.AlignHCenter
+            lineHeight: 42
+            lineHeightMode: Text.FixedHeight
             renderType: Text.NativeRendering
             style: Text.Raised
             styleColor: "transparent"
             text: "段落テキストは折り返される"
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: Text.AlignTop
             width: 158
             wrapMode: Text.WordWrap
             x: 160
-            y: 110
+            y: 102
         }
     }
 }
