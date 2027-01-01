@@ -14,6 +14,7 @@
 #include <QtTest/QtTest>
 
 #include "lvglcapture.h"
+#include "policyfixtures.h"
 
 using namespace Qt::StringLiterals;
 
@@ -40,6 +41,9 @@ private slots:
     void exports();
     void score_data() { addFiles(); }
     void score();
+    void dissolveDots();
+    void dissolveMask_data();
+    void dissolveMask();
 
 private:
     void addFiles();
@@ -102,7 +106,10 @@ const QHash<QString, double> &floors()
         { u"blend_mode/darken"_s, 99.5 }, // measured 100.00 (Darken over a backdrop copy, R3)
         { u"blend_mode/darkercolor"_s, 99.5 }, // measured 100.00
         { u"blend_mode/difference"_s, 99.5 }, // measured 100.00
-        { u"blend_mode/dissolve"_s, 66.0 }, // measured 66.55
+        // measured 100.00 (run-time dot mask). Flattered by the metric's 1 px
+        // tolerance: the dots are not Photoshop's, so some dot always has a match
+        // next to it. What does match is tested by dissolveDots.
+        { u"blend_mode/dissolve"_s, 99.5 },
         { u"blend_mode/divide"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/exclusion"_s, 99.5 }, // measured 100.00 (native blend recipe)
         { u"blend_mode/hardlight"_s, 99.5 }, // measured 100.00 (native blend recipe)
@@ -280,6 +287,132 @@ void tst_LvglGuardAdjustBlend::score()
     }
     const double floor = floors().value(key, 0.0);
     QVERIFY2(s.score >= floor, qPrintable(u"%1: score %2 < floor %3"_s.arg(key).arg(s.score).arg(floor)));
+}
+
+// The score cannot tell Photoshop's noise from another one, so this tests what
+// the run-time mask of a Dissolve layer has to match: the captured layer holds
+// only hard pixels, its own colour or the one beneath, and covers as much of
+// its box as in the Photoshop composite, within 2 percentage points
+void tst_LvglGuardAdjustBlend::dissolveDots()
+{
+    const QString reason = LvglCapture::skipReason(m_root);
+    if (!reason.isEmpty())
+        QSKIP(qPrintable(reason));
+    const QString psd = m_zoo + "/blend_mode/dissolve.psd";
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(psd);
+    const QPsdAbstractLayerItem *layer = nullptr;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const auto *item = model.layerItem(model.index(row, 0));
+        if (item && item->record().blendMode() == QPsdBlend::Dissolve)
+            layer = item;
+    }
+    QVERIFY(layer);
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Score s = LvglCapture::score(psd, tmp.path(), m_root);
+    QVERIFY2(s.rendered, qPrintable(s.log.right(2000)));
+    bool reported = false;
+    for (const auto &u : s.exportInfo.report)
+        reported |= u.layerName == layer->name() && u.attribute == u"blend mode Dissolve"_s;
+    QVERIFY(reported);
+
+    const QImage truth = LvglCapture::decodeImageData(psd).convertToFormat(QImage::Format_RGB32);
+    const QImage captured = QImage(tmp.path() + "/render.png").convertToFormat(QImage::Format_RGB32);
+    QCOMPARE(captured.size(), truth.size());
+    const QRect box = layer->rect() & truth.rect();
+    QVERIFY(!box.isEmpty());
+
+    const auto near = [](QRgb a, QRgb b) {
+        return qAbs(qRed(a) - qRed(b)) <= 2 && qAbs(qGreen(a) - qGreen(b)) <= 2 && qAbs(qBlue(a) - qBlue(b)) <= 2;
+    };
+    const QRgb dot = layer->image().pixel(layer->image().rect().center());
+    // The colour beneath: the composite's other colour
+    std::optional<QRgb> beneath;
+    const auto coverage = [&](const QImage &image, int *soft) {
+        int dots = 0;
+        for (int y = box.top(); y <= box.bottom(); ++y) {
+            for (int x = box.left(); x <= box.right(); ++x) {
+                const QRgb p = image.pixel(x, y);
+                if (near(p, dot)) {
+                    ++dots;
+                    continue;
+                }
+                if (!beneath)
+                    beneath = p;
+                if (!near(p, *beneath))
+                    ++*soft;
+            }
+        }
+        return 100.0 * dots / (double(box.width()) * box.height());
+    };
+    int softTruth = 0;
+    const double wanted = coverage(truth, &softTruth);
+    QCOMPARE(softTruth, 0); // Photoshop's own dots are hard
+    int soft = 0;
+    const double covered = coverage(captured, &soft);
+    if (qEnvironmentVariableIntValue("QTPSD_LVGL_REPORT") != 0)
+        qInfo() << "DISSOLVE box" << box << "coverage" << covered << "Photoshop" << wanted << "soft pixels" << soft;
+    QCOMPARE(soft, 0);
+    QVERIFY2(qAbs(covered - wanted) <= 2.0,
+             qPrintable(u"coverage %1 %, Photoshop %2 %"_s.arg(covered).arg(wanted)));
+}
+
+void tst_LvglGuardAdjustBlend::dissolveMask_data()
+{
+    QTest::addColumn<int>("opacity");
+    QTest::addColumn<bool>("soft");
+    QTest::addColumn<bool>("masked");
+    QTest::newRow("opaque pixels") << 128 << false << true;
+    QTest::newRow("full opacity") << 255 << false << false; // every pixel shows
+    QTest::newRow("varying alpha") << 128 << true << false;
+}
+
+// Only a layer that is opaque over its box gets the dot mask; any other keeps
+// its opacity. Either way the blend mode is reported and the layer's own PNG
+// is the only image written for it
+void tst_LvglGuardAdjustBlend::dissolveMask()
+{
+    QFETCH(int, opacity);
+    QFETCH(bool, soft);
+    QFETCH(bool, masked);
+    namespace PF = PolicyFixtures;
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    auto top = PF::detail::makeLayer(PF::DissolveLayerName, PF::FeatureRect, PF::DissolveColor,
+                                     { { "lyid", PF::detail::layerId(PF::FeatureLayerId) } },
+                                     QPsdBlend::Dissolve, quint8(opacity));
+    if (soft) {
+        QByteArray alpha(qsizetype(PF::FeatureRect.width()) * PF::FeatureRect.height(), char(255));
+        for (qsizetype i = 0; i < alpha.size() / 2; ++i)
+            alpha[i] = char(100);
+        top.channels.setChannelData(QPsdChannelInfo::TransparencyMask, alpha);
+    }
+    QString error;
+    const QString psd = PF::detail::write(tmp.path(), u"dissolve.psd"_s, { PF::detail::pixelLayer(), top },
+                                          PF::detail::mergedImage(), &error);
+    QVERIFY2(!psd.isEmpty(), qPrintable(error));
+
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, tmp.path() + "/export");
+    QVERIFY2(e.ok, qPrintable(e.error));
+    QCOMPARE(e.images.size(), 2);
+    QCOMPARE(e.report.size(), 1);
+    QCOMPARE(e.report.first().layerName, QString::fromLatin1(PF::DissolveLayerName));
+    QCOMPARE(e.report.first().attribute, u"blend mode Dissolve"_s);
+
+    QFile file(tmp.path() + "/export/main_screen.c");
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString c = QString::fromUtf8(file.readAll());
+    static const QRegularExpression call(u"main_screen_dissolve\\(obj_\\d+, 50, 50, 100, 100, 128\\);"_s);
+    static const QRegularExpression opa(u"lv_obj_set_style_opa\\(obj_\\d+, 128, 0\\);"_s);
+    QCOMPARE(c.contains(call), masked);
+    QCOMPARE(c.contains(u"lv_obj_set_style_bitmap_mask_src"_s), masked);
+    QCOMPARE(c.contains(opa), !masked && opacity < 255);
 }
 
 QTEST_MAIN(tst_LvglGuardAdjustBlend)

@@ -11,6 +11,7 @@ qt_internal_add_test(tst_psdexporter_lvgl_guard_adjust_blend
         Qt::PsdCore
         Qt::PsdGui
         Qt::PsdExporter
+        Qt::PsdWriter
         Qt::Test
     TIMEOUT 1800
 )
