@@ -17,6 +17,7 @@
 #include "policyfixtures.h"
 
 #include <QtPsdGui/QPsdImageLayerItem>
+#include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdPatternFill>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
@@ -71,6 +72,15 @@ void collect(QPsdExporterTreeItemModel *model, const QModelIndex &parent, Allowe
                 const QString patternId = shape->vscgPatternId();
                 if (!patternId.isEmpty())
                     out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
+            }
+            // The tile of a pattern stroke: a shape's own one or the stroke effect
+            if (const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item)) {
+                const QPsdBorder *border = item->border();
+                const QString effectId = border && border->patternFill() ? border->patternFill()->patternID() : QString();
+                for (const QString &patternId : { shape->strokePatternId(), effectId }) {
+                    if (!patternId.isEmpty())
+                        out->names.insert(Namer::name(u"pattern_%1"_s.arg(patternId), u"PNG"_s, patternId.toUtf8()));
+                }
             }
             // The tile of a pattern overlay effect, under the same name
             if (const QPsdPatternFill *overlay = item->patternFill(); overlay && !overlay->patternID().isEmpty()) {

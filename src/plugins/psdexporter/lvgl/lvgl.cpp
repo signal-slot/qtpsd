@@ -46,6 +46,7 @@
 #include <QtPsdCore/qpsdshadoweffect.h>
 #include <QtPsdCore/qpsdtypetoolobjectsetting.h>
 #include <QtPsdCore/qpsdunitfloat.h>
+#include <QtPsdCore/qpsdvectorstrokedata.h>
 #include <QtPsdGui/QPsdAdjustmentLayerItem>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/qpsdadjustments.h>
@@ -1478,6 +1479,19 @@ private:
     // border width), scaled and rotated by the fill's scale and angle with
     // style transforms. False without the tile.
     bool outputPatternFill(const QPsdShapeLayerItem *shape, const QRect &box, int inset, Element *el) const;
+    // A stroke along path (canvas coordinates) painted with a pattern
+    struct PatternStroke {
+        QPainterPath path;
+        qreal width = 0;
+        QPsdBorder::Position position = QPsdBorder::Center;
+        QPen pen = {}; // its join, cap and miter limit
+        PatternTile tile = {};
+    };
+    // Wraps element, a finished shape, in a container with the stroke over it
+    // (see the definition). box is the container's rect on the canvas, empty
+    // for the bounds of the shape and its stroke. False, leaving element as
+    // it is, when the stroke cannot be drawn.
+    bool wrapPatternStroke(const PatternStroke &stroke, const QRect &box, Element *element) const;
     // A linear stripes gradient fill of a right angle along el (box: its
     // canvas rect): the runs of one colour, [from, to) along the axis
     struct StripeRun {
@@ -4902,9 +4916,10 @@ void QPsdExporterLvglPlugin::addSlantRoom(const QPsdTextLayerItem *text, const Q
 // or, for what LVGL cannot draw, a placeholder at the layer's bounds. What
 // LVGL cannot draw of it is left out and reported, never drawn into an image
 // (owner, 2026-12-23):
-// - a stroke painted with a diamond gradient or a pattern (LVGL borders are
-//   one solid color; a linear or radial gradient stroke is vector-drawn,
-//   see below, and reported where it cannot be)
+// - a stroke painted with a diamond gradient (LVGL borders are one solid
+//   color; a linear or radial gradient stroke is vector-drawn and a pattern
+//   stroke is the pattern's tile under a mask, see below, and both are
+//   reported where they cannot be)
 // - a diamond gradient fill (a texture brush), a hatch fill or a pattern fill
 // - a layer mask other than a rectangle, a rounded one or a circle
 //   (outputNativeMasks clips to these; an lv_obj has no raster mask)
@@ -4923,6 +4938,9 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     // (lv_draw_vector stroke gradient); it is reported below where the
     // shape is not vector-drawn
     bool gradientStroke = false;
+    // A pattern stroke is drawn over the finished shape (wrapPatternStroke);
+    // the shape itself has no pen then
+    std::optional<PatternStroke> patternStroke;
     if (hasPen) {
         const QBrush penBrush = shape->pen().brush();
         QString omitted;
@@ -4935,10 +4953,14 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         else if (penBrush.style() == Qt::TexturePattern)
             omitted = u"diamond gradient stroke"_s;
         else if (!shape->strokePatternId().isEmpty())
-            omitted = u"pattern stroke"_s;
+            patternStroke.emplace();
         else if (penBrush.style() != Qt::SolidPattern)
             omitted = u"stroke"_s;
-        if (!omitted.isEmpty()) {
+        if (patternStroke) {
+            hasPen = false;
+            if (shape->pen().style() != Qt::SolidLine)
+                reportUnsupported(shape, u"stroke dash"_s);
+        } else if (!omitted.isEmpty()) {
             reportUnsupported(shape, omitted);
             hasPen = false;
         }
@@ -5017,6 +5039,40 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             gradientStroke = false;
         }
     }
+
+    // Photoshop strokes the path itself. A fill the lv_obj draws from the
+    // layer's rect (angle, diamond, stripes, reflected, pattern) and layer
+    // effects, which follow the stroked shape, keep the stroke reported, as
+    // for a gradient stroke, and so do a stroke blend mode, a moved pattern
+    // (phase), a missing tile and a scaled export
+    if (patternStroke) {
+        const auto vstk = shape->record().additionalLayerInformation().value("vstk").value<QPsdVectorStrokeData>();
+        const bool angleFill = gradient && gradient->type() == QGradient::ConicalGradient;
+        if (path.type == QPsdAbstractLayerItem::PathInfo::None || path.path.isEmpty() || shape->rect().isEmpty()
+            || angleFill || diamondFill || stripesFill || reflectedFill || patternFill
+            || !lvglLayerEffects(shape).isEmpty() || !lvglIsPlainBlend(vstk.strokeStyleBlendMode())
+            || !shape->strokePatternPhase().isNull()
+            || model()->guiLayerTreeItemModel()->patternImage(shape->strokePatternId()).isNull()
+            || imageScaling || !qFuzzyCompare(horizontalScale, 1.0) || !qFuzzyCompare(verticalScale, 1.0)) {
+            reportUnsupported(shape, u"pattern stroke"_s);
+            patternStroke.reset();
+        } else {
+            patternStroke->path = path.path.translated(shape->rect().topLeft());
+            patternStroke->width = computeStrokeWidth(shape->pen(), unitScale);
+            patternStroke->position = shape->strokeAlignment() == QPsdShapeLayerItem::StrokeInside ? QPsdBorder::Inner
+                    : shape->strokeAlignment() == QPsdShapeLayerItem::StrokeOutside ? QPsdBorder::Outer
+                                                                                    : QPsdBorder::Center;
+            patternStroke->pen = shape->pen();
+            // Laid out from the document's origin; the alpha of the pen is
+            // the opacity of the stroke
+            patternStroke->tile = { shape->strokePatternId(), shape->strokePatternScale(),
+                                    shape->strokePatternAngle(), QPointF(0, 0), shape->pen().color().alphaF() };
+        }
+    }
+    const auto outputPatternStroke = [&] {
+        if (patternStroke && !wrapPatternStroke(*patternStroke, {}, element))
+            reportUnsupported(shape, u"pattern stroke"_s);
+    };
 
     const QGradient *overlay = gradientOverlay(shape, gradient, hasFill, hasPen);
 
@@ -5142,7 +5198,8 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
     // as its bg_grad, and so does one with an angle, a diamond or a stripes
     // fill, which the lv_obj draws (quadrants, bands)
     const bool angleGradient = gradient && gradient->type() == QGradient::ConicalGradient;
-    const bool vectorPath = (path.type == QPsdAbstractLayerItem::PathInfo::Path || gradientStroke)
+    const bool vectorPath = (path.type == QPsdAbstractLayerItem::PathInfo::Path || gradientStroke
+                             || (patternStroke && gradient))
                             && !path.path.isEmpty() && !shape->rect().isEmpty()
                             && !(isEllipse && (angleGradient || overlay || diamondFill || stripesFill));
 
@@ -5164,6 +5221,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             element->type = "lv_obj";
             element->attributes.insert("style_bg_opa", "0");
             element->attributes.insert("style_border_width", "0");
+            outputPatternStroke();
             return true;
         }
         element->type = "lv_canvas";
@@ -5201,6 +5259,9 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             // path.rect is relative to the layer rect
             outer = adjustRectForStroke(path.rect, shape->strokeAlignment(), dw)
                         .translated(shape->rect().topLeft()).toAlignedRect();
+        } else if (patternStroke) {
+            // The layer's rect has the stroke in it
+            outer = path.rect.translated(shape->rect().topLeft()).toAlignedRect();
         }
         if (!outputBase(shapeIndex, element, outer))
             return false;
@@ -5239,6 +5300,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
         element->attributes.insert("style_bg_opa", "0");
         element->attributes.insert("style_border_width", "0");
     }
+    outputPatternStroke();
     return true;
 }
 
@@ -6738,10 +6800,12 @@ void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *eleme
 //   container's middle); inside: a container of the shape's box with the
 //   gradient, and the shape shrunk by the stroke size on top of it (an
 //   opaque stroke over an opaque solid fill).
+// - a pattern: the pattern's tile under a mask of the stroke, over the shape
+//   (wrapPatternStroke), with the corners and the centring of the outline.
 // The container takes the shape's id, opacity, visibility, blend mode and
 // box shadow (Photoshop casts the shadow from the stroked shape). Left out
-// and reported (reportOmissions): pattern strokes, other gradient types and
-// placements, centred gradients, blend modes other than Normal, an inside
+// and reported (reportOmissions): a pattern that is missing or moved (phase)
+// or in a scaled export, other gradient types and placements, centred gradients, blend modes other than Normal, an inside
 // stroke over a shape with its own stroke or with fill or inner-effect
 // children, and every stroke after the top-most one.
 void QPsdExporterLvglPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *item, Element *element) const
@@ -6796,6 +6860,43 @@ void QPsdExporterLvglPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *ite
         if (grow > 0 && attrs.contains("style_shadow_width"))
             attrs.insert("style_shadow_spread", QString::number(attrs.value("style_shadow_spread").toInt() + grow));
         drawn.stroke = true;
+        return;
+    }
+
+    if (border->fillType() == QPsdBorder::Pattern) {
+        const QPsdPatternFill *pattern = border->patternFill();
+        // Without a fill there is no shape to stroke
+        const bool empty = attrs.value("style_bg_opa") == "0"_L1 && !hasChildren && !hasBorder;
+        // The effect stores its phase as unit floats, which
+        // QPsdPatternFill::phase() does not read
+        const auto phase = descriptor->data().value("phase").value<QPsdDescriptor>().data();
+        const bool moved = lvglDescriptorNumber(phase, "Hrzn") != 0 || lvglDescriptorNumber(phase, "Vrtc") != 0;
+        if (!pattern || moved || empty || imageScaling
+            || !qFuzzyCompare(horizontalScale, 1.0) || !qFuzzyCompare(verticalScale, 1.0))
+            return;
+        const QRect shapeBox(attrs.value("x").toInt(), attrs.value("y").toInt(),
+                             attrs.value("width").toInt(), attrs.value("height").toInt());
+        // How far the stroke reaches outside the box, as the outline above
+        const int grow = border->position() == QPsdBorder::Inner ? 0
+                : border->position() == QPsdBorder::Outer ? size : size - size / 2;
+        PatternStroke ring;
+        ring.width = size;
+        ring.position = border->position();
+        // The half pixel of a centred odd size
+        const qreal d = ring.position == QPsdBorder::Center ? grow - size / 2.0 : 0;
+        const QRectF line = QRectF(shapeBox).adjusted(-d, -d, d, d);
+        if (radius > 0)
+            ring.path.addRoundedRect(line, radius + d, radius + d);
+        else
+            ring.path.addRect(line);
+        ring.pen.setJoinStyle(Qt::RoundJoin);
+        ring.tile = { pattern->patternID(), pattern->scale() / 100.0, pattern->angle(), QPointF(0, 0),
+                      qBound(0.0, border->opacity(), 1.0) };
+        if (wrapPatternStroke(ring, shapeBox.adjusted(-grow, -grow, grow, grow), element)) {
+            // The box shadow, which moved to the container
+            element->attributes.insert("style_radius", QString::number(radius + grow));
+            drawn.stroke = true;
+        }
         return;
     }
 
@@ -7193,6 +7294,166 @@ std::optional<QPsdExporterLvglPlugin::Element> QPsdExporterLvglPlugin::patternTi
         }
     }
     return child;
+}
+
+// A stroke painted with a pattern, over a finished shape: a container with
+// the shape and, on top of it, a plain lv_obj that holds the pattern's tiled
+// child (patternTileChild) and is masked by the stroke (style_bitmap_mask_src).
+// The mask is not exported: the generated code draws the stroke's coverage at
+// run time with lv_draw_vector (LV_USE_VECTOR_GRAPHIC) into an A8 buffer. A
+// centred stroke is the path stroked at its width; an inside or outside one is
+// the path stroked at twice the width, then cut by the coverage of the
+// path's own fill. The object is hidden until its mask is there, so that
+// without vector drawing or memory the shape shows without its stroke instead
+// of under a box of the pattern. The container takes the shape's id, opacity
+// (for shape and stroke as a whole), visibility, blend mode and box shadow.
+// Measured on the Photoshop composites of psd-zoo
+// shape/stroke_pattern_angle.psd and effect/stroke_pattern_angle.psd.
+bool QPsdExporterLvglPlugin::wrapPatternStroke(const PatternStroke &stroke, const QRect &box, Element *element) const
+{
+    if (stroke.path.isEmpty())
+        return false;
+    if (stroke.width <= 0)
+        return true; // nothing to draw
+    const bool centred = stroke.position == QPsdBorder::Center;
+    const qreal width = centred ? stroke.width : 2 * stroke.width;
+
+    QRect ringBox = box;
+    if (ringBox.isEmpty()) {
+        QPainterPathStroker stroker(stroke.pen);
+        stroker.setDashPattern(Qt::SolidLine);
+        stroker.setWidth(width);
+        const QRectF bounds = stroke.position == QPsdBorder::Inner
+                ? stroke.path.boundingRect() : stroker.createStroke(stroke.path).boundingRect();
+        // Not for the rounding of an edge that lies on a pixel boundary
+        ringBox = bounds.adjusted(0.01, 0.01, -0.01, -0.01).toAlignedRect();
+    }
+    auto tile = patternTileChild(stroke.tile, ringBox);
+    if (!tile)
+        return false;
+
+    const auto plain = [this](const QRect &rect) {
+        Element e;
+        e.type = "lv_obj";
+        outputRect(rect, &e);
+        e.attributes.insert("style_bg_opa", "0");
+        e.attributes.insert("style_border_width", "0");
+        e.attributes.insert("style_pad_all", "0");
+        e.attributes.insert("style_radius", "0");
+        e.attributes.insert("scrollable", "false");
+        e.attributes.insert("scrollbar_mode", "off");
+        // What is added around a layer takes no clicks
+        e.attributes.insert("clickable", "false");
+        return e;
+    };
+    auto &attrs = element->attributes;
+    const QRect shapeBox(attrs.value("x").toInt(), attrs.value("y").toInt(),
+                         attrs.value("width").toInt(), attrs.value("height").toInt());
+    const QRect bounds = ringBox.united(shapeBox);
+
+    usesVector = true;
+    Element ring = plain(ringBox.translated(-bounds.topLeft()));
+    ring.note = u"pattern stroke"_s;
+    ring.attributes.insert("hidden", "true");
+    tile->attributes.insert("clickable", "false");
+    ring.children.append(*tile);
+
+    const int w = ringBox.width();
+    const int h = ringBox.height();
+    QStringList body;
+    body << u"lv_obj_t * canvas = lv_canvas_create($obj);"_s;
+    body << u"lv_canvas_set_draw_buf(canvas, buf);"_s;
+    body << u"lv_vector_path_t * path = lv_vector_path_create(LV_VECTOR_PATH_QUALITY_HIGH);"_s;
+    lvglAppendVectorPath(&body, u"pts"_s, stroke.path.translated(-ringBox.topLeft()));
+    // The path drawn with paint; value is what its coverage src[4 * x + 3]
+    // makes of the mask dst[x]
+    const auto pass = [&](const QStringList &paint, const QString &value) {
+        QStringList lines;
+        lines << u"lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_TRANSP);"_s;
+        lines << u"lv_layer_t layer;"_s;
+        lines << u"lv_canvas_init_layer(canvas, &layer);"_s;
+        lines << u"lv_draw_vector_dsc_t * dsc = lv_draw_vector_dsc_create(&layer);"_s;
+        lines << paint;
+        lines << u"lv_draw_vector_dsc_add_path(dsc, path);"_s;
+        lines << u"lv_draw_vector(dsc);"_s;
+        lines << u"lv_draw_vector_dsc_delete(dsc);"_s;
+        lines << u"lv_canvas_finish_layer(canvas, &layer);"_s;
+        lines << u"for (int32_t y = 0; y < %1; y++) {"_s.arg(h);
+        lines << u"    const uint8_t * src = buf->data + y * buf->header.stride;"_s;
+        lines << u"    uint8_t * dst = mask->data + y * mask->header.stride;"_s;
+        lines << u"    for (int32_t x = 0; x < %1; x++)"_s.arg(w);
+        lines << u"        dst[x] = %1;"_s.arg(value);
+        lines << u"}"_s;
+        body << u"{"_s;
+        for (const QString &line : std::as_const(lines))
+            body << u"    "_s + line;
+        body << u"}"_s;
+    };
+    QStringList line;
+    line << u"lv_draw_vector_dsc_set_fill_opa(dsc, LV_OPA_TRANSP);"_s;
+    line << u"lv_draw_vector_dsc_set_stroke_color(dsc, lv_color_white());"_s;
+    line << u"lv_draw_vector_dsc_set_stroke_opa(dsc, LV_OPA_COVER);"_s;
+    line << u"lv_draw_vector_dsc_set_stroke_width(dsc, %1);"_s.arg(lvglFloat(width));
+    if (stroke.pen.capStyle() == Qt::RoundCap)
+        line << u"lv_draw_vector_dsc_set_stroke_cap(dsc, LV_VECTOR_STROKE_CAP_ROUND);"_s;
+    else if (stroke.pen.capStyle() == Qt::SquareCap)
+        line << u"lv_draw_vector_dsc_set_stroke_cap(dsc, LV_VECTOR_STROKE_CAP_SQUARE);"_s;
+    if (stroke.pen.joinStyle() == Qt::RoundJoin) {
+        line << u"lv_draw_vector_dsc_set_stroke_join(dsc, LV_VECTOR_STROKE_JOIN_ROUND);"_s;
+    } else if (stroke.pen.joinStyle() == Qt::BevelJoin) {
+        line << u"lv_draw_vector_dsc_set_stroke_join(dsc, LV_VECTOR_STROKE_JOIN_BEVEL);"_s;
+    } else {
+        line << u"lv_draw_vector_dsc_set_stroke_miter_limit(dsc, %1);"_s
+                    .arg(qBound(1, qRound(stroke.pen.miterLimit()), 65535));
+    }
+    pass(line, u"src[4 * x + 3]"_s);
+    if (!centred) {
+        QStringList fill;
+        fill << u"lv_draw_vector_dsc_set_fill_color(dsc, lv_color_white());"_s;
+        fill << u"lv_draw_vector_dsc_set_fill_opa(dsc, LV_OPA_COVER);"_s;
+        if (stroke.path.fillRule() == Qt::OddEvenFill)
+            fill << u"lv_draw_vector_dsc_set_fill_rule(dsc, LV_VECTOR_FILL_EVENODD);"_s;
+        pass(fill, stroke.position == QPsdBorder::Inner
+                           ? u"(uint8_t)(dst[x] * src[4 * x + 3] / 255)"_s
+                           : u"(uint8_t)(dst[x] * (255 - src[4 * x + 3]) / 255)"_s);
+    }
+    body << u"lv_vector_path_delete(path);"_s;
+    body << u"lv_obj_delete(canvas);"_s;
+    body << u"lv_draw_buf_destroy(buf);"_s;
+    body << u"lv_obj_set_style_bitmap_mask_src($obj, mask, 0);"_s;
+    body << u"lv_obj_add_event_cb($obj, qpsd_canvas_delete_cb, LV_EVENT_DELETE, mask);"_s;
+    body << u"lv_obj_remove_flag($obj, LV_OBJ_FLAG_HIDDEN);"_s;
+    QStringList &out = ring.vector;
+    out << u"lv_draw_buf_t * buf = lv_draw_buf_create(%1, %2, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);"_s.arg(w).arg(h);
+    out << u"lv_draw_buf_t * mask = lv_draw_buf_create(%1, %2, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);"_s.arg(w).arg(h);
+    out << u"if (buf != NULL && mask != NULL) {"_s;
+    for (const QString &l : std::as_const(body))
+        out << u"    "_s + l;
+    out << u"} else {"_s;
+    out << u"    if (buf != NULL)"_s;
+    out << u"        lv_draw_buf_destroy(buf);"_s;
+    out << u"    if (mask != NULL)"_s;
+    out << u"        lv_draw_buf_destroy(mask);"_s;
+    out << u"}"_s;
+
+    Element wrapper = plain(bounds);
+    wrapper.id = element->id;
+    element->id.clear();
+    for (const char *key : { "hidden", "blend_mode", "style_opa_layered", "style_shadow_width", "style_shadow_spread",
+                             "style_shadow_offset_x", "style_shadow_offset_y", "style_shadow_color",
+                             "style_shadow_opa" }) {
+        if (attrs.contains(QLatin1StringView(key)))
+            wrapper.attributes.insert(QLatin1StringView(key), attrs.take(QLatin1StringView(key)));
+    }
+    // The stroke overlaps the shape: both are composed in a layer first
+    if (attrs.contains("style_opa"_L1))
+        wrapper.attributes.insert("style_opa_layered", attrs.take("style_opa"_L1));
+    attrs.insert("x", QString::number(shapeBox.x() - bounds.x()));
+    attrs.insert("y", QString::number(shapeBox.y() - bounds.y()));
+    wrapper.children.append(*element);
+    wrapper.children.append(ring);
+    *element = wrapper;
+    return true;
 }
 
 void QPsdExporterLvglPlugin::prepareFillChildren(Element *el, int inset)

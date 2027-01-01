@@ -112,7 +112,7 @@ const Row rows[] = {
     { "effect/stroke_gradient_stripes.psd", 99.50, true }, // measured 100.00 (native bg_grad container; was 60.87), 1 image files, 0 omissions reported
     { "effect/stroke_inside.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/stroke_outside.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "effect/stroke_pattern_angle.psd", 90.90, true }, // measured 91.41, 1 image files, 0 omissions reported
+    { "effect/stroke_pattern_angle.psd", 99.50, true }, // measured 100.00 (tiled pattern under a run-time mask of the stroke; was 91.41), 2 image files (the background layer, the pattern tile), 0 omissions reported
 };
 }
 

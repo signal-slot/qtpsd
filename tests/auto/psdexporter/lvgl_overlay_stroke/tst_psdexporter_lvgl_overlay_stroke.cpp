@@ -9,8 +9,10 @@
 // - a linear gradient stroke outside is a container grown by the stroke
 //   size with the gradient as its bg_grad and the shape on top of it, inside
 //   a container of the shape's box with the shape shrunk by the stroke size;
-// - what LVGL cannot draw stays reported (layer name + attribute): pattern
-//   strokes, strokes in another blend mode, a centred gradient, other
+// - a pattern stroke is the pattern's tile under a mask of the stroke the
+//   generated code draws at run time, over the shape in a container;
+// - what LVGL cannot draw stays reported (layer name + attribute): a moved or
+//   missing pattern, strokes in another blend mode, a centred gradient, other
 //   gradient placements, an inside stroke over the shape's own stroke, the
 //   stroke of a vector path (a non-circular ellipse), a gradient stroke on an image layer
 //   (an LVGL border is one solid colour).
@@ -50,6 +52,8 @@ private slots:
     void gradientStroke_data();
     void gradientStroke();
     void gradientStrokeOpacity();
+    void patternStroke_data();
+    void patternStroke();
     void unsupported_data();
     void unsupported();
     void score_data();
@@ -110,6 +114,14 @@ QVariant changedStroke(const QVariant &fx, const QVariantMap &change)
             QPsdEnum value = e.value(k).value<QPsdEnum>();
             value.setValue(it.value().toByteArray());
             e.insert(k, QVariant::fromValue(value));
+        } else if (k == "Hrzn" || k == "Idnt") {
+            // The offset, and the id of the pattern
+            const QByteArray parent = k == "Hrzn" ? "phase"_ba : "Ptrn"_ba;
+            QPsdDescriptor inner = e.value(parent).value<QPsdDescriptor>();
+            Fx values = inner.data();
+            values.insert(k, k == "Hrzn" ? QVariant::fromValue(QPsdUnitFloat("#Prc"_ba, it.value().toDouble())) : it.value());
+            inner.setData(values);
+            e.insert(parent, QVariant::fromValue(inner));
         } else if (k == "Clr ") {
             QPsdDescriptor color = e.value(k).value<QPsdDescriptor>();
             const QColor c(it.value().toString());
@@ -426,6 +438,84 @@ void tst_PsdExporterLvglOverlayStroke::gradientStrokeOpacity()
     QVERIFY2(!r.code.contains(u"lv_obj_set_style_opa("_s), qPrintable(r.code));
 }
 
+void tst_PsdExporterLvglOverlayStroke::patternStroke_data()
+{
+    QTest::addColumn<QVariantMap>("change"); // of the stroke: outside, 16 px, 100%
+    QTest::addColumn<int>("grow");           // how far the stroke reaches outside the circle
+    QTest::addColumn<QString>("width");      // of the line drawn into the mask
+    QTest::addColumn<QString>("cut");        // how the circle cuts it, empty for not at all
+    QTest::addColumn<QString>("opa");        // of the tile, empty for opaque
+    const QString outside = u"dst[x] = (uint8_t)(dst[x] * (255 - src[4 * x + 3]) / 255);"_s;
+    const QString inside = u"dst[x] = (uint8_t)(dst[x] * src[4 * x + 3] / 255);"_s;
+    QTest::newRow("outside") << QVariantMap() << 16 << u"32.0f"_s << outside << QString();
+    QTest::newRow("outside half opacity") << QVariantMap { { u"Opct"_s, 50.0 } } << 16 << u"32.0f"_s << outside << u"128"_s;
+    QTest::newRow("inside") << QVariantMap { { u"Styl"_s, u"InsF"_s } } << 0 << u"32.0f"_s << inside << QString();
+    QTest::newRow("centred") << QVariantMap { { u"Styl"_s, u"CtrF"_s } } << 8 << u"16.0f"_s << QString() << QString();
+    // As with the outline, the odd pixel lies outside
+    QTest::newRow("centred odd size") << QVariantMap { { u"Styl"_s, u"CtrF"_s }, { u"Sz  "_s, 5.0 } } << 3 << u"5.0f"_s
+                                      << QString() << QString();
+}
+
+void tst_PsdExporterLvglOverlayStroke::patternStroke()
+{
+    QFETCH(QVariantMap, change);
+    QFETCH(int, grow);
+    QFETCH(QString, width);
+    QFETCH(QString, cut);
+    QFETCH(QString, opa);
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(zoo(u"effect/stroke_pattern_angle.psd"_s));
+    const QModelIndex index = findLayer(model, [](const QPsdAbstractLayerItem *item) { return item->name() == "Ellipse 1"_L1; });
+    QVERIFY(index.isValid());
+    auto *item = const_cast<QPsdAbstractLayerItem *>(model.layerItem(index));
+    setEffects(model, index, changedStroke(effectsOf(item), change));
+    item->setOpacity(0.5);
+    const Result r = exportModel(model, item->name());
+    QVERIFY(r.ok);
+    QCOMPARE(r.reported, QStringList());
+    // The tile of the pattern is the only image besides the image layers'
+    QCOMPARE(r.images.filter(u"pattern_"_s).size(), 1);
+    QCOMPARE(r.images.size(), r.imageLayers + 1);
+
+    const auto object = [&](const QString &var) {
+        for (const Object &o : r.objects) {
+            if (o.var == var)
+                return o;
+        }
+        return Object();
+    };
+    const auto tile = std::find_if(r.objects.cbegin(), r.objects.cend(),
+                                   [](const Object &o) { return o.style.contains(u"bg_image_tiled"_s); });
+    QVERIFY2(tile != r.objects.cend(), qPrintable(r.code));
+    const Object masked = object(tile->parent);
+    const Object wrapper = object(masked.parent);
+    QCOMPARE(wrapper.parent, u"root"_s);
+    // The layer's opacity applies to the shape and its stroke as a whole
+    QCOMPARE(wrapper.style.value(u"opa_layered"_s), u"128"_s);
+    QCOMPARE(tile->style.value(u"bg_image_opa"_s), opa);
+
+    // The shape keeps its place under the stroke
+    const auto shape = std::find_if(r.objects.cbegin(), r.objects.cend(),
+                                    [&](const Object &o) { return o.parent == wrapper.var && o.var != masked.var; });
+    QVERIFY2(shape != r.objects.cend() && shape->var < masked.var, qPrintable(r.code));
+    const QRect box = item->rect();
+    QCOMPARE(shape->rect.translated(wrapper.rect.topLeft()), box);
+    const QRect ring = masked.rect.translated(wrapper.rect.topLeft());
+    QCOMPARE(ring, box.adjusted(-grow, -grow, grow, grow));
+    // The tile turns about the document's origin
+    QCOMPARE(ring.topLeft() + tile->rect.topLeft()
+                     + QPoint(tile->style.value(u"transform_pivot_x"_s).toInt(), tile->style.value(u"transform_pivot_y"_s).toInt()),
+             QPoint(0, 0));
+
+    QVERIFY2(r.code.contains(u"lv_draw_vector_dsc_set_stroke_width(dsc, %1);"_s.arg(width)), qPrintable(r.code));
+    QCOMPARE(r.code.count(u"(uint8_t)(dst[x] *"_s), cut.isEmpty() ? 0 : 1);
+    QVERIFY2(r.code.contains(cut), qPrintable(r.code));
+    QVERIFY2(r.code.contains(u"lv_obj_set_style_bitmap_mask_src(%1, mask, 0);"_s.arg(masked.var)), qPrintable(r.code));
+}
+
 void tst_PsdExporterLvglOverlayStroke::unsupported_data()
 {
     QTest::addColumn<QString>("file");
@@ -445,9 +535,13 @@ void tst_PsdExporterLvglOverlayStroke::unsupported_data()
     // nor its outline is the ellipse's outline
     QTest::newRow("ellipse") << u"shape/ellipse_wide.psd"_s << QString() << u"stroke"_s
                              << QVariantMap { { u"Styl"_s, u"OutF"_s } } << stroke;
-    // Pattern strokes belong to the pattern-fill exception, not decided here
-    QTest::newRow("pattern") << u"effect/stroke_pattern_angle.psd"_s << u"Ellipse 1"_s << QString() << QVariantMap()
-                             << stroke;
+    // A pattern stroke needs its tile, in place and in Normal mode
+    const auto pattern = [&](const char *name, const QVariantMap &change) {
+        QTest::newRow(name) << u"effect/stroke_pattern_angle.psd"_s << u"Ellipse 1"_s << QString() << change << stroke;
+    };
+    pattern("moved pattern", { { u"Hrzn"_s, 7.0 } });
+    pattern("missing pattern", { { u"Idnt"_s, u"no-such-pattern"_s } });
+    pattern("pattern in multiply", { { u"Md  "_s, u"Mltp"_s } });
     // Gradients LVGL draws differently from Photoshop
     QTest::newRow("centred gradient") << u"effect/stroke_gradient_smooth.psd"_s << u"Ellipse 1"_s << QString()
                                       << QVariantMap { { u"Styl"_s, u"CtrF"_s } } << stroke;
@@ -502,6 +596,7 @@ void tst_PsdExporterLvglOverlayStroke::unsupported()
         QVERIFY2(!o.style.contains(u"outline_width"_s), qPrintable(r.code));
         QVERIFY2(o.style.value(u"border_width"_s) != size || o.style.value(u"border_color"_s) != color, qPrintable(r.code));
         QVERIFY2(!o.style.contains(u"bg_grad"_s), qPrintable(r.code));
+        QVERIFY2(!o.style.contains(u"bg_image_src"_s), qPrintable(r.code));
     }
 }
 
@@ -512,6 +607,7 @@ void tst_PsdExporterLvglOverlayStroke::score_data()
 
     QTest::newRow("stroke_gradient_smooth") << u"effect/stroke_gradient_smooth.psd"_s << 98.50; // measured 100.00 (was 76.25)
     QTest::newRow("stroke_gradient_stripes") << u"effect/stroke_gradient_stripes.psd"_s << 98.50; // measured 100.00 (was 60.87)
+    QTest::newRow("stroke_pattern_angle") << u"effect/stroke_pattern_angle.psd"_s << 99.00; // measured 100.00 (was 91.41)
 }
 
 void tst_PsdExporterLvglOverlayStroke::score()
