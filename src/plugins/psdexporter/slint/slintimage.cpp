@@ -586,7 +586,8 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
     const auto shadows = slintShadows(item, gui->globalLightAngle());
     const auto effects = SlintExport::slintLayerEffects(item);
     const bool satinEnabled = effects.contains(SlintEffect::Satin);
-    if (!satinEnabled && (shadows.isEmpty() || !effects.contains(shadows.constFirst().effect)))
+    const bool bevelEnabled = effects.contains(SlintEffect::BevelEmboss);
+    if (!satinEnabled && !bevelEnabled && (shadows.isEmpty() || !effects.contains(shadows.constFirst().effect)))
         return; // no effects, or all of them switched off
 
     // The effects follow the layer's alpha: it has to be the whole rect. A
@@ -668,7 +669,11 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
             undrawn.append(s.effect);
         colors.append(color.value_or(QColor()));
     }
-    if (!satin && std::all_of(shadows.cbegin(), shadows.cend(),
+    // No Photoshop file shows how a stroke over the edge and a bevel combine
+    QStringList bevelOmitted;
+    const bool strokeOverEdge = border && border->position() != QPsdBorder::Outer;
+    const auto bevel = bevelEnabled && !strokeOverEdge ? bevelElements(item, &bevelOmitted) : QList<Element>();
+    if (!satin && bevel.isEmpty() && std::all_of(shadows.cbegin(), shadows.cend(),
                     [&](const SlintShadow &s) { return undrawn.contains(s.effect); })) {
         return;
     }
@@ -753,6 +758,12 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
             rect.properties.insert("background", colorToSlint(colors.at(i)));
             group.children.append(rect);
         }
+    }
+    if (!bevel.isEmpty()) {
+        drawn.imageEffects.append(SlintEffect::BevelEmboss);
+        for (const QString &attribute : std::as_const(bevelOmitted))
+            reportUnsupported(item, slintEffectName(SlintEffect::BevelEmboss) + u' ' + attribute);
+        onTop.append(bevel);
     }
     group.children.append(*element);
     group.children.append(onTop);
