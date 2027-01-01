@@ -132,8 +132,9 @@ protected:
     mutable bool m_needsTextWarpShader = false;
     mutable int m_diamondCounter = 0;
     // Reports the layer effects of an image or shape layer that Qt Quick
-    // items do not draw in the current effect mode (they are left out)
-    void reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const;
+    // items do not draw in the current effect mode (they are left out).
+    // Without contentDrawn (a Native hint) only outputBase() draws effects.
+    void reportUnsupportedEffects(const QPsdAbstractLayerItem *item, bool contentDrawn = true) const;
 
     bool traverseTree(const QModelIndex &index, Element *parent, ImportData *imports, ExportData *exports, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> hintOverload = std::nullopt, QPsdBlend::Mode groupBlendMode = QPsdBlend::PassThrough) const;
 

@@ -3,6 +3,7 @@
 
 #include <QtPsdExporter/qpsdimagestore.h>
 #include <QtPsdExporter/qpsdqmlexporterplugin.h>
+#include <QtPsdExporter/qpsdunsupportednames.h>
 
 #include <QtCore/QCborArray>
 #include <QtCore/QCborMap>
@@ -4931,7 +4932,9 @@ void QPsdQmlExporterPlugin::reportUnsupportedFills(const QPsdShapeLayerItem *sha
 // layers as satin.frag passes (drawsSatin()), the inner shadow as
 // innershadow.frag passes (applyInnerShadows()), and the outer glow as
 // outerglow.frag passes behind the layer (appendWithOuterGlow()).
-void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem *item) const
+// Without contentDrawn only outputBase() runs for the layer (a Native hint):
+// what outputShape() and outputImage() would draw is left out as well.
+void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem *item, bool contentDrawn) const
 {
     if (!item)
         return;
@@ -4942,16 +4945,16 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     for (const QPsdBorder *b : borders) {
         if (!b || !b->isEnable() || b->size() <= 0)
             continue;
-        const bool nativeBorder = first && isImage && b->fillType() == QPsdBorder::Solid
+        const bool nativeBorder = contentDrawn && first && isImage && b->fillType() == QPsdBorder::Solid
             && supportsRectangleBorder();
         first = false;
-        if (nativeBorder || drawsPatternBorder(item, b, model(), effectMode()))
+        if (nativeBorder || (contentDrawn && drawsPatternBorder(item, b, model(), effectMode())))
             continue;
         switch (b->fillType()) {
         case QPsdBorder::Gradient:
             // Drawn natively by outputGradientStrokeEffects() unless it
             // has no outline or is a diamond gradient
-            if (gradientStrokeEffectOutline(item, b).isEmpty() || b->gradientType() == "Dmnd")
+            if (!contentDrawn || gradientStrokeEffectOutline(item, b).isEmpty() || b->gradientType() == "Dmnd")
                 reportUnsupported(item, u"gradient stroke effect"_s);
             else if (b->blendMode() != QPsdBlend::Normal && b->blendMode() != QPsdBlend::Invalid)
                 reportUnsupported(item, u"gradient stroke effect blend mode"_s);
@@ -4968,7 +4971,7 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     if (effectMode() == NoGPU && hasShadowGlow(shadowGlows, ShadowGlowEffect::InnerShadow))
         reportUnsupported(item, u"inner shadow effect"_s);
     // Outside NoGPU appendWithOuterGlow() draws the outer glow or reports it
-    if (effectMode() == NoGPU && hasShadowGlow(shadowGlows, ShadowGlowEffect::OuterGlow))
+    if ((effectMode() == NoGPU || !contentDrawn) && hasShadowGlow(shadowGlows, ShadowGlowEffect::OuterGlow))
         reportUnsupported(item, u"outer glow effect"_s);
 
     for (const auto &effect : item->effects()) {
@@ -4984,19 +4987,19 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     if (effectMode() == NoGPU && parseDropShadow(item->dropShadow()))
         reportUnsupported(item, u"drop shadow effect"_s);
 
-    // A pattern overlay on a vector shape; a fill layer without a path
-    // draws it as its pattern fill image
-    if (!isImage && item->patternFill()) {
-        const auto *shape = dynamic_cast<const QPsdShapeLayerItem *>(item);
-        if (shape && shape->pathInfo().type != QPsdAbstractLayerItem::PathInfo::None
-            && !drawsPatternOverlay(item, model(), effectMode()))
+    // A pattern overlay is drawn on a vector shape only; a fill layer
+    // without a path draws it as its pattern fill image
+    if (item->patternFill()) {
+        const bool drawn = contentDrawn && item->type() == QPsdAbstractLayerItem::Shape
+            && (!hasShapePath(item) || drawsPatternOverlay(item, model(), effectMode()));
+        if (!drawn)
             reportUnsupported(item, u"pattern overlay effect"_s);
     }
 
     // Image layers get these from outputImage(); the inner glow
     // is drawn by applyInnerGlow() outside NoGPU, and a drawn satin
     // (drawsSatin()) is not reported
-    if (!isImage) {
+    if (!isImage || !contentDrawn) {
         if (!item->satin().isEmpty() && !drawsSatin(item))
             reportUnsupported(item, u"satin effect"_s);
         if (!item->innerGlow().isEmpty() && !drawsInnerGlowNatively(item))
@@ -5006,7 +5009,8 @@ void QPsdQmlExporterPlugin::reportUnsupportedEffects(const QPsdAbstractLayerItem
     // A shape layer draws its gradient overlay as its fill gradient and
     // outputImage() reports it for image layers; a Text or a group Item
     // has nothing to draw it with
-    if ((item->type() == QPsdAbstractLayerItem::Text || item->type() == QPsdAbstractLayerItem::Folder)
+    if ((!contentDrawn || item->type() == QPsdAbstractLayerItem::Text
+         || item->type() == QPsdAbstractLayerItem::Folder)
         && item->hasGradientOverlay())
         reportUnsupported(item, u"gradient overlay effect"_s);
 
@@ -7081,6 +7085,22 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         return true;
     }
 
+    // The blend mode, clip and raster mask of a layer with a Native or
+    // Component hint: only the Embed branch below draws them
+    const auto reportCompositing = [&](bool blendReported, bool maskInImage) {
+        const auto mode = QPsdUnsupportedNames::effectiveBlendMode(item);
+        if (!blendReported && mode != QPsdBlend::Normal && mode != QPsdBlend::PassThrough
+            && mode != QPsdBlend::Invalid) {
+            reportUnsupported(item, (item->type() == QPsdAbstractLayerItem::Folder
+                                         ? u"group blend mode %1"_s : u"blend mode %1"_s)
+                                        .arg(blendModeName(mode)));
+        }
+        if (model()->guiLayerTreeItemModel()->clippingMaskIndex(model()->mapToSource(index)).isValid())
+            reportUnsupported(item, u"clipping mask"_s);
+        if (!maskInImage && !item->layerMask().isNull() && layerMaskHidesPixels(item))
+            reportUnsupported(item, u"layer mask"_s);
+    };
+
     switch (type) {
     case QPsdExporterTreeItemModel::ExportHint::Embed: {
         Element element;
@@ -7539,7 +7559,9 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                         element.properties.insert("icon.source", u"\"images/%1\""_s.arg(name));
                         break; }
                     default:
-                        qWarning() << i->type() << "is not supported";
+                        // A group or an adjustment layer: the button consumes
+                        // it and has no property for it
+                        reportUnsupported(i, u"native button content layer"_s);
                     }
                 }
             }
@@ -7584,7 +7606,8 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             exports->insert(id);
         if (!outputBase(index, &element, imports))
             return false;
-        reportOuterGlow(item);
+        reportUnsupportedEffects(item, false);
+        reportCompositing(false, false);
         parent->children.append(element);
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Component: {
@@ -7626,6 +7649,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
             return false;
         // The glow lies behind the layer, outside the component's own root
         reportOuterGlow(item);
+        // outputFolder() reports a group's blend mode in NoGPU, and the
+        // picture of an image layer may have the mask in its alpha
+        reportCompositing(effectMode() == NoGPU && item->type() == QPsdAbstractLayerItem::Folder,
+                          item->type() == QPsdAbstractLayerItem::Image
+                              && savedImageHasLayerMask(item, component, dir));
         switch (hint.baseElement) {
         case QPsdExporterTreeItemModel::ExportHint::NativeComponent::Container:
             component.type = "Item";
@@ -7673,6 +7701,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
         break;
                             }
     case QPsdExporterTreeItemModel::ExportHint::Merged:
+        // No Native Button names this layer as its source (isMergedSource()
+        // above), so it gets no element. A hidden one would paint nothing.
+        if (hint.visible && item->isVisible())
+            reportUnsupported(item, u"merged export hint"_s);
+        return true;
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }
