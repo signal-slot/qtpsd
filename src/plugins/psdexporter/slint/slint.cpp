@@ -404,6 +404,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         element.id = id;
         outputBase(index, &element, imports);
         converTo(&element, imports, hint);
+        reportNativeOmissions(index);
         if (element.type == "Button"_L1) {
             if (indexMergeMap.contains(index)) {
                 const auto &mergedLayers = indexMergeMap.values(index);
@@ -436,7 +437,12 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                         element.children.append(imageElem);
                         break; }
                     default:
-                        qWarning() << i->type() << "is not supported";
+                        // A group or adjustment layer gives the button
+                        // neither text nor image
+                        if (model()->layerHint(mergedIndex).visible && i->isVisible()) {
+                            reportUnsupported(i, model()->layerName(mergedIndex) == hint.imageSource
+                                                     ? u"button image source"_s : u"button text source"_s);
+                        }
                     }
                 }
             }
@@ -588,10 +594,106 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         parent->children.append(element);
         break; }
     case QPsdExporterTreeItemModel::ExportHint::Merged:
+        // No button names this layer as its source (isMergedSource() above)
+        if (hint.visible && item->isVisible())
+            reportUnsupported(item, u"merged export hint"_s);
+        return true;
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }
     return true;
+}
+
+// A Native hint element has the layer's position, size, opacity and visibility
+// only: everything else the layer has is reported
+void QPsdExporterSlintPlugin::reportNativeOmissions(const QModelIndex &index) const
+{
+    const QPsdAbstractLayerItem *item = model()->layerItem(index);
+    drawn = {};
+    drawn.nativeElement = true;
+    reportOmissions(index);
+
+    switch (item->type()) {
+    case QPsdAbstractLayerItem::Text:
+        reportUnsupported(item, u"text"_s);
+        break;
+    case QPsdAbstractLayerItem::Image:
+        reportUnsupported(item, u"layer image"_s);
+        if (!layerMaskClip(index).hidesNothing)
+            reportUnsupported(item, u"layer mask"_s);
+        break;
+    case QPsdAbstractLayerItem::Shape: {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        if (const QGradient *g = shape->gradient()) {
+            reportUnsupported(item, g->type() == QGradient::LinearGradient ? u"linear gradient fill"_s
+                                  : g->type() == QGradient::RadialGradient ? u"radial gradient fill"_s
+                                  : g->type() == QGradient::ConicalGradient ? u"angle gradient fill"_s
+                                                                            : u"gradient fill"_s);
+        } else if (shape->brush().style() == Qt::TexturePattern) {
+            reportUnsupported(item, u"diamond gradient fill"_s);
+        } else if (!shape->vscgPatternId().isEmpty()) {
+            reportUnsupported(item, u"pattern fill"_s);
+        } else if (shape->brush().style() != Qt::NoBrush) {
+            reportUnsupported(item, u"fill"_s);
+        }
+        const QPen pen = shape->pen();
+        if (pen.style() != Qt::NoPen) {
+            reportUnsupported(item, !shape->strokePatternId().isEmpty() ? u"pattern stroke"_s
+                                  : pen.brush().gradient() ? u"gradient stroke"_s
+                                  : pen.brush().style() == Qt::TexturePattern ? u"diamond gradient stroke"_s
+                                                                              : u"stroke"_s);
+        }
+        // A plain rectangle is the element's own box
+        const auto path = shape->pathInfo().type;
+        if (path == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
+            || path == QPsdAbstractLayerItem::PathInfo::Path) {
+            reportUnsupported(item, u"vector mask"_s);
+        }
+        break; }
+    case QPsdAbstractLayerItem::Folder: {
+        const auto *folder = static_cast<const QPsdFolderLayerItem *>(item);
+        if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent)
+            reportUnsupported(item, u"fill"_s);
+        reportNativeChildren(index);
+        break; }
+    default:
+        break;
+    }
+    // reportOmissions() covers the fill opacity of shapes and texts
+    if ((item->type() == QPsdAbstractLayerItem::Image || item->type() == QPsdAbstractLayerItem::Folder)
+        && computeEffectiveOpacity(item).hasEffects && item->fillOpacity() < 1.0) {
+        reportUnsupported(item, u"fill opacity"_s);
+    }
+}
+
+// The layers of a group with the Native hint are not emitted, except those a
+// button takes as its source. A group holding such a source is searched; any
+// other group stands for its layers
+void QPsdExporterSlintPlugin::reportNativeChildren(const QModelIndex &index) const
+{
+    const std::function<bool(const QModelIndex &)> holdsSource = [&](const QModelIndex &parent) {
+        for (int i = 0; i < model()->rowCount(parent); ++i) {
+            const QModelIndex child = model()->index(i, 0, parent);
+            if (isMergedSource(child) || holdsSource(child))
+                return true;
+        }
+        return false;
+    };
+    for (int i = model()->rowCount(index) - 1; i >= 0; i--) {
+        const QModelIndex child = model()->index(i, 0, index);
+        const QPsdAbstractLayerItem *item = model()->layerItem(child);
+        const auto hint = model()->layerHint(child);
+        if (isMergedSource(child) || hint.type == QPsdExporterTreeItemModel::ExportHint::Skip
+            || !hint.visible || !item->isVisible()) {
+            continue;
+        }
+        if (holdsSource(child))
+            reportNativeChildren(child);
+        else if (hint.type == QPsdExporterTreeItemModel::ExportHint::Merged)
+            reportUnsupported(item, u"merged export hint"_s);
+        else
+            reportUnsupported(item, u"layer"_s);
+    }
 }
 
 // The Image in the output of outputImage(): the element itself, or inside the
