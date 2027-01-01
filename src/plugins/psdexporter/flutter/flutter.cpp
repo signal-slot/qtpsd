@@ -209,8 +209,10 @@ private:
     void outputLayerMask(const QModelIndex &index, Element *element, const Element *positioned, ImportData *imports) const;
 
     // Reports the attributes of the layer at index that no output function
-    // draws (reportUnsupported); the element itself stays
-    void reportOmissions(const QModelIndex &index) const;
+    // draws (reportUnsupported); the element itself stays. component: the
+    // layer has the Component hint, whose branch of traverseTree() draws less
+    // than the Embed one
+    void reportOmissions(const QModelIndex &index, bool component = false) const;
 
     // reportUnsupported() for a layer that gets no element, unless hidden
     void reportNoElement(const QModelIndex &index, const QString &attribute) const;
@@ -4227,19 +4229,37 @@ bool removeBoxShadows(FlutterElement *element)
 // applied to its pixels, so they are not reported here.
 // Shape layers: the geometry is the vector mask, and their fill carries the
 // gradient overlay and the colour overlay.
-void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
+void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index, bool component) const
 {
     const auto *item = model()->layerItem(index);
     if (!item)
         return;
     const auto type = item->type();
-    if (type == QPsdAbstractLayerItem::Adjustment)
+    if (type == QPsdAbstractLayerItem::Adjustment) {
+        // The Embed branch draws or reports it; a component stays empty
+        const auto *adj = dynamic_cast<const QPsdAdjustmentLayerItem *>(item);
+        if (component && adj && !isIdentityAdjustment(adj))
+            reportUnsupported(item, u"adjustment layer %1"_s.arg(flutterAdjustmentName(adj->adjustmentKey())));
         return;
+    }
 
-    for (const FlutterEffect *effect : enabledFlutterEffects(item)) {
+    const auto effects = enabledFlutterEffects(item);
+    for (const FlutterEffect *effect : effects) {
         const QByteArray key = effect->key;
         bool drawn = false;
-        if (key == "DrSh") {
+        if (component && key == "OrGl") {
+            drawn = false;
+        } else if (component && key == "ebbl") {
+            // outputBevel() reports what it leaves out
+            drawn = type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape;
+        } else if (component && key == "SoFi") {
+            drawn = type == QPsdAbstractLayerItem::Text;        // no outputRasterEffects()
+        } else if (component && (key == "DrSh" || key == "patternFill")) {
+            // No outputRasterEffects() or outputPatternOverlay() for images;
+            // outputShape() draws both
+            drawn = type == QPsdAbstractLayerItem::Shape
+                || (key == "DrSh" && type == QPsdAbstractLayerItem::Text);
+        } else if (key == "DrSh") {
             drawn = type != QPsdAbstractLayerItem::Folder;
         } else if (key == "OrGl") {
             // outputOuterGlow() reports what it leaves out
@@ -4277,8 +4297,20 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
     // Photoshop 5 effects (lrFX without lfx2) are not in the list above
     if (hasLegacyOuterGlow(item))
         reportUnsupported(item, u"outer glow effect"_s);
-    if (hasLegacyBevel(item))
+    // (a component's image or shape gets it from outputBevel())
+    const bool bevelled = type == QPsdAbstractLayerItem::Image || type == QPsdAbstractLayerItem::Shape;
+    if (hasLegacyBevel(item) && !(component && bevelled))
         reportUnsupported(item, u"bevel and emboss effect"_s);
+    const auto info = item->record().additionalLayerInformation();
+    if (component && bevelled && !info.contains("lfx2") && !info.contains("lmfx")) {
+        // Photoshop 5 colour overlay and drop shadow, see above
+        for (const auto &effect : item->effects()) {
+            if (effect.canConvert<QPsdSofiEffect>() && effect.value<QPsdSofiEffect>().opacity() > 0)
+                reportUnsupported(item, u"color overlay effect"_s);
+        }
+        if (type == QPsdAbstractLayerItem::Image && parseDropShadow(item->dropShadow()))
+            reportUnsupported(item, u"drop shadow effect"_s);
+    }
     if (item->layerBlur() > 0)
         reportUnsupported(item, u"layer blur"_s);
 
@@ -4290,8 +4322,33 @@ void QPsdExporterFlutterPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"vector mask"_s);
     if (type == QPsdAbstractLayerItem::Shape
         && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
-        && item->vectorMaskFeather() > 0 && item->vectorMaskDensity() < 255)
+        && item->vectorMaskFeather() > 0 && (component || item->vectorMaskDensity() < 255))
         reportUnsupported(item, u"vector mask feather"_s);
+    if (!component)
+        return;
+
+    // What only the Embed branch of traverseTree() wraps around the element
+    if (type == QPsdAbstractLayerItem::Shape
+        && item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None
+        && item->vectorMaskDensity() < 255)
+        reportUnsupported(item, u"vector mask density"_s);
+    // An image layer has its raster mask in its pixels
+    if (type != QPsdAbstractLayerItem::Image && !item->layerMask().isNull())
+        reportUnsupported(item, u"layer mask"_s);
+    const QPsdBlend::Mode mode = item->record().blendMode();
+    if (mode != QPsdBlend::Normal && mode != QPsdBlend::PassThrough && mode != QPsdBlend::Invalid) {
+        reportUnsupported(item, (type == QPsdAbstractLayerItem::Folder ? u"group blend mode %1"_s
+                                                                       : u"blend mode %1"_s)
+                                    .arg(flutterBlendName(mode)));
+    }
+    if (model()->guiLayerTreeItemModel()->clippingMaskIndex(model()->mapToSource(index)).isValid())
+        reportUnsupported(item, u"clipping mask"_s);
+    if (item->opacity() < 1.0)
+        reportUnsupported(item, u"opacity"_s);
+    // saveLayerImage() applies it to the pixels of an image layer with effects
+    const bool inPixels = type == QPsdAbstractLayerItem::Image && computeEffectiveOpacity(item).hasEffects;
+    if (item->fillOpacity() < 1.0 && !inPixels)
+        reportUnsupported(item, u"fill opacity"_s);
 }
 
 void QPsdExporterFlutterPlugin::reportNoElement(const QModelIndex &index, const QString &attribute) const
@@ -4572,6 +4629,8 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
     if (type == QPsdExporterTreeItemModel::ExportHint::Embed
         || type == QPsdExporterTreeItemModel::ExportHint::Native)
         reportOmissions(index);
+    else if (type == QPsdExporterTreeItemModel::ExportHint::Component)
+        reportOmissions(index, true);
 
     switch (type) {
     case QPsdExporterTreeItemModel::ExportHint::Embed: {
@@ -5043,12 +5102,6 @@ bool QPsdExporterFlutterPlugin::traverseTree(const QModelIndex &index, Element *
         default:
             break;
         }
-        if (hasBevel(item) && item->type() != QPsdAbstractLayerItem::Shape && item->type() != QPsdAbstractLayerItem::Image)
-            reportUnsupported(item, u"bevel and emboss effect"_s);
-        // The box of a component has no room for it
-        if (hasOuterGlow(item) || hasLegacyOuterGlow(item))
-            reportUnsupported(item, u"outer glow effect"_s);
-
         Element base;
         bool isMaterial = false;
         switch (hint.baseElement) {
