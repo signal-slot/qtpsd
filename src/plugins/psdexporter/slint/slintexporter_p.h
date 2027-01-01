@@ -284,6 +284,9 @@ private:
     // stroke of a path shape on its Path (slintstroke.cpp)
     void outputShapeBorder(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputPathStroke(const QPsdShapeLayerItem *shape, Element *element) const;
+    // The fill gradient of a shape, placed in its element (slintgradient.cpp)
+    QString shapeGradientBrush(const QPsdShapeLayerItem *shape, const QGradient *gradient,
+                               const Element &element, SlintExport::SlintGradientTarget target) const;
     // The diamond gradient fill of a rectangle shape, as children of the
     // shape's Rectangle: one linear gradient per quadrant (slintshape.cpp)
     void outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const;
