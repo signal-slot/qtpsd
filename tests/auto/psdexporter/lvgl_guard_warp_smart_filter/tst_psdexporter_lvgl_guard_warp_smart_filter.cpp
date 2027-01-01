@@ -19,7 +19,7 @@ using namespace Qt::StringLiterals;
 // Scored guard of the LVGL export of the psd-zoo text_warp/, smart/ and
 // filter/ files. Per file: the export succeeds, every visible non-adjustment
 // layer gets an LVGL object, warped text stays a label with "text warp"
-// reported, images/ holds only allowed images (image layers, which include
+// reported unless it is drawn through the warp itself, images/ holds only allowed images (image layers, which include
 // smart objects and linked images), and the render of main_screen.c scores at
 // or above the floor against the Photoshop-merged Image Data.
 //
@@ -89,10 +89,13 @@ QStringList zooFiles(const QString &zoo)
 // (0 for smoke-only rows). The measured value follows each row.
 // ttfFloor (text_warp rows): the floor when the export loads the text's own
 // font file through TinyTTF (fonts/ is not empty; Roboto on the measuring
-// host), measured the same way. Each glyph is a label of its own placed,
-// turned and scaled along the warp (main_screen_warp_text); the bending
-// inside a glyph stays left out and "text warp" stays reported. The other
-// floor is measured with QTPSD_LVGL_TTF_FONTS=0 (built-in Montserrat).
+// host), measured the same way. Each glyph is then a label of its own whose
+// coverage is computed at run time through the warp (main_screen_warp_mesh)
+// and "text warp" is not reported, except for vdistort, whose geometry is
+// unknown. The other floor is measured with QTPSD_LVGL_TTF_FONTS=0 (built-in
+// Montserrat): each glyph is a label placed, turned and scaled along the
+// warp (main_screen_warp_text), the bending inside a glyph stays left out
+// and "text warp" stays reported.
 struct Row { const char *file; double floor; double ttfFloor = -1; };
 const Row rows[] = {
     { "filter/add_noise.psd", 99.5 }, // measured 100.00
@@ -113,23 +116,23 @@ const Row rows[] = {
     { "smart/filter_stack.psd", 99.5 }, // measured 100.00
     { "smart/object_embedded.psd", 99.5 }, // measured 100.00
     { "smart/object_linked.psd", 99.5 }, // measured 100.00
-    { "text_warp/arc.psd", 88.5, 97.3 }, // measured 88.98; 97.82 with the font file
-    { "text_warp/arclower.psd", 77.4, 96.5 }, // measured 77.91; 97.04 with the font file
-    { "text_warp/arcupper.psd", 79.0, 94.6 }, // measured 79.49; 95.08 with the font file
-    { "text_warp/bulge.psd", 81.9, 95.0 }, // measured 82.37; 95.49 with the font file
-    { "text_warp/fish.psd", 88.2, 93.8 }, // measured 88.73; 94.29 with the font file
-    { "text_warp/fisheye.psd", 87.9, 94.7 }, // measured 88.40; 95.20 with the font file
-    { "text_warp/flag.psd", 87.2, 90.1 }, // measured 87.75; 90.62 with the font file
-    { "text_warp/hdistort.psd", 88.2, 97.4 }, // measured 88.75; 97.93 with the font file
-    { "text_warp/inflate.psd", 88.0, 93.2 }, // measured 88.52; 93.75 with the font file
-    { "text_warp/negative.psd", 91.1, 98.3 }, // measured 91.63; 98.81 with the font file
-    { "text_warp/rise.psd", 81.2, 88.1 }, // measured 81.71; 88.58 with the font file
-    { "text_warp/shelllower.psd", 62.8, 77.4 }, // measured 63.25; 77.94 with the font file
-    { "text_warp/shellupper.psd", 67.7, 72.5 }, // measured 68.24; 73.01 with the font file
-    { "text_warp/squeeze.psd", 91.3, 95.4 }, // measured 91.85; 95.89 with the font file
-    { "text_warp/twist.psd", 74.8, 73.9 }, // measured 75.33; 74.37 with the font file
+    { "text_warp/arc.psd", 88.5, 98.9 }, // measured 88.98; 99.41 with the font file
+    { "text_warp/arclower.psd", 77.4, 99.3 }, // measured 77.91; 99.85 with the font file
+    { "text_warp/arcupper.psd", 79.0, 99.2 }, // measured 79.49; 99.77 with the font file
+    { "text_warp/bulge.psd", 81.9, 99.2 }, // measured 82.37; 99.76 with the font file
+    { "text_warp/fish.psd", 88.2, 98.6 }, // measured 88.73; 99.18 with the font file
+    { "text_warp/fisheye.psd", 87.9, 99.2 }, // measured 88.40; 99.76 with the font file
+    { "text_warp/flag.psd", 87.2, 98.9 }, // measured 87.75; 99.40 with the font file
+    { "text_warp/hdistort.psd", 88.2, 98.6 }, // measured 88.75; 99.10 with the font file
+    { "text_warp/inflate.psd", 88.0, 99.3 }, // measured 88.52; 99.81 with the font file
+    { "text_warp/negative.psd", 91.1, 99.3 }, // measured 91.63; 99.80 with the font file
+    { "text_warp/rise.psd", 81.2, 99.0 }, // measured 81.71; 99.55 with the font file
+    { "text_warp/shelllower.psd", 62.8, 99.2 }, // measured 63.25; 99.73 with the font file
+    { "text_warp/shellupper.psd", 67.7, 99.2 }, // measured 68.24; 99.77 with the font file
+    { "text_warp/squeeze.psd", 91.3, 99.2 }, // measured 91.85; 99.77 with the font file
+    { "text_warp/twist.psd", 74.8, 98.1 }, // measured 75.33; 98.65 with the font file
     { "text_warp/vdistort.psd", 93.7, 93.2 }, // measured 94.16; 93.65 with the font file
-    { "text_warp/wave.psd", 95.0, 95.2 }, // measured 95.52; 95.66 with the font file
+    { "text_warp/wave.psd", 95.0, 99.1 }, // measured 95.52; 99.66 with the font file
 };
 
 } // namespace
@@ -214,10 +217,19 @@ void tst_LvglGuardWarpSmartFilter::score()
     QVERIFY2(created >= counts.objects, qPrintable(u"%1 visible layers, %2 objects"_s.arg(counts.objects).arg(created)));
     QVERIFY2(labels >= counts.labels, qPrintable(u"%1 visible text layers, %2 labels"_s.arg(counts.labels).arg(labels)));
 
-    // Warped text stays a label and its warp is reported (never baked)
+    // Warped text stays a label (never baked). With its font file it is drawn
+    // through the warp itself (main_screen_warp_mesh) and the warp is not
+    // reported; the vertical distortion, and every warp on the built-in
+    // Montserrat, stays an approximation and reported.
+    const bool meshed = !s.exportInfo.fonts.isEmpty() && file != u"text_warp/vdistort.psd"_s;
     for (const QString &name : std::as_const(counts.warped)) {
-        QVERIFY2(s.exportInfo.report.contains(QPsdExporterPlugin::UnsupportedAttribute{ name, u"text warp"_s }),
-                 qPrintable(u"text warp of %1 is not reported"_s.arg(name)));
+        const bool reported = s.exportInfo.report.contains(QPsdExporterPlugin::UnsupportedAttribute{ name, u"text warp"_s });
+        QVERIFY2(reported != meshed, qPrintable(u"text warp of %1 is %2"_s.arg(name, reported ? u"reported"_s : u"not reported"_s)));
+    }
+    if (!counts.warped.isEmpty()) {
+        QCOMPARE(count(uR"(main_screen_warp_mesh\(obj_\d+, )"_s), meshed ? int(counts.warped.size()) : 0);
+        // The glyph placement helper stays for a host without the font file
+        QCOMPARE(count(uR"(main_screen_warp_text\(obj_\d+, )"_s), int(counts.warped.size()));
     }
     if (!counts.warped.isEmpty())
         QVERIFY2(labels >= counts.warped.size(), "warped text is not a label");
