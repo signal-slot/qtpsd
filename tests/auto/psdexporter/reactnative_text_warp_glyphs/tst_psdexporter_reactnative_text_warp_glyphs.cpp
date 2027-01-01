@@ -21,16 +21,15 @@ using namespace Qt::StringLiterals;
 
 // Scored suite of the React Native exporter's glyph-by-glyph text warp
 // (outputWarpedText in src/plugins/psdexporter/reactnative/reactnative.cpp)
-// over every file of psd-zoo text_warp/.
+// over every file of psd-zoo text_warp/ whose warp QPsdTextWarp implements
+// (all but vdistort.psd: tst_psdexporter_reactnative_text_warp_vdistort).
 //
 // A warp QPsdTextWarp implements is drawn as one react-native-svg <Text> per
 // character, each with an affine `transform`: the centre of the glyph's cell
 // goes where QPsdTextWarp::map() puts it, and the matrix is the derivative of
 // the warp across the cell. The text stays live text in the layer's font: no
 // outlines (<Path>), no images. The curvature inside a glyph is what an affine
-// transform cannot do; it is reported as "text warp glyph shape". A warp
-// QPsdTextWarp does not implement (text_warp/vdistort.psd: a vertical
-// distortion) keeps the flat native <Text> and the "text warp" report.
+// transform cannot do; it is reported as "text warp glyph shape".
 //
 //  - placement() needs no toolchain: the export has one <SvgText> per
 //    character of the layer, in order, nothing else that draws, and the right
@@ -99,8 +98,6 @@ void tst_ReactNativeTextWarpGlyphs::addRows()
     row("twist", "TWIST", true, 96.5, 2.5);         // 98.08, 1.82 (74.81, 5.21)
     row("shelllower", "SHELLLOWER", true, 93.2, 8.8);   // 94.72, 6.59 (63.78, 17.49)
     row("shellupper", "SHELLUPPER", true, 91.6, 10.4);  // 93.14, 7.78 (60.62, 20.82)
-    // Not implemented by QPsdTextWarp: flat native <Text>, "text warp"
-    row("vdistort", "VDISTORT", false, 66.5, 8.0);  // 68.05, 6.00 (unchanged)
 }
 
 static QString readComponents(const QString &exportDir)
