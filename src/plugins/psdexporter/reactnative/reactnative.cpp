@@ -7411,7 +7411,8 @@ bool QPsdExporterReactNativePlugin::outputAdjustmentPrimitives(const QPsdAdjustm
 }
 
 // Report what React Native leaves out of the layer at index (a layer the
-// export shows, hidden ones included: skipped and Merged-hint layers are not reported):
+// export shows, hidden ones included: skipped layers are not reported, and
+// traverseTree() reports a Merged-hint layer no button consumes):
 // what the layer has beyond Normal blending, less what this exporter draws
 // natively. Attribute names follow docs/export_unsupported_inventory.md.
 void QPsdExporterReactNativePlugin::reportUnsupported(const QModelIndex &index, bool drawn) const
@@ -7684,7 +7685,9 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
                         break;
                     }
                     default:
-                        qWarning() << i->type() << "is not supported in button";
+                        // A group or an adjustment layer: the button consumes
+                        // it and has no element for it
+                        reportOmitted(i, u"native button content layer"_s);
                     }
                 }
             }
@@ -7782,6 +7785,10 @@ bool QPsdExporterReactNativePlugin::traverseTree(const QModelIndex &index, Eleme
         break;
     }
     case QPsdExporterTreeItemModel::ExportHint::Merged:
+        // No Native Button consumes this layer (isMergedSource() above), so
+        // it gets no element
+        reportOmitted(item, u"merged export hint"_s);
+        return true;
     case QPsdExporterTreeItemModel::ExportHint::Skip:
         return true;
     }
