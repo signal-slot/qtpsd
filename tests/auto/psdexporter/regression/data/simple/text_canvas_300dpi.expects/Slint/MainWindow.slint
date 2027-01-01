@@ -16,27 +16,23 @@ export component MainWindow inherits Window {
         font-family: "Source Han Sans";
         font-size: 50px;
         font-weight: 500;
-        height: 81px;
         horizontal-alignment: center;
         letter-spacing: 5px;
         text: "12pt";
-        vertical-alignment: center;
         width: 120px;
         x: 30px;
-        y: 16px;
+        y: 74px - self.font-metrics.ascent;
     }
     Text {
         color: #ffffff;
         font-family: "Source Han Sans";
         font-size: 150px;
         font-weight: 500;
-        height: 242px;
         horizontal-alignment: center;
         letter-spacing: 15px;
         text: "150px";
-        vertical-alignment: center;
         width: 478px;
         x: 150px;
-        y: 19px;
+        y: 192px - self.font-metrics.ascent;
     }
 }

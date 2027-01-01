@@ -117,7 +117,7 @@ const Row rows[] = {
     { "text/horizontal_scale.psd", 32.09, 68.94 }, // measured 33.09, 74.94; images 1; reported: HScale: glyph scale
     { "text/hyphenation.psd", 0.00, 93.81 }, // measured 0.00, 99.81; images 1; reported: none
     { "text/indent_lr.psd", 0.00, 93.64 }, // measured 0.00, 99.64; images 1; reported: none
-    { "text/italic.psd", 26.40, 73.99 }, // measured 27.40, 79.99; images 1; reported: none
+    { "text/italic.psd", 23.66, 73.99 }, // measured 24.66, 78.80, 27.40 (floor 26.40), 79.99 before the text baseline fix: the baseline is Photoshop's now, the glyphs stay 2px and more too far left; images 1; reported: none
     { "text/justify_all.psd", 0.00, 93.76 }, // measured 0.00, 99.76; images 1; reported: This text is fully justified including the last line of each pa: text justification
     { "text/large_font.psd", 81.36, 89.60 }, // measured 82.36, 95.60; images 1; reported: none
     { "text/leading.psd", 10.85, 82.52 }, // measured 11.85, 88.52; images 1; reported: Leading: leading
