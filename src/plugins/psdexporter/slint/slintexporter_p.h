@@ -359,6 +359,7 @@ private:
         bool vectorMaskFeather = false; // outputSoftVectorMask()
         QList<SlintExport::SlintEffect> imageEffects; // outputImageShadows(), outputShapeShadows(), a pattern overlay
         bool blend = false;      // the blend mode, exactly (planBlend)
+        bool nativeElement = false; // a Native hint element draws no shape
     };
     mutable Drawn drawn;
     // SlintExport::slintLayerEffects() without the effects in
@@ -388,6 +389,9 @@ private:
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
     void reportShapeOmissions(const QPsdShapeLayerItem *shape) const;
+    // A layer with the Native hint and the layers below it (slint.cpp)
+    void reportNativeOmissions(const QModelIndex &index) const;
+    void reportNativeChildren(const QModelIndex &index) const;
 
     bool saveTo(const QString &baseName, Element *element, const ImportData &imports, const ExportData &exports) const;
 };
