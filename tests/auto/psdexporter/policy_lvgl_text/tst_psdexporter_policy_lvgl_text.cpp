@@ -64,6 +64,12 @@ Pair textStroke(const QString &dir)
 Pair effectsShape(const QString &dir)
 {
     using namespace PF::detail;
+    // A pale yellow Screen glow: over the blue pixel layer LVGL's additive
+    // blending is not Screen, so the glow is left out
+    QPsdDescriptor glow = outerGlow().value<QPsdDescriptor>();
+    auto values = glow.data();
+    values.insert("Clr ", rgb(QColor(255, 255, 190)));
+    glow.setData(values);
     const auto make = [&](bool fx) {
         QHash<QByteArray, QVariant> ali = {
             { "lyid", layerId(PF::FeatureLayerId) },
@@ -71,7 +77,7 @@ Pair effectsShape(const QString &dir)
             { "vmsk", rectangleVectorMask(PF::FeatureRect) },
         };
         if (fx)
-            ali.insert("lfx2", effects({ { "OrGl", outerGlow() }, { "FrFX", stroke(Qt::red, 4.0) } }));
+            ali.insert("lfx2", effects({ { "OrGl", var(glow) }, { "FrFX", stroke(Qt::red, 4.0) } }));
         return makeLayer(PF::EffectsShapeLayerName, PF::FeatureRect, QColor(), ali);
     };
     return { writeDoc(dir, u"effects.psd"_s, { pixelLayer(), make(true) }),
