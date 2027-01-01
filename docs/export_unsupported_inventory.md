@@ -52,21 +52,119 @@ No entry is still to be removed: every former **remove** entry is **removed**.
 
 ## Attribute names
 
-Every **removed** entry names the attribute that is reported. Use these forms (lower
-case, Photoshop terms) so that reports from all exporters read alike:
+Every **removed** and **reported** entry names the attribute that is reported.
+The tables below list the names the exporters pass to `reportUnsupported`
+(React Native: also through `reportOmitted`), in the form the code builds them.
+Use these forms (lower case, Photoshop terms) for new reports. An exporter in
+the notes is one that reports the name today; no note means several do.
 
-| Kind | Form | Example |
-|---|---|---|
-| layer blend | `blend mode <Name>` | `blend mode Multiply`, `blend mode Dissolve` |
-| group blend | `group blend mode <Name>` | `group blend mode Overlay` |
-| adjustment layer | `adjustment layer <Kind>` | `adjustment layer Curves`, `adjustment layer Grain` |
-| clipping | `clipping mask` | |
-| masks | `layer mask`, `vector mask`, `vector mask feather`, `vector mask density` | |
-| layer effects | `<effect> effect` | `drop shadow effect`, `inner shadow effect`, `outer glow effect`, `inner glow effect`, `bevel and emboss effect`, `satin effect`, `color overlay effect`, `gradient overlay effect`, `pattern overlay effect`, `stroke effect`, `gradient stroke effect`, `pattern stroke effect` |
-| fills | `<kind> gradient fill`, `pattern fill`, `fill` | `diamond gradient fill`, `angle gradient fill` |
-| vector strokes | `gradient stroke`, `diamond gradient stroke`, `pattern stroke` | |
-| geometry | `path geometry`, `ellipse geometry` | |
-| text | `text warp`, `vertical text`, `text transform`, `faux bold`, `faux italic`, `small caps`, `glyph scale`, `baseline shift`, `list marker`, `color emoji glyphs`, `font family <F>`, `font size <n>`, `underline`, `strikethrough`, `tracking`, `mixed run styles`, `anti-aliasing <mode>` | |
+Placeholders:
+- `<effect>`: `drop shadow`, `inner shadow`, `outer glow`, `inner glow`,
+  `bevel and emboss`, `satin`, `color overlay`, `gradient overlay`,
+  `pattern overlay`, `stroke` (`QPsdUnsupportedNames::layerEffectName` and the
+  exporters' own effect tables).
+- `<Name>`: a Photoshop blend mode. QML, React Native, Figma and JSON write it
+  as one word (`ColorBurn`, `LinearDodge`); Slint, LVGL, Flutter, SwiftUI and
+  Images with spaces (`Color Burn`, `Linear Dodge`).
+- `<Kind>`: the adjustment kind (`Curves`, `Gradient Map`, ...). QML, Slint,
+  LVGL, Flutter and SwiftUI write a key they have no name for raw (Slint, LVGL
+  and SwiftUI: `adjustment layer grnA` for Grain). The Camera Raw key `clrd` is
+  `Camera Raw` in QML, `Clarity and Dehaze` in React Native and raw in Slint,
+  LVGL, Flutter and SwiftUI.
+
+### Layer, blend, mask and geometry
+
+| Name or pattern | Notes |
+|---|---|
+| `blend mode <Name>`, `group blend mode <Name>` | `blend mode Dissolve` included |
+| `blend mode <Name> on iOS and Android` | React Native |
+| `adjustment layer <Kind>`, `adjustment layer` | the bare form: a key without a name in JSON, Figma (both include Camera Raw) and React Native |
+| `adjustment layer <Kind> on iOS`, `adjustment layer <Kind> dither`, `adjustment layer <Kind> tint` | React Native, adjustment drawn as an SVG filter |
+| `Camera Raw negative clarity`, `Camera Raw <setting>` | QML, Flutter |
+| `clipping mask` | |
+| `layer mask`, `vector mask`, `vector mask feather`, `vector mask density` | |
+| `stroke vector mask feather`, `stroke vector mask density` | React Native |
+| `path geometry`, `ellipse geometry` | LVGL |
+| `transform`, `image width over <n> px` | LVGL images |
+| `image fill transform`, `image fill tile scale` | QML, Slint |
+| `fill opacity` | Slint, LVGL, SwiftUI, Figma |
+| `fill opacity unsupported with effects, layer opacity only` | React Native |
+| `layer blur` | Slint, LVGL, Flutter, SwiftUI, Images |
+| `knockout`, `blend-if`, `blend clipped as group`, `blend interior effects as group`, `layer mask hides effects` | React Native (advanced blending) |
+
+### Elements that could not be produced
+
+| Name or pattern | Notes |
+|---|---|
+| `layer` | Figma: a layer kind with no node |
+| `layer image` | Slint, LVGL, Flutter: an image that is empty or could not be written; LVGL: also the pixels of an image layer that is a Native Button with an image source, and the tiles of the `merged image` |
+| `text` | LVGL: a text layer with no text runs, or the text of a layer that is a Native Button with an image source |
+| `merged export hint` | LVGL, Flutter, React Native, SwiftUI: a `Merged` layer that no button consumes |
+| `button text source`, `button image source` | LVGL Native Button: a text source, or a group or adjustment source, that it consumes without an element |
+| `button label` | SwiftUI: a group or adjustment layer as a button's source |
+| `native button content layer` | Flutter, React Native: a group or adjustment layer as a button's source |
+| `instance content (component <name> is not in the document)` | QML |
+
+### Layer effects
+
+| Name or pattern | Notes |
+|---|---|
+| `<effect> effect` | the whole effect, or a further instance of it |
+| `layer effects` | React Native: effects that cannot be read |
+| `multiple <effect> effects` | Figma, JSON |
+| `multiple gradient overlays`, `gradient overlay blend mode` | QML |
+| `gradient stroke effect`, `pattern stroke effect`, `diamond gradient stroke effect` | QML, Slint, SwiftUI (the first two), Flutter (all three) |
+| `gradient stroke effect blend mode` | QML |
+| `stroke effect blend mode <Name>`, `stroke effect opacity` | Slint (both), Flutter and React Native (blend mode) |
+| `diamond gradient overlay effect` | LVGL, Flutter, Figma |
+| `<effect> effect blend mode <Name>` | Flutter, React Native |
+| `<effect> effect noise`, `<effect> effect contour` | Slint, LVGL, Flutter, React Native |
+| `<effect> effect jitter`, `<effect> effect choke`, `<effect> effect range`, `<effect> effect technique Precise`, `<effect> effect technique precise` | glows; `choke` and `Precise` Slint, `precise` Flutter and React Native |
+| `<effect> effect gradient`, `<effect> effect spread`, `<effect> effect knockout`, `<effect> effect knockout off` | React Native; `inner glow effect gradient` also Flutter |
+| `<effect> effect under fill opacity` | Flutter |
+| `<effect> effect exact mix on partly transparent pixels`, `satin effect corners` | Slint |
+| `<effect> effect on the stroke` | React Native: an overlay on a shape with a vector stroke |
+| `drop shadow blur`, `drop shadow spread` | Slint text (without `effect`) |
+| `satin blend mode Dissolve`, `satin contour` | QML (without `effect`) |
+| `inner glow blend mode Dissolve`, `inner glow noise`, `inner glow jitter`, `inner glow range`, `inner glow technique Precise`, `inner glow contour`, `inner glow choke` | QML (without `effect`) |
+| `inner shadow blend mode Dissolve`, `inner shadow noise`, `inner shadow contour` | QML (without `effect`) |
+| `outer glow noise`, `outer glow contour`, `outer glow technique Precise` | QML (without `effect`) |
+| `bevel and emboss effect <detail>`, QML, Flutter, React Native | `emboss outer half`, `pillow emboss outer half`, `soften`, `gloss contour`, `contour`, `texture`, `highlight blend mode <Name>`, `shadow blend mode <Name>` (QML: only `Dissolve`) |
+| `bevel and emboss effect <detail>`, one exporter | React Native: `approximation`, `depth`, `altitude`, `technique chisel hard`, `technique chisel soft`. Slint: `corners`, `outer half`, `angle`, `altitude`, `depth`. Flutter: `under fill opacity` |
+
+### Fills and vector strokes
+
+| Name or pattern | Notes |
+|---|---|
+| `fill`, `pattern fill`, `gradient fill` | |
+| `<kind> gradient fill` | `<kind>`: `diamond`, `angle`, `reflected` (SwiftUI, JSON), `noise` (React Native, Figma), `linear` and `radial` (SwiftUI) |
+| `gradient dither` | React Native |
+| `stroke`, `gradient stroke`, `diamond gradient stroke`, `pattern stroke` | vector strokes. Slint draws none of the last three: `outputShapeBorder` and `outputPathStroke` leave the stroke out (a pattern stroke is not drawn in a solid colour instead) and `reportShapeOmissions` reports it |
+| `stroke dash`, `dash pattern`, `dash offset`, `gradient stroke dash`, `pattern stroke dash` | Slint, LVGL, SwiftUI; React Native; Figma; the last two Flutter |
+| `stroke cap Round`, `stroke cap Square` | SwiftUI |
+| `stroke join Round`, `stroke join Bevel` | Slint, React Native, SwiftUI |
+| `stroke alignment Inside`, `stroke alignment Outside` | Slint, LVGL, SwiftUI |
+
+### Text
+
+| Name or pattern | Notes |
+|---|---|
+| `text warp` | |
+| `text warp style <Style>`, `text warp vertical orientation`, `text warp vertical distortion`, `text warp without a text box` | QML: the reason `QPsdTextWarp::unsupportedReason` gives |
+| `text warp glyph shape` | React Native: warped text drawn glyph by glyph |
+| `text on path`, `type on a path` | the second: React Native |
+| `vertical text`, `vertical text rotation`, `vertical text upright glyphs`, `vertical glyph forms` | the second and third Flutter, the last React Native |
+| `text transform`, `text transform rotation`, `text rotation`, `text transform scale, skew or mirror` | `text rotation` Qt for MCUs, the last QML |
+| `font family <F>`, `font size <n>`, `font weight bold`, `font style italic` | LVGL |
+| `faux bold`, `faux italic`, `small caps`, `all caps`, `ligatures` | |
+| `underline`, `strikethrough` | Slint |
+| `glyph scale`, `baseline shift`, `tracking`, `superscript`, `subscript`, `manual kerning`, `kerning mode` | the last four React Native |
+| `leading`, `line leading`, `mixed leading` | Slint and SwiftUI; the last two React Native |
+| `text justification`, `text alignment`, `mixed paragraph alignment`, `justified last line`, `justification spacing` | the last three React Native |
+| `paragraph indent`, `paragraph spacing`, `fractional widths`, `system layout` | the last two React Native |
+| `list marker`, `mixed run styles` | |
+| `color emoji glyphs`, `emoji glyphs` | Slint and LVGL; the second Qt for MCUs |
+| `anti-aliasing None`, `anti-aliasing Strong` | |
 
 (Historical: `QPsdLayerBake` was deleted by remove-layerbake.)
 `QPsdLayerBake::Decision::why` (`src/psdexporter/qpsdlayerbake.cpp:656-713`)
@@ -364,39 +462,126 @@ shows that it processes the native layers below while the app runs.
 
 ## Silent omissions found while reading (not rasterization)
 
-These were found on `d06ddacc`. The silent-report items (qml-silent-reports,
-slint-silent-reports, lvgl-silent-reports, flutter-silent-reports,
-rn-silent-reports, figma-json-reports, swiftui-images-reports) have since made
-them `reportUnsupported` lines; what they left is in their own handoffs. They
-are not fallbacks and needed no removal:
-- Qt for MCUs: no longer silent. `applyAdjustmentLayer` (`qtformcu.cpp:349`)
-  calls `reportUnsupported` with the layer name and the attribute
-  `adjustment layer <Kind>`, where `<Kind>` comes from
-  `QPsdQmlExporterPlugin::adjustmentKindName` (for example
-  `adjustment layer Curves`; a key it does not know is reported with its raw
-  4-character key, for example `adjustment layer xxxx`). Nothing is emitted for
-  the adjustment (no ShaderEffect, no LUT or weight image), so no image is
-  generated and the layers below stay unadjusted. QtQuick NoGPU does the same
-  (`qpsdqmlexporterplugin.cpp:1360`). `applyBlendModes` (`qtformcu.cpp:340`)
-  only strips the leftover `blendMode` annotation; the base class has already
-  drawn the layer as Normal and reported the blend mode.
-- QML base:
-  - an unknown adjustment key is dropped silently (:1500)
-  - in NoGPU, every effect handled in `outputBase` :491 is dropped silently
-    (drop shadow, color overlay on non-image layers, …)
-  - a non-Normal outer glow is dropped silently in NoGPU (Q20)
-  - a diamond fill on a custom path (PathInfo::Path, :4258+) gets no fill
-  - a clipped layer without an image (e.g. a folder) is dropped in the Q3
-    branch
-- Flutter: color overlay blend modes without a Flutter equivalent (~:1905) and
-  drop shadow blend modes (~:1994) are left out with a `qWarning` that does not
-  name the layer.
-- React Native: `outputShape` :509-590 draws a gradient as its first stop
-  colour (`gradient fill`).
-- LVGL: a Native Button's `imageSource`/`textSource` content is never emitted
-  (see the table above). SwiftUI now emits it (swiftui_export_hint).
-- SwiftUI and Figma: what they cannot express is now reported by layer name and
-  attribute (W4-W23, G2-G12); only `reportUnsupported` lines, no rasterization.
+These are not fallbacks and needed no removal. The first ones were found on
+`d06ddacc`; the silent-report items (qml-silent-reports, slint-silent-reports,
+lvgl-silent-reports, flutter-silent-reports, rn-silent-reports,
+figma-json-reports, swiftui-images-reports) made them `reportUnsupported`
+lines. The list was checked again on `c4cff71b` by reading the code (no export
+was run), and entries that are no longer true were removed. It is what that
+reading found, not a proof that nothing else is silent.
+
+No longer silent, for reference:
+- Qt for MCUs: `QPsdExporterQtForMCUPlugin::applyAdjustmentLayer`
+  (`qtformcu.cpp`) reports `adjustment layer <Kind>`, where `<Kind>` comes from
+  `QPsdQmlExporterPlugin::adjustmentKindName` (a key it does not know is
+  reported raw, for example `adjustment layer xxxx`). Nothing is emitted for
+  the adjustment (no ShaderEffect, no LUT or weight image), so the layers below
+  stay unadjusted. `applyBlendModes` only strips the leftover `blendMode`
+  annotation; the base class has already drawn the layer as Normal and reported
+  the blend mode.
+- QtQuick NoGPU does the same in `QPsdQmlExporterPlugin::applyAdjustmentLayer`,
+  except for an adjustment that changes nothing (`isIdentityAdjustment`).
+- LVGL: a Native Button emits its image or shape source; other sources are
+  reported (`button text source`, `button image source`), and so is what the
+  button leaves out of its own layer (`reportButtonLayerOmissions`).
+
+Still silent (no line in `unsupported_attributes.txt`):
+
+Export hints, all exporters that read them:
+- A **Native** hint puts a control in place of the layer. The content it
+  replaces (children, text, pixels, fill, vector stroke) is not reported.
+  Exceptions: LVGL draws the layer, or reports the content when a button shows
+  an image source (but not the children of a group made such a button); React
+  Native's Container draws the children of a group.
+- A layer a Native Button takes as its source (`isMergedSource`) skips the
+  exporter's own reporting of omissions. Only what the functions that draw the
+  button's content report is listed; its blend mode, clipping, vector mask (of
+  a layer other than a shape) and most undrawn effects are not.
+
+QML base (`qpsdqmlexporterplugin.cpp`):
+- `traverseTree`, **Native** hint: only `outputBase` and `reportOuterGlow` run.
+  Outside NoGPU `outputBase` draws the drop shadow, colour overlay, inner glow,
+  inner shadow, satin and bevel, and reports the details of the last four it
+  leaves out; `reportOuterGlow` reports the outer glow. Not reported:
+  - in every mode: the stroke effect, gradient overlay, pattern overlay, blend
+    mode, layer mask and clipping, and an adjustment layer with this hint
+  - outside NoGPU: a satin or bevel that `drawsSatin` or `drawsBevel` refuses
+    (on a text or group layer; for the bevel also Outer Bevel, Stroke Emboss,
+    the Chisel techniques, a size under one pixel and a legacy bevel), and a
+    colour overlay whose blend mode `outputBase` cannot draw (only a `qWarning`
+    that does not name the layer)
+  - in NoGPU and Qt for MCUs: every layer effect; only `vector mask` is reported
+- `traverseTree`, **Component** hint: the layer mask and clipping of any layer
+  and the blend mode of a leaf layer, which only the Embed path handles. Outside
+  NoGPU also a group's blend mode: `outputFolder` leaves it as an annotation on
+  the component's root, which no `applyBlendModes` call reads.
+- `traverseTree`, an instance whose component is written as its own file: only
+  `outputBase` runs, so the gaps are those of the Native hint, and the outer
+  glow is not reported either.
+- `traverseTree`: a **Merged** layer that no button consumes emits nothing.
+- `traverseTree`, Native Button: a group or adjustment source only gets a
+  `qWarning` that does not name the layer.
+- `reportUnsupportedEffects`: a pattern overlay on an image, text or group
+  layer (only a vector shape's is drawn or reported).
+- `outputImage`: an image layer whose picture is empty or cannot be written has
+  no element.
+- `applyAdjustmentLayer` (not Qt for MCUs): an adjustment layer with nothing
+  below it in its own group returns before any report, also when a pass-through
+  group would let it act on layers below the group.
+- Text on a path, anti-aliasing None and Strong, and the layer blur are not
+  read at all.
+
+Slint:
+- `traverseTree`, **Native** hint: `reportOmissions` is not called, so nothing
+  of the layer is reported. A base element other than Container and Button
+  (`converTo`) gives no element at all.
+- `traverseTree`, **Component** hint on a shape: a base element other than
+  Container and Button returns without an element or a report.
+- `traverseTree`: a **Merged** layer that no button consumes; a group or
+  adjustment source of a Native Button only gets a `qWarning`.
+- `outputFolder`: the content of an instance whose component is not in the
+  document only gets a `qWarning` (QML reports it).
+
+Flutter (`flutter.cpp`):
+- `reportOmissions` counts the colour overlay of a shape layer as drawn, but
+  `outputShape` does not draw it (only `outputRasterEffects`, for image layers,
+  and text do).
+- `traverseTree`, **Native** hint: `reportOmissions` runs, but it takes as drawn
+  the effects the Embed path draws: on image and shape layers the drop shadow,
+  colour, gradient and pattern overlay and stroke, on image layers also the
+  satin, inner glow and inner shadow, on text the drop shadow and a Normal
+  colour overlay. None of them is drawn here. The layer opacity, blend mode,
+  layer mask, clipping, a shape's vector mask density (and its feather alone)
+  and an adjustment layer are not reported either.
+- `traverseTree`, **Component** hint: `reportOmissions` is not called. Not
+  reported: the layer opacity, blend mode, layer mask, clipping, vector mask (of
+  a shape: its feather and density), layer blur, an adjustment layer, and
+  - group: every effect except outer glow and bevel
+  - text: every effect except the drop shadow, a Normal colour overlay, outer
+    glow and bevel
+  - shape: satin, inner glow, inner shadow and colour overlay
+  - image: drop shadow, colour overlay and pattern overlay
+- `traverseTree`, Native Button with both a text and an image source: the
+  button has one `child`, so the second source replaces the first.
+- `outputText`: text on a path and anti-aliasing None and Strong are not read.
+
+React Native:
+- `outputImage`: an image layer whose picture is empty or cannot be written has
+  no element.
+- The layer blur is not read.
+
+SwiftUI:
+- `outputImage`: the result of `saveImageAsset` is not checked, so an image
+  layer whose picture is empty or cannot be written keeps an `Image` that names
+  a missing asset.
+- `traverseTree`, **Native** hint: `reportOmissions` takes as drawn the gradient
+  overlay of an image or shape layer and the top solid stroke effect of an image
+  layer, which are not drawn here.
+
+JSON, Images:
+- JSON: the layer blur is neither written nor reported.
+- Images: only image layers are written and reported; text, shape and adjustment
+  layers and the attributes of groups are not reported.
 
 ## Items that did the removals
 

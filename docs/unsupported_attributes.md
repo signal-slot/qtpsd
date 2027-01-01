@@ -79,6 +79,30 @@ order, without duplicates.
    - `adjustmentLayerAttribute(item)`: "adjustment layer" or
      "adjustment layer Curves".
 
+## Attribute names
+
+The full list of the names the exporters report, with their exporters, is in
+[export_unsupported_inventory.md](export_unsupported_inventory.md#attribute-names).
+The common ones are:
+
+- `<effect> effect`, also followed by the detail that is left out
+  (`<effect> effect noise`, `<effect> effect contour`,
+  `<effect> effect blend mode <Name>`); QML writes the details of satin, glows
+  and inner shadow without the word `effect` (`inner glow noise`)
+- `blend mode <Name>`, `group blend mode <Name>`, `adjustment layer <Kind>`
+- `clipping mask`, `layer mask`, `vector mask`, `vector mask feather`,
+  `vector mask density`, `fill opacity`, `layer blur`
+- `fill`, `pattern fill`, `<kind> gradient fill`, `stroke`, `gradient stroke`,
+  `pattern stroke`, `stroke dash`
+- `text warp`, `text on path`, `vertical text`, `text transform`, `glyph scale`,
+  `baseline shift`, `list marker`, `anti-aliasing None`, `anti-aliasing Strong`
+- for content that got no element: `layer`, `layer image`, `text`,
+  `merged export hint`, `button text source`, `button image source`,
+  `button label`, `native button content layer`
+
+Omissions that are still not reported are in
+[Silent omissions](export_unsupported_inventory.md#silent-omissions-found-while-reading-not-rasterization).
+
 ## Report file format
 
 `unsupported_attributes.txt` is UTF-8, one entry per line:
