@@ -394,8 +394,10 @@ void tst_PsdExporterLvglBake::policyFixtures_data()
                             << QStringList() << 2;
     QTest::newRow("multiply") << QString::fromLatin1(PF::MultiplyId) << QString::fromLatin1(PF::MultiplyLayerName)
                               << QStringList() << 1;
+    // The stroke is the outline; the Screen glow in yellow is an object behind
+    // the shape, both in a container
     QTest::newRow("effects_shape") << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)
-                                   << QStringList { u"outer glow effect"_s } << 1; // the stroke is the outline
+                                   << QStringList() << 3;
 }
 
 // PsdWriter-made documents (tests/auto/psdexporter/shared/policyfixtures.h):
@@ -430,6 +432,10 @@ void tst_PsdExporterLvglBake::policyFixtures()
         expected.append({ layer, attribute });
     QCOMPARE(plugin->unsupportedAttributes(), expected);
     QCOMPARE(QFile::exists(dir.filePath(QPsdExporterPlugin::unsupportedReportFileName())), !expected.isEmpty());
+    // The glow is cast by the stroked shape: its object is the 100 px box
+    // grown by the 4 px outline
+    if (fixture == QLatin1StringView(PolicyFixtures::EffectsShapeId))
+        QVERIFY2(source.code.contains(", 108, 108);"_L1), qPrintable(source.code));
     if (fixture == QLatin1StringView(PolicyFixtures::MultiplyId))
         QVERIFY(source.code.contains("LV_BLEND_MODE_MULTIPLY"_L1));
 }

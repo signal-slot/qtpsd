@@ -274,13 +274,13 @@ void tst_PsdExporterPolicy::unsupportedRows()
         // Flutter draws the outer glow, the stroke effect and Dissolve
         // natively and reports none of them: no row. React Native draws the
         // stroke effect natively (react-native-svg), LVGL as the object's
-        // outline, which leaves the outer glow of that shape without a
-        // native construct. QtQuick (EffectMaker) draws Dissolve with a
+        // outline, and the yellow outer glow as an additive shadow object
+        // (lvgl_box_shadow). QtQuick (EffectMaker) draws Dissolve with a
         // shader, and so the outer glow (qtquick_outer_glow); NoGPU and Qt
         // for MCUs cannot.
         if (e != PA::Flutter) {
             // Slint draws it as a drop shadow without offset
-            if (e != PA::QtQuick && e != PA::Slint)
+            if (e != PA::QtQuick && e != PA::Slint && e != PA::LVGL)
                 add(e, PF::EffectsShapeId, u"outer glow effect"_s);
             if (e != PA::ReactNative && e != PA::LVGL)
                 add(e, PF::EffectsShapeId, u"stroke effect"_s);

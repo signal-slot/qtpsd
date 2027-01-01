@@ -134,8 +134,9 @@ void tst_PsdExporterPolicyReportFormat::report_data()
     for (const PA::Exporter e : PA::allExporters()) {
         // Flutter paints the outer glow natively and reports nothing: no row.
         // QtQuick (GPU) draws it too (qtquick_outer_glow), and so does Slint,
-        // but neither draws the stroke effect of the same shape.
-        if (e != PA::Flutter) {
+        // but neither draws the stroke effect of the same shape. LVGL draws
+        // both: no row.
+        if (e != PA::Flutter && e != PA::LVGL) {
             const bool drawsGlow = e == PA::QtQuick || e == PA::Slint;
             QTest::addRow("%s effects shape", PA::label(e)) << int(e)
                 << QString::fromLatin1(PF::EffectsShapeId) << QString::fromLatin1(PF::EffectsShapeLayerName)

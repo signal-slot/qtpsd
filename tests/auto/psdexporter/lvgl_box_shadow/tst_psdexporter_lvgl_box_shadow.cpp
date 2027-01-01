@@ -5,7 +5,8 @@
 // rectangle, a rounded rectangle or a circle) and on an opaque pixel layer
 // natively as LVGL's box shadow (style_shadow_*) and no longer reports it;
 // what the box shadow cannot draw stays reported and nothing is drawn into an
-// image.
+// image. An outer glow in Screen mode without a drop shadow is a shadow-only
+// object behind the layer that adds, where that is Screen on the backdrop.
 //
 // No psd-zoo file has a box-shaped shape layer with a drop shadow (the
 // effect/ files put it on image layers, see pixelLayer()). The drop
@@ -15,6 +16,7 @@
 
 #include <QtPsdExporter/QPsdExporterPlugin>
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
+#include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdShapeLayerItem>
@@ -39,6 +41,8 @@ private slots:
     void boxShadow();
     void pixelLayer_data();
     void pixelLayer();
+    void additiveGlow_data();
+    void additiveGlow();
 
 private:
     QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
@@ -352,6 +356,133 @@ void tst_PsdExporterLvglBoxShadow::pixelLayer()
     // The layer opacity fades the layer and its shadow as a whole
     QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(var)), change.contains(u"opacity"_s));
     QVERIFY2(!code.contains(u"lv_obj_set_style_opa("_s), qPrintable(code));
+}
+
+void tst_PsdExporterLvglBoxShadow::additiveGlow_data()
+{
+    // The glow color, invalid: the authored yellow
+    QTest::addColumn<QColor>("glow");
+    // The color the background layer is filled with, invalid: as authored
+    QTest::addColumn<QColor>("backdrop");
+    // Changes to the glow layer: opacity, interactive
+    QTest::addColumn<QVariantMap>("change");
+    QTest::addColumn<bool>("drawn");
+
+    const QColor authored;
+    const QColor grey(128, 128, 128);
+    const QColor paleYellow(255, 255, 190);
+    QTest::newRow("authored") << authored << authored << QVariantMap() << true;
+    // 0 and 255 add as they screen, on any backdrop
+    QTest::newRow("saturated glow") << authored << grey << QVariantMap() << true;
+    QTest::newRow("black backdrop") << grey << QColor(Qt::black) << QVariantMap() << true;
+    QTest::newRow("white backdrop") << grey << QColor(Qt::white) << QVariantMap() << true;
+    // 0.75 * (128 - 128 * 253 / 255) is below 2 levels
+    QTest::newRow("dark backdrop") << grey << QColor(2, 2, 2) << QVariantMap() << true;
+    QTest::newRow("grey on grey") << grey << grey << QVariantMap() << false;
+    QTest::newRow("pale yellow on grey") << paleYellow << grey << QVariantMap() << false;
+    // Nothing known beneath the glow
+    QTest::newRow("transparent backdrop") << authored << QColor(Qt::transparent) << QVariantMap() << false;
+    // The translucent container would not have the backdrop to add to
+    QTest::newRow("opacity") << authored << authored << QVariantMap { { u"opacity"_s, 0.5 } } << false;
+    // The lv_button of an interactive layer would clip the glow
+    QTest::newRow("interactive") << authored << authored << QVariantMap { { u"interactive"_s, true } } << false;
+}
+
+void tst_PsdExporterLvglBoxShadow::additiveGlow()
+{
+    QFETCH(QColor, glow);
+    QFETCH(QColor, backdrop);
+    QFETCH(QVariantMap, change);
+    QFETCH(bool, drawn);
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(zoo("effect/outer_glow.psd"));
+    const auto hasGlow = [](const QPsdAbstractLayerItem *item) {
+        return item->record().additionalLayerInformation().value("lfx2").value<QPsdDescriptor>().data().contains("OrGl");
+    };
+    const QModelIndex index = findLayer(model, hasGlow);
+    QVERIFY(index.isValid());
+    auto *item = const_cast<QPsdAbstractLayerItem *>(model.layerItem(index));
+    if (glow.isValid()) {
+        QPsdLayerRecord record = item->record();
+        auto info = record.additionalLayerInformation();
+        QPsdDescriptor fx = info.value("lfx2").value<QPsdDescriptor>();
+        auto data = fx.data();
+        QPsdDescriptor outer = data.value("OrGl").value<QPsdDescriptor>();
+        auto values = outer.data();
+        QPsdDescriptor color = values.value("Clr ").value<QPsdDescriptor>();
+        color.setData({ { "Rd  ", double(glow.red()) }, { "Grn ", double(glow.green()) },
+                        { "Bl  ", double(glow.blue()) } });
+        values.insert("Clr ", QVariant::fromValue(color));
+        outer.setData(values);
+        data.insert("OrGl", QVariant::fromValue(outer));
+        fx.setData(data);
+        info.remove("lmfx");
+        info.insert("lfx2", QVariant::fromValue(fx));
+        record.setAdditionalLayerInformation(info);
+        item->setRecord(record);
+    }
+    if (backdrop.isValid()) {
+        const QModelIndex below = findLayer(model, [&](const QPsdAbstractLayerItem *other) {
+            return other != item && other->type() == QPsdAbstractLayerItem::Image;
+        });
+        QVERIFY(below.isValid());
+        auto *background = const_cast<QPsdAbstractLayerItem *>(model.layerItem(below));
+        QImage image(background->rect().size(), QImage::Format_ARGB32);
+        image.fill(backdrop);
+        background->setImage(image);
+    }
+    if (change.contains(u"opacity"_s))
+        item->setOpacity(change.value(u"opacity"_s).toDouble());
+    if (change.contains(u"interactive"_s)) {
+        auto hint = model.layerHint(index);
+        hint.id = u"probe"_s;
+        hint.interactive = true;
+        model.setLayerHint(index, hint);
+    }
+
+    auto exporter = QPsdExporterPlugin::plugin("LVGL");
+    QVERIFY(exporter);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QPsdExporterPlugin::ExportConfig config;
+    config.targetSize = model.size();
+    QVERIFY(exporter->exportTo(&model, tmp.path(), config));
+    QFile f(tmp.filePath(u"main_screen.c"_s));
+    QVERIFY(f.open(QFile::ReadOnly));
+    const QString code = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
+
+    QStringList attributes;
+    for (const auto &u : exporter->unsupportedAttributes()) {
+        if (u.layerName == item->name())
+            attributes << u.attribute;
+    }
+    QCOMPARE(attributes, drawn ? QStringList() : QStringList { u"outer glow effect"_s });
+
+    static const QRegularExpression additive(u"lv_obj_set_style_blend_mode\\((\\w+), LV_BLEND_MODE_ADDITIVE, 0\\)"_s);
+    const auto match = additive.match(code);
+    QCOMPARE(match.hasMatch(), drawn);
+    if (!drawn) {
+        QVERIFY2(!code.contains(u"lv_obj_set_style_shadow_opa("_s), qPrintable(code));
+        return;
+    }
+
+    // An object of the layer's box that is nothing but the glow, behind it
+    const QString var = match.captured(1);
+    const QString block = objectBlock(code, var);
+    const auto expect = [&](const QString &style, const QString &value) {
+        const QString line = u"lv_obj_set_style_%1(%2, %3, 0);"_s.arg(style, var, value);
+        QVERIFY2(block.contains(line), qPrintable(line + u"\n"_s + block));
+    };
+    expect(u"bg_opa"_s, u"0"_s);
+    expect(u"shadow_width"_s, u"20"_s);
+    expect(u"shadow_opa"_s, u"191"_s);
+    const QColor expected = glow.isValid() ? glow : QColor(255, 255, 0);
+    expect(u"shadow_color"_s, u"lv_color_hex(0x%1)"_s.arg(expected.name().mid(1)));
+    QVERIFY(code.indexOf(var + u" = "_s) < code.indexOf(u"outer_glow_layer.png"_s));
+    QCOMPARE(code.count(u"lv_obj_set_style_shadow_opa("_s), 1);
 }
 
 QTEST_MAIN(tst_PsdExporterLvglBoxShadow)
