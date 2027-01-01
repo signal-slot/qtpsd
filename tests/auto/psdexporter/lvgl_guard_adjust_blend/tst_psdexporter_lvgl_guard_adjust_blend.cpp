@@ -60,7 +60,7 @@ const QHash<QString, double> &floors()
         { u"adjustment/clarity_clipped"_s, 99.5 }, // measured 100.00
         { u"adjustment/clarity_dehaze"_s, 99.5 }, // measured 100.00
         { u"adjustment/clarity_dehaze_both"_s, 99.5 }, // measured 100.00 (overlays fitted on the covered colours)
-        { u"adjustment/clarity_dehaze_max"_s, 39.6 }, // measured 40.15
+        { u"adjustment/clarity_dehaze_max"_s, 99.5 }, // measured 100.00 (radial overlay per covered layer)
         { u"adjustment/clarity_grain_stacked"_s, 99.4 }, // measured 99.98 (overlays fitted on the covered colours)
         { u"adjustment/clarity_negative"_s, 99.5 }, // measured 100.00
         { u"adjustment/clarity_positive"_s, 99.5 }, // measured 100.00
@@ -70,7 +70,7 @@ const QHash<QString, double> &floors()
         { u"adjustment/curves"_s, 99.5 }, // measured 100.00
         { u"adjustment/curves_perchannel"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/dehaze_negative"_s, 99.5 }, // measured 100.00 (overlays fitted on the covered colours)
-        { u"adjustment/dehaze_positive"_s, 99.2 }, // measured 99.78 (overlays fitted on the covered colours)
+        { u"adjustment/dehaze_positive"_s, 99.5 }, // measured 100.00 (radial overlay per covered layer)
         { u"adjustment/disabled"_s, 99.5 }, // measured 100.00
         { u"adjustment/exposure"_s, 99.5 }, // measured 100.00 (native adjustment overlays)
         { u"adjustment/gradient_map"_s, 99.5 }, // measured 100.00 (overlays fitted on the covered colours)

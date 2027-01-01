@@ -158,6 +158,9 @@ private slots:
     void policyFixtures();
     void clipRectBase_data();
     void clipRectBase();
+    void radialClarity();
+    void radialClarityFallback_data();
+    void radialClarityFallback();
 
 private:
     // Exports file into the build tree and parses main_screen.c
@@ -515,6 +518,156 @@ void tst_PsdExporterLvglBake::clipRectBase()
     // Narrowed report: nothing about clipping
     for (const auto &u : plugin->unsupportedAttributes())
         QVERIFY2(u.attribute != "clipping mask"_L1, qPrintable(u.layerName + u": "_s + u.attribute));
+}
+
+// adjustment/clarity_dehaze_max: an image hidden under a gradient fill, and a
+// disc in its centre, under a Clarity/Dehaze layer, whose result changes with the distance from the
+// centre. Each covered layer that shows is followed by its own MULTIPLY object with a
+// radial bg_grad, of its box and radius; the layers' own objects stay as
+// they are without the adjustment, and the adjustment stays reported
+void tst_PsdExporterLvglBake::radialClarity()
+{
+    const QString file = u"adjustment/clarity_dehaze_max.psd"_s;
+    const auto radius = [](const LvglSource &source, const Object &o) {
+        const QRegularExpression re(u"lv_obj_set_style_radius\\(%1, (\\d+), 0\\);"_s.arg(o.var));
+        return re.match(source.code).captured(1).toInt();
+    };
+    const auto gradient = [](const LvglSource &source, const Object &o) {
+        const QRegularExpression re(u"lv_obj_set_style_bg_grad\\(%1, &grad_(\\w+), 0\\);"_s.arg(o.var));
+        return re.match(source.code).captured(1);
+    };
+
+    // The layers without the adjustment
+    auto plain = load(file);
+    QModelIndex adjustment;
+    for (int r = 0; r < plain->model.rowCount(); ++r) {
+        if (plain->model.layerItem(plain->model.index(r, 0))->type() == QPsdAbstractLayerItem::Adjustment)
+            adjustment = plain->model.index(r, 0);
+    }
+    QVERIFY(adjustment.isValid());
+    const QString name = plain->model.layerItem(adjustment)->name();
+    auto hint = plain->model.layerHint(adjustment);
+    hint.type = QPsdExporterTreeItemModel::ExportHint::Skip;
+    plain->model.setLayerHint(adjustment, hint);
+    QDir dir;
+    LvglSource layers;
+    QVERIFY(exportFile(u"adjustment/clarity_dehaze_max_plain.psd"_s, plain->model, &dir, &layers));
+
+    auto doc = load(file);
+    LvglSource source;
+    QVERIFY(exportFile(file, doc->model, &dir, &source));
+    const auto content = [](const LvglSource &s) {
+        QList<Object> list;
+        for (const Object &o : s.objects) {
+            if (o.parent == "root"_L1)
+                list.append(o);
+        }
+        return list;
+    };
+    auto covered = content(layers);
+    auto drawn = content(source);
+    QCOMPARE(covered.size(), 3); // the hidden image, the fill and the disc
+    QCOMPARE(drawn.size(), 5);
+    QCOMPARE(drawn.takeFirst().src, covered.takeFirst().src); // hidden: no overlay
+    QCOMPARE(drawn.size(), 2 * covered.size());
+    for (qsizetype i = 0; i < covered.size(); ++i) {
+        const Object &layer = drawn.at(2 * i);
+        const Object &overlay = drawn.at(2 * i + 1);
+        QCOMPARE(layer.type, covered.at(i).type);
+        QCOMPARE(layer.src, covered.at(i).src);
+        QCOMPARE(layer.pos, covered.at(i).pos);
+        QCOMPARE(layer.size, covered.at(i).size);
+        QCOMPARE(layer.blendMode, QString());
+        static const QRegularExpression color(u"lv_obj_set_style_bg_color\\(\\w+, (lv_color_hex\\(\\w+\\)), 0\\);"_s);
+        const auto colorOf = [&](const LvglSource &s, const Object &o) {
+            for (auto it = color.globalMatch(s.code); it.hasNext();) {
+                const auto m = it.next();
+                if (m.captured(0).contains(u"("_s + o.var + u","_s))
+                    return m.captured(1);
+            }
+            return QString();
+        };
+        QCOMPARE(colorOf(source, layer), colorOf(layers, covered.at(i)));
+
+        QCOMPARE(overlay.type, u"lv_obj"_s);
+        QCOMPARE(overlay.blendMode, u"LV_BLEND_MODE_MULTIPLY"_s);
+        QCOMPARE(overlay.pos, layer.pos);
+        QCOMPARE(overlay.size, layer.size);
+        QCOMPARE(radius(source, overlay), radius(source, layer));
+        const QString grad = gradient(source, overlay);
+        QVERIFY(!grad.isEmpty());
+        const QRegularExpression init(u"lv_grad_radial_init\\(&grad_%1, %2, %3, "_s.arg(grad)
+                                          .arg(layer.size.width() / 2).arg(layer.size.height() / 2));
+        QVERIFY2(source.code.contains(init), qPrintable(grad));
+    }
+    QVERIFY(radius(source, drawn.last()) > 0); // the disc's overlay is a disc
+
+    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected { { name, u"adjustment layer clrd"_s } };
+    QCOMPARE(plugin->unsupportedAttributes(), expected);
+}
+
+void tst_PsdExporterLvglBake::radialClarityFallback_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("change");
+    const QString max = u"adjustment/clarity_dehaze_max.psd"_s;
+    // The disc off centre: the background's change is not radial any more
+    QTest::newRow("not radial") << max << u"move"_s;
+    // A translucent layer shows the one beneath, and its overlay would too
+    QTest::newRow("translucent layer") << max << u"opacity"_s;
+    // A program can hide an object with an id, but not its overlay
+    QTest::newRow("layer with an id") << max << u"id"_s;
+    // Haze is added: the colours get brighter
+    QTest::newRow("brighter") << u"adjustment/dehaze_negative.psd"_s << QString();
+    QTest::newRow("clipped") << u"adjustment/clarity_clipped.psd"_s << QString();
+}
+
+// Layouts radial overlays cannot express get none, and the adjustment is
+// reported
+void tst_PsdExporterLvglBake::radialClarityFallback()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, change);
+
+    auto doc = load(file);
+    auto &model = doc->model;
+    QVERIFY(model.rowCount() > 0);
+    QString name;
+    bool changed = change.isEmpty();
+    for (int r = 0; r < model.rowCount(); ++r) {
+        const QModelIndex index = model.index(r, 0);
+        const auto *item = model.layerItem(index);
+        if (item->type() == QPsdAbstractLayerItem::Adjustment) {
+            name = item->name();
+        } else if (!changed) { // the top layer, the disc
+            changed = true;
+            auto *disc = const_cast<QPsdAbstractLayerItem *>(item);
+            if (change == "move"_L1) {
+                disc->setRect(disc->rect().translated(-50, -30));
+            } else if (change == "opacity"_L1) {
+                disc->setOpacity(0.5);
+            } else {
+                auto hint = model.layerHint(index);
+                hint.id = u"disc"_s;
+                hint.properties.insert(u"visible"_s);
+                model.setLayerHint(index, hint);
+            }
+        }
+    }
+    QVERIFY(changed);
+    QVERIFY(!name.isEmpty());
+
+    QDir dir;
+    LvglSource source;
+    QString out = file;
+    out.chop(4);
+    QVERIFY(exportFile(out + u"_fallback_"_s + change + u".psd"_s, model, &dir, &source));
+    for (const Object &o : std::as_const(source.objects)) {
+        if (o.blendMode == "LV_BLEND_MODE_MULTIPLY"_L1)
+            QVERIFY2(!source.code.contains(u"lv_obj_set_style_bg_grad(%1, "_s.arg(o.var)), qPrintable(o.var));
+    }
+    const QPsdExporterPlugin::UnsupportedAttribute omission { name, u"adjustment layer clrd"_s };
+    QVERIFY(plugin->unsupportedAttributes().contains(omission));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglBake)
