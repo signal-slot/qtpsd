@@ -99,7 +99,7 @@ static const Row rows[] = {
     {"shape/square.psd", 99.5}, // measured 100.00
     {"shape/stroke_gradient.psd", 99.5}, // measured 100.00; vector stroke gradient (was 90.88 with the gradient stroke reported)
     {"shape/stroke_gradient_perceptual.psd", 99.5}, // measured 100.00; vector stroke gradient on the box path (was 73.54 with the gradient stroke reported)
-    {"shape/stroke_pattern_angle.psd", 88.90}, // measured 89.45; reported omission: Ellipse 1: pattern stroke
+    {"shape/stroke_pattern_angle.psd", 99.40}, // measured 99.95; tiled pattern under a run-time mask of the stroke (was 89.45 with the pattern stroke reported)
     {"shape/vector_stroke.psd", 99.5}, // measured 100.00
 };
 

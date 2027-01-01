@@ -17,6 +17,7 @@
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdShapeLayerItem>
 
+#include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -37,6 +38,8 @@ private slots:
     void unsupportedStaysNative();
     void patternFillDrawn_data();
     void patternFillDrawn();
+    void patternStrokeDrawn_data();
+    void patternStrokeDrawn();
 
 private:
     // What an export of a file with a single shape layer kept and reported
@@ -47,7 +50,10 @@ private:
         QStringList pngs;     // files in images/
         QList<QPsdExporterPlugin::UnsupportedAttribute> omitted;
     };
-    QString zoo(const QString &rel) const { return QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
+    QString zoo(const QString &rel) const { return QDir::isAbsolutePath(rel) ? rel : QFINDTESTDATA("../../3rdparty/psd-zoo/" + rel); }
+    // shape/stroke_pattern_angle.psd as a copy in dir with from replaced by
+    // to, of the same length, in its vector stroke (vstk); its path
+    QString changedPatternStroke(const QDir &dir, const QByteArray &from, const QByteArray &to) const;
     QImage mergedImage(const QString &rel) const;
     QString exportFile(const QString &rel, const QDir &out) const;
     // change, when set, alters the shape layer before the export
@@ -402,20 +408,30 @@ void tst_PsdExporterLvglShapes::strokedRoundedRect()
 
 void tst_PsdExporterLvglShapes::unsupportedStaysNative_data()
 {
-    QTest::addColumn<QString>("psd");
+    QTest::addColumn<QByteArray>("from"); // in the vstk of shape/stroke_pattern_angle.psd
+    QTest::addColumn<QByteArray>("to");
     QTest::addColumn<QString>("attribute");
-    QTest::newRow("stroke_pattern_angle") << "shape/stroke_pattern_angle.psd" << "pattern stroke";
+    const QByteArray zero(8, '\0');
+    const QByteArray seven("\x40\x1c\0\0\0\0\0\0", 8);
+    QTest::newRow("pattern stroke in Screen") << "BlnM\0\0\0\6normal"_ba << "BlnM\0\0\0\6screen"_ba << "pattern stroke";
+    QTest::newRow("pattern stroke moved") << "Hrzndoub"_ba + zero << "Hrzndoub"_ba + seven << "pattern stroke";
+    QTest::newRow("pattern stroke without its tile") << "IdntTEXT\0\0\0\x25\0" "3"_ba << "IdntTEXT\0\0\0\x25\0" "9"_ba
+                                                     << "pattern stroke";
 }
 
 // Shapes LVGL cannot draw in full keep their lv_obj; only the attribute is
 // left out and reported
 void tst_PsdExporterLvglShapes::unsupportedStaysNative()
 {
-    QFETCH(QString, psd);
+    QFETCH(QByteArray, from);
+    QFETCH(QByteArray, to);
     QFETCH(QString, attribute);
     QTemporaryDir tmp;
+    const QString psd = changedPatternStroke(QDir(tmp.path()), from, to);
+    QVERIFY(!psd.isEmpty());
     const ShapeExport e = exportShape(psd, QDir(tmp.path()));
     verifyKeptAndReported(e, attribute);
+    QVERIFY2(!e.code.contains("style_bg_image_src("), qPrintable(e.code));
     if (attribute == "pattern stroke"_L1) {
         // No solid border stands in for the pattern
         QVERIFY2(!e.code.contains("lv_obj_set_style_border_color(obj_"), qPrintable(e.code));
@@ -450,6 +466,94 @@ void tst_PsdExporterLvglShapes::patternFillDrawn()
     QVERIFY2(e.pngs.size() <= e.imageLayers + tiles, qPrintable(e.pngs.join(", ")));
     QVERIFY2(!e.omitted.contains(QPsdExporterPlugin::UnsupportedAttribute { e.shapeName, u"pattern fill"_s }),
              qPrintable(e.shapeName));
+}
+
+QString tst_PsdExporterLvglShapes::changedPatternStroke(const QDir &dir, const QByteArray &from, const QByteArray &to) const
+{
+    QFile in(zoo("shape/stroke_pattern_angle.psd"));
+    if (from.size() != to.size() || !in.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray bytes = in.readAll();
+    const qsizetype at = bytes.indexOf(from, bytes.indexOf("vstk"));
+    if (at < 0)
+        return {};
+    bytes.replace(at, to.size(), to);
+    QFile out(dir.filePath("changed.psd"));
+    if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size())
+        return {};
+    return out.fileName();
+}
+
+// A pattern stroke is the tile of the pattern (the only image written besides
+// image layers), laid out from the document's origin in an object that the
+// generated code masks with the stroke's coverage, drawn at run time. The file
+// has a centred 20 px stroke on a 140 px circle at 30, 30.
+void tst_PsdExporterLvglShapes::patternStrokeDrawn_data()
+{
+    QTest::addColumn<int>("alignment");
+    QTest::addColumn<int>("alpha");      // of the stroke
+    QTest::addColumn<QRect>("ring");     // the masked object on the canvas
+    QTest::addColumn<QString>("width");  // of the line drawn into the mask
+    QTest::addColumn<QString>("cut");    // how the path's fill cuts it, empty for not at all
+    const QRect circle(30, 30, 140, 140);
+    QTest::newRow("centre") << int(QPsdShapeLayerItem::StrokeCenter) << 255 << circle.adjusted(-10, -10, 10, 10) << "20.0f"
+                            << QString();
+    QTest::newRow("inside") << int(QPsdShapeLayerItem::StrokeInside) << 255 << circle << "40.0f"
+                            << "dst[x] = (uint8_t)(dst[x] * src[4 * x + 3] / 255);";
+    QTest::newRow("outside") << int(QPsdShapeLayerItem::StrokeOutside) << 255 << circle.adjusted(-20, -20, 20, 20) << "40.0f"
+                             << "dst[x] = (uint8_t)(dst[x] * (255 - src[4 * x + 3]) / 255);";
+    QTest::newRow("half opacity") << int(QPsdShapeLayerItem::StrokeCenter) << 128 << circle.adjusted(-10, -10, 10, 10)
+                                  << "20.0f" << QString();
+}
+
+void tst_PsdExporterLvglShapes::patternStrokeDrawn()
+{
+    QFETCH(int, alignment);
+    QFETCH(int, alpha);
+    QFETCH(QRect, ring);
+    QFETCH(QString, width);
+    QFETCH(QString, cut);
+    QTemporaryDir tmp;
+    const ShapeExport e = exportShape("shape/stroke_pattern_angle.psd", QDir(tmp.path()), [&](QPsdShapeLayerItem *shape) {
+        shape->setStrokeAlignment(QPsdShapeLayerItem::StrokeAlignment(alignment));
+        QPen pen = shape->pen();
+        QColor color = pen.color();
+        color.setAlpha(alpha);
+        pen.setColor(color);
+        shape->setPen(pen);
+    });
+    QVERIFY(!e.code.isEmpty());
+    QVERIFY2(e.omitted.isEmpty(), qPrintable(e.omitted.value(0).attribute));
+    QCOMPARE(e.code.count("lv_image_create("), e.imageLayers);
+    QCOMPARE(e.pngs.filter("pattern_").size(), 1);
+    QCOMPARE(e.pngs.size(), e.imageLayers + 1);
+
+    // container > masked object > tiled child
+    const auto match = [&](const QString &pattern) { return QRegularExpression(pattern).match(e.code); };
+    const QString tile = match(uR"(style_bg_image_tiled\((\w+), true)"_s).captured(1);
+    QVERIFY2(!tile.isEmpty(), qPrintable(e.code));
+    const QString masked = match(uR"(\* %1 = lv_obj_create\((\w+)\))"_s.arg(tile)).captured(1);
+    const QString container = match(uR"(\* %1 = lv_obj_create\((\w+)\))"_s.arg(masked)).captured(1);
+    const auto rect = [&](const QString &var) {
+        const auto p = match(uR"(lv_obj_set_pos\(%1, (-?\d+), (-?\d+)\))"_s.arg(var));
+        const auto s = match(uR"(lv_obj_set_size\(%1, (\d+), (\d+)\))"_s.arg(var));
+        return QRect(p.captured(1).toInt(), p.captured(2).toInt(), s.captured(1).toInt(), s.captured(2).toInt());
+    };
+    QCOMPARE(rect(masked).translated(rect(container).topLeft()), ring);
+    // The tile turns about the document's origin
+    const int pivotX = match(uR"(style_transform_pivot_x\(%1, (-?\d+),)"_s.arg(tile)).captured(1).toInt();
+    const int pivotY = match(uR"(style_transform_pivot_y\(%1, (-?\d+),)"_s.arg(tile)).captured(1).toInt();
+    QCOMPARE(ring.topLeft() + rect(tile).topLeft() + QPoint(pivotX, pivotY), QPoint(0, 0));
+    QCOMPARE(e.code.contains(u"style_bg_image_opa(%1, %2,"_s.arg(tile).arg(alpha)), alpha < 255);
+
+    // The mask, without which the object stays hidden
+    QVERIFY2(e.code.contains(u"lv_draw_vector_dsc_set_stroke_width(dsc, %1);"_s.arg(width)), qPrintable(e.code));
+    QCOMPARE(e.code.count("(uint8_t)(dst[x] *"), cut.isEmpty() ? 0 : 1);
+    QVERIFY2(e.code.contains(cut), qPrintable(e.code));
+    const qsizetype hidden = e.code.indexOf(u"lv_obj_add_flag(%1, LV_OBJ_FLAG_HIDDEN);"_s.arg(masked));
+    const qsizetype mask = e.code.indexOf(u"lv_obj_set_style_bitmap_mask_src(%1, mask, 0);"_s.arg(masked));
+    const qsizetype shown = e.code.indexOf(u"lv_obj_remove_flag(%1, LV_OBJ_FLAG_HIDDEN);"_s.arg(masked));
+    QVERIFY2(hidden > 0 && hidden < mask && mask < shown, qPrintable(e.code));
 }
 
 QTEST_MAIN(tst_PsdExporterLvglShapes)
