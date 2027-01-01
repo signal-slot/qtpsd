@@ -59,7 +59,7 @@ case, Photoshop terms) so that reports from all exporters read alike:
 |---|---|---|
 | layer blend | `blend mode <Name>` | `blend mode Multiply`, `blend mode Dissolve` |
 | group blend | `group blend mode <Name>` | `group blend mode Overlay` |
-| adjustment layer | `adjustment layer <Kind>` | `adjustment layer Curves`, `adjustment layer Grain` |
+| adjustment layer | `adjustment layer <Kind>` | `adjustment layer Curves`, `adjustment layer Grain`; Slint: `adjustment layer Clarity and Dehaze` |
 | clipping | `clipping mask` | |
 | masks | `layer mask`, `vector mask`, `vector mask feather`, `vector mask density` | |
 | layer effects | `<effect> effect` | `drop shadow effect`, `inner shadow effect`, `outer glow effect`, `inner glow effect`, `bevel and emboss effect`, `satin effect`, `color overlay effect`, `gradient overlay effect`, `pattern overlay effect`, `stroke effect`, `gradient stroke effect`, `pattern stroke effect` |
@@ -158,7 +158,7 @@ Bake capabilities `slintBakeCapabilities()` (:46):
 | ID | Location | What is rasterized | Condition | Tests | Status | Attribute | Item |
 |---|---|---|---|---|---|---|---|
 | S1 | `traverseTree` Embed :226-235 → `outputBaked` :1230-1250 (B5) | The layer's region of the merged composite as `<name>_baked.png`; a baked folder replaces its subtree | `QPsdLayerBake::decide(slintBakeCapabilities()).bake`: non-Normal layer or group blend, adjustment layer, clipping, satin or inner glow | slint_bake, similarity, render | **removed** (slint): no image is written; the element is kept and the attribute is reported | `blend mode <Name>`, `group blend mode <Name>`, `adjustment layer <Kind>`, `clipping mask`, `satin effect`, `inner glow effect` | slint |
-| S2 | `traverseTree` adjustment fallback :285-296 | `saveLayerImage(item)` of the adjustment layer's own raster as an `Image` | Adjustment layer when S1 produced no bake (no canvas-size merged image, or empty coverage) | slint_bake (indirectly) | **removed** (slint): no image is written; the element is kept and the attribute is reported. the adjustment layer emits nothing and is reported | `adjustment layer <Kind>` | slint |
+| S2 | `traverseTree` adjustment fallback :285-296 | `saveLayerImage(item)` of the adjustment layer's own raster as an `Image` | Adjustment layer when S1 produced no bake (no canvas-size merged image, or empty coverage) | slint_bake (indirectly) | **removed** (slint): no image is written; no image of the adjustment or of adjusted pixels is written. Since native-adjustments (`slintadjust.cpp`) the adjustment is drawn in the colours of the native elements it covers where these are known, otherwise it emits nothing; see [Adjustment layers in Slint](#adjustment-layers-in-slint) for what is reported | `adjustment layer <Kind>` (only when not drawn, or drawn approximately) | slint, native-adjustments |
 | S3 | `outputText` :605-613 → `outputBaked` with `caps.effects = NoEffect` | Text plus its effects cut from the merged composite | (`isWarped()` or `slintCannotExpressText`: rotation/skew/non-uniform scale, faux bold/italic, small caps, glyph scale, baseline shift, list items, emoji) **and** the text has any layer effect | slint_text_effects | **removed** (slint): no image is written; the element is kept and the attribute is reported | trigger attribute(s) (`text warp`, `text transform`, `faux bold`, `faux italic`, `small caps`, `glyph scale`, `baseline shift`, `list marker`, `color emoji glyphs`) + `<effect> effect` | slint |
 | S4 | `outputText` :615-623 | `saveLayerImage(text)`, the text raster as an `Image` (the `@tr` hint is lost) | Same trigger as S3, text without effects | slint_text, slint_list_text, slint_caps | **removed** (slint): no image is written; the element is kept and the attribute is reported. the text stays `Text` | as S3 | slint |
 | S5 | `outputShape` :800-830 (texture branch) | `shape->brush()` painted into a new QImage and saved | No gradient fill, brush `Qt::TexturePattern` (only the Diamond gradient makes one) and no layer mask | slint_native (gradientDiamond) | **removed** (slint): no image is written; the element is kept and the attribute is reported | `diamond gradient fill` | slint |
@@ -169,6 +169,35 @@ Bake capabilities `slintBakeCapabilities()` (:46):
 | S10 | `exportTo` :128-141 | `merged.png` | The PSD has no layers (`model->rowCount(QModelIndex {}) == 0`) | slint_bake, policy_slint | kept (merged image of a PSD with no layers). With layers it is not written, even when they all produce nothing | — | — |
 | S11 | `outputImage` :1131 `saveLayerImage(image)` | Image layer pixels (+ B1/B2/B3) | Every image layer | regression goldens (`embed_link_images`) | **kept** (image layer). B1/B2 part **removed** (shared-layerimage), see B1/B2 | — | other (shared) |
 | S12 | `traverseTree` Native Button :388-416 | `saveLayerImage(i)` of an Image/Shape `imageSource` layer | Native Button with `imageSource` | — | kept (export hint) | — | — |
+
+### Adjustment layers in Slint
+
+Slint has no adjustment layers. `slintadjust.cpp` computes colours only: no
+adjusted pixels are written, and the image of a layer is never changed. What
+happens to an adjustment layer, and whether it is reported as
+`adjustment layer <Kind>`:
+
+| Case | Output | Reported |
+|---|---|---|
+| Hidden (itself or a group around it), at 0 % opacity, or masked everywhere | nothing | no |
+| All parameters neutral, blended Normal: Brightness/Contrast, Levels, Curves, Exposure, Vibrance, Hue/Saturation, Color Balance, Photo Filter at density 0, Selective Color, Channel Mixer where every channel is 100 % of itself, Color Lookup without a table, Clarity and Dehaze both 0 or unset, Grain at amount 0 | nothing | no |
+| Invert, legacy Brightness/Contrast, Levels, Curves, Exposure, Posterize, Threshold, Gradient Map, and a Channel Mixer that scales or offsets each channel without mixing, over recolourable layers | the covered elements are written in the adjusted colours (`colorize` for an image of one colour; gradients get more stops) | no |
+| Modern Brightness/Contrast, Vibrance, Photo Filter, Black & White without a tint, over recolourable layers | as above, with a formula fitted to one Photoshop sample | yes |
+| One of the kinds above through a hard rectangular mask, over one known opaque colour | a `Rectangle` in the adjusted colour over the mask box | as the kind above |
+| Dehaze (with or without Clarity) over opaque shapes and images of one colour | the covered gradients get adjusted stops; flat colours and the Clarity part stay | yes |
+| Clarity alone, Grain, and non-neutral Hue/Saturation, Color Balance, Selective Color, mixing or monochrome Channel Mixer, Color Lookup with a table, tinted Black & White, a Gradient Map with a noise or translucent gradient | nothing | yes |
+| An own blend mode other than Normal, a soft or other than rectangular mask, a fill opacity below 100 %, or a covered layer that is not recolourable | nothing | yes |
+
+*Recolourable* means that every visible layer the adjustment covers is a solid
+or gradient fill, a text, or an image of one colour, blended Normal, without
+layer effects and without an exported `color` property. Over a photo the
+adjustment is always left out. Where a covered layer is translucent, the
+adjustment must also be a straight line per channel between the covered
+colours (Invert, Levels that do not clip). A clipped adjustment covers its
+clipping base and the layers clipped to it beneath the adjustment.
+
+Tests: slint_adjustments (psd-zoo scores and synthetic documents), slint_bake,
+slint_silent, policy_slint.
 
 ## 4. LVGL (`src/plugins/psdexporter/lvgl/lvgl.cpp`)
 

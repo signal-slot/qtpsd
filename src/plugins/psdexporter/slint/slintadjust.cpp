@@ -216,7 +216,19 @@ static bool slintAdjustmentIsNeutral(const QPsdAdjustmentLayerItem *item, bool t
         return slintAdjustAllEqual(data, { "reds", "yellows", "greens", "cyans", "blues", "magentas", "whites", "neutrals", "blacks" },
                              { "c", "m", "y", "k" }, 0);
     }
-    return false;
+    if (key == "mixr") {
+        // Every channel is all of itself. What a fourth channel adds is not read
+        return threeChannels && data.contains("monochrome"_L1) && !data.value("monochrome"_L1).toBool()
+            && slintAdjustAllEqual(data, { "red" }, { "red" }, 100)
+            && slintAdjustAllEqual(data, { "green" }, { "green" }, 100)
+            && slintAdjustAllEqual(data, { "blue" }, { "blue" }, 100)
+            && slintAdjustAllEqual(data, { "red" }, { "green", "blue", "constant" }, 0)
+            && slintAdjustAllEqual(data, { "green" }, { "red", "blue", "constant" }, 0)
+            && slintAdjustAllEqual(data, { "blue" }, { "red", "green", "constant" }, 0);
+    }
+    if (key == "grnA") // no grain, whatever its size
+        return slintAdjustAllEqual(data, { "grainAmount" }, 0);
+    return false; // the other kinds have no neutral setting
 }
 
 // The channel mixer mixes nothing: every channel is a line of itself
