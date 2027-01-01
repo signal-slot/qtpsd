@@ -68,14 +68,14 @@ struct Row {
 // Each row comment is the baseline record: the measured score (Linux offscreen,
 // LVGL v9.4.0 capture harness), the image files written and the omissions reported.
 const Row rows[] = {
-    { "bevel/chisel_hard.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
-    { "bevel/chisel_soft.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
-    { "bevel/emboss.psd", 95.40, true }, // measured 95.93, 2 image files, 0 omissions reported
-    { "bevel/emboss_style.psd", 98.10, true }, // measured 98.64, 2 image files, 0 omissions reported
-    { "bevel/outer.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "bevel/pillow.psd", 98.60, true }, // measured 99.17, 2 image files, 0 omissions reported
-    { "bevel/stroke_emboss.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
-    { "bevel/texture.psd", 97.30, true }, // measured 97.82, 2 image files, 0 omissions reported
+    { "bevel/chisel_hard.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 97.82), 2 image files, 0 omissions reported
+    { "bevel/chisel_soft.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 97.82), 2 image files, 0 omissions reported
+    { "bevel/emboss.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 95.93), 2 image files, 0 omissions reported
+    { "bevel/emboss_style.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 98.64), 2 image files, 0 omissions reported
+    { "bevel/outer.psd", 99.50, true }, // measured 100.00, 2 image files, 1 omission reported (bevel and emboss effect; it falls off the canvas)
+    { "bevel/pillow.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 99.17), 2 image files, 0 omissions reported
+    { "bevel/stroke_emboss.psd", 99.50, true }, // measured 100.00, 2 image files, 1 omission reported (bevel and emboss effect; it falls off the canvas)
+    { "bevel/texture.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 97.82), 2 image files, 0 omissions reported
     { "effect/color_overlay.psd", 100, true }, // measured 100.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/color_overlay_blendmode.psd", 99.50, true }, // measured 100.00 (native recolor in the blended color of the flat layer; was 55.44), 2 image files, 0 omissions reported
     { "effect/combined_3.psd", 99.40, true }, // measured 99.99 (drop shadow and outer glow as two objects behind the layer; was 97.97), 2 image files, 0 omissions reported

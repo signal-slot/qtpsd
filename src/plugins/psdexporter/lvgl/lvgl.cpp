@@ -445,6 +445,65 @@ std::optional<LvglInnerEffect> lvglInvertedSatin(const QPsdAbstractLayerItem *it
     return e;
 }
 
+// The enabled bevel and emboss of a layer that LVGL has a form for
+struct LvglBevel {
+    LvglInnerEffect highlight; // color, blend mode and opacity only
+    LvglInnerEffect shadow;    // the same
+    qreal radius = 0;    // px, how far it reaches into the layer
+    qreal angle = 90;    // degrees, the global light applied
+    qreal altitude = 30; // degrees
+    bool outside = false;    // Photoshop shades as far outside the layer too
+    bool calibrated = false; // nothing but, at most, the part outside is missing
+};
+
+// The bevel of the layer's lmfx or lfx2 descriptor: technique Smooth of the
+// styles Inner Bevel, Emboss and Pillow Emboss, with a depth of 100% and no
+// softening; none for any other. Calibrated are the values psd-zoo bevel/ has:
+// the light at 90 degrees, altitude 30, direction Up, no contours, no texture.
+std::optional<LvglBevel> lvglBevel(const QPsdAbstractLayerItem *item, qreal globalAngle, qreal globalAltitude)
+{
+    const QVariant v = lvglEffectsData(item).value("ebbl");
+    if (!v.canConvert<QPsdDescriptor>())
+        return std::nullopt;
+    const auto data = v.value<QPsdDescriptor>().data();
+    const auto enumValue = [&](const char *key) { return data.value(key).value<QPsdEnum>().value(); };
+    if (!data.value("enab", false).toBool() || enumValue("bvlT") != "SfBL"
+        || qAbs(lvglDescriptorNumber(data, "srgR", 100) - 100) > 0.5 || lvglDescriptorNumber(data, "Sftn") > 0)
+        return std::nullopt;
+    LvglBevel b;
+    const qreal size = std::clamp(lvglDescriptorNumber(data, "blur"), 0.0, 250.0);
+    const QByteArray style = enumValue("bvlS");
+    if (style == "InrB") {
+        b.radius = size;
+    } else if (style == "Embs" || style == "PlEb") {
+        // Half of it inside the layer, a half pixel rounded up
+        b.radius = std::floor((size + 1) / 2);
+        b.outside = true;
+    } else {
+        return std::nullopt; // Outer Bevel, Stroke Emboss
+    }
+    const bool global = data.value("uglg", false).toBool();
+    b.angle = global ? globalAngle : lvglDescriptorNumber(data, "lagl", 120);
+    b.altitude = std::clamp(global ? globalAltitude : lvglDescriptorNumber(data, "Lald", 30), 0.0, 90.0);
+    const bool down = enumValue("bvlD") == "Out ";
+    b.calibrated = qAbs(b.angle - 90) < 0.5 && qAbs(b.altitude - 30) < 0.5 && !down && lvglLinearContour(data)
+                   && !data.value("useShape", false).toBool() && !data.value("useTexture", false).toBool();
+    // A dent is lit from the other side
+    if (down)
+        b.angle += 180;
+    const auto paint = [&](const char *color, const char *mode, const char *opacity, const QColor &fallback,
+                           QPsdBlend::Mode blendMode) {
+        LvglInnerEffect e;
+        e.color = lvglDescriptorColor({ { "Clr ", data.value(color) } }, fallback);
+        e.blendMode = enumValue(mode).isEmpty() ? blendMode : QPsdBlend::from(enumValue(mode));
+        e.opacity = std::clamp(lvglDescriptorNumber(data, opacity, 75) / 100, 0.0, 1.0);
+        return e;
+    };
+    b.highlight = paint("hglC", "hglM", "hglO", QColor(Qt::white), QPsdBlend::Screen);
+    b.shadow = paint("sdwC", "sdwM", "sdwO", QColor(Qt::black), QPsdBlend::Multiply);
+    return b;
+}
+
 // Is every pixel of the layer image opaque: its alpha is then the layer box
 bool lvglOpaqueImage(const QImage &image)
 {
@@ -1371,6 +1430,7 @@ private:
         bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
         bool innerGlow = false;    // the inner glow as strip or inset children (outputInnerEffects)
         bool satin = false;        // the inverted satin as an inset child (outputInnerEffects)
+        bool bevel = false;        // the whole bevel and emboss as strip children (outputInnerEffects)
         bool patternOverlay = false; // the pattern overlay as a tiled child (outputPatternOverlay)
     };
     mutable Drawn drawn;
@@ -1378,6 +1438,8 @@ private:
     // of a layer whose alpha is its opaque, square-cornered box, as children
     // of element that cast LVGL box shadows into it
     void outputInnerEffects(const QPsdAbstractLayerItem *item, Element *element) const;
+    // The bevel's four edges as gradient strips in a w x h box
+    QList<Element> bevelStrips(const QPsdAbstractLayerItem *item, const LvglBevel &bevel, int w, int h) const;
     // The gradient overlay of an opaque, unmasked pixel layer as a child of
     // its lv_image with bg_grad (see the definition); null when it is not
     // drawn, saveLayerImage then reporting it
@@ -2970,6 +3032,9 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
             break;
         case LvglEffect::Satin:
             isDrawn = drawn.satin;
+            break;
+        case LvglEffect::BevelEmboss:
+            isDrawn = drawn.bevel;
             break;
         case LvglEffect::GradientOverlay:
             // Drawn as a shape's bg_grad (outputShape, which reports the
@@ -5997,6 +6062,79 @@ static LvglPlacedTransform lvglPlacedTransform(const QPsdImageLayerItem *image, 
     return r;
 }
 
+// Photoshop's Smooth bevel lights the slope of a surface that rises from the
+// layer's edge over the bevel's radius r. In the pixel row d away from a
+// straight edge, at its centre, the slope is s = 1 - (d + 0.5) / r and the light
+// I = (sin(altitude) + cos(altitude) * s * (n.L)) / sqrt(1 + s * s), with n the
+// edge's outward normal and L the light's direction in the plane. Lighter than
+// the flat layer (sin(altitude)), the row gets the highlight, darker the
+// shadow, each at its opacity times the share of the possible difference.
+// Each edge is one strip child with that as the stops of a linear gradient, one
+// per row; lvglCapGradientStops keeps the best 8 of a larger radius.
+// The strips run over the whole edge and overlap in the corners, where
+// Photoshop rounds the surface instead. Calibrated against the Photoshop
+// composites of psd-zoo bevel/: within 2 levels but for the corners, which
+// differ by up to 51, least with the left and right strips on top.
+QList<QPsdExporterLvglPlugin::Element> QPsdExporterLvglPlugin::bevelStrips(const QPsdAbstractLayerItem *item,
+                                                                         const LvglBevel &bevel, int w, int h) const
+{
+    QList<Element> strips;
+    const int r = qRound(bevel.radius * unitScale);
+    if (r < 1 || w < 2 * r || h < 2 * r)
+        return strips;
+    const qreal flat = std::sin(qDegreesToRadians(bevel.altitude));
+    const qreal level = std::cos(qDegreesToRadians(bevel.altitude));
+    const qreal a = qDegreesToRadians(bevel.angle);
+    struct Edge {
+        QRect rect;
+        qreal light;     // n.L
+        bool horizontal; // the gradient runs along x
+        bool far;        // the edge is at the gradient's end
+    };
+    const Edge edges[] = {
+        { QRect(0, 0, w, r), std::sin(a), false, false },
+        { QRect(0, h - r, w, r), -std::sin(a), false, true },
+        { QRect(0, 0, r, h), -std::cos(a), true, false },
+        { QRect(w - r, 0, r, h), std::cos(a), true, true },
+    };
+    for (const Edge &edge : edges) {
+        GradientDef def;
+        def.type = GradientDef::Linear;
+        (edge.horizontal ? def.p2x : def.p2y) = r;
+        bool shows = false;
+        for (int row = 0; row < r; ++row) {
+            const qreal s = 1 - ((edge.far ? r - 1 - row : row) + 0.5) / r;
+            const qreal light = qBound(0.0, (flat + level * s * edge.light) / std::sqrt(1 + s * s), 1.0);
+            const bool lit = light > flat;
+            const qreal share = lit ? (light - flat) / (1 - flat) : flat > 0 ? (flat - light) / flat : 0;
+            const LvglInnerEffect &paint = lit ? bevel.highlight : bevel.shadow;
+            GradientStop stop;
+            // Where LVGL reads its 256 entry color map for this row
+            stop.offset = (row * (65536 / r)) >> 8;
+            stop.rgb = paint.color.rgb();
+            stop.opa = qRound(paint.opacity * share * 255);
+            shows |= stop.opa > 0;
+            def.stops.append(stop);
+        }
+        if (!shows)
+            continue;
+        if (r == 1)
+            def.stops.append({ 255, def.stops.first().rgb, def.stops.first().opa });
+        def.name = generateGradientName(item->name());
+        exportedGradients.append(def);
+        Element strip;
+        strip.type = "lv_obj";
+        outputRect(edge.rect, &strip);
+        strip.attributes.insert("style_bg_opa", "255");
+        strip.attributes.insert("style_bg_grad", def.name);
+        strip.attributes.insert("style_border_width", "0");
+        strip.attributes.insert("style_radius", "0");
+        strip.attributes.insert("style_pad_all", "0");
+        strips.append(strip);
+    }
+    return strips;
+}
+
 // Photoshop's inner shadow is the layer's alpha inverted, moved by the
 // offset (dx = -cos(angle) * distance, dy = sin(angle) * distance, as for the
 // drop shadow), grown by size * choke and blurred by the rest of the size,
@@ -6178,13 +6316,28 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         }
     }
 
+    // The bevel above them all (bevelStrips). Not drawn with a stroke effect,
+    // which Photoshop's order with the bevel is not calibrated for, and left
+    // reported when it is drawn with values that are not calibrated or when
+    // the half outside the layer, which is not drawn, would show on the canvas
+    const auto bevel = lvglBevel(item, globalAngle, model()->guiLayerTreeItemModel()->globalLightAltitude());
+    bool bevelDrawn = false;
+    if (bevel && drawable(bevel->highlight) && drawable(bevel->shadow)
+        && !lvglLayerEffects(item).contains(LvglEffect::Stroke)) {
+        const QList<Element> strips = bevelStrips(item, *bevel, w, h);
+        children.append(strips);
+        bevelDrawn = !strips.isEmpty();
+        drawn.bevel = bevelDrawn && bevel->calibrated
+                      && (!bevel->outside || item->rect().contains(QRect(QPoint(0, 0), canvasSize())));
+    }
+
     if (children.isEmpty())
         return;
     // The layer opacity applies to the layer and its satin or glow as a whole:
     // style_opa would scale each of them. A stroke wraps the object and takes
     // style_opa with it (wrapBorder, outputStrokeEffect)
     const QPsdBorder *border = item->border();
-    if ((drawn.satin || (blendedGlow && drawn.innerGlow)) && element->attributes.contains("style_opa")
+    if ((drawn.satin || bevelDrawn || (blendedGlow && drawn.innerGlow)) && element->attributes.contains("style_opa")
         && !(border && border->isEnable()))
         element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
     // The strips stand outside the box: keep it from scrolling to them

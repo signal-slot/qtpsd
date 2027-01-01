@@ -4,6 +4,8 @@
 qt_internal_add_test(tst_psdexporter_lvgl_bake_caps
     SOURCES
         tst_psdexporter_lvgl_bake_caps.cpp
+    INCLUDE_DIRECTORIES
+        ../shared
     LIBRARIES
         Qt::Gui
         Qt::PsdCore

@@ -79,10 +79,9 @@ void tst_PsdExporterLvglOmissionReport::omissionsAreReported_data()
     QTest::newRow("text_warp/arc") << u"text_warp/arc.psd"_s << u"WarpArc"_s << u"text warp"_s << int(T::Text);
     QTest::newRow("text_warp/flag") << u"text_warp/flag.psd"_s << u"WarpFlag"_s << u"text warp"_s << int(T::Text);
     QTest::newRow("text_warp/wave") << u"text_warp/wave.psd"_s << u"WarpWave"_s << u"text warp"_s << int(T::Text);
-    // bevel and emboss: left out of the layer's own pixels
-    QTest::newRow("bevel/emboss") << u"bevel/emboss.psd"_s << u"Bevel Layer"_s << u"bevel and emboss effect"_s << int(T::Image);
-    QTest::newRow("bevel/pillow") << u"bevel/pillow.psd"_s << u"Pillow"_s << u"bevel and emboss effect"_s << int(T::Image);
-    QTest::newRow("bevel/chisel_hard") << u"bevel/chisel_hard.psd"_s << u"ChiselHard"_s << u"bevel and emboss effect"_s << int(T::Image);
+    // bevel and emboss outside the layer's box or on its stroke: left out
+    // (inner bevel, emboss and pillow emboss: tst_psdexporter_lvgl_bake_caps)
+    QTest::newRow("bevel/stroke_emboss") << u"bevel/stroke_emboss.psd"_s << u"StrokeEmboss"_s << u"bevel and emboss effect"_s << int(T::Image);
     QTest::newRow("bevel/outer") << u"bevel/outer.psd"_s << u"OuterBevel"_s << u"bevel and emboss effect"_s << int(T::Image);
     // feathered vector mask on a shape: the shape stays, no mask image
     QTest::newRow("mask/vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"Feathered Vector"_s
