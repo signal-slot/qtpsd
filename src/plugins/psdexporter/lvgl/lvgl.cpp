@@ -851,7 +851,11 @@ LvglTextTransform lvglTextTransform(const QPsdTextLayerItem *text)
 // Photoshop's Warp Text drawn as one label per glyph (the generated
 // <base>_warp_text helper, saveSource): every glyph is placed where the warp
 // puts its centre and turned and scaled by the warp there. The bending and
-// shearing inside a glyph stay left out, so "text warp" stays reported.
+// shearing inside a glyph stay left out, so "text warp" stays reported. It
+// draws the vertical distortion, whose geometry is unknown, and every warp
+// where the font file cannot be loaded (built-in Montserrat) or the host's
+// heap is too small for the mesh; with the file, the other warps are drawn
+// through the warp itself (lvglWarpMesh).
 // The style numbers are those of the helper's switch. The geometry was fitted
 // on the Photoshop composites of psd-zoo text_warp/ (bend 50 and -50, arc 30
 // with a horizontal or a vertical distortion of 50); the box is the text's
@@ -911,6 +915,43 @@ std::optional<LvglTextWarp> lvglTextWarp(const QPsdTextLayerItem *text)
     warp.horizontal = std::clamp(data.value("warpPerspective").toDouble() / 100.0, -1.0, 1.0);
     warp.vertical = std::clamp(data.value("warpPerspectiveOther").toDouble() / 100.0, -1.0, 1.0);
     return warp;
+}
+
+// The warp when its text is drawn through the warp itself (the generated
+// <base>_warp_mesh helper, saveSource): a text lvglTextWarp takes, whose
+// geometry QPsdTextWarp has (its control points, fitted to the Photoshop
+// composites of psd-zoo text_warp/; not the vertical distortion) and whose
+// glyphs are plain ones of a font file: the helper reads them from the file,
+// without a line under or through them, faux bold or faux italic. The font
+// file is the caller's to check (runFont).
+std::optional<QPsdTextWarp> lvglWarpMesh(const QPsdTextLayerItem *text)
+{
+    if (!lvglTextWarp(text))
+        return std::nullopt;
+    const QPsdTextWarp warp = text->textWarp();
+    if (!warp.isSupported())
+        return std::nullopt;
+    const auto runs = text->runs();
+    const auto &run = runs.first();
+    if (run.underline || run.strikethrough || run.fauxBold || run.fauxItalic)
+        return std::nullopt;
+    return warp;
+}
+
+// The warps whose mesh was measured against a Photoshop composite (psd-zoo
+// text_warp/): every style at bend 50, Arc also at -50 and, with or without
+// a horizontal distortion of 50, at 30. Only those are drawn as Photoshop
+// draws them for sure; every other bend follows the same formula unmeasured
+// and stays reported.
+bool lvglWarpMeasured(const QPsdTextWarp &warp)
+{
+    const auto is = [](qreal value, qreal expected) { return qAbs(value - expected) < 0.01; };
+    if (!warp.isSupported() || !is(warp.verticalDistortion(), 0))
+        return false;
+    const bool arc = warp.style() == QPsdTextWarp::Style::Arc;
+    if (is(warp.horizontalDistortion(), 0))
+        return is(warp.bend(), 50) || (arc && (is(warp.bend(), -50) || is(warp.bend(), 30)));
+    return arc && is(warp.bend(), 30) && is(warp.horizontalDistortion(), 50);
 }
 
 // Photoshop's name of an adjustment layer kind (additional layer information key)
@@ -1401,6 +1442,7 @@ private:
     void outputPlainBox(const QRect &rect, Element *element) const;
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     mutable bool usesWarpText = false; // the <base>_warp_text helper is emitted (saveSource)
+    mutable bool usesWarpMesh = false; // the <base>_warp_mesh helper is emitted (saveSource)
     mutable bool usesPlaceMarker = false; // the <base>_place_marker helper is emitted (saveSource)
     mutable QString sourceBaseName; // baseName of the source being written (saveSource)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
@@ -1757,6 +1799,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     exportedFonts.clear();
     usesVector = false;
     usesWarpText = false;
+    usesWarpMesh = false;
     usesPlaceMarker = false;
     usesDissolve = false;
     exportedMasks.clear();
@@ -4310,8 +4353,14 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text, 
         if (!omitted.contains(attribute))
             omitted.append(attribute);
     };
-    if (text->isWarped())
-        omit(u"text warp"_s);
+    // A measured warp of text in a font file is drawn as Photoshop draws it
+    // (outputText, <base>_warp_mesh); every other warp is approximated or
+    // left out
+    if (text->isWarped()) {
+        const auto mesh = lvglWarpMesh(text);
+        if (!mesh || !lvglWarpMeasured(*mesh) || !runFont(text->runs().first()).value.startsWith("ttf "_L1))
+            omit(u"text warp"_s);
+    }
     if (!text->textPath().isEmpty())
         omit(u"text on path"_s);
     if (text->orientation() == Qt::Vertical)
@@ -4714,6 +4763,31 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
                 f(box.x() - x), f(box.y() - y), f(box.width()), f(box.height()),
                 f(text->textOrigin().y() - y) }.join(", "_L1));
             usesWarpText = true;
+            // With the text's font file, the glyphs are bent and sheared by
+            // the warp itself (<base>_warp_mesh): the control points of
+            // QPsdTextWarp's patch, from the label's top left like the box.
+            // The helper above stays for a host that cannot load the file.
+            const auto mesh = lvglWarpMesh(text);
+            const QString fontValue = runFont(text->runs().first()).value;
+            const auto font = std::find_if(exportedFonts.cbegin(), exportedFonts.cend(), [&](const ExportedFont &exported) {
+                return "ttf "_L1 + exported.variable == fontValue;
+            });
+            if (mesh && font != exportedFonts.cend()) {
+                const QTransform toLabel = text->transform() * QTransform::fromTranslate(-x, -y);
+                QStringList points;
+                for (const QPointF &point : mesh->controlPoints()) {
+                    const QPointF p = toLabel.map(point);
+                    points << f(p.x()) << f(p.y());
+                }
+                const QRectF meshBox = toLabel.mapRect(mesh->box());
+                attrs.insert("warp_mesh_font", font->fileName);
+                attrs.insert("warp_mesh_points", points.join(", "_L1));
+                attrs.insert("warp_mesh", QStringList {
+                    QString::number(font->size), f(qBound(-1.0, mesh->horizontalDistortion() / 100.0, 1.0)), u"warp"_s,
+                    f(meshBox.x()), f(meshBox.y()), f(meshBox.width()), f(meshBox.height()),
+                    f(toLabel.map(QPointF(0, 0)).y()) }.join(", "_L1));
+                usesWarpMesh = true;
+            }
         }
         return true;
     }
@@ -8481,6 +8555,7 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         const QString &key = it.key();
         const QString &value = it.value();
         if (key == "x"_L1 || key == "y"_L1 || key == "width"_L1 || key == "height"_L1 || key == "warp_text"_L1
+            || key == "warp_mesh"_L1 || key == "warp_mesh_font"_L1 || key == "warp_mesh_points"_L1
             || key == "place_marker"_L1)
             continue;
         if (key == "hidden"_L1) {
@@ -8614,8 +8689,19 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
 
     // Warped text (outputText): the label's glyphs along the warp, once its
     // text and text styles are set
-    if (attrs.contains("warp_text"_L1))
+    // With the font file, through the warp itself (<base>_warp_mesh)
+    if (attrs.contains("warp_mesh"_L1)) {
+        out << ipad << "{\n";
+        out << ipad << "    /* The control points of the warp, from the label's top left */\n";
+        out << ipad << "    static const float warp[32] = { " << attrs.value("warp_mesh_points"_L1) << " };\n";
+        out << ipad << "    if (!" << sourceBaseName << "_warp_mesh(" << var << ", " << sourceBaseName.toUpper()
+            << "_FONT_DIR \"" << escapeCString(attrs.value("warp_mesh_font"_L1)) << "\", "
+            << attrs.value("warp_mesh"_L1) << "))\n";
+        out << ipad << "        " << sourceBaseName << "_warp_text(" << var << ", " << attrs.value("warp_text"_L1) << ");\n";
+        out << ipad << "}\n";
+    } else if (attrs.contains("warp_text"_L1)) {
         out << ipad << sourceBaseName << "_warp_text(" << var << ", " << attrs.value("warp_text"_L1) << ");\n";
+    }
 
     // The marker of a list item in wrapped or centered text (outputTextParts)
     if (attrs.contains("place_marker"_L1))
@@ -9165,6 +9251,354 @@ static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend
         lv_obj_t * g = lv_obj_get_child(label, (int32_t)k);
         lv_obj_set_pos(g, lv_obj_get_style_x(g, LV_PART_MAIN) - left, lv_obj_get_style_y(g, LV_PART_MAIN) - top);
     }
+}
+)";
+    }
+    if (usesWarpMesh) {
+        const QString n = baseName;
+        out << R"(
+/* Photoshop's Warp Text drawn through the warp itself: every glyph is a label
+ * with a font of its own, whose one bitmap is the glyph's coverage after the
+ * warp. The coverage is computed here, once: the glyph of the font file at 8
+ * times the size (4 times when the heap is short), each of its pixels carried
+ * through the warp (4 x 4 samples) and added up in the pixels of the screen
+ * it lands on. Nothing is stored in the export but the text and the warp. */
+typedef struct {
+    lv_font_t font;
+    int32_t w, h;
+    uint8_t coverage[1]; /* w * h */
+} )" << n << R"(_warp_glyph_t;
+
+static bool )" << n << R"(_warp_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * dsc,
+                                  uint32_t letter, uint32_t letter_next)
+{
+    const )" << n << R"(_warp_glyph_t * glyph = (const )" << n << R"(_warp_glyph_t *)font;
+    LV_UNUSED(letter_next);
+    dsc->adv_w = (uint16_t)glyph->w;
+    dsc->box_w = (uint16_t)glyph->w;
+    dsc->box_h = (uint16_t)glyph->h;
+    dsc->ofs_x = 0;
+    dsc->ofs_y = 0;
+    dsc->stride = 0;
+    dsc->format = LV_FONT_GLYPH_FORMAT_A8;
+    dsc->is_placeholder = 0;
+    dsc->req_raw_bitmap = 0;
+    dsc->outline_stroke_width = 0;
+    dsc->gid.index = letter;
+    dsc->entry = NULL;
+    return true;
+}
+
+static const void * )" << n << R"(_warp_glyph_bitmap(lv_font_glyph_dsc_t * dsc, lv_draw_buf_t * draw_buf)
+{
+    const )" << n << R"(_warp_glyph_t * glyph = (const )" << n << R"(_warp_glyph_t *)dsc->resolved_font;
+    if (draw_buf == NULL)
+        return NULL;
+    for (int32_t y = 0; y < glyph->h; ++y)
+        lv_memcpy(draw_buf->data + (uint32_t)y * draw_buf->header.stride, glyph->coverage + y * glyph->w, (size_t)glyph->w);
+    lv_draw_buf_flush_cache(draw_buf, NULL);
+    return draw_buf;
+}
+
+static void )" << n << R"(_warp_glyph_delete_cb(lv_event_t * e)
+{
+    lv_free(lv_event_get_user_data(e));
+}
+
+/* The warp: a bicubic Bezier patch over the text box. `points` are its 4 x 4
+ * control points (x, y), row by row from the top; the horizontal distortion
+ * scales the heights about the box's middle line before the patch. */
+typedef struct {
+    const float * points;
+    float hdist;
+    float x, y, w, h; /* the text box */
+} )" << n << R"(_warp_patch_t;
+
+static void )" << n << R"(_warp_patch_point(const )" << n << R"(_warp_patch_t * patch, float x, float y, float * out)
+{
+    const float u = (x - patch->x) / patch->w;
+    const float v = 0.5f + ((y - patch->y) / patch->h - 0.5f) * (1.0f + patch->hdist * (2.0f * u - 1.0f));
+    const float bu[4] = { (1 - u) * (1 - u) * (1 - u), 3 * (1 - u) * (1 - u) * u, 3 * (1 - u) * u * u, u * u * u };
+    const float bv[4] = { (1 - v) * (1 - v) * (1 - v), 3 * (1 - v) * (1 - v) * v, 3 * (1 - v) * v * v, v * v * v };
+    float px = 0.0f, py = 0.0f;
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            const float b = bu[i] * bv[j];
+            px += b * patch->points[(j * 4 + i) * 2];
+            py += b * patch->points[(j * 4 + i) * 2 + 1];
+        }
+    }
+    out[0] = px;
+    out[1] = py;
+}
+
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+/* Whether `size` bytes can be had from LVGL's heap in one piece. TinyTTF and
+ * LVGL stop in an assertion, or write through a null pointer, when they run
+ * out of memory: the mesh asks here before every step that allocates. */
+static bool )" << n << R"(_warp_room(size_t size)
+{
+    void * probe = lv_malloc(size);
+    if (probe == NULL)
+        return false;
+    lv_free(probe);
+    return true;
+}
+
+/* The mesh with the glyphs read at `scale` times the size. False, with the
+ * label as it was, when it cannot be drawn in full. */
+static bool )" << n << R"(_warp_mesh_at(lv_obj_t * label, const char * path, int32_t size, int32_t scale,
+                                     const )" << n << R"(_warp_patch_t * patch, float baseline)
+{
+    /* SMALL: what a label, its text and styles or a kerning pair take at
+     * most. WORK: what TinyTTF takes to fill a glyph, its bitmap aside (the
+     * outline, its edges and two scan lines), with a quarter of the bitmap
+     * for the edges a large outline has more of. */
+    enum { SAMPLES = 4, SMALL = 2048, WORK = 24576 };
+    const char * text = lv_label_get_text(label);
+    const uint32_t first = lv_obj_get_child_count(label);
+    const int32_t space = lv_obj_get_style_text_letter_space(label, LV_PART_MAIN);
+    if (!)" << n << R"(_warp_room(4 * SMALL))
+        return false;
+    /* Without TinyTTF's cache: it would keep every large bitmap until the
+     * font is destroyed */
+    lv_font_t * big = lv_tiny_ttf_create_file_ex(path, size * scale, LV_FONT_KERNING_NORMAL, 0);
+    if (big == NULL)
+        return false;
+
+    /* The advance width of the line */
+    float total = 0.0f;
+    uint32_t i = 0;
+    int32_t glyphs = 0;
+    bool ok = true;
+    while (ok && text[i] != '\0') {
+        const uint32_t letter = lv_text_encoded_next(text, &i);
+        uint32_t j = i;
+        const uint32_t next = text[i] != '\0' ? lv_text_encoded_next(text, &j) : 0;
+        lv_font_glyph_dsc_t dsc;
+        lv_memzero(&dsc, sizeof(dsc));
+        ok = )" << n << R"(_warp_room(SMALL) && big->get_glyph_dsc(big, &dsc, letter, next);
+        total += (float)dsc.adv_w / (float)scale + (float)(glyphs > 0 ? space : 0);
+        ++glyphs;
+    }
+    ok = ok && total > 0.0f;
+    const float fx = ok ? patch->w / total : 1.0f; /* the line stretched to the box */
+
+    float pen = 0.0f;
+    int32_t min_x = INT32_MAX, min_y = INT32_MAX, max_x = INT32_MIN, max_y = INT32_MIN;
+    i = 0;
+    while (ok && text[i] != '\0') {
+        const uint32_t start = i;
+        const uint32_t letter = lv_text_encoded_next(text, &i);
+        uint32_t j = i;
+        const uint32_t next = text[i] != '\0' ? lv_text_encoded_next(text, &j) : 0;
+        lv_font_glyph_dsc_t dsc;
+        lv_memzero(&dsc, sizeof(dsc));
+        ok = false; /* until this glyph is drawn */
+        if (!)" << n << R"(_warp_room(SMALL) || !big->get_glyph_dsc(big, &dsc, letter, next))
+            break;
+        /* A letter the font file lacks: the helper without the file's glyphs
+         * draws the line as LVGL draws such a letter */
+        if (dsc.format != LV_FONT_GLYPH_FORMAT_A8 || dsc.box_w == 0 || dsc.box_h == 0)
+            break;
+        const float origin = patch->x + pen * fx;
+        pen += (float)dsc.adv_w / (float)scale + (float)space;
+
+        /* Where the corner (column, row) of the glyph's pixels is before the
+         * warp. TinyTTF's bitmap has an empty row at the bottom that ofs_y
+         * does not count: the top is ofs_y + box_h - 1 above the base line. */
+        const float left = origin + (float)dsc.ofs_x / (float)scale * fx;
+        const float top = baseline - (float)(dsc.ofs_y + dsc.box_h - 1) / (float)scale;
+        const float step_x = fx / (float)scale;
+        const float step_y = 1.0f / (float)scale;
+        const int32_t in_w = dsc.box_w;
+        const int32_t in_h = dsc.box_h;
+
+        /* What the warped glyph covers: the warp of its outline box */
+        float lo_x = 1e9f, lo_y = 1e9f, hi_x = -1e9f, hi_y = -1e9f;
+        for (int32_t k = 0; k <= 2 * (in_w + in_h); ++k) {
+            const int32_t column = k <= in_w ? k : k <= in_w + in_h ? in_w : k <= 2 * in_w + in_h ? 2 * in_w + in_h - k : 0;
+            const int32_t row = k <= in_w ? 0 : k <= in_w + in_h ? k - in_w : k <= 2 * in_w + in_h ? in_h : 2 * (in_w + in_h) - k;
+            float p[2];
+            )" << n << R"(_warp_patch_point(patch, left + (float)column * step_x, top + (float)row * step_y, p);
+            lo_x = fminf(lo_x, p[0]);
+            lo_y = fminf(lo_y, p[1]);
+            hi_x = fmaxf(hi_x, p[0]);
+            hi_y = fmaxf(hi_y, p[1]);
+        }
+        /* Not a box to draw (a warp that is not a number, or far off) */
+        if (!(lo_x > -16384.0f && lo_y > -16384.0f && hi_x < 16384.0f && hi_y < 16384.0f))
+            break;
+        const int32_t out_x = (int32_t)floorf(lo_x) - 1;
+        const int32_t out_y = (int32_t)floorf(lo_y) - 1;
+        const int32_t out_w = (int32_t)ceilf(hi_x) + 1 - out_x;
+        const int32_t out_h = (int32_t)ceilf(hi_y) + 1 - out_y;
+        if (out_w <= 0 || out_h <= 0 || out_w > 4096 || out_h > 4096)
+            break;
+
+        /* Room for all this glyph takes, asked in one piece before any of
+         * it: the coverage and its sums, the corners, TinyTTF's bitmap and
+         * its work, the glyph's label */
+        const size_t out_size = (size_t)out_w * (size_t)out_h;
+        const size_t in_size = ((size_t)in_w + 8) * (size_t)in_h + 256;
+        const size_t corners_size = sizeof(float) * 4 * (size_t)(in_w + 1);
+        if (!)" << n << R"(_warp_room(sizeof()" << n << R"(_warp_glyph_t) + out_size * (1 + sizeof(float)) + corners_size
+                                   + in_size + in_size / 4 + WORK + 4 * SMALL))
+            break;
+        )" << n << R"(_warp_glyph_t * glyph = lv_malloc(sizeof()" << n << R"(_warp_glyph_t) + out_size);
+        float * sum = lv_malloc(sizeof(float) * out_size);
+        float * corners = lv_malloc(corners_size);
+        dsc.resolved_font = big;
+        const lv_draw_buf_t * bitmap = glyph != NULL && sum != NULL && corners != NULL
+            ? (const lv_draw_buf_t *)big->get_glyph_bitmap(&dsc, NULL) : NULL;
+        if (bitmap == NULL) {
+            lv_free(glyph);
+            lv_free(sum);
+            lv_free(corners);
+            break;
+        }
+        for (size_t k = 0; k < out_size; ++k)
+            sum[k] = 0.0f;
+        /* The warped corners of the pixel row above and of the one below */
+        float * above = corners;
+        float * below = corners + 2 * (in_w + 1);
+        for (int32_t x = 0; x <= in_w; ++x)
+            )" << n << R"(_warp_patch_point(patch, left + (float)x * step_x, top, above + 2 * x);
+        for (int32_t y = 0; y < in_h; ++y) {
+            const uint8_t * in = bitmap->data + (uint32_t)y * bitmap->header.stride;
+            for (int32_t x = 0; x <= in_w; ++x)
+                )" << n << R"(_warp_patch_point(patch, left + (float)x * step_x, top + (float)(y + 1) * step_y, below + 2 * x);
+            for (int32_t x = 0; x < in_w; ++x) {
+                if (in[x] == 0)
+                    continue;
+                const float * a = above + 2 * x; /* top left, then top right */
+                const float * b = below + 2 * x; /* bottom left, then bottom right */
+                /* The pixel's coverage times the area it has after the warp,
+                 * shared by its samples */
+                const float area = 0.5f * fabsf((b[2] - a[0]) * (b[1] - a[3]) - (b[0] - a[2]) * (b[3] - a[1]));
+                const float part = (float)in[x] * area / (float)(SAMPLES * SAMPLES);
+                for (int32_t sy = 0; sy < SAMPLES; ++sy) {
+                    const float t = ((float)sy + 0.5f) / (float)SAMPLES;
+                    const float lx = a[0] + (b[0] - a[0]) * t, ly = a[1] + (b[1] - a[1]) * t;
+                    const float rx = a[2] + (b[2] - a[2]) * t, ry = a[3] + (b[3] - a[3]) * t;
+                    for (int32_t sx = 0; sx < SAMPLES; ++sx) {
+                        const float s = ((float)sx + 0.5f) / (float)SAMPLES;
+                        const int32_t px = (int32_t)floorf(lx + (rx - lx) * s) - out_x;
+                        const int32_t py = (int32_t)floorf(ly + (ry - ly) * s) - out_y;
+                        if (px >= 0 && px < out_w && py >= 0 && py < out_h)
+                            sum[py * out_w + px] += part;
+                    }
+                }
+            }
+            float * swap = above;
+            above = below;
+            below = swap;
+        }
+        if (big->release_glyph != NULL)
+            big->release_glyph(big, &dsc);
+        for (size_t k = 0; k < out_size; ++k)
+            glyph->coverage[k] = (uint8_t)LV_MIN(255, (int32_t)lroundf(sum[k]));
+        lv_free(sum);
+        lv_free(corners);
+
+        glyph->font = *big;
+        glyph->font.get_glyph_dsc = )" << n << R"(_warp_glyph_dsc;
+        glyph->font.get_glyph_bitmap = )" << n << R"(_warp_glyph_bitmap;
+        glyph->font.release_glyph = NULL;
+        glyph->font.dsc = NULL;
+        glyph->font.fallback = NULL;
+        glyph->font.static_bitmap = 0;
+        glyph->font.line_height = out_h;
+        glyph->font.base_line = 0;
+        glyph->w = out_w;
+        glyph->h = out_h;
+
+        char one[8];
+        const uint32_t length = i - start < sizeof(one) - 1 ? i - start : (uint32_t)sizeof(one) - 1;
+        lv_memcpy(one, text + start, length);
+        one[length] = '\0';
+        lv_obj_t * g = )" << n << R"(_warp_room(4 * SMALL) ? lv_label_create(label) : NULL;
+        if (g == NULL) {
+            lv_free(glyph);
+            break;
+        }
+        lv_obj_add_event_cb(g, )" << n << R"(_warp_glyph_delete_cb, LV_EVENT_DELETE, glyph);
+        lv_obj_set_style_text_font(g, &glyph->font, 0);
+        lv_obj_set_style_text_letter_space(g, 0, 0);
+        lv_obj_set_style_text_line_space(g, 0, 0);
+        lv_obj_set_style_text_align(g, LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_long_mode(g, LV_LABEL_LONG_MODE_CLIP);
+        lv_label_set_text(g, one);
+        lv_obj_set_pos(g, out_x, out_y);
+        lv_obj_set_size(g, out_w, out_h);
+        min_x = LV_MIN(min_x, out_x);
+        min_y = LV_MIN(min_y, out_y);
+        max_x = LV_MAX(max_x, out_x + out_w);
+        max_y = LV_MAX(max_y, out_y + out_h);
+        ok = true;
+    }
+    lv_tiny_ttf_destroy(big);
+    if (!ok || min_x > max_x || !)" << n << R"(_warp_room(SMALL)) {
+        /* Not the whole line: none of it */
+        while (lv_obj_get_child_count(label) > first)
+            lv_obj_delete(lv_obj_get_child(label, -1));
+        return false;
+    }
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_SCROLLABLE);
+    lv_label_set_text(label, "");
+    /* LVGL draws children only inside their parent: the label covers the
+     * glyphs, which keep their place on the screen */
+    lv_obj_set_pos(label, lv_obj_get_style_x(label, LV_PART_MAIN) + min_x, lv_obj_get_style_y(label, LV_PART_MAIN) + min_y);
+    lv_obj_set_size(label, max_x - min_x, max_y - min_y);
+    for (uint32_t k = first; k < lv_obj_get_child_count(label); ++k) {
+        lv_obj_t * g = lv_obj_get_child(label, (int32_t)k);
+        lv_obj_set_pos(g, lv_obj_get_style_x(g, LV_PART_MAIN) - min_x, lv_obj_get_style_y(g, LV_PART_MAIN) - min_y);
+    }
+    return true;
+}
+#endif
+
+/* Draws the single line of `label` (its text and text styles) through the
+ * warp, with the glyphs of the font file `path` at `size` px. The box, the
+ * control points and the baseline are given from the label's top left; the
+ * line is spread over the box width.
+ *
+ * False, with the label as it was, when the line cannot be drawn in full:
+ * the font file cannot be loaded, it lacks a letter, or LVGL's heap is too
+ * small. The caller then draws the line with <base>_warp_text, which moves
+ * and turns whole glyphs and does not bend them: on such a host the text
+ * warp is approximated, and the export's report does not say so.
+ *
+ * The heap it needs (LV_MEM_SIZE with LVGL's built-in allocator), free and in
+ * one piece while a glyph is computed: up to (8 * size) * (8 * size) bytes
+ * and 48 KB, for a 24 px font 84 KB. Without it the glyphs are read at 4
+ * times the size, which takes a quarter of the first part (24 px: 57 KB) and
+ * draws the strokes a little less exactly. What stays allocated is one byte
+ * per pixel of each warped glyph's box, and a label per glyph as
+ * <base>_warp_text has. */
+static bool )" << n << R"(_warp_mesh(lv_obj_t * label, const char * path, int32_t size, float hdist, const float * points,
+                                  float box_x, float box_y, float box_w, float box_h, float baseline)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    const )" << n << R"(_warp_patch_t patch = { points, hdist, box_x, box_y, box_w, box_h };
+    const char * text = lv_label_get_text(label);
+    if (text == NULL || text[0] == '\0' || size <= 0 || box_w <= 0.0f || box_h <= 0.0f)
+        return false;
+    return )" << n << R"(_warp_mesh_at(label, path, size, 8, &patch, baseline)
+        || )" << n << R"(_warp_mesh_at(label, path, size, 4, &patch, baseline);
+#else
+    LV_UNUSED(label);
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+    LV_UNUSED(hdist);
+    LV_UNUSED(points);
+    LV_UNUSED(box_x);
+    LV_UNUSED(box_y);
+    LV_UNUSED(box_w);
+    LV_UNUSED(box_h);
+    LV_UNUSED(baseline);
+    return false;
+#endif
 }
 )";
     }
