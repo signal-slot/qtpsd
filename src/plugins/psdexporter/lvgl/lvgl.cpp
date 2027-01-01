@@ -1258,6 +1258,10 @@ double lvglAdjustmentCost(const QList<LvglColourSample> &colours, const std::opt
 
 } // namespace
 
+// LVGL 9.4 keeps the row stride of an image or a draw buffer in 16 bits: an
+// ARGB8888 one wider than this renders wrongly on any display
+static constexpr int lvglMaxImageWidth = 16383;
+
 // Generates plain C code against the MIT-licensed LVGL C API.
 // The LVGL XML format is intentionally not used: since LVGL 9.5 the XML
 // engine is a commercial component and the XML specification's license
@@ -1408,6 +1412,7 @@ private:
     // An image too wide for one LVGL image as several lv_image tiles; false,
     // leaving element untouched, when it is not split (see the definition)
     bool outputImageTiles(const QModelIndex &imageIndex, const QPsdImageLayerItem *image, Element *element) const;
+    bool appendImageTiles(const QString &fileName, const QImage &whole, Element *element, Element tile = {}) const;
     bool outputShapeImage(const QPsdShapeLayerItem *shape, const QModelIndex &index, Element *element) const;
     bool outputSoftVectorMask(const QModelIndex &index, Element *element) const;
     // The density and the feather of a flat shape's vector mask, composed
@@ -1779,15 +1784,25 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
         const QImage merged = model->guiLayerTreeItemModel()->mergedImage();
         if (!merged.isNull()) {
             imageStore = QPsdImageStore(dir, "images"_L1);
-            const QString name = imageStore.save("merged.png"_L1, merged, "PNG");
-            QFileInfo fi(name);
-            QString imageName = fi.completeBaseName();
-            exportedImages.append(qMakePair(imageName, name));
-            Element img;
-            img.type = "lv_image";
-            outputRect(QRect { QPoint { 0, 0 }, canvasSize() }, &img);
-            img.attributes.insert("src", imageName);
-            view.children.append(img);
+            const QRect rect { QPoint { 0, 0 }, canvasSize() };
+            if (merged.width() > lvglMaxImageWidth) {
+                Element screen;
+                screen.type = "lv_obj";
+                outputRect(rect, &screen);
+                if (!appendImageTiles("merged.png"_L1, merged, &screen))
+                    reportUnsupported(u"merged image"_s, u"layer image"_s);
+                view.children.append(screen);
+            } else {
+                const QString name = imageStore.save("merged.png"_L1, merged, "PNG");
+                QFileInfo fi(name);
+                QString imageName = fi.completeBaseName();
+                exportedImages.append(qMakePair(imageName, name));
+                Element img;
+                img.type = "lv_image";
+                outputRect(rect, &img);
+                img.attributes.insert("src", imageName);
+                view.children.append(img);
+            }
         }
     }
 
@@ -2857,6 +2872,9 @@ bool QPsdExporterLvglPlugin::traverseTree(const QModelIndex &index, Element *par
                     reportNoElement(mergedIndex, u"layer image"_s);
                     continue;
                 }
+                // The button shows one image: a wider one is kept and reported
+                if (QImageReader(dir.filePath("images/"_L1 + name)).size().width() > lvglMaxImageWidth)
+                    reportUnsupported(source, u"image width over %1 px"_s.arg(lvglMaxImageWidth));
                 const QString imageName = QFileInfo(name).completeBaseName();
                 exportedImages.append(qMakePair(imageName, name));
                 Element img;
@@ -4037,6 +4055,12 @@ void QPsdExporterLvglPlugin::outputNativeMasks(const QModelIndex &index, Element
             const QRect bounds = vm.path.boundingRect().toAlignedRect();
             if (vm.path.isEmpty() || bounds.isEmpty())
                 break;
+            // Not drawn into a buffer whose stride would overflow: the mask
+            // stays reported as "vector mask" too (reportOmissions)
+            if (bounds.width() > lvglMaxImageWidth) {
+                reportUnsupported(item, u"image width over %1 px"_s.arg(lvglMaxImageWidth));
+                break;
+            }
             Element &parent = clip(bounds.translated(origin), 0);
             usesVector = true;
             const QPainterPath local = vm.path.translated(-bounds.topLeft());
@@ -7014,10 +7038,6 @@ void QPsdExporterLvglPlugin::outputPixelBoxShadow(const QModelIndex &index, cons
         element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
 }
 
-// LVGL 9.4 keeps the row stride of an image in 16 bits: an ARGB8888 image
-// wider than this renders wrongly on any display
-static constexpr int lvglMaxImageWidth = 16383;
-
 // A wider image layer is cut into PNGs of at most lvglMaxImageWidth, each an
 // lv_image at its offset in a plain container at the layer's box: the same
 // pixels, only sliced. Not split, so left as outputImage() draws it and
@@ -7083,6 +7103,18 @@ bool QPsdExporterLvglPlugin::outputImageTiles(const QModelIndex &imageIndex, con
     recolorImage(image, &tile);
     if (element->attributes.contains("style_opa"))
         tile.attributes.insert("style_opa", element->attributes.take("style_opa"));
+    if (!appendImageTiles(imageFileName(image->name(), "PNG"_L1), whole, element, tile))
+        reportUnsupported(image, u"layer image"_s);
+    drawn.layerImage = true;
+    return true;
+}
+
+// whole as PNGs of at most lvglMaxImageWidth, saved under fileName, each an
+// lv_image like tile at its offset in element, which becomes a plain
+// container. Returns false when a tile could not be written.
+bool QPsdExporterLvglPlugin::appendImageTiles(const QString &fileName, const QImage &whole, Element *element,
+                                              Element tile) const
+{
     element->attributes.insert("style_bg_opa", "0");
     element->attributes.insert("style_border_width", "0");
     element->attributes.insert("style_pad_all", "0");
@@ -7091,13 +7123,14 @@ bool QPsdExporterLvglPlugin::outputImageTiles(const QModelIndex &imageIndex, con
     element->attributes.insert("scrollable", "false");
     element->attributes.insert("clickable", "false"); // as an lv_image
 
+    tile.type = "lv_image";
+    bool ok = true;
     for (int x = 0; x < whole.width(); x += lvglMaxImageWidth) {
         const int width = qMin(lvglMaxImageWidth, whole.width() - x);
         // Equal names get the image store's _N suffix, equal tiles one file
-        const QString name = imageStore.save(imageFileName(image->name(), "PNG"_L1),
-                                             whole.copy(x, 0, width, whole.height()), "PNG");
+        const QString name = imageStore.save(fileName, whole.copy(x, 0, width, whole.height()), "PNG");
         if (name.isEmpty()) {
-            reportUnsupported(image, u"layer image"_s);
+            ok = false;
             continue;
         }
         const QString imageName = QFileInfo(name).completeBaseName();
@@ -7109,8 +7142,7 @@ bool QPsdExporterLvglPlugin::outputImageTiles(const QModelIndex &imageIndex, con
         tile.attributes.insert("src", imageName);
         element->children.append(tile);
     }
-    drawn.layerImage = true;
-    return true;
+    return ok;
 }
 
 bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element *element) const
@@ -7784,7 +7816,9 @@ std::optional<QPsdExporterLvglPlugin::Element> QPsdExporterLvglPlugin::patternTi
                                                                                         const QRectF &content) const
 {
     const QImage tile = model()->guiLayerTreeItemModel()->patternImage(pattern.id);
-    if (tile.isNull() || tile.width() <= 0 || tile.height() <= 0 || content.isEmpty())
+    // A tile too wide for LVGL is not written: the caller reports the pattern
+    if (tile.isNull() || tile.width() <= 0 || tile.height() <= 0 || content.isEmpty()
+        || tile.width() > lvglMaxImageWidth)
         return std::nullopt;
     const qreal scale = pattern.scale > 0 ? pattern.scale : 1;
     const qreal angle = pattern.angle;
