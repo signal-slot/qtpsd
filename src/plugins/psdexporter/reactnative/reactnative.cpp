@@ -512,11 +512,13 @@ namespace {
 // glyph shape". The text stays text: one character per <Text>, in the run's
 // font; nothing is outlined or rasterized.
 //
-// Drawn for one line of horizontal point text when QPsdTextWarp implements
-// the warp (isSupported()). A vertical distortion, a vertical warp axis, Arch
-// and custom meshes, warped paragraph, vertical or multi-line text, and text
-// that cannot be split into characters (splitsIntoCharacters()) keep the
-// flat <Text> and are reported as "text warp".
+// Drawn for one line of horizontal point text when GlyphWarp has the
+// geometry of the warp: QPsdTextWarp implements it (isSupported()), or it is
+// an Arc with a vertical distortion. A vertical distortion of another style
+// or together with a horizontal one, a vertical warp axis, Arch and custom
+// meshes, warped paragraph, vertical or multi-line text, and text that cannot
+// be split into characters (splitsIntoCharacters()) keep the flat <Text> and
+// are reported as "text warp".
 //
 // One <Text> per character is only the same text where the characters of a
 // line are laid out left to right one after the other, each shaped on its
@@ -570,12 +572,79 @@ bool splitsIntoCharacters(const QString &text)
     return true;
 }
 
+// Where the warp puts a point of the unwarped text (text space):
+// QPsdTextWarp::map(), and the vertical distortion of an Arc, which
+// QPsdTextWarp does not implement.
+//
+// The vertical distortion d = warpPerspectiveOther / 100 was measured on the
+// Photoshop composite of psd-zoo text_warp/vdistort.psd (Arc, bend 30,
+// distortion 50, the only file with one). The warp is a bicubic Bezier patch
+// over the box like every other, and row j (0 top .. 3 bottom) of its control
+// points is the row of the undistorted Arc scaled by 1 + d (2 j / 3 - 1), in
+// x and in y, about the middle of the chord between the row's two ends: the
+// rows become wider towards the bottom for d > 0 and stay arcs of the same
+// angle. Drawn with the glyph outlines through this patch, the mean absolute
+// error against that composite is 1.03 of 255; through the same kind of patch
+// for hdistort.psd it is 1.02, and with the distortion ignored 5.89. Other
+// bends and distortions follow the formula and are not measured; no other
+// style is, so none is drawn with a vertical distortion.
+class GlyphWarp
+{
+public:
+    explicit GlyphWarp(const QPsdTextWarp &warp)
+        : m_warp(warp)
+        , m_valid(warp.isSupported())
+    {
+        if (m_valid || warp.style() != QPsdTextWarp::Style::Arc || warp.orientation() != Qt::Horizontal
+            || qAbs(warp.horizontalDistortion()) > 0.001 || qAbs(warp.verticalDistortion()) <= 0.001)
+            return;
+        const QPsdTextWarp arc(warp.style(), warp.bend(), warp.box());
+        if (!arc.isSupported()) // no text box
+            return;
+        m_points = arc.controlPoints();
+        const qreal d = qBound(-1.0, warp.verticalDistortion() / 100.0, 1.0);
+        for (int j = 0; j < 4; ++j) {
+            const QPointF middle = (m_points.at(j * 4) + m_points.at(j * 4 + 3)) / 2.0;
+            const qreal scale = 1.0 + d * (2.0 * j / 3.0 - 1.0);
+            for (int i = 0; i < 4; ++i)
+                m_points[j * 4 + i] = middle + (m_points.at(j * 4 + i) - middle) * scale;
+        }
+        m_valid = true;
+    }
+
+    bool isValid() const { return m_valid; }
+
+    QPointF map(const QPointF &point) const
+    {
+        if (m_points.isEmpty())
+            return m_warp.map(point);
+        const auto bernstein = [](qreal t) {
+            const qreal s = 1.0 - t;
+            return std::array<qreal, 4> { s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t };
+        };
+        const QRectF box = m_warp.box();
+        const auto u = bernstein((point.x() - box.left()) / box.width());
+        const auto v = bernstein((point.y() - box.top()) / box.height());
+        QPointF ret;
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 4; ++i)
+                ret += u[i] * v[j] * m_points.at(j * 4 + i);
+        }
+        return ret;
+    }
+
+private:
+    QPsdTextWarp m_warp;
+    QList<QPointF> m_points; // of the vertically distorted Arc, else empty
+    bool m_valid;
+};
+
 bool glyphTextWarp(const QPsdTextLayerItem *text)
 {
     if (!text->isWarped() || text->orientation() == Qt::Vertical
         || text->textType() != QPsdTextLayerItem::TextType::PointText)
         return false;
-    if (!text->textWarp().isSupported())
+    if (!GlyphWarp(text->textWarp()).isValid())
         return false;
     const QTransform t = text->transform();
     if (!t.isAffine() || qAbs(t.determinant()) < 0.000001)
@@ -1185,7 +1254,7 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
             reportOmitted(text, u"type on a path"_s);
     }
 
-    // A warp QPsdTextWarp implements is drawn glyph by glyph
+    // A warp GlyphWarp has the geometry of is drawn glyph by glyph
     if (outputWarpedText(textIndex, runs, element, imports))
         return true;
     // Vertical text is set as a column
@@ -4822,14 +4891,14 @@ bool QPsdExporterReactNativePlugin::outputWarpedText(const QModelIndex &textInde
     const auto *text = dynamic_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
     if (!text || runs.isEmpty() || !glyphTextWarp(text))
         return false;
-    const QPsdTextWarp warp = text->textWarp();
+    const GlyphWarp warp(text->textWarp());
     const QTransform textTransform = text->transform();
     // Text space -> document under the warp
     const auto warped = [&](const QPointF &p) { return textTransform.map(warp.map(p)); };
 
     // The box the warp maps (text space: the baseline is y = 0) and the
     // extent of its image
-    const QRectF box = warp.box();
+    const QRectF box = text->textWarp().box();
     qreal maxSize = 0;
     for (const auto &run : runs)
         maxSize = std::max(maxSize, run.font.pointSizeF());

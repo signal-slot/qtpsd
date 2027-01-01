@@ -20,8 +20,9 @@ using namespace Qt::StringLiterals;
 //    react-native-svg <Text> per character with the affine transform the warp
 //    gives its cell. The curvature inside a glyph is left out and reported as
 //    "text warp glyph shape";
-//  - a vertical distortion keeps the flat native <Text> and is reported as
-//    "text warp".
+//  - a warp without a known geometry keeps the flat native <Text> and is
+//    reported as "text warp" (no file here has one; see
+//    tst_psdexporter_reactnative_text_warp_vdistort).
 // Nothing is rasterized. Each file is exported, rendered with
 // scripts/reactnative2png.sh and scored against the file's Photoshop Image
 // Data (the only ground truth) with the metric of tst_psdexporter_similarity.
@@ -74,8 +75,7 @@ void tst_ReactNativeTextWarp::addRows()
     row("shellupper", "SHELLUPPER", PerGlyph, 91.5);    // 93.14
     row("squeeze", "SQUEEZE", PerGlyph, 95.5);          // 97.39
     row("twist", "TWIST", PerGlyph, 96.5);              // 98.08
-    // Flat native <Text>, the warp reported
-    row("vdistort", "VDISTORT", Flat, 66.5);        // 68.05
+    row("vdistort", "VDISTORT", PerGlyph, 66.5);        // 98.33 (flat: 68.05)
     row("wave", "WarpWave", PerGlyph, 96.5);            // 98.09
 }
 
