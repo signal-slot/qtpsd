@@ -466,18 +466,26 @@ QList<Case> cases()
     neutral("neutral hue/saturation", "hue2", hue(0, 0));
     changed("hue/saturation of the reds", "hue2", hue(10, 0), "Hue/Saturation");
     changed("hue/saturation colorize", "hue2", hue(0, 1), "Hue/Saturation");
-    const auto mixer = [](double red, double greenInRed) {
-        const auto row = [](double r, double g, double b) {
-            return QVariantMap { { u"red"_s, r }, { u"green"_s, g }, { u"blue"_s, b }, { u"constant"_s, 0 } };
+    const auto mixer = [](double red, double greenInRed, int blueConstant = 0) {
+        const auto row = [](double r, double g, double b, int constant = 0) {
+            return QVariantMap { { u"red"_s, r }, { u"green"_s, g }, { u"blue"_s, b }, { u"constant"_s, constant } };
         };
         return QVariantMap { { u"version"_s, 1 }, { u"monochrome"_s, false }, { u"red"_s, row(red, greenInRed, 0) },
-                             { u"green"_s, row(0, 100, 0) }, { u"blue"_s, row(0, 0, 100) } };
+                             { u"green"_s, row(0, 100, 0) }, { u"blue"_s, row(0, 0, 100, blueConstant) } };
     };
+    neutral("neutral channel mixer", "mixr", mixer(100, 0));
+    changed("channel mixer constant", "mixr", mixer(100, 0, 10), "Channel Mixer", true);
+    changed("channel mixer percentage", "mixr", mixer(99, 0), "Channel Mixer", true);
+    // The single mixer of a monochrome one: all of the red channel, as grey
+    changed("monochrome channel mixer", "mixr", QVariantMap { { u"version"_s, 1 }, { u"monochrome"_s, true },
+        { u"gray"_s, QVariantMap { { u"red"_s, 100 }, { u"green"_s, 0 }, { u"blue"_s, 0 }, { u"constant"_s, 0 } } } },
+        "Channel Mixer", true);
     changed("mixing channel mixer", "mixr", mixer(80, 20), "Channel Mixer");
     drawn("straight channel mixer", { background(), adjustment("Adjust", "mixr", mixer(50, 0)) }, { u"colorize: #2da0e6;"_s });
     neutral("neutral clarity and dehaze", "clrd", descriptor({ { "clarity", 0 } }));
     changed("clarity", "clrd", descriptor({ { "clarity", 30 } }), "Clarity and Dehaze");
     changed("dehaze over a flat colour", "clrd", descriptor({ { "dehaze", 60 } }), "Clarity and Dehaze");
+    neutral("neutral grain", "grnA", descriptor({ { "grainAmount", 0 }, { "grainSize", 30 } }));
     changed("grain", "grnA", descriptor({ { "grainAmount", 30 } }), "Grain");
     return ret;
 }

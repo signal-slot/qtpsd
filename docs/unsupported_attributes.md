@@ -78,6 +78,12 @@ order, without duplicates.
    - `adjustmentKindName(key)`: the Photoshop name of an adjustment kind.
    - `adjustmentLayerAttribute(item)`: "adjustment layer" or
      "adjustment layer Curves".
+6. Report an adjustment layer only when its look is missing or approximate. One
+   that is hidden or has only neutral parameters changes nothing and is not
+   reported. Slint also draws some adjustments in the colours of the native
+   elements they cover: compared with Photoshop, they are not reported; fitted
+   to a single sample, they are drawn and still reported. The cases are listed
+   under [Adjustment layers in Slint](export_unsupported_inventory.md#adjustment-layers-in-slint).
 
 ## Attribute names
 

@@ -55,6 +55,7 @@ struct Row {
 // worse values of two runs, both equal): score, largest channel difference,
 // image files written and attributes reported. A floor of 0 makes the score
 // part smoke-only: the blend mode or adjustment is not drawn.
+// The baseline reported Clarity and Dehaze as clrd and Grain as grnA.
 const Row rows[] = {
     // measured 9.80, difference 50, images 2, reported: Black & White 1: adjustment layer Black & White
     { "adjustment/black_white.psd", 9.30, 50, "Black & White 1: adjustment layer Black & White" },
@@ -63,19 +64,19 @@ const Row rows[] = {
     // measured 0.00, difference 105, images 2, reported: Brightness/Contrast 1: adjustment layer Brightness/Contrast
     { "adjustment/brightness_legacy.psd", 0.00, 105, "Brightness/Contrast 1: adjustment layer Brightness/Contrast" },
     // measured 100.00, difference 1, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/clarity_clipped.psd", 99.50, 1, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/clarity_clipped.psd", 99.50, 1, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 100.00, difference 1, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/clarity_dehaze.psd", 99.50, 1, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/clarity_dehaze.psd", 99.50, 1, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 97.57, difference 15, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/clarity_dehaze_both.psd", 97.07, 15, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/clarity_dehaze_both.psd", 97.07, 15, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 40.34, difference 157, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/clarity_dehaze_max.psd", 39.84, 157, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/clarity_dehaze_max.psd", 39.84, 157, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 33.95, difference 0, images 1, reported: Clarity and dehaze 1: adjustment layer clrd; Grain 1: adjustment layer grnA; Invert 1: adjustment layer Invert
-    { "adjustment/clarity_grain_stacked.psd", 33.45, 0, "Clarity and dehaze 1: adjustment layer clrd; Grain 1: adjustment layer grnA; Invert 1: adjustment layer Invert" },
+    { "adjustment/clarity_grain_stacked.psd", 33.45, 0, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze; Grain 1: adjustment layer Grain; Invert 1: adjustment layer Invert" },
     // measured 100.00, difference 2, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/clarity_negative.psd", 99.50, 2, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/clarity_negative.psd", 99.50, 2, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 100.00, difference 3, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/clarity_positive.psd", 99.50, 3, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/clarity_positive.psd", 99.50, 3, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 84.58, difference 56, images 3, reported: Brightness/Contrast 1: adjustment layer Brightness/Contrast
     { "adjustment/clipped.psd", 84.08, 56, "Brightness/Contrast 1: adjustment layer Brightness/Contrast" },
     // measured 100.00, difference 0, images 2, reported: Color Balance 1: adjustment layer Color Balance
@@ -87,9 +88,9 @@ const Row rows[] = {
     // measured 90.02, difference 26, images 2, reported: Curves 1: adjustment layer Curves
     { "adjustment/curves_perchannel.psd", 89.52, 26, "Curves 1: adjustment layer Curves" },
     // measured 99.55, difference 36, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/dehaze_negative.psd", 99.05, 36, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/dehaze_negative.psd", 99.05, 36, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 90.63, difference 40, images 1, reported: Clarity and dehaze 1: adjustment layer clrd
-    { "adjustment/dehaze_positive.psd", 90.13, 40, "Clarity and dehaze 1: adjustment layer clrd" },
+    { "adjustment/dehaze_positive.psd", 90.13, 40, "Clarity and dehaze 1: adjustment layer Clarity and Dehaze" },
     // measured 100.00, difference 0, images 2, reported: Brightness/Contrast 1: adjustment layer Brightness/Contrast (hidden layer: report not required)
     { "adjustment/disabled.psd", 99.50, 0 },
     // measured 0.00, difference 77, images 2, reported: Exposure 1: adjustment layer Exposure
@@ -101,21 +102,21 @@ const Row rows[] = {
     // measured 0.11, difference 254, images 1, reported: Gradient Map 1: adjustment layer Gradient Map
     { "adjustment/gradient_map_perceptual.psd", 0.00, 254, "Gradient Map 1: adjustment layer Gradient Map" },
     // measured 100.00, difference 0, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain.psd", 99.50, 0, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain.psd", 99.50, 0, "Grain 1: adjustment layer Grain" },
     // measured 100.00, difference 0, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain_blend_overlay.psd", 99.50, 0, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain_blend_overlay.psd", 99.50, 0, "Grain 1: adjustment layer Grain" },
     // measured 99.98, difference 1, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain_clipped.psd", 99.48, 1, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain_clipped.psd", 99.48, 1, "Grain 1: adjustment layer Grain" },
     // measured 99.93, difference 0, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain_coarse.psd", 99.43, 0, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain_coarse.psd", 99.43, 0, "Grain 1: adjustment layer Grain" },
     // measured 99.99, difference 0, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain_fine.psd", 99.49, 0, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain_fine.psd", 99.49, 0, "Grain 1: adjustment layer Grain" },
     // measured 100.00, difference 1, images 1, reported: Grain 1: adjustment layer grnA (hidden layer: report not required)
     { "adjustment/grain_hidden.psd", 99.50, 1 },
     // measured 99.61, difference 0, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain_max.psd", 99.11, 0, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain_max.psd", 99.11, 0, "Grain 1: adjustment layer Grain" },
     // measured 99.67, difference 0, images 1, reported: Grain 1: adjustment layer grnA
-    { "adjustment/grain_smooth_large.psd", 99.17, 0, "Grain 1: adjustment layer grnA" },
+    { "adjustment/grain_smooth_large.psd", 99.17, 0, "Grain 1: adjustment layer Grain" },
     // measured 100.00, difference 0, images 2, reported: Hue/Saturation 1: adjustment layer Hue/Saturation
     { "adjustment/hue_saturation.psd", 99.50, 0, "Hue/Saturation 1: adjustment layer Hue/Saturation" },
     // measured 0.00, difference 155, images 2, reported: Invert 1: adjustment layer Invert
