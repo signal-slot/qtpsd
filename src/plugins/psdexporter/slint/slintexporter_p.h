@@ -37,10 +37,11 @@ QT_BEGIN_NAMESPACE
 // clipping masks, no layer masks on vector elements, texts or groups, vector
 // masks only as a (rounded) rectangular clip (slintMaskClip), and of the layer
 // effects only the drop shadow of texts, the stroke of an image layer, the
-// shadows, glows, satin and overlays of an opaque rectangular one, the shadows,
-// edge glows and overlays of a rectangle shape, and the overlays of a path
-// shape. What Slint cannot draw stays unsupported: the layer keeps its native
-// element, only the attribute is left out and reported (reportUnsupported).
+// shadows, glows, satin, overlays and smooth inner bevel of an opaque
+// rectangular one, the shadows, edge glows and overlays of a rectangle shape,
+// and the overlays of a path shape. What Slint cannot draw stays unsupported:
+// the layer keeps its native element, only the attribute is left out and
+// reported (reportUnsupported).
 // Nothing is baked from the Photoshop-merged composite.
 
 // The helpers shared by the files of the exporter. A unity build merges these
@@ -295,6 +296,9 @@ private:
     Element centerGlowElement(const QColor &color, qreal size, qreal inset) const;
     std::optional<Element> satinElement(const QPsdAbstractLayerItem *item, const std::optional<QColor> &pixels,
                                         qreal inset, bool *corners) const;
+    // The edges of a smooth bevel or emboss on such a layer, over everything
+    // else (slintbevel.cpp); empty: it stays reported as a whole
+    QList<Element> bevelElements(const QPsdAbstractLayerItem *item, QStringList *omitted) const;
     void outputClip(const SlintExport::SlintClip &clip, Element *element) const;
     void wrapInClip(const QModelIndex &index, const SlintExport::SlintClip &clip, Element *element) const;
     // What the output functions drew of the current layer's attributes,
