@@ -2891,22 +2891,28 @@ QString svgPolygonData(const QList<QPointF> &points)
 // patternTransform, colours mapped by color). The LinearGradients of a
 // diamond are added to defs with ids "<id of paint>q0".."q3". false for the
 // other types; opaque tells whether every pixel is opaque.
-bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, const QRectF &tile,
+// The tile of a diamond starts at 0 0, moved to its place by patternTransform
+// when needed: renderers disagree on where the content of a Pattern with an
+// x or y starts (browsers at the tile's corner, react-native-svg's native
+// views at the origin of the user space), which shifts the gradient.
+bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, const QRectF &layerTile,
                                const QTransform &exportScale, const std::function<QColor(const QColor &)> &color,
                                QPsdExporterReactNativePlugin::Element *paint,
                                QList<QPsdExporterReactNativePlugin::Element> *defs, bool *opaque)
 {
     using Element = QPsdExporterReactNativePlugin::Element;
     *opaque = false;
-    if ((fill.type != "Dmnd" && fill.type != "Angl") || fill.lut.isEmpty() || !(fill.extent > 0) || tile.isEmpty())
+    if ((fill.type != "Dmnd" && fill.type != "Angl") || fill.lut.isEmpty() || !(fill.extent > 0) || layerTile.isEmpty())
         return false;
+    const QPointF origin = fill.type == "Dmnd" ? layerTile.topLeft() : QPointF();
+    const QRectF tile = layerTile.translated(-origin);
     const QString id = paint->props.value("id"_L1).toString();
     *opaque = std::all_of(fill.lut.cbegin(), fill.lut.cend(), [&](QRgb c) {
         return color(QColor::fromRgba(c)).alpha() == 255;
     });
     // Photoshop samples these gradients at the integer pixel coordinates,
     // SVG at the pixel centres (see brushFromSampledGradient())
-    const QPointF center = fill.center + QPointF(0.5, 0.5);
+    const QPointF center = fill.center + QPointF(0.5, 0.5) - origin;
     // A radius that reaches every corner of the tile from the centre
     qreal reach = 1;
     for (const QPointF &corner : { tile.topLeft(), tile.topRight(), tile.bottomLeft(), tile.bottomRight() })
@@ -2918,11 +2924,13 @@ bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, con
 
     paint->type = "Pattern"_L1;
     paint->props.insert("patternUnits"_L1, u"userSpaceOnUse"_s);
-    paint->props.insert("x"_L1, svgNumber(tile.x()));
-    paint->props.insert("y"_L1, svgNumber(tile.y()));
+    if (fill.type != "Dmnd") {
+        paint->props.insert("x"_L1, svgNumber(tile.x()));
+        paint->props.insert("y"_L1, svgNumber(tile.y()));
+    }
     paint->props.insert("width"_L1, svgNumber(tile.width()));
     paint->props.insert("height"_L1, svgNumber(tile.height()));
-    const QString transform = svgTransform(exportScale);
+    const QString transform = svgTransform(QTransform::fromTranslate(origin.x(), origin.y()) * exportScale);
     if (!transform.isEmpty())
         paint->props.insert("patternTransform"_L1, transform);
 
@@ -3556,6 +3564,12 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
             | QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvasSize()));
         tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
                       QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
+        if (shape->fillGradient().type == "Dmnd" && shape->vectorMaskDensity() == 255 && !(shape->vectorMaskFeather() > 0)) {
+            // Only such a mask shows the fill left of or above the layer: a
+            // tile from the layer's corner needs no translation (which
+            // react-native-svg ignores in a Pattern on iOS)
+            tile.setTopLeft(QPointF());
+        }
         QList<Element> gradients;
         if (!svgGeometricGradientPaint(shape->fillGradient(), tile, exportScale, color, &paint, &gradients, opaque)) {
             // (an empty LUT or a zero extent)
