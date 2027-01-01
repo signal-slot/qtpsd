@@ -34,6 +34,7 @@
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
 #include <QtGui/QRawFont>
+#include <QtGui/QTextLayout>
 
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdPlacedLayerData>
@@ -1398,6 +1399,38 @@ private:
     mutable bool usesSpans = false; // LV_USE_SPAN is needed (saveHeader)
     mutable bool usesWarpText = false; // the <base>_warp_text helper is emitted (saveSource)
     mutable bool usesPlaceMarker = false; // the <base>_place_marker helper is emitted (saveSource)
+    // Glyph placement (see placeGlyphs): where the pen of one character of a
+    // text stands, canvas px, and the row of its base line
+    struct GlyphPen {
+        qreal x = 0;
+        int baseline = 0;
+    };
+    // Plain horizontal point text: its label or span group draws each glyph
+    // where Photoshop puts it
+    void placePointText(const QModelIndex &textIndex, Element *element) const;
+    // Makes the label or span group draw its glyphs at pens (<base>_place_glyphs):
+    // text is what the pens are of, one per UTF-16 unit; the element's own
+    // text is that without some of its white space. left and right: where the
+    // lines start and end, canvas px; pad: the room beside them. False, and
+    // nothing changed, when the element cannot draw them.
+    bool placeGlyphs(Element *element, const QString &text, const QList<GlyphPen> &pens,
+                     int left, int right, int pad) const;
+    // The fonts that draw placed glyphs, one per (font file and size, coverage
+    // table): "placed_<font variable>[_ink<table>]" in the C source, and the
+    // font file loaded a second time at 4 times the size, "<font variable>_x4"
+    struct PlacedFont {
+        QString variable;
+        QString face;       // ExportedFont::variable
+        int table = -1;     // index in glyphTables, -1 for none
+    };
+    mutable QList<PlacedFont> placedFonts;
+    // The placed font for a style_text_font value; empty when the value is no
+    // font file or draws its glyphs shifted or slanted. Adds it to placedFonts
+    // unless lookupOnly.
+    QString placedFont(const QString &fontValue, bool lookupOnly = false) const;
+    // The placed fonts of the element's label or spans, one per run of
+    // <base>_place_glyphs; empty when one of them has none
+    QStringList placedFontsOf(const Element &element, bool lookupOnly = false) const;
     mutable QString sourceBaseName; // baseName of the source being written (saveSource)
     bool outputShape(const QModelIndex &shapeIndex, Element *element) const;
     // A custom path or an ellipse as an lv_canvas drawn with lv_draw_vector
@@ -1757,6 +1790,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     usesSpans = false;
     shiftedFonts.clear();
     glyphTables.clear();
+    placedFonts.clear();
 
     ExportData exports;
 
@@ -4635,10 +4669,383 @@ bool QPsdExporterLvglPlugin::outputText(const QModelIndex &textIndex, Element *e
                 f(box.x() - x), f(box.y() - y), f(box.width()), f(box.height()),
                 f(text->textOrigin().y() - y) }.join(", "_L1));
             usesWarpText = true;
+        } else if (!warp && !(hint.interactive && !toSnakeCase(hint.id).isEmpty())) {
+            // The touch area of an interactive layer is exactly its box
+            placePointText(textIndex, element);
         }
         return true;
     }
     return outputTextParts(textIndex, list, element);
+}
+
+// The step of the grid Photoshop moves the pen of a glyph of em px onto, 0 for
+// none: as QPsdTextItem's glyphPositionGrid(), where it is measured on the
+// Photoshop composites of psd-zoo. Whole pixels without "Fractional Widths" or
+// with "System Layout"; with the anti-aliasing None, Sharp and Crisp whole
+// pixels from 32 px, half pixels from 24 px and quarter pixels below.
+static qreal lvglGlyphGrid(const QPsdTextLayerItem *text, qreal em)
+{
+    if (!text->fractionalWidths() || text->systemLayout())
+        return 1.0;
+    switch (text->antiAliasMethod()) {
+    case QPsdTextLayerItem::AntiAliasMethod::None:
+    case QPsdTextLayerItem::AntiAliasMethod::Sharp:
+    case QPsdTextLayerItem::AntiAliasMethod::Crisp:
+        return em >= 32 ? 1.0 : em >= 24 ? 0.5 : 0.25;
+    default:
+        return 0;
+    }
+}
+
+// Where the pen of each UTF-16 unit of shown stands on its line, px from the
+// line's start, and the advance of the whole: set in the run's font without
+// hinting, at up to 64 times its size so that the advances keep their
+// fractions (as QPsdTextItem's designAdvance()), with its tracking and, for
+// All Caps, the font's capital spacing.
+static bool lvglLineAdvances(const QFont &runFont, bool allCaps, const QString &shown, QList<qreal> *xs, qreal *width)
+{
+    const qreal size = runFont.pointSizeF();
+    const bool absolute = runFont.letterSpacingType() == QFont::AbsoluteSpacing;
+    const qreal spacing = qAbs(runFont.wordSpacing()) + (absolute ? qAbs(runFont.letterSpacing()) : 0);
+    // Qt lays out up to 0xffff px and 2^24 px in 26.6 fixed point
+    qreal k = 64;
+    while (k > 1 && (size * k > 0xffff || (2 * size + spacing) * shown.size() * k > (1 << 24)))
+        k /= 2;
+    QFont font = runFont;
+    font.setPixelSize(qMax(1, qRound(size * k)));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    if (absolute && !qFuzzyIsNull(runFont.letterSpacing()))
+        font.setLetterSpacing(QFont::AbsoluteSpacing, runFont.letterSpacing() * k);
+    if (!qFuzzyIsNull(runFont.wordSpacing()))
+        font.setWordSpacing(runFont.wordSpacing() * k);
+    if (allCaps)
+        font.setFeature(QFont::Tag("cpsp"), 1);
+    QTextLayout layout(shown, font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::NoWrap);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    QTextLine line = layout.createLine();
+    if (line.isValid())
+        line.setLineWidth(1e6);
+    layout.endLayout();
+    if (!line.isValid())
+        return false;
+    const qreal unset = std::numeric_limits<qreal>::quiet_NaN();
+    *xs = QList<qreal>(shown.size(), unset);
+    const auto glyphRuns = line.glyphRuns(-1, -1, QTextLayout::RetrieveGlyphPositions | QTextLayout::RetrieveStringIndexes);
+    for (const QGlyphRun &glyphs : glyphRuns) {
+        const QList<QPointF> positions = glyphs.positions();
+        const QList<qsizetype> indexes = glyphs.stringIndexes();
+        for (qsizetype i = 0; i < qMin(positions.size(), indexes.size()); ++i) {
+            const qsizetype at = indexes.at(i);
+            const qreal x = positions.at(i).x() / k;
+            if (at >= 0 && at < xs->size() && !(x >= (*xs)[at]))
+                (*xs)[at] = x;
+        }
+    }
+    // A character without a glyph of its own (the second of a ligature, which
+    // LVGL draws as two glyphs) follows the one before it
+    const QFontMetricsF metrics(font);
+    for (qsizetype i = 0; i < xs->size(); ++i) {
+        if (!std::isnan(xs->at(i)))
+            continue;
+        if (i == 0)
+            (*xs)[i] = 0;
+        else if (shown.at(i).isLowSurrogate())
+            (*xs)[i] = xs->at(i - 1);
+        else
+            (*xs)[i] = xs->at(i - 1) + metrics.horizontalAdvance(shown.at(i - 1)) / k;
+    }
+    *width = line.horizontalAdvance() / k;
+    return true;
+}
+
+// Plain point text. TinyTTF puts every glyph on a whole pixel and rounds each
+// advance to one, so a line drifts from Photoshop's, which advances by the
+// font's fractional widths: up to half a pixel per glyph. The pens are
+// therefore laid out here as QPsdTextItem lays out point text (the lines
+// start, are centered or end on the text origin; a line's base line is the
+// leading below the one before, on a whole pixel; every pen on Photoshop's
+// glyph grid, lvglGlyphGrid) and the label or span group draws each glyph at
+// its pen (placeGlyphs).
+// The label or span group is kept as outputTextRuns made it, with its text,
+// font, alignment and line space: that is what LVGL draws where the font file
+// cannot be loaded.
+// Not for what the pens do not say or the placed glyphs do not draw: text that
+// is warped, on a path, vertical, transformed or scaled, justified text, list
+// items, underline and strike-out (the label's own decoration), baseline
+// shift, small caps, faux bold and faux italic (the label's letter space and
+// the slanting font), the built-in Montserrat, and characters the font file
+// has no glyph for. Anti-aliasing Strong keeps LVGL's own placement as well:
+// Photoshop thickens those glyphs, which LVGL does not, and psd-zoo
+// text/anti_alias_strong scores 96.87 with its thin glyphs placed, 97.83 as
+// LVGL sets them.
+// Measured on the Photoshop composites of psd-zoo text/ (before, with the
+// glyphs placed): align_left 95.20, 99.96; align_right 94.63, 99.93;
+// all_caps 93.18, 99.96; positioned 96.57, 99.96; mixed_styles 96.74, 99.85.
+void QPsdExporterLvglPlugin::placePointText(const QModelIndex &textIndex, Element *element) const
+{
+    const auto *text = static_cast<const QPsdTextLayerItem *>(model()->layerItem(textIndex));
+    const auto runs = text->runs();
+    if (runs.isEmpty() || (element->type != "lv_label"_L1 && element->type != "lv_spangroup"_L1))
+        return;
+    if (text->textType() != QPsdTextLayerItem::TextType::PointText || text->orientation() != Qt::Horizontal
+        || text->isWarped() || !text->textPath().isEmpty()
+        || text->antiAliasMethod() == QPsdTextLayerItem::AntiAliasMethod::Strong)
+        return;
+    const LvglTextTransform transform = lvglTextTransform(text);
+    if (transform.drawn || transform.rotationOmitted || transform.transformOmitted || transform.glyphScaleOmitted)
+        return;
+    // Large glyphs stand on whole pixels already and gain nothing, for 16
+    // times the memory of their bitmaps: psd-zoo document/resolution_600dpi
+    // (200 px) scores 99.72 as LVGL sets it and 99.69 placed; text/large_font
+    // (100 px) 99.77 and 99.89. No file has a size in between.
+    constexpr qreal largestPlacedSize = 150;
+    qreal largest = 0;
+    for (const auto &run : runs) {
+        const auto align = run.alignment & Qt::AlignHorizontal_Mask & ~Qt::AlignAbsolute;
+        if ((align != Qt::AlignLeft && align != Qt::AlignRight && align != Qt::AlignHCenter) || run.justifyAll
+            || run.listId >= 0 || !run.listMarker.isEmpty() || run.font.pointSizeF() <= 0
+            || run.font.pointSizeF() > largestPlacedSize)
+            return;
+        if (run.text.trimmed().isEmpty())
+            continue;
+        if (run.underline || run.strikethrough || run.fauxBold || run.fauxItalic || run.fontCaps == 1
+            || qAbs(run.baselineShift) > 0.001)
+            return;
+        if (!ttfFace(run.font).isValid())
+            return;
+        QFont font = run.font;
+        font.setPixelSize(qMax(1, qRound(run.font.pointSizeF())));
+        const QRawFont raw = QRawFont::fromFont(font);
+        const QString shown = run.fontCaps == 2 ? run.text.toUpper() : run.text;
+        for (const char32_t c : shown.toUcs4()) {
+            if (c == U'\n' || QChar::isSpace(c))
+                continue;
+            // Another line break, a tab, right-to-left text or a character of
+            // another font: as LVGL sets it
+            if (c < 0x20 || c == 0x2028 || c == 0x2029 || QChar::direction(c) == QChar::DirR
+                || QChar::direction(c) == QChar::DirAL || !raw.supportsCharacter(c))
+                return;
+        }
+        largest = qMax(largest, run.font.pointSizeF());
+    }
+    if (largest <= 0)
+        return;
+
+    struct Chunk {
+        qsizetype first = 0; // in shown
+        QList<qreal> xs;
+        qreal width = 0;
+        qreal grid = 0;
+    };
+    struct Line {
+        QList<Chunk> chunks;
+        qreal leading = 0;
+        bool hasProps = false;
+        bool startsParagraph = true;
+        Qt::Alignment alignment = Qt::AlignLeft;
+        qreal spaceBefore = 0;
+        qreal spaceAfter = 0;
+    };
+    QString shown; // the runs' text as it is drawn
+    QList<Line> lines;
+    Line current;
+    const auto softLineBreaks = text->softLineBreaks();
+    qsizetype textPos = 0;
+    for (const auto &run : runs) {
+        const qreal leading = run.lineHeight > 0 ? run.lineHeight : run.autoLeading * run.font.pointSizeF();
+        const QStringList parts = run.text.split(u'\n');
+        for (qsizetype i = 0; i < parts.size(); ++i) {
+            const QString &part = parts.at(i);
+            if (i > 0) {
+                // A soft break (Shift+Enter) stays in its paragraph
+                const bool soft = softLineBreaks.contains(textPos);
+                ++textPos;
+                shown += u'\n';
+                lines.append(current);
+                current = Line();
+                current.startsParagraph = !soft;
+            }
+            if (!part.isEmpty() || i + 1 < parts.size()) {
+                current.leading = qMax(current.leading, leading);
+                if (!current.hasProps) {
+                    current.hasProps = true;
+                    current.alignment = run.alignment & Qt::AlignHorizontal_Mask & ~Qt::AlignAbsolute;
+                    current.spaceBefore = run.spaceBefore;
+                    current.spaceAfter = run.spaceAfter;
+                }
+            }
+            textPos += part.size();
+            if (part.isEmpty())
+                continue;
+            Chunk chunk;
+            chunk.first = shown.size();
+            chunk.grid = lvglGlyphGrid(text, run.font.pointSizeF());
+            const QString partShown = run.fontCaps == 2 ? part.toUpper() : part;
+            if (!lvglLineAdvances(run.font, run.fontCaps == 2, partShown, &chunk.xs, &chunk.width))
+                return;
+            shown += partShown;
+            current.chunks.append(chunk);
+        }
+    }
+    lines.append(current);
+
+    const QPointF origin = text->textOrigin();
+    QList<GlyphPen> pens(shown.size());
+    qreal baseline = origin.y();
+    qreal previousLeading = 0;
+    qreal left = origin.x();
+    qreal right = origin.x();
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        Line &line = lines[i];
+        // A line without a run keeps the leading of the one before
+        if (line.leading <= 0)
+            line.leading = previousLeading;
+        previousLeading = line.leading;
+        if (i > 0) {
+            baseline += line.leading;
+            if (line.startsParagraph)
+                baseline += lines.at(i - 1).spaceAfter + line.spaceBefore;
+        }
+        qreal width = 0;
+        for (const Chunk &chunk : std::as_const(line.chunks))
+            width += chunk.width;
+        qreal x = origin.x();
+        if (line.alignment == Qt::AlignHCenter)
+            x -= width / 2;
+        else if (line.alignment == Qt::AlignRight)
+            x -= width;
+        left = qMin(left, x);
+        right = qMax(right, x + width);
+        for (const Chunk &chunk : std::as_const(line.chunks)) {
+            for (qsizetype c = 0; c < chunk.xs.size(); ++c) {
+                const qreal pen = x + chunk.xs.at(c);
+                pens[chunk.first + c] = { chunk.grid > 0 ? std::floor(pen / chunk.grid + 0.5) * chunk.grid : pen,
+                                          qRound(baseline) };
+            }
+            x += chunk.width;
+        }
+    }
+    // Room beside the lines and below the last one for what a glyph draws
+    // outside its advance
+    placeGlyphs(element, shown, pens, qFloor(left), qCeil(right), qCeil(largest / 2) + 1);
+}
+
+// Draws the text of a label or span group glyph by glyph (<base>_place_glyphs
+// of the generated code, saveSource): each at its pen to a quarter pixel, on
+// the base line's row. The element becomes the box from left to right with
+// pad px of room on both sides and below the lowest base line; its top stays.
+// The pens are kept in the attribute "place_glyphs", one per code point of
+// the element's text, from the box's top left: x in quarter pixels and the
+// base line's y. What does not draw (white space, line breaks) has 0 0.
+bool QPsdExporterLvglPlugin::placeGlyphs(Element *element, const QString &text, const QList<GlyphPen> &pens,
+                                         int left, int right, int pad) const
+{
+    auto &attrs = element->attributes;
+    QStringList shown;
+    if (element->type == "lv_label"_L1) {
+        shown.append(attrs.value("text"_L1));
+    } else if (element->type == "lv_spangroup"_L1) {
+        for (const Element &child : std::as_const(element->children)) {
+            if (child.type == "lv_span"_L1)
+                shown.append(child.attributes.value("text"_L1));
+        }
+    }
+    if (pens.size() != text.size() || shown.isEmpty() || placedFontsOf(*element, true).size() != shown.size())
+        return false;
+    bool hasTop = false;
+    bool hasHeight = false;
+    const int top = attrs.value("y"_L1).toInt(&hasTop);
+    const int height = attrs.value("height"_L1).toInt(&hasHeight);
+    if (!hasTop || !hasHeight)
+        return false;
+
+    const int boxLeft = left - pad;
+    int bottom = top + height;
+    QStringList values;
+    qsizetype at = 0;
+    for (const QString &piece : std::as_const(shown)) {
+        for (const QChar c : piece) {
+            // The element's text is the pens' without some white space
+            while (at < text.size() && text.at(at) != c) {
+                if (!text.at(at).isSpace())
+                    return false;
+                ++at;
+            }
+            if (at >= text.size())
+                return false;
+            const GlyphPen &pen = pens.at(at++);
+            if (c.isLowSurrogate())
+                continue;
+            if (c.isSpace()) {
+                values.append(u"0, 0"_s);
+                continue;
+            }
+            const qint64 x = qRound64((pen.x - boxLeft) * 4);
+            const int y = pen.baseline - top;
+            if (x < 0 || x > 0x7fff || y < 0 || y > 0x7fff)
+                return false;
+            values.append(u"%1, %2"_s.arg(x).arg(y));
+            bottom = qMax(bottom, pen.baseline + pad);
+        }
+    }
+    for (; at < text.size(); ++at) {
+        if (!text.at(at).isSpace())
+            return false;
+    }
+    attrs.insert("x", QString::number(boxLeft));
+    attrs.insert("width", QString::number(right - left + 2 * pad));
+    attrs.insert("height", QString::number(bottom - top));
+    attrs.insert("place_glyphs", QString::number(pad) + u';' + values.join(", "_L1));
+    return true;
+}
+
+QString QPsdExporterLvglPlugin::placedFont(const QString &fontValue, bool lookupOnly) const
+{
+    QString base = fontValue;
+    int table = -1;
+    if (fontValue.startsWith("shifted "_L1)) {
+        const auto shifted = std::find_if(shiftedFonts.cbegin(), shiftedFonts.cend(), [&](const ShiftedFont &font) {
+            return fontValue == "shifted "_L1 + font.variable;
+        });
+        if (shifted == shiftedFonts.cend() || shifted->shift != 0 || shifted->slant || shifted->right != 0)
+            return {};
+        base = shifted->base;
+        table = shifted->table;
+    }
+    if (!base.startsWith("ttf "_L1))
+        return {};
+    const QString face = base.mid(4);
+    const QString variable = "placed_"_L1 + face + (table >= 0 ? u"_ink%1"_s.arg(table) : QString());
+    const bool known = std::any_of(placedFonts.cbegin(), placedFonts.cend(), [&](const PlacedFont &font) {
+        return font.variable == variable;
+    });
+    if (!known && !lookupOnly)
+        placedFonts.append({ variable, face, table });
+    return variable;
+}
+
+QStringList QPsdExporterLvglPlugin::placedFontsOf(const Element &element, bool lookupOnly) const
+{
+    QStringList values;
+    if (element.type == "lv_label"_L1) {
+        values.append(element.attributes.value("style_text_font"_L1));
+    } else {
+        for (const Element &child : element.children) {
+            if (child.type == "lv_span"_L1)
+                values.append(child.attributes.value("style_text_font"_L1));
+        }
+    }
+    QStringList fonts;
+    for (const QString &value : std::as_const(values)) {
+        const QString font = placedFont(value, lookupOnly);
+        if (font.isEmpty())
+            return {};
+        fonts.append(font);
+    }
+    return fonts;
 }
 
 // List paragraphs: the layer is a plain lv_obj with one label or span group
@@ -8392,7 +8799,7 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
         const QString &key = it.key();
         const QString &value = it.value();
         if (key == "x"_L1 || key == "y"_L1 || key == "width"_L1 || key == "height"_L1 || key == "warp_text"_L1
-            || key == "place_marker"_L1)
+            || key == "place_marker"_L1 || key == "place_glyphs"_L1)
             continue;
         if (key == "hidden"_L1) {
             if (value == "true"_L1)
@@ -8527,6 +8934,24 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
     // text and text styles are set
     if (attrs.contains("warp_text"_L1))
         out << ipad << sourceBaseName << "_warp_text(" << var << ", " << attrs.value("warp_text"_L1) << ");\n";
+
+    // The pens of a placed text (placeGlyphs) and the placed fonts of its
+    // label or spans
+    if (const QStringList fonts = attrs.contains("place_glyphs"_L1) ? placedFontsOf(element, true) : QStringList();
+        !fonts.isEmpty()) {
+        const QString value = attrs.value("place_glyphs"_L1);
+        const QStringList pens = value.section(u';', 1).split(", "_L1);
+        out << ipad << "{\n";
+        out << ipad << "    static const int16_t pens[] = {";
+        for (qsizetype i = 0; i < pens.size(); ++i)
+            out << (i % 16 == 0 ? QString("\n"_L1 + ipad + "        "_L1) : u" "_s) << pens.at(i) << ",";
+        out << "\n" << ipad << "    };\n";
+        out << ipad << "    static " << sourceBaseName << "_placed_font_t * const fonts[] = { " << fonts.join(", "_L1) << " };\n";
+        out << ipad << "    static const " << sourceBaseName << "_placed_text_t placed = { pens, "
+            << pens.size() / 2 << ", fonts, " << fonts.size() << " };\n";
+        out << ipad << "    " << sourceBaseName << "_place_glyphs(" << var << ", &placed, " << value.section(u';', 0, 0) << ");\n";
+        out << ipad << "}\n";
+    }
 
     // The marker of a list item in wrapped or centered text (outputTextParts)
     if (attrs.contains("place_marker"_L1))
@@ -8663,6 +9088,17 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
     // private text API) and places the glyphs with float math
     if (usesWarpText)
         out << "#include \"lvgl_private.h\"\n#include <math.h>\n";
+    // The fonts of the placed texts (placeGlyphs), their shadows' too. The
+    // placed glyphs are drawn from the text's UTF-8 (lv_text_encoded_next).
+    const std::function<void(const Element &)> collectPlacedFonts = [&](const Element &element) {
+        if (element.attributes.contains("place_glyphs"_L1))
+            placedFontsOf(element);
+        for (const Element &child : element.children)
+            collectPlacedFonts(child);
+    };
+    collectPlacedFonts(root);
+    if (!placedFonts.isEmpty() && !usesWarpText)
+        out << "#include \"lvgl_private.h\"\n";
     out << "\n";
     out << "const int32_t " << baseName << "_width = " << targetSize.width() << ";\n";
     out << "const int32_t " << baseName << "_height = " << targetSize.height() << ";\n";
@@ -8803,6 +9239,242 @@ static const lv_font_t * )" << n << R"(_shifted_font()" << n << R"(_shifted_font
     shifted->shift = shift;
     shifted->right = right;
     return &shifted->font;
+}
+)";
+    }
+    if (!placedFonts.isEmpty()) {
+        const QString n = baseName;
+        out << R"(
+/* Glyph placement. TinyTTF puts every glyph on a whole pixel and rounds its
+ * advance to one, Photoshop keeps the fractions of the advances. A placed text
+ * ()" << n << R"(_place_glyphs) is therefore drawn glyph by glyph where the
+ * exporter computed its pens, to a quarter pixel: its font file is loaded once
+ * more at 4 times the size ()" << n << R"(_placed_face), and a placed font
+ * draws the glyphs of that face reduced to a quarter, `phase` quarter pixels
+ * to the right, their coverage in 16 levels and through the table `ink` (NULL:
+ * as it is).
+ * The face keeps its glyphs at 4 times the size in TinyTTF's cache: 16 times
+ * the memory of the glyphs drawn. */
+typedef struct {
+    lv_font_t font;
+    const lv_font_t * face;
+    const uint8_t * ink;
+    int32_t phase;
+} )" << n << R"(_placed_font_t;
+
+typedef struct {
+    const int16_t * pens;   /* per code point of the text: x in quarter pixels and
+                             * the base line's y, from the object's top left */
+    uint32_t count;
+    )" << n << R"(_placed_font_t * const * fonts; /* of a label, or of each span: 4 phases */
+    uint32_t font_count;
+} )" << n << R"(_placed_text_t;
+
+static const lv_font_t * )" << n << R"(_placed_face(const char * path, int32_t size)
+{
+#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT
+    return lv_tiny_ttf_create_file_ex(path, size, LV_FONT_KERNING_NONE, LV_TINY_TTF_CACHE_GLYPH_CNT);
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(size);
+    return NULL;
+#endif
+}
+
+static int32_t )" << n << R"(_quarter(int32_t v)
+{
+    return v >= 0 ? v / 4 : -((3 - v) / 4);
+}
+
+static bool )" << n << R"(_placed_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * dsc,
+                                 uint32_t letter, uint32_t letter_next)
+{
+    const )" << n << R"(_placed_font_t * placed = (const )" << n << R"(_placed_font_t *)font;
+    LV_UNUSED(letter_next);
+    if (!placed->face->get_glyph_dsc(placed->face, dsc, letter, 0))
+        return false;
+    dsc->adv_w = (uint16_t)((dsc->adv_w + 2) / 4);
+    if (dsc->box_w == 0 || dsc->box_h == 0 || dsc->format != LV_FONT_GLYPH_FORMAT_A8) {
+        dsc->box_w = 0;
+        dsc->box_h = 0;
+        return true;
+    }
+    /* Where the face's bitmap lies from the pen on the base line, in quarter
+     * pixels to the right and down. TinyTTF's bitmap starts at the glyph's top
+     * left and is one row and one column larger than the glyph. */
+    const int32_t left = dsc->ofs_x + placed->phase;
+    const int32_t top = -dsc->ofs_y - (dsc->box_h - 1);
+    const int32_t x = )" << n << R"(_quarter(left);
+    const int32_t y = )" << n << R"(_quarter(top);
+    const int32_t w = )" << n << R"(_quarter(left + dsc->box_w + 3) - x;
+    const int32_t h = )" << n << R"(_quarter(top + dsc->box_h + 3) - y;
+    dsc->ofs_x = (int16_t)x;
+    dsc->ofs_y = (int16_t)(-(y + h));
+    dsc->box_w = (uint16_t)w;
+    dsc->box_h = (uint16_t)h;
+    /* The quarters the bitmap starts after the box's left and top, for
+     * )" << n << R"(_placed_glyph_bitmap: above TinyTTF's glyph index, which is below 65536 */
+    dsc->gid.index = (dsc->gid.index & 0xFFFF) | ((uint32_t)(left - 4 * x) << 28) | ((uint32_t)(top - 4 * y) << 30);
+    return true;
+}
+
+/* Writes the glyph into `draw_buf`: the coverage of a pixel is how many of the
+ * face's 4 x 4 there are covered by half or more, 16 levels as Photoshop's text
+ * has them (an edge across the line then lies on a quarter pixel) */
+static const void * )" << n << R"(_placed_glyph_bitmap(lv_font_glyph_dsc_t * dsc, lv_draw_buf_t * draw_buf)
+{
+    const )" << n << R"(_placed_font_t * placed = (const )" << n << R"(_placed_font_t *)dsc->resolved_font;
+    if (draw_buf == NULL)
+        return NULL;
+    lv_font_glyph_dsc_t glyph = *dsc;
+    glyph.resolved_font = placed->face;
+    glyph.entry = NULL;
+    glyph.gid.index = dsc->gid.index & 0xFFFF;
+    const int32_t left = (int32_t)((dsc->gid.index >> 28) & 3);
+    const int32_t top = (int32_t)(dsc->gid.index >> 30);
+    const lv_draw_buf_t * bitmap = (const lv_draw_buf_t *)placed->face->get_glyph_bitmap(&glyph, draw_buf);
+    if (bitmap == NULL)
+        return NULL;
+    const int32_t in_w = (int32_t)bitmap->header.w;
+    const int32_t in_h = (int32_t)bitmap->header.h;
+    for (int32_t y = 0; y < dsc->box_h; ++y) {
+        uint8_t * out = draw_buf->data + (uint32_t)y * draw_buf->header.stride;
+        for (int32_t x = 0; x < dsc->box_w; ++x) {
+            uint32_t sum = 0;
+            for (int32_t v = 0; v < 4; ++v) {
+                const int32_t in_y = 4 * y + v - top;
+                if (in_y < 0 || in_y >= in_h)
+                    continue;
+                const uint8_t * in = bitmap->data + (uint32_t)in_y * bitmap->header.stride;
+                for (int32_t u = 0; u < 4; ++u) {
+                    const int32_t in_x = 4 * x + u - left;
+                    if (in_x >= 0 && in_x < in_w && in[in_x] >= 128)
+                        ++sum;
+                }
+            }
+            const uint32_t coverage = (sum * 255 + 8) >> 4;
+            out[x] = placed->ink != NULL ? placed->ink[coverage] : (uint8_t)coverage;
+        }
+    }
+    if (placed->face->release_glyph != NULL && glyph.entry != NULL)
+        placed->face->release_glyph(placed->face, &glyph);
+    lv_draw_buf_flush_cache(draw_buf, NULL);
+    return draw_buf;
+}
+
+/* The 4 phases of a placed font; without the face (no TinyTTF, or the file
+ * cannot be read) they draw nothing and the texts are not placed */
+static void )" << n << R"(_placed_font()" << n << R"(_placed_font_t * placed, const lv_font_t * face, const uint8_t * ink)
+{
+    for (int32_t phase = 0; phase < 4; ++phase) {
+        placed[phase].face = face;
+        placed[phase].ink = ink;
+        placed[phase].phase = phase;
+        if (face == NULL)
+            continue;
+        placed[phase].font = *face;
+        placed[phase].font.get_glyph_dsc = )" << n << R"(_placed_glyph_dsc;
+        placed[phase].font.get_glyph_bitmap = )" << n << R"(_placed_glyph_bitmap;
+        placed[phase].font.release_glyph = NULL; /* nothing of the face is kept */
+        placed[phase].font.static_bitmap = 0;
+        placed[phase].font.kerning = LV_FONT_KERNING_NONE;
+        placed[phase].font.fallback = NULL;
+        placed[phase].font.line_height = face->line_height / 4;
+        placed[phase].font.base_line = face->base_line / 4;
+    }
+}
+
+/* The text of run `run` of a placed text: a label's, or a span's */
+static const char * )" << n << R"(_placed_run(lv_obj_t * obj, uint32_t run)
+{
+#if LV_USE_SPAN
+    if (lv_obj_check_type(obj, &lv_spangroup_class)) {
+        lv_span_t * span = lv_spangroup_get_child(obj, (int32_t)run);
+        return span != NULL ? lv_span_get_text(span) : NULL;
+    }
+#endif
+    return run == 0 ? lv_label_get_text(obj) : NULL;
+}
+
+/* Draws the glyphs of a placed text at their pens, instead of the label or
+ * span group itself. The color and the opacity are the styles' at the time. */
+static void )" << n << R"(_placed_draw_cb(lv_event_t * e)
+{
+    const )" << n << R"(_placed_text_t * placed = (const )" << n << R"(_placed_text_t *)lv_event_get_user_data(e);
+    lv_obj_t * obj = lv_event_get_current_target_obj(e);
+    lv_layer_t * layer = lv_event_get_layer(e);
+    /* The pens are those of the exported text: any other one LVGL draws itself */
+    uint32_t count = 0;
+    for (uint32_t run = 0; run < placed->font_count; ++run) {
+        const char * text = )" << n << R"(_placed_run(obj, run);
+        if (text == NULL)
+            return;
+        count += lv_text_get_encoded_length(text);
+    }
+    if (count != placed->count || )" << n << R"(_placed_run(obj, placed->font_count) != NULL)
+        return;
+    lv_event_stop_processing(e);
+
+    lv_draw_label_dsc_t dsc;
+    lv_draw_label_dsc_init(&dsc);
+    lv_obj_init_draw_label_dsc(obj, LV_PART_MAIN, &dsc);
+    dsc.letter_space = 0;
+    dsc.line_space = 0;
+    dsc.decor = LV_TEXT_DECOR_NONE;
+    dsc.align = LV_TEXT_ALIGN_LEFT;
+    const lv_color_t color = dsc.color;
+    const lv_opa_t opa = dsc.opa;
+    lv_area_t coords;
+    lv_obj_get_coords(obj, &coords);
+    uint32_t n = 0;
+    for (uint32_t run = 0; run < placed->font_count; ++run) {
+        const char * text = )" << n << R"(_placed_run(obj, run);
+        dsc.color = color;
+        dsc.opa = opa;
+#if LV_USE_SPAN
+        if (lv_obj_check_type(obj, &lv_spangroup_class)) {
+            /* A span's own color and text opacity come before the group's */
+            const lv_style_t * style = lv_span_get_style(lv_spangroup_get_child(obj, (int32_t)run));
+            lv_style_value_t value;
+            if (lv_style_get_prop(style, LV_STYLE_TEXT_COLOR, &value) == LV_STYLE_RES_FOUND)
+                dsc.color = value.color;
+            if (lv_style_get_prop(style, LV_STYLE_TEXT_OPA, &value) == LV_STYLE_RES_FOUND) {
+                const lv_opa_t obj_opa = lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN);
+                dsc.opa = obj_opa < LV_OPA_MAX ? LV_OPA_MIX2((lv_opa_t)value.num, obj_opa) : (lv_opa_t)value.num;
+            }
+        }
+#endif
+        uint32_t i = 0;
+        while (text[i] != '\0') {
+            const uint32_t letter = lv_text_encoded_next(text, &i);
+            const int32_t x = placed->pens[2 * n];
+            const int32_t y = placed->pens[2 * n + 1];
+            ++n;
+            if (letter <= ' ')
+                continue;
+            const lv_font_t * font = &placed->fonts[run][x & 3].font;
+            lv_point_t point;
+            point.x = coords.x1 + (x >> 2);
+            point.y = coords.y1 + y - (font->line_height - font->base_line);
+            dsc.font = font;
+            lv_draw_character(layer, &dsc, &point, letter);
+        }
+    }
+}
+
+/* Places the glyphs of a label or span group. Where a font is missing LVGL
+ * draws the text itself, as it is styled, between the `pad` px of room the
+ * object has on both sides for the placed glyphs. */
+static void )" << n << R"(_place_glyphs(lv_obj_t * obj, const )" << n << R"(_placed_text_t * placed, int32_t pad)
+{
+    for (uint32_t run = 0; run < placed->font_count; ++run) {
+        if (placed->fonts[run][0].face == NULL) {
+            lv_obj_set_style_pad_hor(obj, pad, 0);
+            return;
+        }
+    }
+    lv_obj_add_event_cb(obj, )" << n << R"(_placed_draw_cb, (lv_event_code_t)(LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS),
+                        (void *)placed);
 }
 )";
     }
@@ -9144,6 +9816,22 @@ static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend
             << (font.slant ? "true" : "false") << ", " << font.shift << ", " << font.right << ");\n";
     }
     if (!shiftedFonts.isEmpty())
+        out << "\n";
+    for (const ExportedFont &font : std::as_const(exportedFonts)) {
+        if (std::none_of(placedFonts.cbegin(), placedFonts.cend(), [&](const PlacedFont &placed) {
+                return placed.face == font.variable; }))
+            continue;
+        out << "    static const lv_font_t * " << font.variable << "_x4;\n";
+        out << "    if (" << font.variable << "_x4 == NULL)\n";
+        out << "        " << font.variable << "_x4 = " << baseName << "_placed_face(" << baseName.toUpper()
+            << "_FONT_DIR \"" << escapeCString(font.fileName) << "\", " << font.size * 4 << ");\n";
+    }
+    for (const PlacedFont &font : std::as_const(placedFonts)) {
+        out << "    static " << baseName << "_placed_font_t " << font.variable << "[4];\n";
+        out << "    " << baseName << "_placed_font(" << font.variable << ", " << font.face << "_x4, "
+            << (font.table >= 0 ? u"%1_ink%2"_s.arg(baseName).arg(font.table) : u"NULL"_s) << ");\n";
+    }
+    if (!placedFonts.isEmpty())
         out << "\n";
 
     for (const auto &grad : std::as_const(exportedGradients))

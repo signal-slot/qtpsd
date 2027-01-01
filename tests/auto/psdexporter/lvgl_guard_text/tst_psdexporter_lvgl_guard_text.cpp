@@ -64,6 +64,9 @@ private slots:
     void allCapsSpacing();
     void dropShadow_data();
     void dropShadow();
+    void glyphPlacement_data();
+    void glyphPlacement();
+    void glyphPlacementWithoutFontFile();
 
 private:
     static void collect(const QPsdExporterTreeItemModel &model, const QModelIndex &parent,
@@ -104,24 +107,26 @@ struct Row { const char *file; double floor; double builtinFloor; };
 // (hyphenation, list_bullet_paragraph_box, list_nested,
 // list_numbered_paragraph_box, paragraph_box, paragraph_indent,
 // paragraph_spacing): their mean pixel difference is the same or smaller.
+// Plain point text draws its glyphs where Photoshop puts them, to a quarter
+// pixel (glyphPlacement below): those rows score 99.8 and more.
 // The list markers cost list_mixed_with_plain and list_numbered_nested_alpha
 // 0.29 and 0.36 points, while their mean pixel difference falls by a quarter
 // and a third. In the built-in Montserrat, whose digits are not Photoshop's,
 // they cost numbered lists up to 1.1 points.
 static const Row rows[] = {
-    {"text/align_center.psd", 97.2, 90.2}, // 97.71, 90.73 (93.11 before the text gamma)
+    {"text/align_center.psd", 99.4, 90.2}, // 99.93, 90.73 (97.71 before the glyphs were placed; 93.11 before the text gamma)
     {"text/align_justify.psd", 97.8, 96.9}, // 98.33, 97.46 (98.35 before the text gamma)
-    {"text/align_left.psd", 94.7, 88.3}, // 95.20, 88.82 (91.22 before the text gamma)
-    {"text/align_right.psd", 94.1, 90.0}, // 94.63, 90.58 (90.08 before the text gamma)
-    {"text/all_caps.psd", 92.6, 83.2}, // 93.18, 83.77 (80.48, 83.77 before the capital spacing was drawn; 92.54 before the text gamma)
-    {"text/anti_alias_crisp.psd", 98.7, 78.6}, // 99.22, 79.11 (95.21 before the text gamma)
+    {"text/align_left.psd", 99.4, 88.3}, // 99.96, 88.82 (95.20 before the glyphs were placed; 91.22 before the text gamma)
+    {"text/align_right.psd", 99.4, 90.0}, // 99.99, 90.58 (94.63 before the glyphs were placed; 90.08 before the text gamma)
+    {"text/all_caps.psd", 99.3, 83.2}, // 99.87, 83.77 (93.18 before the glyphs were placed; 80.48, 83.77 before the capital spacing was drawn; 92.54 before the text gamma)
+    {"text/anti_alias_crisp.psd", 99.3, 78.6}, // 99.87, 79.11 (99.22 before the glyphs were placed; 95.21 before the text gamma)
     {"text/anti_alias_none.psd", 99.5, 83.7}, // 100.00, 84.25 (99.91 before the text gamma)
-    {"text/anti_alias_sharp.psd", 98.8, 79.8}, // 99.33, 80.39 (93.06 before the text gamma)
-    {"text/anti_alias_smooth.psd", 98.2, 81.5}, // 98.75, 82.03 (98.46 before the text gamma)
+    {"text/anti_alias_sharp.psd", 99.3, 79.8}, // 99.84, 80.39 (99.33 before the glyphs were placed; 93.06 before the text gamma)
+    {"text/anti_alias_smooth.psd", 99.3, 81.5}, // 99.82, 82.03 (98.75 before the glyphs were placed; 98.46 before the text gamma)
     {"text/anti_alias_strong.psd", 97.3, 80.2}, // 97.83, 80.70 (97.33 before the text gamma)
     {"text/baseline_shift.psd", 99.1, 76.6}, // 99.64, 77.13 (79.64, 72.59 before the shift was drawn; 96.97 before the text gamma)
     {"text/bold.psd", 99.1, 69.9}, // 99.64, 70.49 (86.55, 70.92 before the faux bold letter space; 97.15 before the text gamma)
-    {"text/drop_shadow.psd", 99.4, 98.6}, // 99.97, 99.11
+    {"text/drop_shadow.psd", 99.5, 98.6}, // 100.00, 99.11 (99.97 before the glyphs were placed)
     {"text/emoji.psd", 39.5, 39.8}, // 40.03, 40.34 (Montserrat 40.44 before the spaces between the runs were kept)
     {"text/faux_bold.psd", 97.8, 79.1}, // 98.35, 79.67 (81.20, 78.34 before the faux bold letter space; 96.06 before the text gamma)
     {"text/faux_italic.psd", 98.3, 86.4}, // 98.80, 86.90 (88.80 before the text gamma and the slant)
@@ -130,8 +135,8 @@ static const Row rows[] = {
     {"text/indent_lr.psd", 97.6, 97.5}, // 98.12, 98.09 (98.17 before the text gamma)
     {"text/italic.psd", 99.2, 80.8}, // 99.73, 81.31 (89.99 before the text gamma and the slant)
     {"text/justify_all.psd", 98.1, 97.1}, // 98.52, 97.64 (98.60 before the text gamma)
-    {"text/large_font.psd", 99.2, 56.1}, // 99.77, 56.64 (98.24 before the text gamma)
-    {"text/leading.psd", 98.2, 91.9}, // 98.79, 92.45 (94.81 before the text gamma)
+    {"text/large_font.psd", 99.3, 56.1}, // 99.89, 56.64 (99.77 before the glyphs were placed; 98.24 before the text gamma)
+    {"text/leading.psd", 99.3, 91.9}, // 99.89, 92.45 (98.79 before the glyphs were placed; 94.81 before the text gamma)
     {"text/list_alpha_lower.psd", 97.1, 93.6}, // 97.61, 94.17 (96.92, 93.59 before the list markers were drawn; 90.87, 91.47 before the list indent was drawn; Montserrat 89.64 before the list lines were kept apart; 93.32 before the text gamma)
     {"text/list_alpha_upper.psd", 97.7, 93.5}, // 98.27, 94.04 (96.99, 93.44 before the list markers were drawn; 92.14, 92.17 before the list indent was drawn; Montserrat 89.50 before the list lines were kept apart; 93.13 before the text gamma)
     {"text/list_bullet.psd", 98.3, 93.2}, // 98.84, 93.70 (98.08, 93.15 before the list markers were drawn; 92.03, 91.81 before the list indent was drawn; Montserrat 89.54 before the list lines were kept apart; 94.00 before the text gamma)
@@ -153,29 +158,29 @@ static const Row rows[] = {
     {"text/list_roman_upper.psd", 96.5, 93.6}, // 97.05, 94.12 (94.04, 91.56 before the list markers were drawn; 90.31, 91.46 before the list indent was drawn; Montserrat 88.87 before the list lines were kept apart; 90.49 before the text gamma)
     {"text/list_two_layers.psd", 97.8, 92.6}, // 98.35, 93.17 (97.36, 93.39 before the list markers were drawn; 92.13, 92.20 before the list indent was drawn; Montserrat 91.18 before the list lines were kept apart; 94.57 before the text gamma)
     {"text/long_content.psd", 98.0, 98.1}, // 98.54, 98.68 (98.43 before the text gamma)
-    {"text/mixed_fonts.psd", 97.3, 89.1}, // 97.80, 89.69 (93.83 before the text gamma)
-    {"text/mixed_styles.psd", 96.2, 91.5}, // 96.74, 92.02 (93.82 before the text gamma)
-    {"text/multiline.psd", 98.2, 91.8}, // 98.72, 92.32 (95.34 before the text gamma)
-    {"text/multiple_text_layers.psd", 97.9, 91.9}, // 98.48, 92.49 (96.07 before the text gamma)
+    {"text/mixed_fonts.psd", 99.3, 89.1}, // 99.88, 89.69 (97.80 before the glyphs were placed; 93.83 before the text gamma)
+    {"text/mixed_styles.psd", 99.3, 91.5}, // 99.85, 92.02 (96.74 before the glyphs were placed; 93.82 before the text gamma)
+    {"text/multiline.psd", 99.4, 91.8}, // 99.91, 92.32 (98.72 before the glyphs were placed; 95.34 before the text gamma)
+    {"text/multiple_text_layers.psd", 99.3, 91.9}, // 99.89, 92.49 (98.48 before the glyphs were placed; 96.07 before the text gamma)
     {"text/nobreak.psd", 99.5, 99.5}, // 100.00, 100.00
     {"text/on_shape.psd", 99.5, 99.1}, // 100.00, 99.61
     {"text/paragraph_box.psd", 96.6, 97.3}, // 97.13, 97.81 (97.79 before the text gamma)
     {"text/paragraph_indent.psd", 96.2, 97.5}, // 96.71, 98.09 (97.17 before the text gamma)
     {"text/paragraph_spacing.psd", 96.1, 97.6}, // 96.64, 98.13 (97.38 before the text gamma)
-    {"text/positioned.psd", 96.0, 91.7}, // 96.57, 92.29 (95.48 before the text gamma)
+    {"text/positioned.psd", 99.3, 91.7}, // 99.86, 92.29 (96.57 before the glyphs were placed; 95.48 before the text gamma)
     {"text/rasterized.psd", 99.5, 99.5}, // 100.00, 100.00
     {"text/rotated.psd", 98.2, 85.3}, // 98.77, 85.84 (98.59 before the text gamma)
-    {"text/single_text_layer.psd", 98.4, 92.9}, // 98.96, 93.47 (97.09 before the text gamma)
+    {"text/single_text_layer.psd", 99.3, 92.9}, // 99.82, 93.47 (98.96 before the glyphs were placed; 97.09 before the text gamma)
     {"text/small_caps.psd", 84.6, 81.2}, // 85.10, 81.71 (79.04, 80.42 before the small caps were drawn; 83.44 before the text gamma)
-    {"text/small_font.psd", 96.6, 97.9}, // 97.14, 98.41 (97.18 before the text gamma)
+    {"text/small_font.psd", 99.4, 97.9}, // 99.92, 98.41 (97.14 before the glyphs were placed; 97.18 before the text gamma)
     {"text/strikethrough.psd", 98.2, 85.8}, // 98.71, 86.35 (97.69 before the text gamma)
-    {"text/tracking.psd", 99.2, 76.3}, // 99.74, 76.81 (97.79 before the text gamma)
+    {"text/tracking.psd", 99.3, 76.3}, // 99.86, 76.81 (99.74 before the glyphs were placed; 97.79 before the text gamma)
     {"text/underline.psd", 98.9, 78.2}, // 99.44, 78.75 (96.10 before the text gamma)
     {"text/vertical.psd", 91.3, 88.5}, // 91.81, 89.02 (89.89 before the text gamma)
     {"text/vertical_scale.psd", 99.1, 77.5}, // 99.62, 78.08 (98.93 before the text gamma)
-    {"text/white_on_black.psd", 99.4, 98.1}, // 99.99, 98.68 (99.89 before the text gamma)
+    {"text/white_on_black.psd", 99.5, 98.1}, // 100.00, 98.68 (99.99 before the glyphs were placed; 99.89 before the text gamma)
     {"text/with_color.psd", 99.5, 98.9}, // 100.00, 99.42
-    {"text/with_effect.psd", 99.4, 82.3}, // 99.89, 82.82 (79.52, 68.70 before the drop shadow was drawn; 99.92 before the text gamma)
+    {"text/with_effect.psd", 99.4, 82.3}, // 99.93, 82.82 (99.89 before the glyphs were placed; 79.52, 68.70 before the drop shadow was drawn; 99.92 before the text gamma)
 };
 
 void tst_LvglGuardText::initTestCase()
@@ -1250,6 +1255,88 @@ void tst_LvglGuardText::dropShadow()
     QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(parent)), layer.contains(u"opacity"_s));
     QVERIFY2(!code.contains(u"lv_obj_set_style_opa("_s), qPrintable(code));
     QCOMPARE(code.contains(u"s_probe = %1;"_s.arg(parent)), layer.contains(u"id"_s));
+}
+
+// Plain point text with its own font file: every glyph is drawn at the pen
+// the exporter computed from the font's fractional advances, so the line ends
+// where Photoshop's does, whatever its alignment. TinyTTF alone rounds every
+// advance to a whole pixel and the line's end drifts (align_left scored 95.20,
+// align_right 94.63, all_caps 93.18 that way). The rows' floors hold the
+// scores; here the ink of the render has to lie where the composite's does.
+void tst_LvglGuardText::glyphPlacement_data()
+{
+    QTest::addColumn<QString>("file");
+    for (const char *name : { "align_left", "align_center", "align_right", "all_caps", "positioned", "small_font",
+                              "multiline", "mixed_styles" })
+        QTest::newRow(name) << u"text/%1.psd"_s.arg(QLatin1StringView(name));
+}
+
+void tst_LvglGuardText::glyphPlacement()
+{
+    QFETCH(QString, file);
+    const QString psd = m_zoo + u"/"_s + file;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(skip));
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Score s = LvglCapture::score(psd, tmp.path(), m_root);
+    QVERIFY2(s.exported, qPrintable(s.log));
+    QVERIFY2(s.rendered, qPrintable(s.log.right(2000)));
+    if (s.exportInfo.fonts.isEmpty())
+        QSKIP("the host has no file of the font: drawn with Montserrat");
+    const QString code = source(tmp.path() + u"/export"_s);
+    QVERIFY2(code.contains(u"main_screen_place_glyphs(obj_"_s), qPrintable(code));
+
+    const QString truth = tmp.path() + u"/truth.png"_s;
+    QVERIFY(LvglCapture::decodeImageData(psd).save(truth));
+    const QRect expected = ink(truth);
+    const QRect drawn = ink(tmp.path() + u"/render.png"_s);
+    QVERIFY(!expected.isEmpty());
+    const auto text = [](const QRect &r) {
+        return u"%1,%2 %3x%4"_s.arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+    };
+    QVERIFY2(qAbs(drawn.left() - expected.left()) <= 1 && qAbs(drawn.right() - expected.right()) <= 1
+                 && qAbs(drawn.top() - expected.top()) <= 1 && qAbs(drawn.bottom() - expected.bottom()) <= 1,
+             qPrintable(u"%1: ink at %2, Photoshop's at %3"_s.arg(file, text(drawn), text(expected))));
+    QVERIFY2(s.score >= 99.3, qPrintable(u"%1: %2"_s.arg(file).arg(s.score)));
+}
+
+// Where the font file cannot be read at run time, the 4x face is missing too:
+// LVGL then draws the label itself with the built-in font, as it is styled, in
+// the place of the text
+void tst_LvglGuardText::glyphPlacementWithoutFontFile()
+{
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(skip));
+    const QString psd = m_zoo + u"/text/align_center.psd"_s;
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, tmp.path());
+    QVERIFY2(e.ok, qPrintable(e.error));
+    if (e.fonts.isEmpty())
+        QSKIP("the host has no file of the font");
+    QVERIFY(source(tmp.path()).contains(u"main_screen_place_glyphs(obj_"_s));
+    QVERIFY(QDir(tmp.path() + u"/fonts"_s).removeRecursively());
+    const QString png = tmp.path() + u"/render.png"_s;
+    const LvglCapture::Render r = LvglCapture::render(tmp.path(), png, m_root);
+    QVERIFY2(r.ok, qPrintable(r.log.right(2000)));
+    const QString truth = tmp.path() + u"/truth.png"_s;
+    QVERIFY(LvglCapture::decodeImageData(psd).save(truth));
+    const QRect expected = ink(truth);
+    const QRect drawn = ink(png);
+    QVERIFY(!drawn.isEmpty());
+    // Montserrat is wider than the text's font; the line stays centered and
+    // on its base line
+    QVERIFY2(qAbs(drawn.center().x() - expected.center().x()) <= 3,
+             qPrintable(u"%1 for %2"_s.arg(drawn.center().x()).arg(expected.center().x())));
+    QVERIFY2(qAbs(drawn.bottom() - expected.bottom()) <= 3,
+             qPrintable(u"%1 for %2"_s.arg(drawn.bottom()).arg(expected.bottom())));
+    const double score = LvglCapture::compareImages(QImage(truth), QImage(png));
+    QVERIFY2(score >= 89.5, qPrintable(QString::number(score))); // 90.06; 90.16 before the glyphs were placed
 }
 
 QTEST_MAIN(tst_LvglGuardText)
