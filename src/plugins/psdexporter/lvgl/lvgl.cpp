@@ -1580,7 +1580,12 @@ private:
         bool slantMatches = false;  // the file has the slant asked for
         // hhea ascender, descender, lineGap and head unitsPerEm
         int ascent = 0, descent = 0, lineGap = 0, unitsPerEm = 0;
-        bool isValid() const { return !path.isEmpty(); }
+        // A color bitmap font (CBDT), which TinyTTF cannot draw but LVGL's
+        // FreeType can (emojiFont): the pixel size of its first strike; the
+        // ascent and descent are the strike's, in its pixels
+        int strike = 0;
+        bool isColor() const { return !path.isEmpty() && strike > 0; }
+        bool isValid() const { return !path.isEmpty() && strike == 0; }
         FontMetrics metrics(int pixelSize) const;
     };
     mutable QHash<QString, TtfFace> ttfFaces; // by family, weight and slant; per export
@@ -1599,6 +1604,24 @@ private:
         FontMetrics metrics;
     };
     RunFont runFont(const QPsdTextLayerItem::Run &run) const;
+    bool copyFontFile(const TtfFace &face) const;
+    // Color emoji (see emojiFont): a font of the strike of a color bitmap
+    // font, scaled to the run's size; the style_text_font value
+    // "emoji <variable>"
+    struct EmojiFont {
+        QString variable;   // C variable of the lv_font_t pointer
+        QString fileName;   // below fonts/
+        int strike = 0;     // px
+        int size = 0;       // px
+        int up = 0;         // px the glyphs are drawn higher
+        FontMetrics metrics;
+    };
+    mutable QList<EmojiFont> emojiFonts;
+    mutable QSet<QString> emojiFiles; // copied to fonts/ by this export
+    bool emojiDrawn(const QPsdTextLayerItem *text, const QPsdTextLayerItem::Run &run) const;
+    FontMetrics emojiExtent(const QPsdTextLayerItem::Run &run) const;
+    QString emojiFont(const QPsdTextLayerItem::Run &run, int up, const FontMetrics &metrics) const;
+    void saveEmojiFontHelper(QTextStream &out, const QString &baseName) const;
     // A run's font as Photoshop draws it: a wrapper lv_font_t around base (a
     // fontExpression value) that passes the glyphs' coverage through a table
     // (glyphTable), slants them (faux italic) and draws them shift px higher
@@ -1651,6 +1674,8 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     gradientCounter = 0;
     ttfFaces.clear();
     exportedFonts.clear();
+    emojiFonts.clear();
+    emojiFiles.clear();
     usesVector = false;
     usesWarpText = false;
     usesPlaceMarker = false;
@@ -3869,6 +3894,23 @@ static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs, bool ow
     return false;
 }
 
+// Whether a code point makes one glyph with its neighbors: the joiner, skin
+// tones, regional indicators (flags), the keycap and the tags of subdivision flags
+static bool lvglJoinsEmoji(char32_t c)
+{
+    return c == 0x200D || c == 0x20E3 || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0x1F1E6 && c <= 0x1F1FF)
+        || (c >= 0xE0020 && c <= 0xE007F);
+}
+
+// Whether a font's PostScript name is that of the regular face of family
+static bool lvglIsFontOfFamily(const QString &postScriptName, const QString &family)
+{
+    QString name = postScriptName;
+    if (name.endsWith("-Regular"_L1, Qt::CaseInsensitive))
+        name.chop(8);
+    return !name.isEmpty() && name.compare(QString(family).remove(u' '), Qt::CaseInsensitive) == 0;
+}
+
 // lv_label draws one font, one color, one letter space and one text
 // decoration with a built-in Montserrat (even sizes 8..48 px) and LVGL's
 // 4 bpp anti-aliasing; an lv_spangroup draws those per run. Every other text
@@ -3915,17 +3957,18 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text, 
         const qreal size = run.font.pointSizeF();
         const int whole = qRound(size);
         const TtfFace face = whole > 0 ? ttfFace(run.font) : TtfFace {};
+        const bool colorEmoji = emojiDrawn(text, run);
         // Without a file, only the built-in Montserrat fonts are there; any
         // other family is drawn with Montserrat. The PSD's own font name
         // counts too, for hosts where Montserrat is not installed.
-        if (!face.isValid()
+        if (!face.isValid() && !(colorEmoji && lvglIsFontOfFamily(run.originalFontName, run.font.family()))
             && run.font.family().compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
             && run.originalFontName.compare("Montserrat"_L1, Qt::CaseInsensitive) != 0
             && !run.originalFontName.startsWith("Montserrat-"_L1, Qt::CaseInsensitive)) {
             omit(u"font family %1"_s.arg(run.originalFontName.isEmpty() ? run.font.family() : run.originalFontName));
         }
         if (qAbs(size - whole) > 0.001
-            || (!face.isValid() && (whole % 2 != 0 || whole < 8 || whole > maxMontserratSize)))
+            || (!face.isValid() && !colorEmoji && (whole % 2 != 0 || whole < 8 || whole > maxMontserratSize)))
             omit(u"font size %1"_s.arg(size));
         if (run.font.bold() && !(face.isValid() && face.weightMatches))
             omit(u"font weight bold"_s);
@@ -3964,7 +4007,9 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text, 
                    return marker.drawn && &runs.at(marker.run) == &run; }))
             omit(u"list marker"_s);
         for (const char32_t c : run.text.toUcs4()) {
-            if (isEmoji(c)) {
+            // LVGL draws the code points one by one: the parts of a sequence
+            // (joined emoji, skin tones, flags, keycaps) stand side by side
+            if (colorEmoji ? lvglJoinsEmoji(c) : isEmoji(c)) {
                 omit(u"color emoji glyphs"_s);
                 break;
             }
@@ -4446,9 +4491,10 @@ bool QPsdExporterLvglPlugin::outputTextParts(const QModelIndex &textIndex, const
 bool QPsdExporterLvglPlugin::runsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs) const
 {
     // Runs drawn from different font files (runFont) need a span each, too
+    // as do color emoji (emojiFont), for which only the group makes room
     return lvglRunsNeedSpans(runs, ttfFace(runs.first().font).isValid())
         || std::any_of(runs.cbegin(), runs.cend(), [&](const QPsdTextLayerItem::Run &run) {
-               return ttfFace(run.font).path != ttfFace(runs.first().font).path;
+               return ttfFace(run.font).isColor() || ttfFace(run.font).path != ttfFace(runs.first().font).path;
            });
 }
 
@@ -4653,7 +4699,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
 
     // Lines as LVGL lays them out: each line is as high as the tallest font
     // of the spans on it, and its baseline is that font's
-    struct Line { int lineHeight = 0; int baselineFromTop = 0; };
+    // (ownFont: drawn by TinyTTF)
+    struct Line { int lineHeight = 0; int baselineFromTop = 0; bool ownFont = false; };
     QList<Line> lines(1);
     // The spans: a run's piece, or for Small Caps (lvglSmallCapsDrawn) its
     // lower-case letters as capitals at lvglSmallCapsRatio of the size and
@@ -4688,12 +4735,19 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
     int shiftUp = 0;
     int shiftDown = 0;
     const bool shiftDrawn = text->orientation() != Qt::Vertical;
+    // The spans of color emoji get their font when the lines are known
+    struct EmojiSpan { qsizetype child; qsizetype line; qsizetype lineCount; QPsdTextLayerItem::Run run; int shift; };
+    QList<EmojiSpan> emojiSpans;
     for (const SpanPiece &spanPiece : std::as_const(spanPieces)) {
         const QString &piece = spanPiece.text;
         const auto &run = spanPiece.run;
         const RunFont spanFont = runFont(run);
         const auto metrics = spanFont.metrics;
         const QStringList segments = piece.split(u'\n');
+        const bool emoji = emojiDrawn(text, run);
+        if (emoji)
+            emojiSpans.append({ element->children.size(), lines.size() - 1, segments.size(), run,
+                                shiftDrawn ? lvglBaselineShift(run) : 0 });
         for (qsizetype s = 0; s < segments.size(); ++s) {
             if (s > 0)
                 lines.append(Line {});
@@ -4703,7 +4757,8 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
                 continue;
             Line &line = lines.last();
             if (metrics.lineHeight > line.lineHeight)
-                line = { metrics.lineHeight, metrics.lineHeight - metrics.baseLine };
+                line = { metrics.lineHeight, metrics.lineHeight - metrics.baseLine,
+                         spanFont.value.startsWith("ttf "_L1) };
         }
 
         Element span;
@@ -4717,8 +4772,9 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
         if (run.color.alpha() < 255)
             span.attributes.insert("style_text_opa", QString::number(qRound(textAlpha * run.color.alpha())));
         const int shift = shiftDrawn ? lvglBaselineShift(run) : 0;
-        span.attributes.insert("style_text_font", shiftedFont(spanFont.value, shift, run.fauxItalic,
-                                                              glyphTable(text, run, spanFont, color, backdrop)));
+        if (!emoji)
+            span.attributes.insert("style_text_font", shiftedFont(spanFont.value, shift, run.fauxItalic,
+                                                                  glyphTable(text, run, spanFont, color, backdrop)));
         shiftUp = qMax(shiftUp, shift);
         shiftDown = qMax(shiftDown, -shift);
         if (const int ls = lvglRunLetterSpace(run, ttfFace(run.font).isValid()); ls != 0)
@@ -4738,6 +4794,37 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
         if (line.lineHeight == 0)
             line = { groupMetrics.lineHeight, groupMetrics.lineHeight - groupMetrics.baseLine };
     }
+    for (const EmojiSpan &emoji : std::as_const(emojiSpans)) {
+        // The base line of a font file's line is the one TinyTTF's glyphs
+        // stand on, one pixel above LVGL's (TtfFace::metrics)
+        const int up = lines.at(emoji.line).ownFont ? 1 : 0;
+        // LVGL clips the group to its lines. Where they do not hold the
+        // emoji, the emoji's font is given a line that does and that, as
+        // the highest, is the line's; else it has the built-in font's.
+        const FontMetrics extent = emojiExtent(emoji.run);
+        const int emojiAbove = extent.lineHeight - extent.baseLine + emoji.shift + up;
+        const int emojiBelow = extent.baseLine - emoji.shift - up;
+        int above = 0;
+        int below = 0;
+        bool fits = true;
+        for (qsizetype i = emoji.line; i < emoji.line + emoji.lineCount && i < lines.size(); ++i) {
+            const int lineAbove = lines.at(i).baselineFromTop + up;
+            const int lineBelow = lines.at(i).lineHeight - lineAbove;
+            fits = fits && emojiAbove <= lineAbove && emojiBelow <= lineBelow;
+            above = qMax(above, lineAbove);
+            below = qMax(below, lineBelow);
+        }
+        FontMetrics metrics = runFont(emoji.run).metrics;
+        if (!fits) {
+            above = qMax(above, emojiAbove);
+            below = qMax(below, emojiBelow);
+            metrics = { above + below, below };
+            for (qsizetype i = emoji.line; i < emoji.line + emoji.lineCount && i < lines.size(); ++i)
+                lines[i] = { above + below, above - up, up > 0 };
+        }
+        element->children[emoji.child].attributes.insert("style_text_font",
+            shiftedFont(emojiFont(emoji.run, up, metrics), emoji.shift, false, -1));
+    }
 
     // Explicit leading, or Photoshop's auto leading (autoLeading × size),
     // maps to the space added to Montserrat's line height
@@ -4745,7 +4832,7 @@ void QPsdExporterLvglPlugin::outputTextSpans(const QModelIndex &textIndex, const
     const qreal leading = firstRun.lineHeight > 0 ? firstRun.lineHeight
                           : firstRun.autoLeading * firstRun.font.pointSizeF();
     if (leading > 0 && (lines.size() > 1 || text->textType() == QPsdTextLayerItem::TextType::ParagraphText)) {
-        lineSpace = qRound(leading) - groupMetrics.lineHeight;
+        lineSpace = qRound(leading) - (emojiSpans.isEmpty() ? groupMetrics.lineHeight : lines.first().lineHeight);
         if (lineSpace != 0)
             element->attributes.insert("style_text_line_space", QString::number(lineSpace));
     }
@@ -7245,6 +7332,9 @@ QString QPsdExporterLvglPlugin::fontExpression(const QString &fontValue)
     // "ttf <variable>": a font loaded by TinyTTF (runFont, saveSource)
     if (parts.size() == 2 && parts.at(0) == "ttf"_L1)
         return parts.at(1);
+    // "emoji <variable>": a color bitmap font (emojiFont)
+    if (parts.size() == 2 && parts.at(0) == "emoji"_L1)
+        return parts.at(1);
     // "shifted <variable>": a wrapped font (shiftedFont)
     if (parts.size() == 2 && parts.at(0) == "shifted"_L1)
         return parts.at(1);
@@ -7334,21 +7424,34 @@ QPsdExporterLvglPlugin::TtfFace QPsdExporterLvglPlugin::ttfFace(const QFont &fon
         return face;
     const int tables = qFromBigEndian<quint16>(directory.constData() + 4);
     const QByteArray records = f.read(16 * tables);
-    QByteArray hhea, head;
+    QByteArray hhea, head, cblc;
     QByteArrayList tags;
     for (int i = 0; i + 1 <= records.size() / 16; ++i) {
         const char *record = records.constData() + 16 * i;
         const QByteArray tag(record, 4);
         tags.append(tag);
-        if (tag != "hhea" && tag != "head")
+        if (tag != "hhea" && tag != "head" && tag != "CBLC")
             continue;
         if (!f.seek(qFromBigEndian<quint32>(record + 8)))
             return face;
-        (tag == "hhea" ? hhea : head) = f.read(20);
+        if (tag == "CBLC")
+            cblc = f.read(8 + 48); // the header and the first strike's record
+        else
+            (tag == "hhea" ? hhea : head) = f.read(20);
     }
     // What stbtt_InitFont() needs: glyph outlines (TrueType or CFF), not
     // the bitmaps of a color emoji font
     const bool outlines = (tags.contains("glyf") && tags.contains("loca")) || tags.contains("CFF ");
+    // Those are for FreeType (isColor), which LVGL lets select the first strike
+    if (!outlines && tags.contains("CBDT") && tags.contains("cmap") && cblc.size() == 8 + 48
+        && uchar(cblc.at(8 + 45)) > 0) {
+        face.ascent = qint8(cblc.at(8 + 16));
+        face.descent = qint8(cblc.at(8 + 17));
+        face.strike = uchar(cblc.at(8 + 45)); // ppemY
+        face.fileName = file.fileName();
+        face.path = file.absoluteFilePath();
+        return face;
+    }
     if (!outlines || !tags.contains("cmap") || !tags.contains("hmtx") || hhea.size() < 10 || head.size() < 20)
         return face;
     const int unitsPerEm = qFromBigEndian<quint16>(head.constData() + 18);
@@ -7385,14 +7488,8 @@ QPsdExporterLvglPlugin::RunFont QPsdExporterLvglPlugin::runFont(const QPsdTextLa
     const bool copied = std::any_of(exportedFonts.cbegin(), exportedFonts.cend(), [&](const ExportedFont &font) {
         return font.fileName == face.fileName;
     });
-    if (!copied) {
-        const QString target = dir.absoluteFilePath("fonts/"_L1 + face.fileName);
-        QFile::remove(target);
-        if (!dir.mkpath("fonts"_L1) || !QFile::copy(face.path, target)) {
-            qWarning() << "lvgl exporter: cannot copy" << face.path << "to" << target;
-            return builtIn;
-        }
-    }
+    if (!copied && !copyFontFile(face))
+        return builtIn;
     // A C identifier of the file name and the size
     QString stem;
     for (const QChar c : QFileInfo(face.fileName).completeBaseName().toLower())
@@ -7403,6 +7500,223 @@ QPsdExporterLvglPlugin::RunFont QPsdExporterLvglPlugin::runFont(const QPsdTextLa
         variable += u'_';
     exportedFonts.append({ variable, face.fileName, size });
     return { "ttf "_L1 + variable, face.metrics(size) };
+}
+
+bool QPsdExporterLvglPlugin::copyFontFile(const TtfFace &face) const
+{
+    const QString target = dir.absoluteFilePath("fonts/"_L1 + face.fileName);
+    QFile::remove(target);
+    if (!dir.mkpath("fonts"_L1) || !QFile::copy(face.path, target)) {
+        qWarning() << "lvgl exporter: cannot copy" << face.path << "to" << target;
+        return false;
+    }
+    return true;
+}
+
+// Color emoji. TinyTTF draws outlines only; LVGL's FreeType driver
+// (LV_USE_FREETYPE) has the color bitmaps of a CBDT font such as Noto Color
+// Emoji, at the one size of its strike (109 px). The generated
+// <base>_emoji_font() scales those to the run's size when they are drawn. The
+// run is drawn with the built-in Montserrat (runFont) without FreeType, in the
+// same layout.
+// The glyphs bring their own colors, so a text whose drop shadow or color
+// overlay is drawn with the text color keeps the built-in font, as does
+// warped text, whose glyphs are placed one by one. "color emoji glyphs" is
+// then reported (reportTextOmissions).
+bool QPsdExporterLvglPlugin::emojiDrawn(const QPsdTextLayerItem *text, const QPsdTextLayerItem::Run &run) const
+{
+    if (qRound(run.font.pointSizeF()) <= 0 || run.text.trimmed().isEmpty() || !ttfFace(run.font).isColor()
+        || text->isWarped()
+        || !text->textPath().isEmpty() || text->orientation() != Qt::Horizontal || lvglNormalColorOverlay(text)
+        || !lvglShadows(text, false, model()->guiLayerTreeItemModel()->globalLightAngle()).isEmpty())
+        return false;
+    const TtfFace face = ttfFace(run.font);
+    if (!emojiFiles.contains(face.fileName) && copyFontFile(face))
+        emojiFiles.insert(face.fileName);
+    return emojiFiles.contains(face.fileName);
+}
+
+// The strike's ascent and descent at the run's size
+QPsdExporterLvglPlugin::FontMetrics QPsdExporterLvglPlugin::emojiExtent(const QPsdTextLayerItem::Run &run) const
+{
+    const TtfFace face = ttfFace(run.font);
+    const qreal scale = qreal(qRound(run.font.pointSizeF())) / face.strike;
+    const int above = qCeil(face.ascent * scale);
+    const int below = qCeil(-face.descent * scale);
+    return { above + below, below };
+}
+
+QString QPsdExporterLvglPlugin::emojiFont(const QPsdTextLayerItem::Run &run, int up, const FontMetrics &metrics) const
+{
+    const TtfFace face = ttfFace(run.font);
+    const int size = qRound(run.font.pointSizeF());
+    for (const EmojiFont &font : std::as_const(emojiFonts)) {
+        if (font.fileName == face.fileName && font.size == size && font.up == up
+            && font.metrics.lineHeight == metrics.lineHeight && font.metrics.baseLine == metrics.baseLine)
+            return "emoji "_L1 + font.variable;
+    }
+    QString variable = u"emoji_%1_%2"_s.arg(emojiFonts.size()).arg(size);
+    emojiFonts.append({ variable, face.fileName, face.strike, size, up, metrics });
+    return "emoji "_L1 + variable;
+}
+
+void QPsdExporterLvglPlugin::saveEmojiFontHelper(QTextStream &out, const QString &baseName) const
+{
+    QString code = QString::fromLatin1(R"(
+#if LV_USE_FREETYPE
+/* Color emoji: the bitmaps of a color font, which has them at one size
+ * (`strike_px`), scaled to `size` px and drawn `up` px higher */
+typedef struct {
+    lv_font_t font;
+    const lv_font_t * strike;
+    int32_t strike_px;
+    int32_t size;
+    int32_t up;
+} $n_emoji_font_t;
+
+/* `v` px of the strike in px of the font, rounded down */
+static int32_t $n_emoji_scale(const $n_emoji_font_t * emoji, int32_t v)
+{
+    const int32_t n = v * emoji->size;
+    return n >= 0 ? n / emoji->strike_px : -((emoji->strike_px - 1 - n) / emoji->strike_px);
+}
+
+static bool $n_emoji_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * dsc,
+                               uint32_t letter, uint32_t letter_next)
+{
+    const $n_emoji_font_t * emoji = (const $n_emoji_font_t *)font;
+    LV_UNUSED(letter_next);
+    if (letter >= 0xFE00 && letter <= 0xFE0F) { /* variation selectors show nothing */
+        lv_memzero(dsc, sizeof(*dsc));
+        return true;
+    }
+    if (!emoji->strike->get_glyph_dsc(emoji->strike, dsc, letter, 0) || dsc->is_placeholder)
+        return false; /* the fallback font has it */
+    dsc->adv_w = (uint16_t)((dsc->adv_w * emoji->size + emoji->strike_px / 2) / emoji->strike_px);
+    if (dsc->box_w == 0 || dsc->box_h == 0)
+        return true;
+    if (dsc->format != LV_FONT_GLYPH_FORMAT_IMAGE)
+        return false;
+    /* The px the scaled bitmap touches; y is up from the base line */
+    const int32_t left = $n_emoji_scale(emoji, dsc->ofs_x);
+    const int32_t right = -$n_emoji_scale(emoji, -(dsc->ofs_x + dsc->box_w));
+    const int32_t bottom = $n_emoji_scale(emoji, dsc->ofs_y);
+    const int32_t top = -$n_emoji_scale(emoji, -(dsc->ofs_y + dsc->box_h));
+    dsc->ofs_x = (int16_t)left;
+    dsc->box_w = (uint16_t)(right - left);
+    dsc->ofs_y = (int16_t)(bottom + emoji->up);
+    dsc->box_h = (uint16_t)(top - bottom);
+    dsc->gid.index = letter; /* for $n_emoji_glyph_bitmap() */
+    return true;
+}
+
+/* Each px is the mean of the strike's px it covers. FreeType's colors are
+ * multiplied by their alpha, LVGL's ARGB8888 are not. */
+static const void * $n_emoji_glyph_bitmap(lv_font_glyph_dsc_t * dsc, lv_draw_buf_t * draw_buf)
+{
+    const $n_emoji_font_t * emoji = (const $n_emoji_font_t *)dsc->resolved_font;
+    const int32_t size = emoji->size;
+    const int32_t px = emoji->strike_px;
+    LV_UNUSED(draw_buf); /* none for images */
+    lv_font_glyph_dsc_t glyph;
+    lv_memzero(&glyph, sizeof(glyph));
+    if (!emoji->strike->get_glyph_dsc(emoji->strike, &glyph, dsc->gid.index, 0))
+        return NULL;
+    glyph.resolved_font = emoji->strike;
+    const lv_draw_buf_t * in = emoji->strike->get_glyph_bitmap(&glyph, NULL);
+    if (in == NULL)
+        return NULL;
+    lv_draw_buf_t * out = NULL;
+    if (in->header.cf == LV_COLOR_FORMAT_ARGB8888)
+        out = lv_draw_buf_create(dsc->box_w, dsc->box_h, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    if (out != NULL) {
+        /* In 1/size px of the strike: a px of the strike is `size` wide, one of
+         * the font `px`; (x0, y0) is the box's top left from the bitmap's */
+        const int32_t in_w = in->header.w;
+        const int32_t in_h = in->header.h;
+        const int32_t x0 = $n_emoji_scale(emoji, glyph.ofs_x) * px - glyph.ofs_x * size;
+        const int32_t y0 = (glyph.ofs_y + glyph.box_h) * size
+                           + $n_emoji_scale(emoji, -(glyph.ofs_y + glyph.box_h)) * px;
+        for (int32_t y = 0; y < dsc->box_h; ++y) {
+            uint8_t * line = out->data + (uint32_t)y * out->header.stride;
+            const int32_t y1 = y0 + y * px;
+            for (int32_t x = 0; x < dsc->box_w; ++x) {
+                const int32_t x1 = x0 + x * px;
+                uint32_t sum[4] = { 0, 0, 0, 0 };
+                for (int32_t sy = LV_MAX(y1, 0) / size; sy < in_h && sy * size < y1 + px; ++sy) {
+                    const uint8_t * src = in->data + (uint32_t)sy * in->header.stride;
+                    const int32_t h = LV_MIN((sy + 1) * size, y1 + px) - LV_MAX(sy * size, y1);
+                    for (int32_t sx = LV_MAX(x1, 0) / size; sx < in_w && sx * size < x1 + px; ++sx) {
+                        const int32_t w = LV_MIN((sx + 1) * size, x1 + px) - LV_MAX(sx * size, x1);
+                        for (int32_t c = 0; c < 4; ++c)
+                            sum[c] += (uint32_t)(w * h) * src[sx * 4 + c];
+                    }
+                }
+                for (int32_t c = 0; c < 3; ++c)
+                    line[x * 4 + c] = sum[3] == 0 ? 0 : (uint8_t)LV_MIN((sum[c] * 255U + sum[3] / 2) / sum[3], 255U);
+                line[x * 4 + 3] = (uint8_t)((sum[3] + (uint32_t)(px * px) / 2) / (uint32_t)(px * px));
+            }
+        }
+        lv_draw_buf_flush_cache(out, NULL);
+    }
+    if (emoji->strike->release_glyph != NULL && glyph.entry != NULL)
+        emoji->strike->release_glyph(emoji->strike, &glyph);
+    dsc->entry = (lv_cache_entry_t *)out; /* LVGL hands it to release_glyph */
+    return out;
+}
+
+static void $n_emoji_release_glyph(const lv_font_t * font, lv_font_glyph_dsc_t * dsc)
+{
+    LV_UNUSED(font);
+    lv_draw_buf_destroy((lv_draw_buf_t *)dsc->entry);
+    dsc->entry = NULL;
+}
+#endif
+
+/* The color font, or `fallback` without LV_USE_FREETYPE or when the file cannot
+ * be read; either way with the given line, which holds the emoji */
+static const lv_font_t * $n_emoji_font(const char * path, int32_t strike_px, int32_t size, int32_t up,
+                                       int32_t line_height, int32_t base_line, const lv_font_t * fallback)
+{
+#if LV_USE_FREETYPE
+    typedef $n_emoji_font_t emoji_font_t;
+#else
+    typedef struct { lv_font_t font; } emoji_font_t;
+#endif
+    emoji_font_t * emoji = (emoji_font_t *)lv_malloc_zeroed(sizeof(emoji_font_t));
+    if (emoji == NULL)
+        return fallback;
+    emoji->font = *fallback;
+    emoji->font.line_height = line_height;
+    emoji->font.base_line = base_line;
+#if LV_USE_FREETYPE
+#if !LV_FREETYPE_USE_LVGL_PORT
+    /* FreeType opens the file itself: no LVGL drive letter */
+    if (path[0] != '\0' && path[1] == ':')
+        path += 2;
+#endif
+    emoji->strike = lv_freetype_font_create(path, LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
+                                            (uint32_t)strike_px, LV_FREETYPE_FONT_STYLE_NORMAL);
+    if (emoji->strike != NULL) {
+        emoji->font.get_glyph_dsc = $n_emoji_glyph_dsc;
+        emoji->font.get_glyph_bitmap = $n_emoji_glyph_bitmap;
+        emoji->font.release_glyph = $n_emoji_release_glyph;
+        emoji->font.static_bitmap = 0;
+        emoji->font.fallback = fallback;
+        emoji->strike_px = strike_px;
+        emoji->size = size;
+        emoji->up = up;
+    }
+#else
+    LV_UNUSED(path);
+    LV_UNUSED(strike_px);
+    LV_UNUSED(size);
+    LV_UNUSED(up);
+#endif
+    return &emoji->font;
+}
+)");
+    out << code.replace("$n"_L1, baseName);
 }
 
 // LVGL draws a glyph where the font's glyph descriptor puts it and with the
@@ -7857,6 +8171,26 @@ bool QPsdExporterLvglPlugin::saveHeader(const QString &baseName, const ExportDat
         out << "#define " << macro << " \"A:fonts/\"\n";
         out << "#endif\n\n";
     }
+    if (!emojiFonts.isEmpty()) {
+        const QString macro = baseName.toUpper() + "_FONT_DIR"_L1;
+        QStringList files;
+        for (const EmojiFont &font : std::as_const(emojiFonts)) {
+            if (!files.contains(font.fileName))
+                files.append(font.fileName);
+        }
+        out << "/* Color emoji are drawn from a color bitmap font by LVGL's FreeType driver.\n";
+        out << " * Needs in lv_conf.h:\n";
+        out << " *   LV_USE_FREETYPE 1  (with the FreeType library, built with PNG support)\n";
+        out << " * The files are in fonts/ of this export and are read from " << macro << "\n";
+        out << " * (without the drive letter, unless LV_FREETYPE_USE_LVGL_PORT is 1):\n";
+        for (const QString &name : std::as_const(files))
+            out << " *   " << name << "\n";
+        out << " * Without FreeType, or when a file cannot be read, the emoji are missing glyphs\n";
+        out << " * of the built-in Montserrat. */\n";
+        out << "#ifndef " << macro << "\n";
+        out << "#define " << macro << " \"A:fonts/\"\n";
+        out << "#endif\n\n";
+    }
     if (usesVector) {
         out << "/* Shape layers with a custom path or an ellipse are drawn at run time with\n";
         out << " * lv_draw_vector on an lv_canvas (an ARGB8888 draw buffer of the layer's\n";
@@ -7926,6 +8260,8 @@ bool QPsdExporterLvglPlugin::saveSource(const QString &baseName, const Element &
         out << "    return fallback;\n";
         out << "}\n";
     }
+    if (!emojiFonts.isEmpty())
+        saveEmojiFontHelper(out, baseName);
     for (qsizetype i = 0; i < glyphTables.size(); ++i) {
         const GlyphTable &table = glyphTables.at(i);
         out << "\n/* Glyph coverage: " << table.note << " */\n";
@@ -7981,7 +8317,14 @@ static const void * )" << n << R"(_shifted_glyph_bitmap(lv_font_glyph_dsc_t * ds
 {
     const )" << n << R"(_shifted_font_t * shifted = (const )" << n << R"(_shifted_font_t *)dsc->resolved_font;
     const lv_font_t * base = shifted->base;
-    if (draw_buf == NULL)
+)" << (emojiFonts.isEmpty() ? ""_L1 : R"(    if (dsc->format == LV_FONT_GLYPH_FORMAT_IMAGE) { /* a color emoji, as it is */
+        lv_font_glyph_dsc_t image = *dsc;
+        image.resolved_font = base;
+        const void * bitmap = base->get_glyph_bitmap(&image, draw_buf);
+        dsc->entry = image.entry;
+        return bitmap;
+    }
+)"_L1) << R"(    if (draw_buf == NULL)
         return NULL;
     /* The glyph as `base` described it */
     lv_font_glyph_dsc_t glyph = *dsc;
@@ -8035,8 +8378,10 @@ static const lv_font_t * )" << n << R"(_shifted_font()" << n << R"(_shifted_font
     shifted->font = *base;
     shifted->font.get_glyph_dsc = )" << n << R"(_shifted_glyph_dsc;
     shifted->font.get_glyph_bitmap = )" << n << R"(_shifted_glyph_bitmap;
-    shifted->font.release_glyph = NULL; /* nothing of `base` is kept */
-    shifted->font.static_bitmap = 0;
+)" << (emojiFonts.isEmpty()
+              ? "    shifted->font.release_glyph = NULL; /* nothing of `base` is kept */\n"_L1
+              : "    /* Only of a color emoji something is kept (dsc->entry) */\n"
+                "    shifted->font.release_glyph = base->release_glyph;\n"_L1) << R"(    shifted->font.static_bitmap = 0;
     shifted->base = base;
     shifted->ink = ink;
     /* A built-in font writes its bitmap into the draw buffer itself, at its own
@@ -8341,7 +8686,15 @@ static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend
             << escapeCString(font.fileName) << "\", " << font.size << ", "
             << fontExpression(u"montserrat %1"_s.arg(font.size)) << ");\n";
     }
-    if (!exportedFonts.isEmpty())
+    for (const EmojiFont &font : std::as_const(emojiFonts)) {
+        out << "    static const lv_font_t * " << font.variable << ";\n";
+        out << "    if (" << font.variable << " == NULL)\n";
+        out << "        " << font.variable << " = " << baseName << "_emoji_font(" << baseName.toUpper() << "_FONT_DIR \""
+            << escapeCString(font.fileName) << "\", " << font.strike << ", " << font.size << ", " << font.up << ", "
+            << font.metrics.lineHeight << ", " << font.metrics.baseLine << ", "
+            << fontExpression(u"montserrat %1"_s.arg(font.size)) << ");\n";
+    }
+    if (!exportedFonts.isEmpty() || !emojiFonts.isEmpty())
         out << "\n";
     for (const ShiftedFont &font : std::as_const(shiftedFonts)) {
         out << "    static " << baseName << "_shifted_font_t " << font.variable << "_dsc;\n";
