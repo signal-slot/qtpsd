@@ -176,12 +176,12 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects_data()
     QTest::addColumn<QString>("file");
     // Attribute at least one layer of the file reports; empty when LVGL
     // draws all of it (a stroke on an image layer's box is its border, a
-    // drop shadow its box shadow)
+    // drop shadow or outer glow its box shadow)
     QTest::addColumn<QString>("attribute");
 
     QTest::newRow("drop_shadow") << u"effect/drop_shadow.psd"_s << QString();
     QTest::newRow("drop_shadow_knockout") << u"effect/drop_shadow_knockout.psd"_s << QString();
-    QTest::newRow("outer_glow") << u"effect/outer_glow.psd"_s << u"outer glow effect"_s;
+    QTest::newRow("outer_glow") << u"effect/outer_glow.psd"_s << QString();
     QTest::newRow("bevel/emboss") << u"bevel/emboss.psd"_s << u"bevel and emboss effect"_s;
     QTest::newRow("bevel/pillow") << u"bevel/pillow.psd"_s << u"bevel and emboss effect"_s;
     QTest::newRow("stroke_center") << u"effect/stroke_center.psd"_s << QString();
@@ -237,7 +237,7 @@ void tst_PsdExporterLvglBakeCaps::bakedEffects()
     }
     if (attribute.isEmpty()) {
         QVERIFY(plugin->unsupportedAttributes().isEmpty());
-        const bool shadow = file.contains("drop_shadow"_L1);
+        const bool shadow = file.contains("drop_shadow"_L1) || file.contains("outer_glow"_L1);
         QVERIFY(source.code.contains(shadow ? "lv_obj_set_style_shadow_width("_L1
                                             : "lv_obj_set_style_border_width("_L1));
         checkPngFiles(dir);

@@ -1368,6 +1368,7 @@ private:
         bool gradientOverlay = false; // outputShape drew the gradient overlay as bg_grad or reported it, or outputPixelGradientOverlay drew it
         bool dropShadow = false;   // the drop shadow as the lv_obj box shadow (outputBoxShadow)
         bool outerGlow = false;    // the outer glow as the lv_obj box shadow (outputBoxShadow)
+        bool shadowBox = false;    // the layer's alpha is its box: outputBoxShadow ran on it
         bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
         bool innerGlow = false;    // the inner glow as strip or inset children (outputInnerEffects)
         bool satin = false;        // the inverted satin as an inset child (outputInnerEffects)
@@ -5602,6 +5603,33 @@ static bool lvglShadowIsNormal(const LvglShadow &s)
     return !s.glow && s.blendMode == QPsdBlend::Multiply && (s.color.rgb() & 0xFFFFFF) == 0;
 }
 
+// Whether an outer glow in Screen mode drawn with LV_BLEND_MODE_ADDITIVE stays
+// within 2 levels of it on backdrop (the canvas rect seen), the pixels in
+// covered aside. At glow alpha a, Screen gives b + a * s * (255 - b) / 255 and
+// the clamped sum b + a * min(s, 255 - b): equal where the backdrop or the
+// glow is black or saturated. False for a null backdrop.
+static bool lvglAdditiveIsScreen(const LvglShadow &glow, const QImage &backdrop, const QRect &seen,
+                                 const QRect &covered)
+{
+    if (backdrop.isNull())
+        return false;
+    const int source[] = { glow.color.red(), glow.color.green(), glow.color.blue() };
+    for (int y = 0; y < backdrop.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(backdrop.constScanLine(y));
+        for (int x = 0; x < backdrop.width(); ++x) {
+            if (covered.contains(seen.x() + x, seen.y() + y))
+                continue;
+            const int below[] = { qRed(line[x]), qGreen(line[x]), qBlue(line[x]) };
+            for (int c = 0; c < 3; ++c) {
+                const qreal screen = source[c] * (255 - below[c]) / 255.0;
+                if (glow.opacity * (qMin(source[c], 255 - below[c]) - screen) > 2)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 // The offset of a drop shadow in whole px, away from the light
 static QPoint lvglShadowOffset(const LvglShadow &s, qreal unitScale)
 {
@@ -5637,10 +5665,11 @@ static void lvglSetBoxShadow(const LvglShadow &s, qreal unitScale, QMap<QString,
 // outer glow; what LVGL's box shadow cannot draw stays reported: further
 // drop shadows, the glow next to a drawn drop shadow (where splitBoxShadows
 // does not give each its own object), blend modes other than Normal (Multiply
-// in black is the same), gradient glows, and (drawn without them) noise and a
-// non-linear contour.
+// in black is the same; splitBoxShadows draws some Screen glows), gradient
+// glows, and (drawn without them) noise and a non-linear contour.
 void QPsdExporterLvglPlugin::outputBoxShadow(const QPsdAbstractLayerItem *item, Element *element) const
 {
+    drawn.shadowBox = true;
     const qreal globalAngle = model()->guiLayerTreeItemModel()->globalLightAngle();
     const auto drops = lvglShadows(item, false, globalAngle);
     std::optional<LvglShadow> shadow;
@@ -5854,26 +5883,50 @@ bool QPsdExporterLvglPlugin::textShadowObjects(const QPsdTextLayerItem *text, co
 // alpha, and so does the clamped sum), and onto the screen itself, not into
 // the layer of an isolated or translucent group or of a translucent layer,
 // where the backdrop is not in what LVGL blends with.
+// A Screen glow of a layer without a drop shadow is the one object behind the
+// layer. Its color may be any, the backdrop it is seen on then has to keep
+// Additive and Screen together (lvglAdditiveIsScreen).
 bool QPsdExporterLvglPlugin::splitBoxShadows(const QModelIndex &index, Element *element, QList<Element> *behind) const
 {
     const auto *item = model()->layerItem(index);
     auto &attrs = element->attributes;
-    if (!drawn.dropShadow || drawn.outerGlow || !attrs.contains("style_shadow_width"_L1) || !item->layerMask().isNull())
+    const qreal globalAngle = model()->guiLayerTreeItemModel()->globalLightAngle();
+    const bool withDrop = drawn.dropShadow && attrs.contains("style_shadow_width"_L1);
+    // A clipped layer and a clipping base keep their own objects (traverseChildren)
+    const bool glowAlone = drawn.shadowBox && !drawn.dropShadow && lvglShadows(item, false, globalAngle).isEmpty()
+        && item->record().clipping() != QPsdLayerRecord::NonBase && clippedLayers(index).isEmpty();
+    if ((!withDrop && !glowAlone) || drawn.outerGlow || !item->layerMask().isNull())
         return false;
-    const auto glows = lvglShadows(item, true, model()->guiLayerTreeItemModel()->globalLightAngle());
+    const auto glows = lvglShadows(item, true, globalAngle);
     if (glows.isEmpty())
         return false;
     const LvglShadow &glow = glows.first();
     bool additive = false;
     if (!lvglShadowIsNormal(glow)) {
         const auto extreme = [](int channel) { return channel == 0 || channel == 255; };
-        if (glow.gradientGlow || glow.blendMode != QPsdBlend::Screen || !extreme(glow.color.red())
-            || !extreme(glow.color.green()) || !extreme(glow.color.blue())
+        if (glow.gradientGlow || glow.blendMode != QPsdBlend::Screen
             || attrs.contains("style_opa"_L1) || attrs.contains("style_opa_layered"_L1))
+            return false;
+        if (withDrop && (!extreme(glow.color.red()) || !extreme(glow.color.green()) || !extreme(glow.color.blue())))
+            return false;
+        // The glow would show through a translucent stroke
+        if (glowAlone && attrs.value("style_outline_opa"_L1, u"255"_s) != "255"_L1)
             return false;
         for (QModelIndex p = index.parent(); p.isValid(); p = p.parent()) {
             const auto *group = model()->layerItem(p);
             if (!group || lvglGroupBlendMode(group) != QPsdBlend::PassThrough || displayOpacity(group))
+                return false;
+        }
+        if (glowAlone) {
+            // Where the glow is seen: around the layer's (stroked) box, on the
+            // canvas, and not under a box with square corners
+            const QPsdBorder *border = item->border();
+            const int stroke = border && border->isEnable() ? qCeil(border->size()) : 0;
+            const QRect box = item->rect().adjusted(-stroke, -stroke, stroke, stroke);
+            const int reach = qCeil(glow.size) + 1;
+            const QRect seen = box.adjusted(-reach, -reach, reach, reach) & QRect(QPoint(0, 0), canvasSize());
+            const QRect covered = attrs.value("style_radius"_L1, u"0"_s) == "0"_L1 ? item->rect() : QRect();
+            if (!covered.contains(seen) && !lvglAdditiveIsScreen(glow, backdropComposite(index, seen), seen, covered))
                 return false;
         }
         additive = true;
@@ -5889,17 +5942,33 @@ bool QPsdExporterLvglPlugin::splitBoxShadows(const QModelIndex &index, Element *
     drop.attributes.insert("style_border_width", "0");
     drop.attributes.insert("clickable", "false");
     Element light = drop;
-    for (const char *key : { "style_shadow_width", "style_shadow_spread", "style_shadow_offset_x",
-                             "style_shadow_offset_y", "style_shadow_color", "style_shadow_opa" }) {
-        if (attrs.contains(QLatin1StringView(key)))
-            drop.attributes.insert(QLatin1StringView(key), attrs.take(QLatin1StringView(key)));
+    // A stroke outside the box (an outline) is part of what casts the glow
+    const int outline = qMax(0, attrs.value("style_outline_width"_L1).toInt()
+                                    + attrs.value("style_outline_pad"_L1).toInt());
+    if (glowAlone && outline > 0) {
+        const auto grow = [&](const QString &key, int by) {
+            light.attributes.insert(key, QString::number(light.attributes.value(key).toInt() + by));
+        };
+        grow(u"x"_s, -outline);
+        grow(u"y"_s, -outline);
+        grow(u"width"_s, 2 * outline);
+        grow(u"height"_s, 2 * outline);
+        if (light.attributes.value("style_radius"_L1) != "0"_L1)
+            grow(u"style_radius"_s, outline);
     }
-    drop.note = u"drop shadow"_s;
+    if (withDrop) {
+        for (const char *key : { "style_shadow_width", "style_shadow_spread", "style_shadow_offset_x",
+                                 "style_shadow_offset_y", "style_shadow_color", "style_shadow_opa" }) {
+            if (attrs.contains(QLatin1StringView(key)))
+                drop.attributes.insert(QLatin1StringView(key), attrs.take(QLatin1StringView(key)));
+        }
+        drop.note = u"drop shadow"_s;
+        behind->append(drop);
+    }
     lvglSetBoxShadow(glow, unitScale, &light.attributes);
     if (additive)
         light.attributes.insert("blend_mode", "LV_BLEND_MODE_ADDITIVE");
     light.note = u"outer glow"_s;
-    behind->append(drop);
     behind->append(light);
 
     drawn.outerGlow = true;
@@ -6022,8 +6091,9 @@ static LvglPlacedTransform lvglPlacedTransform(const QPsdImageLayerItem *image, 
 // Photoshop's inverted satin colours the pixels where the layer's alpha moved
 // by +offset and by -offset agree, blurred by the size. In a box that is the
 // box inset by the offset on every side (and, not drawn, the two offset-sized
-// corners both copies leave), so LVGL draws one child: that core shrunk by
-// the blur, its shadow (style_shadow_width = 2 * size) spread back over it.
+// corners both copies leave), so LVGL draws that core shrunk by the blur, its
+// shadow (style_shadow_width = 2 * size) spread back over it (and, when
+// translucent, its background as a second child).
 // The same colors and modes are drawn. A satin that is not inverted, or whose
 // core is too small to shrink, stays reported. Calibrated against the
 // Photoshop composite of psd-zoo effect/satin.
@@ -6100,6 +6170,18 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
             reportUnsupported(item, u"%1 effect contour"_s.arg(name));
     };
 
+    // A core of the effect color with the shadow around it. LVGL cuts the
+    // shadow out 1 px inside the object: under a translucent background that
+    // pixel would show twice, so the background is an object of its own that
+    // fills the cut-out
+    const auto addCore = [&](const LvglInnerEffect &e, const QRect &core, int width, int spread) {
+        addChild(e, core, width, spread);
+        if (e.opacity < 1) {
+            children.last().attributes.insert("style_bg_opa", "0");
+            addChild(e, core.adjusted(1, 1, -1, -1), 0, 0);
+        }
+    };
+
     // The satin first: Photoshop draws the inner glow and shadow above it
     const auto satin = lvglInvertedSatin(item);
     if (satin && drawable(*satin)) {
@@ -6110,7 +6192,7 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         const int insetX = qRound(qAbs(e.distance * std::cos(a)) * unitScale) + spread;
         const int insetY = qRound(qAbs(e.distance * std::sin(a)) * unitScale) + spread;
         if (w > 2 * insetX && h > 2 * insetY) {
-            addChild(e, QRect(insetX, insetY, w - 2 * insetX, h - 2 * insetY), width, spread);
+            addCore(e, QRect(insetX, insetY, w - 2 * insetX, h - 2 * insetY), width, spread);
             drawn.satin = true;
             if (!e.linearContour)
                 reportUnsupported(item, u"satin effect contour"_s);
@@ -6143,14 +6225,7 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
             const int inset = qRound(blur);
             if (w > 2 * inset && h > 2 * inset) {
                 const QRect core(inset, inset, w - 2 * inset, h - 2 * inset);
-                addChild(e, core, width, inset);
-                // LVGL cuts the shadow out 1 px inside the object: under a
-                // translucent background that pixel would show twice, so the
-                // background is an object of its own that fills the cut-out
-                if (e.opacity < 1) {
-                    children.last().attributes.insert("style_bg_opa", "0");
-                    addChild(e, core.adjusted(1, 1, -1, -1), 0, 0);
-                }
+                addCore(e, core, width, inset);
                 drawn.innerGlow = true;
             }
         } else if (w > 2 * choke && h > 2 * choke) {

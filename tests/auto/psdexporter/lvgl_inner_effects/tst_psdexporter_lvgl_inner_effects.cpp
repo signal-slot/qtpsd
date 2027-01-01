@@ -5,7 +5,8 @@
 // whose alpha is its box (an opaque image layer, a square-cornered shape with
 // an opaque fill and no stroke) natively: strip lv_obj children around the
 // box cast LVGL box shadows into it, and the effect is no longer reported. An
-// inverted satin is one inset child with a spread shadow.
+// inverted satin is an inset child with a spread shadow and, translucent, its
+// background as a second child.
 // What LVGL cannot draw stays reported and nothing is drawn into an image.
 //
 // The image layers are the psd-zoo effect/ files. No psd-zoo file has a
@@ -466,8 +467,9 @@ void tst_PsdExporterLvglInnerEffects::satin_data()
     QTest::newRow("circle") << u"shape/circle.psd"_s << QVariantMap() << QRect() << 0 << omitted;
 }
 
-// An inverted satin is one child of the layer's object: the box inset by the
-// satin's offset and by its size, the shadow spread back over the size
+// An inverted satin is a child of the layer's object: the box inset by the
+// satin's offset and by its size, the shadow spread back over the size, and
+// its translucent background as a second child
 void tst_PsdExporterLvglInnerEffects::satin()
 {
     QFETCH(QString, file);
@@ -545,14 +547,22 @@ void tst_PsdExporterLvglInnerEffects::satin()
     for (auto it = layerObject.globalMatch(code); it.hasNext(); )
         lm = it.next();
     QVERIFY2(lm.hasMatch(), qPrintable(code));
+    // The core with the shadow, and the background that fills the shadow's
+    // 1 px cut-out as an object of its own: on one object the translucent two
+    // would paint that ring twice
     const QList<Child> children = childObjects(code, lm.captured(1));
-    QCOMPARE(children.size(), 1);
+    QCOMPARE(children.size(), 2);
     const Child &c = children.first();
+    const Child &fill = children.last();
     QCOMPARE(c.rect, child);
+    QCOMPARE(fill.rect, child.adjusted(1, 1, -1, -1));
     const QString color = change.contains(u"Clr "_s) ? u"lv_color_hex(0xff0000)"_s : u"lv_color_hex(0x000000)"_s;
     QCOMPARE(c.style.value(u"bg_color"_s), color);
     QCOMPARE(c.style.value(u"shadow_color"_s), color);
-    QCOMPARE(c.style.value(u"bg_opa"_s), u"128"_s);
+    QCOMPARE(c.style.value(u"bg_opa"_s), u"0"_s);
+    QCOMPARE(fill.style.value(u"bg_color"_s), color);
+    QCOMPARE(fill.style.value(u"bg_opa"_s), u"128"_s);
+    QVERIFY(!fill.style.contains(u"shadow_width"_s));
     QCOMPARE(c.style.value(u"shadow_opa"_s), u"128"_s);
     QCOMPARE(c.style.value(u"shadow_width"_s), QString::number(width));
     QCOMPARE(c.style.value(u"shadow_spread"_s), QString::number(width / 2));
