@@ -2878,8 +2878,9 @@ bool svgGradientPaint(const QGradient *g, const QTransform &exportScale, const s
 // - an angle gradient is a fan of wedges around the centre, each a solid
 //   colour of the gradient at its middle angle (at most 1 degree wide, so
 //   that the colour error is a fraction of one step of the gradient).
-// Opaque pieces overlap their neighbour slightly so that the antialiased
-// edges between them do not let the background through.
+// Opaque pieces overlap so that the antialiased edges between them do not let
+// the background through: the quadrants slightly, the wedges by 45 degrees,
+// as a slight overlap of thin wedges is less than a pixel near the centre.
 
 // The gradient stops of a sampled fill gradient (as stopsFromSampled() in
 // QPsdShapeLayerItem makes them for the linear gradients): 64 evenly spaced
@@ -2935,10 +2936,11 @@ QString svgPolygonData(const QList<QPointF> &points)
 // patternTransform, colours mapped by color). The LinearGradients of a
 // diamond are added to defs with ids "<id of paint>q0".."q3". false for the
 // other types; opaque tells whether every pixel is opaque.
-// The tile of a diamond starts at 0 0, moved to its place by patternTransform
-// when needed: renderers disagree on where the content of a Pattern with an
-// x or y starts (browsers at the tile's corner, react-native-svg's native
-// views at the origin of the user space), which shifts the gradient.
+// The tile starts at 0 0, moved to its place by patternTransform when needed
+// (geometricGradientTile()): renderers disagree on where the content of a
+// Pattern with an x or y starts (browsers at the tile's corner,
+// react-native-svg's native views at the origin of the user space), which
+// shifts the gradient.
 bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, const QRectF &layerTile,
                                const QTransform &exportScale, const std::function<QColor(const QColor &)> &color,
                                QPsdExporterReactNativePlugin::Element *paint,
@@ -2948,7 +2950,7 @@ bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, con
     *opaque = false;
     if ((fill.type != "Dmnd" && fill.type != "Angl") || fill.lut.isEmpty() || !(fill.extent > 0) || layerTile.isEmpty())
         return false;
-    const QPointF origin = fill.type == "Dmnd" ? layerTile.topLeft() : QPointF();
+    const QPointF origin = layerTile.topLeft();
     const QRectF tile = layerTile.translated(-origin);
     const QString id = paint->props.value("id"_L1).toString();
     *opaque = std::all_of(fill.lut.cbegin(), fill.lut.cend(), [&](QRgb c) {
@@ -2968,10 +2970,6 @@ bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, con
 
     paint->type = "Pattern"_L1;
     paint->props.insert("patternUnits"_L1, u"userSpaceOnUse"_s);
-    if (fill.type != "Dmnd") {
-        paint->props.insert("x"_L1, svgNumber(tile.x()));
-        paint->props.insert("y"_L1, svgNumber(tile.y()));
-    }
     paint->props.insert("width"_L1, svgNumber(tile.width()));
     paint->props.insert("height"_L1, svgNumber(tile.height()));
     const QString transform = svgTransform(QTransform::fromTranslate(origin.x(), origin.y()) * exportScale);
@@ -3044,32 +3042,58 @@ bool svgGeometricGradientPaint(const QPsdShapeLayerItem::FillGradient &fill, con
             wedges.append({ t0, qMin(t1, 1.0), c });
     }
     // The point at sweep t; the arc between two points is replaced by its
-    // chords at most 10 degrees apart, outside the reach
-    constexpr qreal MaxChord = 10.0 / 360;
-    const qreal outer = reach / std::cos(qDegreesToRadians(5.0));
+    // chords at most 60 degrees apart, outside the reach
+    constexpr qreal MaxChord = 60.0 / 360;
+    const qreal outer = reach / std::cos(qDegreesToRadians(30.0));
     const auto at = [&](qreal t) {
         const qreal a = angle - t * 2 * M_PI;
         return center + QPointF(std::cos(a), -std::sin(a)) * outer;
     };
-    const qreal overlap = *opaque ? 0.5 / 360 : 0;
-    for (qsizetype i = 0; i < wedges.size(); ++i) {
-        const auto &w = wedges.at(i);
-        // Each wedge reaches back over the end of the previous one (drawn
-        // before it); the first one starts at the gradient's own seam
-        const qreal t0 = i == 0 ? w.t0 : w.t0 - overlap;
+    const auto addPath = [&](const QList<QPointF> &points, const QColor &c) {
+        Element path;
+        path.type = "Path"_L1;
+        path.props.insert("d"_L1, svgPolygonData(points));
+        path.props.insert("fill"_L1, c.name(QColor::HexRgb).toUpper());
+        if (c.alpha() != 255)
+            path.props.insert("fillOpacity"_L1, QString::number(svgNumber(c.alphaF())));
+        paint->children.append(path);
+    };
+    // Opaque wedges are drawn from the last to the first over a base of the
+    // last colour, each reaching back below the ones drawn after it: an
+    // antialiased edge then lies between two neighbouring colours of the
+    // gradient, also where many wedges share a pixel. None reaches over the
+    // gradient's own seam, whose pixels get the first colour as Photoshop's.
+    // Translucent wedges would add up, so those only meet.
+    const qreal overlap = *opaque ? 45.0 / 360 : 0;
+    if (*opaque && !wedges.isEmpty())
+        addPath({ tile.topLeft(), tile.topRight(), tile.bottomRight(), tile.bottomLeft() }, wedges.last().color);
+    for (auto it = wedges.crbegin(); it != wedges.crend(); ++it) {
+        const qreal t0 = qMax(0.0, it->t0 - overlap);
         QList<QPointF> points = { center };
-        const int chords = qMax(1, qCeil((w.t1 - t0) / MaxChord - 1e-9));
+        const int chords = qMax(1, qCeil((it->t1 - t0) / MaxChord - 1e-9));
         for (int k = 0; k <= chords; ++k)
-            points.append(at(t0 + (w.t1 - t0) * k / chords));
-        Element wedge;
-        wedge.type = "Path"_L1;
-        wedge.props.insert("d"_L1, svgPolygonData(points));
-        wedge.props.insert("fill"_L1, w.color.name(QColor::HexRgb).toUpper());
-        if (w.color.alpha() != 255)
-            wedge.props.insert("fillOpacity"_L1, QString::number(svgNumber(w.color.alphaF())));
-        paint->children.append(wedge);
+            points.append(at(t0 + (it->t1 - t0) * k / chords));
+        addPath(points, it->color);
     }
     return true;
+}
+
+// The tile of the Pattern of svgGeometricGradientPaint() for the fill or the
+// stroke of shape, in layer pixels: the layer rect and the canvas
+QRectF geometricGradientTile(const QPsdShapeLayerItem *shape, const QSize &canvas)
+{
+    QRectF tile = QRectF(QPointF(), QSizeF(shape->rect().size()))
+        | QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvas));
+    tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
+                  QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
+    if (shape->vectorMaskDensity() == 255 && !(shape->vectorMaskFeather() > 0)) {
+        // Only such a mask shows paint left of or above the layer (the Svg
+        // starts at the layer's corner otherwise): a tile from that corner
+        // needs no translation (which react-native-svg ignores in a Pattern
+        // on iOS)
+        tile.setTopLeft(QPointF());
+    }
+    return tile;
 }
 
 // The angle gradient of a vector stroke, as svgGeometricGradientPaint() takes
@@ -3604,16 +3628,7 @@ QString QPsdExporterReactNativePlugin::outputSvgFill(const QPsdShapeLayerItem *s
     if (kind == ShapeFill::Gradient && (shape->fillGradient().type == "Dmnd" || shape->fillGradient().type == "Angl")) {
         // Vector geometry in a Pattern covering the layer rect and the
         // canvas (a vector mask below full density shows the fill there)
-        QRectF tile = QRectF(QPointF(), QSizeF(shape->rect().size()))
-            | QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvasSize()));
-        tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
-                      QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
-        if (shape->fillGradient().type == "Dmnd" && shape->vectorMaskDensity() == 255 && !(shape->vectorMaskFeather() > 0)) {
-            // Only such a mask shows the fill left of or above the layer: a
-            // tile from the layer's corner needs no translation (which
-            // react-native-svg ignores in a Pattern on iOS)
-            tile.setTopLeft(QPointF());
-        }
+        const QRectF tile = geometricGradientTile(shape, canvasSize());
         QList<Element> gradients;
         if (!svgGeometricGradientPaint(shape->fillGradient(), tile, exportScale, color, &paint, &gradients, opaque)) {
             // (an empty LUT or a zero extent)
@@ -4516,10 +4531,7 @@ QString QPsdExporterReactNativePlugin::outputSvgStroke(const QPsdAbstractLayerIt
     if (g && g->type() == QGradient::ConicalGradient) {
         // Vector geometry in a Pattern covering the layer rect and the
         // canvas, as for the fill (outputSvgFill())
-        QRectF tile = QRectF(QPointF(), QSizeF(shape->rect().size()))
-            | QRectF(-QPointF(shape->rect().topLeft()), QSizeF(canvasSize()));
-        tile = QRectF(QPointF(std::floor(tile.x()) - 8, std::floor(tile.y()) - 8),
-                      QPointF(std::ceil(tile.right()) + 8, std::ceil(tile.bottom()) + 8));
+        const QRectF tile = geometricGradientTile(shape, canvasSize());
         QList<Element> gradients;
         bool opaque = false;
         if (!svgGeometricGradientPaint(strokeAngleGradient(static_cast<const QConicalGradient *>(g)), tile, exportScale,
