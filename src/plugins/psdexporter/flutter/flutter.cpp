@@ -1964,8 +1964,13 @@ bool QPsdExporterFlutterPlugin::outputGradient(const QGradient *gradient, const 
         element->properties.insert("center", u"Alignment(%1, %2)"_s
             .arg((conical->center().x() * 2 - rect.width()) / rect.width())
             .arg((conical->center().y() * 2 - rect.height()) / rect.height()));
-        element->properties.insert("startAngle", conical->angle() * M_PI / 180.0);
-        element->properties.insert("endAngle", conical->angle() * M_PI / 180.0 + 2 * M_PI);
+        // The angle turns counterclockwise, Flutter's clockwise: start at
+        // -angle, in [0, 2 pi). Inferred from QConicalGradient, QPsdView and
+        // Photoshop's linear gradients; not checked against an angle gradient
+        // composite, as psd-zoo only has angle gradients at 0 degrees
+        const qreal start = qDegreesToRadians(std::fmod(360.0 - std::fmod(conical->angle(), 360.0), 360.0));
+        element->properties.insert("startAngle", start);
+        element->properties.insert("endAngle", start + 2 * M_PI);
         // Flutter clamps the directions outside the sweep to an end colour
         element->properties.insert("tileMode", "TileMode.repeated"_L1);
         // Un-reverse stops (Qt CCW → Flutter CW)
