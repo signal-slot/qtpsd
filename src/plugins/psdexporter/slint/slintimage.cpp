@@ -28,7 +28,9 @@ QT_BEGIN_NAMESPACE
 // of the image's alpha, which is what an overlay with Normal blending does. The
 // layer's own Image is colorized by an opaque overlay, which hides the pixels;
 // a translucent one is a second Image of the same file on top. The file holds
-// the layer's own pixels, no overlay is painted into it.
+// the layer's own pixels, no overlay is painted into it. A pattern overlay is a
+// tiled Image in a clipping Rectangle (slintpattern.cpp): on an opaque
+// rectangular layer only, nothing in Slint clips to another alpha.
 
 namespace SlintExport {
 
@@ -407,12 +409,13 @@ QPsdExporterSlintPlugin::ImageOverlays::ImageOverlays(const QPsdAbstractLayerIte
 
 // Draws the overlays on element, the Image of the layer. name is its file, which
 // has the layer's pixels without the fill opacity.
-void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *image, const ImageOverlays &overlays, const QString &name,
+void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *image, const ImageOverlays &overlays,
+                                                  const std::optional<Element> &pattern, const QString &name,
                                                   Element *element) const
 {
     drawn.colorOverlay = overlays.color;
     drawn.gradientOverlay = overlays.gradient;
-    if (overlays.drawn.isEmpty())
+    if (overlays.drawn.isEmpty() && !pattern)
         return;
 
     // The picture inside the element (image-fit: contain), which a gradient spans
@@ -444,7 +447,7 @@ void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *imag
     layer.properties.insert("width", u"parent.width"_s);
     layer.properties.insert("height", u"parent.height"_s);
 
-    const bool pixelsHidden = overlays.drawn.constFirst().hidesPixels();
+    const bool pixelsHidden = !overlays.drawn.isEmpty() && overlays.drawn.constFirst().hidesPixels();
     if (!pixelsHidden && !interiorAsGroup && fill < 1.0) {
         // The pixels need an opacity of their own
         Element pixelImage = layer;
@@ -459,6 +462,9 @@ void QPsdExporterSlintPlugin::outputImageOverlays(const QPsdImageLayerItem *imag
         group.children.append(pixelImage);
         *element = group;
     }
+
+    if (pattern)
+        element->children.append(*pattern);
 
     const bool partialAlpha = slintHasPartialAlpha(pixels);
     for (qsizetype i = 0; i < overlays.drawn.size(); ++i) {
@@ -900,11 +906,21 @@ void QPsdExporterSlintPlugin::outputImageShadows(const QModelIndex &imageIndex, 
 bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element *element, ImportData *imports) const
 {
     const auto *image = dynamic_cast<const QPsdImageLayerItem *>(model()->layerItem(imageIndex));
-    imageStore = QPsdImageStore(dir, "images"_L1);
     // A layer whose image an export hint asks for has its effects in the image
     const auto overlays = isMergedSourceLayer(image) ? std::nullopt : std::make_optional<ImageOverlays>(image);
+    std::optional<Element> pattern;
+    if (overlays && SlintExport::slintLayerEffects(image).contains(SlintEffect::PatternOverlay)) {
+        // Below an opaque overlay nothing of it is missing
+        const bool hidden = !overlays->drawn.isEmpty() && overlays->drawn.constFirst().hidesPixels();
+        if (!hidden && slintIsOpaqueRectangle(image, slintOverlaySource(image)))
+            pattern = patternOverlayElement(image, QRectF(QPointF(), QSizeF(image->rect().size())), false);
+        if (hidden || pattern)
+            drawn.imageEffects.append(SlintEffect::PatternOverlay);
+    }
+    const bool hasOverlays = overlays && (!overlays->drawn.isEmpty() || pattern);
+    imageStore = QPsdImageStore(dir, "images"_L1);
     QString name;
-    if (overlays && !overlays->drawn.isEmpty()) {
+    if (hasOverlays) {
         // The overlays take their shape from the file, so the fill opacity,
         // which does not fade them, stays out of it (outputImageOverlays)
         auto *item = const_cast<QPsdImageLayerItem *>(image);
@@ -951,7 +967,7 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
     }
 
     if (overlays)
-        outputImageOverlays(image, *overlays, name, element);
+        outputImageOverlays(image, *overlays, pattern, name, element);
 
     const auto *border = image->border();
     if (border && border->isEnable()) {
@@ -977,7 +993,7 @@ bool QPsdExporterSlintPlugin::outputImage(const QModelIndex &imageIndex, Element
         wrapper.properties.remove("opacity");
         if (image->opacity() < 1.0)
             wrapper.properties.insert("opacity", image->opacity());
-        if (!overlays || overlays->drawn.isEmpty())
+        if (!hasOverlays)
             element->properties.remove("opacity");
         // The Rectangle that has the border: the wrapper, whose own border lies
         // below its children, or for an inside stroke one above the Image

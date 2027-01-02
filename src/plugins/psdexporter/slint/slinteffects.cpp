@@ -205,7 +205,8 @@ using namespace SlintExport;
 // Rectangles of the same size and border-radius behind or on top of it. A Path
 // has neither, so its shadows and glows stay reported (reportOmissions). The
 // colour and gradient overlays go into the background or fill, the pattern
-// overlay of a rectangle on top of it.
+// overlay of a rectangle or an ellipse on top of it, and then they go on top of
+// that.
 //
 // How size, spread and range become blur and spread is described at the shadows
 // of image layers (slintimage.cpp). As there, FemtoVG and Skia draw
@@ -268,6 +269,21 @@ void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, 
             else if (path.type != QPsdAbstractLayerItem::PathInfo::Path)
                 outputPatternFill(shape, target);
         }
+        if (path.type == QPsdAbstractLayerItem::PathInfo::Path && !onTop.isEmpty()) {
+            // A Path has no visible children. An overlay above the pattern is
+            // the same Path in another brush
+            Element *parent = pathStrokeParent(shape, element);
+            const Element filled = parent->children.constFirst();
+            for (const Element &top : std::as_const(onTop)) {
+                Element child = top;
+                if (top.type == "Path"_L1) {
+                    child = filled;
+                    child.properties.insert("fill", top.properties.value("fill"));
+                }
+                parent->children.append(child);
+            }
+            return;
+        }
         for (Element &top : onTop) {
             if (target->properties.contains("border-radius"))
                 top.properties.insert("border-radius", target->properties.value("border-radius"));
@@ -294,8 +310,9 @@ void QPsdExporterSlintPlugin::outputFillOpacity(const QPsdShapeLayerItem *shape,
 }
 
 // Draws the colour, gradient and pattern overlays of a shape: in the brush of
-// target, its Rectangle or Path, or as the Rectangles onTop, which go over all
-// of target
+// target, its Rectangle or Path, or as the elements onTop, which go over all of
+// target: Rectangles, and for an ellipse the clipped pattern and Paths that have
+// only a fill
 void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shape, Element *target,
                                                   QList<Element> *onTop) const
 {
@@ -350,14 +367,16 @@ void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
     };
 
     // The pattern overlay lies below the others, as a Rectangle of its own. It
-    // is only as opaque as what it covers
+    // is only as opaque as what it covers. An ellipse with a stroke stays
+    // reported: the outer edge of the stroke is not an ellipse
     const bool covered = std::any_of(overlays.drawn.cbegin(), overlays.drawn.cend(),
                                      [](const SlintOverlay &o) { return o.hidesPixels(); });
-    if (!isPath && !covered
+    const bool ellipse = isPath && !stroked && slintIsEllipse(shape->pathInfo().path);
+    if ((!isPath || ellipse) && !covered
         && (brush.style() != Qt::SolidPattern || brush.color().alpha() == 255)
         && (!brush.gradient() || slintBrushIsOpaque(target->properties.value(key).toString()))) {
         bool hides = false;
-        if (const auto pattern = patternOverlayElement(shape, bounds, &hides)) {
+        if (const auto pattern = patternOverlayElement(shape, bounds, ellipse, &hides)) {
             onTop->append(*pattern);
             drawn.imageEffects.append(SlintEffect::PatternOverlay);
             drawn.fillHidden = drawn.fillHidden || hides;
@@ -394,18 +413,20 @@ void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
                 continue;
             }
         }
-        // On top of the Rectangle, where that has no transparent part
-        if (isPath || (fill.contains(u'#') && !slintBrushIsOpaque(fill))) {
+        // On top of the element, where that has no transparent part
+        if ((isPath && onTop->isEmpty()) || (fill.contains(u'#') && !slintBrushIsOpaque(fill))) {
             (isColor ? colorMissing : gradientMissing) = true;
             continue;
         }
         Element top;
-        top.type = "Rectangle";
-        top.properties.insert("width", u"parent.width"_s);
-        top.properties.insert("height", u"parent.height"_s);
+        top.type = isPath ? "Path" : "Rectangle";
+        if (!isPath) {
+            top.properties.insert("width", u"parent.width"_s);
+            top.properties.insert("height", u"parent.height"_s);
+        }
         QColor color = overlay.color;
         color.setAlphaF(overlay.opacity);
-        top.properties.insert("background", isColor ? colorToSlint(color) : gradientBrush(overlay, std::nullopt));
+        top.properties.insert(key, isColor ? colorToSlint(color) : gradientBrush(overlay, std::nullopt));
         onTop->append(top);
         drawn.fillHidden = drawn.fillHidden || hides;
     }
