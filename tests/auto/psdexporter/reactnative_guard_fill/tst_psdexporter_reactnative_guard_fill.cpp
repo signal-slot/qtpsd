@@ -44,8 +44,8 @@ struct Row { const char *file; double floor; };
 // scripts/reactnative2png.sh, headless); 0 is a smoke-only row. The comment
 // of a row: the measured score.
 static const Row rows[] = {
-    {"fill/gradient_angle.psd", 96.2}, // measured 98.29
-    {"fill/gradient_diamond.psd", 92.6}, // measured 94.69
+    {"fill/gradient_angle.psd", 98.0}, // measured 100.00
+    {"fill/gradient_diamond.psd", 98.0}, // measured 100.00
     {"fill/gradient_dither.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_all_stacked.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_classic.psd", 98.0}, // measured 100.00
@@ -53,8 +53,8 @@ static const Row rows[] = {
     {"fill/gradient_interp_linear.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_linear_reverse_dither.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_perceptual.psd", 98.0}, // measured 100.00
-    {"fill/gradient_interp_perceptual_angle.psd", 96.7}, // measured 98.73
-    {"fill/gradient_interp_perceptual_diamond.psd", 95.2}, // measured 97.26
+    {"fill/gradient_interp_perceptual_angle.psd", 98.0}, // measured 100.00
+    {"fill/gradient_interp_perceptual_diamond.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_perceptual_radial.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_perceptual_reflected.psd", 98.0}, // measured 100.00
     {"fill/gradient_interp_perceptual_scale_offset.psd", 98.0}, // measured 100.00

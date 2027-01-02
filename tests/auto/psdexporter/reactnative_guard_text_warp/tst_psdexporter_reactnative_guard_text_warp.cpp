@@ -59,7 +59,7 @@ static const Row rows[] = {
     {"text_warp/shellupper.psd", 91.1}, // measured 93.14, images 1, omissions 1: layer 'SHELLUPPER': text warp glyph shape
     {"text_warp/squeeze.psd", 95.4}, // measured 97.39, images 1, omissions 1: layer 'SQUEEZE': text warp glyph shape
     {"text_warp/twist.psd", 96.1}, // measured 98.08, images 1, omissions 1: layer 'TWIST': text warp glyph shape
-    {"text_warp/vdistort.psd", 66.0}, // measured 68.05, images 1, omissions 1: layer 'VDISTORT': text warp
+    {"text_warp/vdistort.psd", 96.3}, // measured 98.33, images 1, omissions 1: layer 'VDISTORT': text warp glyph shape
     {"text_warp/wave.psd", 96.1}, // measured 98.09, images 1, omissions 1: layer 'WarpWave': text warp glyph shape
 };
 

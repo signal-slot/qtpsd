@@ -15,8 +15,8 @@ using namespace Qt::StringLiterals;
 // Scored guard of the React Native exporter's warped text (outputWarpedText
 // in src/plugins/psdexporter/reactnative/reactnative.cpp) over every file of
 // psd-zoo text_warp/:
-//  - a warp QPsdTextWarp implements (every style of text_warp/ with a
-//    horizontal distortion or none) is drawn glyph by glyph: one
+//  - a warp QPsdTextWarp implements (every style of text_warp/, with a
+//    horizontal or vertical distortion or none) is drawn glyph by glyph: one
 //    react-native-svg <Text> per character with the affine transform the warp
 //    gives its cell. The curvature inside a glyph is left out and reported as
 //    "text warp glyph shape";
@@ -75,7 +75,7 @@ void tst_ReactNativeTextWarp::addRows()
     row("shellupper", "SHELLUPPER", PerGlyph, 91.5);    // 93.14
     row("squeeze", "SQUEEZE", PerGlyph, 95.5);          // 97.39
     row("twist", "TWIST", PerGlyph, 96.5);              // 98.08
-    row("vdistort", "VDISTORT", PerGlyph, 66.5);        // 98.33 (flat: 68.05)
+    row("vdistort", "VDISTORT", PerGlyph, 96.5);        // 98.33 (flat: 68.05)
     row("wave", "WarpWave", PerGlyph, 96.5);            // 98.09
 }
 

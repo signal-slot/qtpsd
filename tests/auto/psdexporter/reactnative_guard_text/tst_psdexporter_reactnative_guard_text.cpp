@@ -78,16 +78,16 @@ static const Row rows[] = {
     {"text/list_alpha_lower.psd", 91.9}, // measured 93.91, images 1, omissions 0: none
     {"text/list_alpha_upper.psd", 93.0}, // measured 94.97, images 1, omissions 0: none
     {"text/list_bullet.psd", 93.5}, // measured 95.45, images 1, omissions 0: none
-    {"text/list_bullet_bold_font.psd", 93.8}, // measured 95.85, images 1, omissions 0: none
+    {"text/list_bullet_bold_font.psd", 94.5}, // measured 96.53, images 1, omissions 0: none
     // Centred on the text origin (see align_center): strict 48.08 -> 71.43,
     // project score 96.98 -> 95.27.
     {"text/list_bullet_centered.psd", 93.2}, // measured 95.27, images 1, omissions 0: none
     {"text/list_bullet_colored.psd", 97.0}, // measured 99.09, images 1, omissions 0: none
-    {"text/list_bullet_paragraph_box.psd", 91.9}, // measured 93.99 with native list markers (97.39 when they were omitted; see reactnative_text_style), images 1, omissions 0: none
+    {"text/list_bullet_paragraph_box.psd", 94.9}, // measured 96.99 with native list markers (97.39 when they were omitted; see reactnative_text_style), images 1, omissions 0: none
     {"text/list_bullet_three_tiers.psd", 92.8}, // measured 94.82, images 1, omissions 0: none
     {"text/list_bullet_with_effect.psd", 97.0}, // measured 99.04, images 1, omissions 0: none
     {"text/list_mixed_with_plain.psd", 94.5}, // measured 96.45, images 1, omissions 0: none
-    {"text/list_nested.psd", 92.2}, // measured 94.23, images 1, omissions 0: none
+    {"text/list_nested.psd", 94.0}, // measured 96.00, images 1, omissions 0: none
     {"text/list_numbered.psd", 91.9}, // measured 93.85, images 1, omissions 0: none
     {"text/list_numbered_long.psd", 96.0}, // measured 98.09, images 1, omissions 0: none
     {"text/list_numbered_mixed_fonts.psd", 93.6}, // measured 95.69, images 1, omissions 0: none

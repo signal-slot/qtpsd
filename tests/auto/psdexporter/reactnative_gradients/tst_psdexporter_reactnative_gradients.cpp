@@ -56,13 +56,13 @@ void tst_ReactNativeGradients::addRows()
         QTest::newRow(file) << QString::fromLatin1(file) << expects << floorScore;
     };
 
-    // Floors: the measured score minus about 1.5 points (measured 94.69,
-    // 97.26, 98.29, 98.73; final_psd-zoo.tsv had 0.00, 0.28, 0.00, 2.03
-    // with the fills omitted)
-    row("fill/gradient_diamond.psd", 93.2, { pattern, quadrant });
-    row("fill/gradient_interp_perceptual_diamond.psd", 95.7, { pattern, quadrant });
-    row("fill/gradient_angle.psd", 96.8, { pattern });
-    row("fill/gradient_interp_perceptual_angle.psd", 97.2, { pattern });
+    // Floors: the measured score minus about 1.5 points (all four measured
+    // 100.00; final_psd-zoo.tsv had 0.00, 0.28, 0.00, 2.03 with the fills
+    // omitted)
+    row("fill/gradient_diamond.psd", 98.5, { pattern, quadrant });
+    row("fill/gradient_interp_perceptual_diamond.psd", 98.5, { pattern, quadrant });
+    row("fill/gradient_angle.psd", 98.5, { pattern });
+    row("fill/gradient_interp_perceptual_angle.psd", 98.5, { pattern });
 }
 
 static QString readComponents(const QString &exportDir)

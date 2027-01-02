@@ -111,10 +111,10 @@ void tst_ReactNativeFills::addRows()
 
     // Diamond and angle gradients are native vector geometry in an SVG
     // Pattern (scored in reactnative_gradients)
-    row("fill/gradient_angle.psd", 96.8, { pattern });
-    row("fill/gradient_interp_perceptual_angle.psd", 97.2, { pattern });
-    row("fill/gradient_diamond.psd", 93.2, { pattern });
-    row("fill/gradient_interp_perceptual_diamond.psd", 95.7, { pattern });
+    row("fill/gradient_angle.psd", 99.5, { pattern });
+    row("fill/gradient_interp_perceptual_angle.psd", 99.5, { pattern });
+    row("fill/gradient_diamond.psd", 99.5, { pattern });
+    row("fill/gradient_interp_perceptual_diamond.psd", 99.5, { pattern });
 }
 
 static QString readComponents(const QString &exportDir)
