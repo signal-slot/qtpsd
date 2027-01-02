@@ -175,12 +175,6 @@ protected:
                               const QColor &fallback,
                               ImportData *imports = nullptr) const;
 
-    // Recursively clear element.layers (the layer.effect chain) so a previously
-    // accumulated effect tree won't be serialised. Called when an element is
-    // re-wrapped into a different container. The bevel and emboss effect is
-    // kept: it is drawn inside the container too.
-    static void stripLayerEffects(Element &element);
-
     // Satin layer effect (ChFX): drawn natively as a layer.effect chain of
     // four ShaderEffect passes running satin.frag.qsb (see satinEffect() in
     // the .cpp) on image and shape layers outside NoGPU; reported otherwise.
@@ -222,7 +216,7 @@ protected:
     // Inner Shadow (IrSh) drawn natively outside NoGPU: ShaderEffect passes
     // running innershadow.frag.qsb, one layer.effect per shadow, above the
     // other inner effects of the layer.
-    void applyInnerShadows(const QPsdAbstractLayerItem *item, Element *element) const;
+    void applyInnerShadows(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const;
     mutable bool m_needsInnerShadowShader = false;
     mutable int m_innerShadowCounter = 0;
 
