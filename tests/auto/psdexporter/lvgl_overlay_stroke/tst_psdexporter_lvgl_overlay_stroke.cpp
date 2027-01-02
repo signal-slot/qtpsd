@@ -11,6 +11,8 @@
 //   a container of the shape's box with the shape shrunk by the stroke size;
 // - a pattern stroke is the pattern's tile under a mask of the stroke the
 //   generated code draws at run time, over the shape in a container;
+// - a solid stroke on an image layer is the border of a container around it,
+//   drawn over the image where it reaches into it; the image keeps its box;
 // - what LVGL cannot draw stays reported (layer name + attribute): a moved or
 //   missing pattern, strokes in another blend mode, a centred gradient, other
 //   gradient placements, an inside stroke over the shape's own stroke, the
@@ -49,6 +51,8 @@ private slots:
     void photoshopValues();
     void solidStroke_data();
     void solidStroke();
+    void imageStroke_data();
+    void imageStroke();
     void gradientStroke_data();
     void gradientStroke();
     void gradientStrokeOpacity();
@@ -350,6 +354,76 @@ void tst_PsdExporterLvglOverlayStroke::solidStroke()
         QCOMPARE(o.style.value(u"outline_opa"_s), QString::number(opa));
         QCOMPARE(o.style.value(u"outline_color"_s), red);
     }
+}
+
+void tst_PsdExporterLvglOverlayStroke::imageStroke_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("position");
+    QTest::addColumn<int>("outside"); // how far the container reaches outside the image
+    QTest::addColumn<int>("width");
+    QTest::addColumn<double>("opacity"); // of the layer
+
+    for (const double opacity : { 1.0, 0.5 }) {
+        const auto row = [&](const char *name, const QString &file, QPsdBorder::Position position, int outside, int width) {
+            QTest::addRow("%s, opacity %g", name, opacity) << file << int(position) << outside << width << opacity;
+        };
+        row("outside", u"effect/stroke_outside.psd"_s, QPsdBorder::Outer, 4, 4);
+        row("inside", u"effect/stroke_inside.psd"_s, QPsdBorder::Inner, 0, 5);
+        row("centred", u"effect/stroke_center.psd"_s, QPsdBorder::Center, 2, 5);
+    }
+}
+
+// The stroke of an image layer, as Photoshop authored it: the image is neither
+// moved nor cropped by it
+void tst_PsdExporterLvglOverlayStroke::imageStroke()
+{
+    QFETCH(QString, file);
+    QFETCH(int, position);
+    QFETCH(int, outside);
+    QFETCH(int, width);
+    QFETCH(double, opacity);
+
+    QPsdGuiLayerTreeItemModel guiModel;
+    QPsdExporterTreeItemModel model;
+    model.setSourceModel(&guiModel);
+    model.load(zoo(file));
+    const QModelIndex index = findLayer(model, [](const QPsdAbstractLayerItem *item) {
+        return item->type() == QPsdAbstractLayerItem::Image && item->border() && item->border()->isEnable();
+    });
+    QVERIFY(index.isValid());
+    auto *item = const_cast<QPsdAbstractLayerItem *>(model.layerItem(index));
+    QCOMPARE(int(item->border()->position()), position);
+    QCOMPARE(int(item->border()->size()), width);
+    item->setOpacity(opacity);
+    const Result r = exportModel(model, item->name());
+    QVERIFY(r.ok);
+    QCOMPARE(r.reported, QStringList());
+
+    const auto container = std::find_if(r.objects.cbegin(), r.objects.cend(), [&](const Object &o) {
+        return o.style.value(u"border_width"_s) == QString::number(width);
+    });
+    QVERIFY2(container != r.objects.cend(), qPrintable(r.code));
+    QCOMPARE(container->parent, u"root"_s);
+    const QRect rect = item->rect();
+    QCOMPARE(container->rect.topLeft(), rect.topLeft() - QPoint(outside, outside));
+    const int grow = position == QPsdBorder::Outer ? 2 * width : position == QPsdBorder::Center ? width : 0;
+    QCOMPARE(container->rect.size(), rect.size() + QSize(grow, grow));
+
+    const auto child = std::find_if(r.objects.cbegin(), r.objects.cend(), [&](const Object &o) {
+        return o.parent == container->var;
+    });
+    QVERIFY2(child != r.objects.cend(), qPrintable(r.code));
+    // LVGL places a child from the inside of its parent's border
+    QCOMPARE(child->rect.translated(container->rect.topLeft() + QPoint(width, width)), rect);
+
+    // Drawn over the image it reaches into, and faded with it as a whole
+    const bool over = position != QPsdBorder::Outer;
+    QCOMPARE(container->style.value(u"border_post"_s), over ? u"true"_s : QString());
+    QCOMPARE(r.code.contains(u"lv_obj_remove_flag(%1, LV_OBJ_FLAG_SCROLLABLE);"_s.arg(container->var)), over);
+    const QString opa = opacity < 1 ? u"128"_s : QString();
+    QCOMPARE(container->style.value(u"opa_layered"_s), over ? opa : QString());
+    QCOMPARE(container->style.value(u"opa"_s), over ? QString() : opa);
 }
 
 void tst_PsdExporterLvglOverlayStroke::gradientStroke_data()

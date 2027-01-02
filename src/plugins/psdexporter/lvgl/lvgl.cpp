@@ -1359,6 +1359,7 @@ private:
     // through a mask filled at run time (see the definition)
     void outputDissolve(const QModelIndex &index, Element *element) const;
     mutable bool usesDissolve = false; // the <base>_dissolve helper is emitted (saveSource)
+    mutable bool usesSatin = false; // the <base>_satin helper is emitted (saveSource)
     // "blend mode <mode>" ("group blend mode <mode>") of item
     void reportBlendOmission(const QPsdAbstractLayerItem *item, QPsdBlend::Mode mode) const;
     // The blend mode of item, whose multi-pass form was not drawn; one only
@@ -1440,7 +1441,7 @@ private:
         bool shadowBox = false;    // the layer's alpha is its box: outputBoxShadow ran on it
         bool innerShadow = false;  // the inner shadow as strip children (outputInnerEffects)
         bool innerGlow = false;    // the inner glow as strip or inset children (outputInnerEffects)
-        bool satin = false;        // the inverted satin as an inset child (outputInnerEffects)
+        bool satin = false;        // the inverted satin as a masked child (outputInnerEffects)
         bool bevel = false;        // the whole bevel and emboss as strip children (outputInnerEffects)
         bool patternOverlay = false; // the pattern overlay as a tiled child (outputPatternOverlay)
     };
@@ -1784,6 +1785,7 @@ bool QPsdExporterLvglPlugin::exportTo(const QPsdExporterTreeItemModel *model, co
     usesWarpText = false;
     usesPlaceMarker = false;
     usesDissolve = false;
+    usesSatin = false;
     exportedMasks.clear();
     const QSize targetSize = config.targetSize.isEmpty() ? canvasSize() : config.targetSize;
     usesSpans = false;
@@ -6709,10 +6711,12 @@ QList<QPsdExporterLvglPlugin::Element> QPsdExporterLvglPlugin::bevelStrips(const
 // offset (dx = -cos(angle) * distance, dy = sin(angle) * distance, as for the
 // drop shadow), grown by size * choke and blurred by the rest of the size,
 // inside the layer. For a layer whose alpha is its box, LVGL draws it with
-// four strip children around the moved and shrunk box: each strip has the
-// effect color as background and box shadow (style_shadow_width = 2 * blur),
-// and the layer box clips them. The edge-source inner glow is the same strips
-// without offset and a shadow spread of blur / 2; the center-source glow is
+// four strips around the moved and shrunk box: each has the effect color as
+// background and box shadow (style_shadow_width = 2 * blur), and the layer
+// box clips them. The blur reaches as far into the strips, where an offset
+// brings them into the layer: their objects stand back from the edge by it
+// and the shadow is spread by as much (addStrips).
+// The edge-source inner glow is the same strips without offset and a shadow spread of blur / 2; the center-source glow is
 // one child inset by the blur, its shadow spread over the blur (and, when
 // translucent, a second one for the background inside it). LVGL blends
 // them as Normal: the effect is drawn when that is Photoshop's result
@@ -6727,12 +6731,15 @@ QList<QPsdExporterLvglPlugin::Element> QPsdExporterLvglPlugin::bevelStrips(const
 // choked one, one above a satin and one on a stroked translucent layer stay
 // reported.
 //
-// Photoshop's inverted satin colours the pixels where the layer's alpha moved
-// by +offset and by -offset agree, blurred by the size. In a box that is the
-// box inset by the offset on every side (and, not drawn, the two offset-sized
-// corners both copies leave), so LVGL draws that core shrunk by the blur, its
-// shadow (style_shadow_width = 2 * size) spread back over it (and, when
-// translucent, its background as a second child).
+// Photoshop's inverted satin colours the pixels where the layer's alpha a,
+// blurred by the size, moved by +offset and by -offset agree: with opacity *
+// (1 - |a(p - offset) - a(p + offset)|). The satin is a child over the whole
+// box in its color, under that as an A8 mask the generated code computes at
+// run time (the <base>_satin helper, style_bitmap_mask_src); nothing is
+// written as an image. Without memory for the mask the helper draws the box
+// inset by the offset on every side, which is the satin but for the two
+// corners both copies leave: that core shrunk by the blur, its shadow
+// (style_shadow_width = 2 * size) spread back over it, and its background.
 // The same colors and modes are drawn. A satin that is not inverted, or whose
 // core is too small to shrink, stays reported. Calibrated against the
 // Photoshop composite of psd-zoo effect/satin.
@@ -6789,18 +6796,6 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         }
         children.append(child);
     };
-    // Four strips covering everything outside inner (element coordinates)
-    const auto addStrips = [&](const LvglInnerEffect &e, const QRect &inner, int width, int spread) {
-        const int t = width + spread + qAbs(inner.x()) + qAbs(inner.y()) + 2;
-        const int top = inner.y();
-        const int bottom = inner.y() + inner.height();
-        const int left = inner.x();
-        const int right = inner.x() + inner.width();
-        addChild(e, QRect(-t, -t, w + 2 * t, top + t), width, spread);
-        addChild(e, QRect(-t, bottom, w + 2 * t, h + t - bottom), width, spread);
-        addChild(e, QRect(-t, top, left + t, inner.height()), width, spread);
-        addChild(e, QRect(right, top, w + t - right, inner.height()), width, spread);
-    };
     const auto reportDetails = [&](const LvglInnerEffect &e) {
         const QString name = e.glow ? u"inner glow"_s : u"inner shadow"_s;
         if (e.noise > 0)
@@ -6820,6 +6815,29 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
             addChild(e, core.adjusted(1, 1, -1, -1), 0, 0);
         }
     };
+    // Four strips covering everything outside inner (element coordinates),
+    // standing back from it by inset, which their shadow's spread makes up for
+    const auto addStrips = [&](const LvglInnerEffect &e, const QRect &inner, int width, int spread, int inset) {
+        const int t = width + spread + 2 * inset + qAbs(inner.x()) + qAbs(inner.y()) + 2;
+        const int top = inner.y();
+        const int bottom = inner.y() + inner.height();
+        const int left = inner.x();
+        const int right = inner.x() + inner.width();
+        const auto addStrip = [&](const QRect &strip) {
+            // The two at the sides are as high as inner
+            const int back = qMin(inset, (qMin(strip.width(), strip.height()) - 1) / 2);
+            const QRect core = strip.adjusted(back, back, -back, -back);
+            addCore(e, core, width, spread + back);
+            // No background where the layer box clips it away
+            const QRect fill = core.adjusted(1, 1, -1, -1);
+            if (e.opacity < 1 && !fill.isEmpty() && !fill.intersects(QRect(0, 0, w, h)))
+                children.removeLast();
+        };
+        addStrip(QRect(-t, -t, w + 2 * t, top + t));
+        addStrip(QRect(-t, bottom, w + 2 * t, h + t - bottom));
+        addStrip(QRect(-t, top, left + t, inner.height()));
+        addStrip(QRect(right, top, w + t - right, inner.height()));
+    };
 
     // The satin first: Photoshop draws the inner glow and shadow above it
     const auto satin = lvglInvertedSatin(item);
@@ -6831,7 +6849,13 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         const int insetX = qRound(qAbs(e.distance * std::cos(a)) * unitScale) + spread;
         const int insetY = qRound(qAbs(e.distance * std::sin(a)) * unitScale) + spread;
         if (w > 2 * insetX && h > 2 * insetY) {
-            addCore(e, QRect(insetX, insetY, w - 2 * insetX, h - 2 * insetY), width, spread);
+            addChild(e, QRect(0, 0, w, h), 0, 0);
+            const int dx = qRound(e.distance * std::cos(a) * unitScale);
+            const int dy = qRound(-e.distance * std::sin(a) * unitScale);
+            children.last().note = u"satin"_s;
+            children.last().attributes.insert("satin_mask", QStringList { QString::number(w), QString::number(h),
+                QString::number(dx), QString::number(dy), QString::number(width) }.join(u", "_s));
+            usesSatin = true;
             drawn.satin = true;
             if (!e.linearContour)
                 reportUnsupported(item, u"satin effect contour"_s);
@@ -6868,7 +6892,7 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
                 drawn.innerGlow = true;
             }
         } else if (w > 2 * choke && h > 2 * choke) {
-            addStrips(e, QRect(choke, choke, w - 2 * choke, h - 2 * choke), width, qRound(blur / 2));
+            addStrips(e, QRect(choke, choke, w - 2 * choke, h - 2 * choke), width, qRound(blur / 2), 0);
             drawn.innerGlow = true;
         }
         if (drawn.innerGlow)
@@ -6884,7 +6908,7 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
         const int choke = qRound(e.size * e.choke * unitScale);
         const int width = qMax(1, qRound(lvglShadowBlurScale * e.size * (1 - e.choke) * unitScale));
         if (w > 2 * choke && h > 2 * choke) {
-            addStrips(e, QRect(dx + choke, dy + choke, w - 2 * choke, h - 2 * choke), width, 0);
+            addStrips(e, QRect(dx + choke, dy + choke, w - 2 * choke, h - 2 * choke), width, 0, (width + 1) / 2);
             drawn.innerShadow = true;
             reportDetails(e);
             if (shadows.size() > 1)
@@ -6928,8 +6952,8 @@ void QPsdExporterLvglPlugin::outputInnerEffects(const QPsdAbstractLayerItem *ite
 // - on a box shape (outputStrokeEffect) LVGL draws the children over the inner
 //   half of a centred solid outline, and an inside stroke, solid or linear
 //   gradient, is not drawn at all on an object with children;
-// - on an image (wrapBorder) an inside border holds the image and its children,
-//   which outputPatternOverlay allows for, but a centred one moves them.
+// - on an image (wrapBorder) the border is drawn over the image and its children:
+//   no conflict.
 // The stroke is drawn then and the overlay stays reported. A stroke LVGL does
 // not draw in any case (reported itself) does not matter.
 bool QPsdExporterLvglPlugin::strokeConflictsWithPatternOverlay(const QPsdAbstractLayerItem *item) const
@@ -6937,11 +6961,8 @@ bool QPsdExporterLvglPlugin::strokeConflictsWithPatternOverlay(const QPsdAbstrac
     const auto normal = [](const QPsdBorder &border) {
         return border.blendMode() == QPsdBlend::Normal || border.blendMode() == QPsdBlend::Invalid;
     };
-    if (item->type() == QPsdAbstractLayerItem::Image) {
-        const QPsdBorder *border = item->border();
-        return border && border->isEnable() && normal(*border) && border->fillType() == QPsdBorder::Solid
-                && border->position() == QPsdBorder::Center;
-    }
+    if (item->type() == QPsdAbstractLayerItem::Image)
+        return false;
     const auto descriptor = lvglStrokeDescriptor(item);
     if (!descriptor || !lvglLayerEffects(item).contains(LvglEffect::Stroke))
         return false;
@@ -6966,7 +6987,7 @@ bool QPsdExporterLvglPlugin::strokeConflictsWithPatternOverlay(const QPsdAbstrac
 // together with it), a moved pattern (phase), a scaled export, an image whose
 // color overlay is drawn as its recolor, which the child would cover, a fill
 // opacity that is drawn as part of style_opa (Photoshop does not fade the
-// overlay with it), and a stroke the child would cover or be moved by
+// overlay with it), and a stroke the child would cover
 // (strokeConflictsWithPatternOverlay).
 // Calibrated against the Photoshop composite of psd-zoo
 // effect/pattern_overlay_angle.psd.
@@ -6992,18 +7013,9 @@ void QPsdExporterLvglPlugin::outputPatternOverlay(const QPsdAbstractLayerItem *i
         blendMode = form.mode;
     }
 
-    QRect content = item->rect();
-    // wrapBorder moves the image's box inside an inner stroke
-    const QPsdBorder *border = item->border();
-    if (item->type() == QPsdAbstractLayerItem::Image && border && border->isEnable()
-        && border->fillType() == QPsdBorder::Solid && border->position() == QPsdBorder::Inner
-        && (border->blendMode() == QPsdBlend::Normal || border->blendMode() == QPsdBlend::Invalid)) {
-        const int bw = qRound(border->size() * unitScale);
-        content.adjust(bw, bw, -bw, -bw);
-    }
     auto child = patternTileChild({ pattern->patternID(), pattern->scale() / 100.0, pattern->angle(), QPointF(0, 0),
                                     qBound(0.0, pattern->opacity(), 1.0) },
-                                  content);
+                                  item->rect());
     if (!child)
         return;
     if (!blendMode.isEmpty())
@@ -7105,8 +7117,9 @@ void QPsdExporterLvglPlugin::outputPixelGradientOverlay(const QPsdImageLayerItem
 
 // The drop shadow or outer glow of a pixel layer whose alpha is its box
 // (the caller checks that) as the box shadow of its lv_image; element is the
-// finished image, or the container wrapBorder put around it, whose box is
-// the stroked layer that casts Photoshop's shadow. LVGL draws the shadow
+// finished image, or the container wrapBorder put around it. Photoshop's drop
+// shadow is cast by the layer without its stroke (effect/multiple_effects):
+// the spread takes the stroke's growth back. LVGL draws the shadow
 // under the whole box, where Photoshop knocks it out: it is not drawn, and
 // stays reported, where it would show through (a fill opacity below 100%, a
 // translucent stroke). The same goes for a layer blend mode other than
@@ -7126,6 +7139,14 @@ void QPsdExporterLvglPlugin::outputPixelBoxShadow(const QModelIndex &index, cons
     if (drawn.stroke && image->border()->opacity() < 1.0)
         return;
     outputBoxShadow(image, element);
+    if (drawn.stroke && drawn.dropShadow && element->attributes.contains("style_shadow_width")) {
+        // The container's last child is the image
+        const int growth = (element->attributes.value("width").toInt()
+                            - element->children.last().attributes.value("width").toInt()) / 2;
+        if (growth > 0)
+            element->attributes.insert("style_shadow_spread",
+                                       QString::number(element->attributes.value("style_shadow_spread").toInt() - growth));
+    }
     // The layer opacity applies to the layer and its shadow as a whole
     if (element->attributes.contains("style_shadow_width") && element->attributes.contains("style_opa"))
         element->attributes.insert("style_opa_layered", element->attributes.take("style_opa"));
@@ -7411,7 +7432,9 @@ void QPsdExporterLvglPlugin::recolorImage(const QPsdAbstractLayerItem *item, Ele
 }
 
 // Turns element into a bordered container around itself. LVGL lays children
-// out inside the border, so the child always sits at (0, 0) of the container.
+// out inside the border: the child's position counts from there, and keeps its
+// box on the canvas. A border that reaches into that box is drawn over the
+// child (style_border_post), as Photoshop paints the stroke over the layer.
 void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *element) const
 {
     if (!border || !border->isEnable())
@@ -7425,13 +7448,11 @@ void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *eleme
     Element wrapper;
     wrapper.type = "lv_obj";
     int grow = 0; // total growth of the container (all sides)
-    int childW = w, childH = h;
     switch (border->position()) {
     case QPsdBorder::Outer: grow = 2 * bw; break;
     case QPsdBorder::Center: grow = bw; break;
-    case QPsdBorder::Inner: childW = w - 2 * bw; childH = h - 2 * bw; break;
+    case QPsdBorder::Inner: break;
     }
-    // Container outer box, then the inner box LVGL gives the child
     const int off = grow / 2;
     wrapper.attributes.insert("x", QString::number(x - off));
     wrapper.attributes.insert("y", QString::number(y - off));
@@ -7451,10 +7472,17 @@ void QPsdExporterLvglPlugin::wrapBorder(const QPsdBorder *border, Element *eleme
     wrapper.attributes.insert("style_border_color", u"0x%1"_s.arg(border->color().rgb() & 0xFFFFFF, 6, 16, QChar('0')));
     wrapper.attributes.insert("style_border_opa", QString::number(qRound(border->opacity() * 255)));
 
-    element->attributes.insert("x", "0");
-    element->attributes.insert("y", "0");
-    element->attributes.insert("width", QString::number(childW));
-    element->attributes.insert("height", QString::number(childH));
+    if (border->position() != QPsdBorder::Outer) {
+        wrapper.attributes.insert("style_border_post", "true");
+        // The child stands over the edge of the content area
+        wrapper.attributes.insert("scrollable", "false");
+        // Layer and stroke overlap: the layer opacity applies to them as a whole
+        if (wrapper.attributes.contains("style_opa"))
+            wrapper.attributes.insert("style_opa_layered", wrapper.attributes.take("style_opa"));
+    }
+
+    element->attributes.insert("x", QString::number(off - bw));
+    element->attributes.insert("y", QString::number(off - bw));
     wrapper.id = element->id;
     element->id = QString();
     wrapper.children.append(*element);
@@ -8810,6 +8838,8 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
             out << ipad << "lv_obj_set_style_blend_mode(" << var << ", " << value << ", 0);\n";
         } else if (key == "dissolve_mask"_L1) {
             out << ipad << sourceBaseName << "_dissolve(" << var << ", " << value << ");\n";
+        } else if (key == "satin_mask"_L1) {
+            // Below, once the styles it reads are set
         } else if (key == "scrollbar_mode"_L1) {
             if (value == "off"_L1)
                 out << ipad << "lv_obj_set_scrollbar_mode(" << var << ", LV_SCROLLBAR_MODE_OFF);\n";
@@ -8940,6 +8970,10 @@ void QPsdExporterLvglPlugin::emitElement(QTextStream &out, const Element &elemen
     // The marker of a list item in wrapped or centered text (outputTextParts)
     if (attrs.contains("place_marker"_L1))
         out << ipad << sourceBaseName << "_place_marker(" << var << ", " << attrs.value("place_marker"_L1) << ");\n";
+
+    // The mask of a satin (outputInnerEffects)
+    if (attrs.contains("satin_mask"_L1))
+        out << ipad << sourceBaseName << "_satin(" << var << ", " << attrs.value("satin_mask"_L1) << ");\n";
 
     // The draw lines of a vector path, or of a vector mask (outputNativeMasks)
     if (!element.vector.isEmpty()) {
@@ -9559,6 +9593,81 @@ static void )" << n << R"(_warp_text(lv_obj_t * label, int32_t style, float bend
     lv_obj_set_style_bitmap_mask_src(obj, mask, 0);
 )";
         out << "    lv_obj_add_event_cb(obj, " << baseName << "_dissolve_delete_cb, LV_EVENT_DELETE, mask);\n";
+        out << "}\n";
+    }
+
+    if (usesSatin) {
+        out << "\nstatic void " << baseName << "_satin_delete_cb(lv_event_t * e)\n";
+        out << R"({
+    lv_draw_buf_destroy((lv_draw_buf_t *)lv_event_get_user_data(e));
+}
+
+/* 255 * the share of 0..n around the middle of pixel i, blurred over width
+ * (a box of half the width, twice) */
+)";
+        out << "static int32_t " << baseName << "_satin_cover(int32_t i, int32_t n, int32_t width)\n";
+        out << R"({
+    const float s = (float)width / 2.0f;
+    float cover = 0.0f;
+    for (int32_t edge = 0; edge < 2; ++edge) {
+        float d = ((float)i + 0.5f - (edge ? (float)n : 0.0f)) / s;
+        d = LV_CLAMP(-1.0f, d, 1.0f);
+        const float inside = d < 0.0f ? (1.0f + d) * (1.0f + d) / 2.0f : 1.0f - (1.0f - d) * (1.0f - d) / 2.0f;
+        cover += edge ? -inside : inside;
+    }
+    return (int32_t)(cover * 255.0f + 0.5f);
+}
+
+/* Photoshop's inverted satin: shows obj, which covers a layer of w x h, where
+ * the layer blurred over width and moved by (dx, dy) and by (-dx, -dy) agree.
+ * Without memory for the mask it is a box with a soft edge instead. */
+)";
+        out << "static void " << baseName << "_satin(lv_obj_t * obj, int32_t w, int32_t h, int32_t dx, int32_t dy, int32_t width)\n";
+        out << R"({
+    lv_draw_buf_t * mask = lv_draw_buf_create((uint32_t)w, (uint32_t)h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO);
+    uint8_t * columns = mask != NULL ? lv_malloc(2 * (size_t)w) : NULL;
+    if (columns == NULL) {
+        if (mask != NULL)
+            lv_draw_buf_destroy(mask);
+        const int32_t spread = width / 2;
+        const int32_t left = LV_ABS(dx) + spread;
+        const int32_t top = LV_ABS(dy) + spread;
+        const lv_color_t color = lv_obj_get_style_bg_color(obj, 0);
+        const lv_opa_t opa = lv_obj_get_style_bg_opa(obj, 0);
+        lv_obj_set_pos(obj, left, top);
+        lv_obj_set_size(obj, w - 2 * left, h - 2 * top);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_shadow_width(obj, width, 0);
+        lv_obj_set_style_shadow_spread(obj, spread, 0);
+        lv_obj_set_style_shadow_color(obj, color, 0);
+        lv_obj_set_style_shadow_opa(obj, opa, 0);
+        /* LVGL cuts the shadow out 1 px inside the object */
+        lv_obj_t * fill = lv_obj_create(obj);
+        lv_obj_remove_style_all(fill);
+        lv_obj_set_pos(fill, 1, 1);
+        lv_obj_set_size(fill, w - 2 * left - 2, h - 2 * top - 2);
+        lv_obj_set_style_bg_color(fill, color, 0);
+        lv_obj_set_style_bg_opa(fill, opa, 0);
+        return;
+    }
+    for (int32_t x = 0; x < w; ++x) {
+        columns[2 * x] = (uint8_t))" << baseName << R"(_satin_cover(x - dx, w, width);
+        columns[2 * x + 1] = (uint8_t))" << baseName << R"(_satin_cover(x + dx, w, width);
+    }
+    for (int32_t y = 0; y < h; ++y) {
+        uint8_t * dst = mask->data + (uint32_t)y * mask->header.stride;
+        const int32_t y1 = )" << baseName << R"(_satin_cover(y - dy, h, width);
+        const int32_t y2 = )" << baseName << R"(_satin_cover(y + dy, h, width);
+        for (int32_t x = 0; x < w; ++x) {
+            const int32_t a = columns[2 * x] * y1;
+            const int32_t b = columns[2 * x + 1] * y2;
+            dst[x] = (uint8_t)(255 - (LV_ABS(a - b) + 127) / 255);
+        }
+    }
+    lv_free(columns);
+    lv_obj_set_style_bitmap_mask_src(obj, mask, 0);
+)";
+        out << "    lv_obj_add_event_cb(obj, " << baseName << "_satin_delete_cb, LV_EVENT_DELETE, mask);\n";
         out << "}\n";
     }
 

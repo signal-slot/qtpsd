@@ -5,8 +5,8 @@
 // whose alpha is its box (an opaque image layer, a square-cornered shape with
 // an opaque fill and no stroke) natively: strip lv_obj children around the
 // box cast LVGL box shadows into it, and the effect is no longer reported. An
-// inverted satin is an inset child with a spread shadow and, translucent, its
-// background as a second child.
+// inverted satin is a child over the whole box in its color, under a mask the
+// generated code computes at run time.
 // What LVGL cannot draw stays reported and nothing is drawn into an image.
 //
 // The image layers are the psd-zoo effect/ files. No psd-zoo file has a
@@ -354,7 +354,7 @@ void tst_PsdExporterLvglInnerEffects::innerEffects()
             var = m.captured(1);
     }
     QVERIFY2(!var.isEmpty(), qPrintable(code));
-    const QList<Child> strips = childObjects(code, var);
+    QList<Child> strips = childObjects(code, var);
     if (drawn == "center"_L1) {
         // Size 30, 80 %: inset by the size, the shadow spread back over it;
         // the background fills the shadow's cut-out, 1 px inside the object
@@ -373,6 +373,12 @@ void tst_PsdExporterLvglInnerEffects::innerEffects()
         QCOMPARE(background.style.value(u"bg_opa"_s), u"204"_s);
         QVERIFY(!background.style.contains(u"shadow_width"_s));
         return;
+    }
+    // A strip is its shadow and, where the layer's box shows it, its background
+    QList<Child> backgrounds;
+    for (qsizetype i = strips.size() - 1; i >= 0; --i) {
+        if (!strips.at(i).style.contains(u"shadow_width"_s))
+            backgrounds.append(strips.takeAt(i));
     }
     QCOMPARE(strips.size(), 4);
     // The box neither scrolls to the strips nor pads them
@@ -402,26 +408,42 @@ void tst_PsdExporterLvglInnerEffects::innerEffects()
 
     QRect bounds;
     QRegion region;
+    const QRect box(0, 0, rect.width(), rect.height());
     for (const Child &s : strips) {
         QCOMPARE(s.style.value(u"bg_color"_s), u"lv_color_hex(%1)"_s.arg(hex));
         QCOMPARE(s.style.value(u"shadow_color"_s), u"lv_color_hex(%1)"_s.arg(hex));
-        QCOMPARE(s.style.value(u"bg_opa"_s), opa);
+        QCOMPARE(s.style.value(u"bg_opa"_s), u"0"_s);
         QCOMPARE(s.style.value(u"shadow_opa"_s), opa);
         QCOMPARE(s.style.value(u"shadow_width"_s), QString::number(width));
-        QCOMPARE(s.style.value(u"shadow_spread"_s, u"0"_s), QString::number(spread));
+        // The inner shadow's strips stand back from the edge by the blur's
+        // reach, so that they are not flat where it fades; the shadow's spread
+        // is larger by as much
+        const int back = s.style.value(u"shadow_spread"_s, u"0"_s).toInt() - spread;
+        QCOMPARE(back, drawn == "shadow"_L1 ? (width + 1) / 2 : 0);
+        const QRect strip = s.rect.adjusted(-back, -back, back, back);
+        // LVGL cuts the shadow out 1 px inside the object
+        const QRect fill = s.rect.adjusted(1, 1, -1, -1);
+        const auto background = std::find_if(backgrounds.cbegin(), backgrounds.cend(),
+                                             [&](const Child &c) { return c.rect == fill; });
+        QCOMPARE(background != backgrounds.cend(), fill.intersects(box));
+        if (background != backgrounds.cend()) {
+            QCOMPARE(background->style.value(u"bg_color"_s), u"lv_color_hex(%1)"_s.arg(hex));
+            QCOMPARE(background->style.value(u"bg_opa"_s), opa);
+            backgrounds.erase(background);
+        }
         QCOMPARE(s.style.value(u"radius"_s), u"0"_s);
         QCOMPARE(s.style.value(u"border_width"_s), u"0"_s);
         QVERIFY(!s.style.contains(u"shadow_offset_x"_s) && !s.style.contains(u"shadow_offset_y"_s));
         QVERIFY(!s.rect.isEmpty());
         // The strips do not overlap
-        QVERIFY(!region.intersects(s.rect));
-        region += s.rect;
-        bounds |= s.rect;
+        QVERIFY(!region.intersects(strip));
+        region += strip;
+        bounds |= strip;
     }
+    QVERIFY(backgrounds.isEmpty());
     // They cover exactly what lies outside the moved and choked box, far
     // enough out for their shadows to reach it
     const QRect hole(dx + chokePx, dy + chokePx, rect.width() - 2 * chokePx, rect.height() - 2 * chokePx);
-    const QRect box(0, 0, rect.width(), rect.height());
     QVERIFY(bounds.contains(box.adjusted(-width - spread, -width - spread, width + spread, width + spread)));
     QCOMPARE(QRegion(bounds) - region, QRegion(hole));
 }
@@ -430,52 +452,51 @@ void tst_PsdExporterLvglInnerEffects::satin_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<QVariantMap>("change"); // changes to the satin descriptor
-    QTest::addColumn<QRect>("child");        // in the layer's object; null: not drawn
-    QTest::addColumn<int>("width");          // of the shadow, twice the size
+    // Of the mask: the layer's size, the offset and the blur's width, twice
+    // the size; empty: not drawn
+    QTest::addColumn<QString>("mask");
     QTest::addColumn<QStringList>("reported");
     const QStringList omitted { u"satin effect"_s };
 
     // Black, Multiply, 50%, angle 19, distance 11, size 14: offset 10 and 4
     QTest::newRow("image") << u"effect/satin.psd"_s << QVariantMap()
-                           << QRect(24, 18, 152, 164) << 28 << QStringList();
+                           << u"200, 200, 10, -4, 28"_s << QStringList();
     // The satin has its own angle
     QTest::newRow("angle") << u"effect/satin.psd"_s << QVariantMap { { u"lagl"_s, 90.0 } }
-                           << QRect(14, 25, 172, 150) << 28 << QStringList();
+                           << u"200, 200, 0, -11, 28"_s << QStringList();
     QTest::newRow("normal red") << u"effect/satin.psd"_s
                                 << QVariantMap { { u"Md  "_s, u"Nrml"_s }, { u"Clr "_s, u"#ff0000"_s } }
-                                << QRect(24, 18, 152, 164) << 28 << QStringList();
+                                << u"200, 200, 10, -4, 28"_s << QStringList();
     // The shape's box is 202x202
     QTest::newRow("rectangle shape") << u"shape/rect_full.psd"_s << QVariantMap()
-                                     << QRect(24, 18, 154, 166) << 28 << QStringList();
+                                     << u"202, 202, 10, -4, 28"_s << QStringList();
 
     // Drawn with the linear contour, the contour reported
     QTest::newRow("contour") << u"effect/satin.psd"_s << QVariantMap { { u"contour"_s, true } }
-                             << QRect(24, 18, 152, 164) << 28 << QStringList { u"satin effect contour"_s };
+                             << u"200, 200, 10, -4, 28"_s << QStringList { u"satin effect contour"_s };
     // The layer opacity fades the layer and its satin as a whole
     QTest::newRow("layer opacity") << u"effect/satin.psd"_s << QVariantMap { { u"layer opacity"_s, 128 } }
-                                   << QRect(24, 18, 152, 164) << 28 << QStringList();
+                                   << u"200, 200, 10, -4, 28"_s << QStringList();
 
     QTest::newRow("not inverted") << u"effect/satin.psd"_s << QVariantMap { { u"Invr"_s, false } }
-                                  << QRect() << 0 << omitted;
+                                  << QString() << omitted;
     QTest::newRow("multiply red") << u"effect/satin.psd"_s << QVariantMap { { u"Clr "_s, u"#ff0000"_s } }
-                                  << QRect() << 0 << omitted;
+                                  << QString() << omitted;
     QTest::newRow("overlay") << u"effect/satin.psd"_s << QVariantMap { { u"Md  "_s, u"Ovrl"_s } }
-                             << QRect() << 0 << omitted;
+                             << QString() << omitted;
     // The core cannot be shrunk by the blur
     QTest::newRow("core too small") << u"effect/satin.psd"_s << QVariantMap { { u"blur"_s, 95.0 } }
-                                    << QRect() << 0 << omitted;
-    QTest::newRow("circle") << u"shape/circle.psd"_s << QVariantMap() << QRect() << 0 << omitted;
+                                    << QString() << omitted;
+    QTest::newRow("circle") << u"shape/circle.psd"_s << QVariantMap() << QString() << omitted;
 }
 
-// An inverted satin is a child of the layer's object: the box inset by the
-// satin's offset and by its size, the shadow spread back over the size, and
-// its translucent background as a second child
+// An inverted satin is one child over the layer's whole object in the satin's
+// color and opacity, masked at run time
 void tst_PsdExporterLvglInnerEffects::satin()
 {
     QFETCH(QString, file);
     QFETCH(QVariantMap, change);
-    QFETCH(QRect, child);
-    QFETCH(int, width);
+    QFETCH(QString, mask);
     QFETCH(QStringList, reported);
 
     QPsdGuiLayerTreeItemModel guiModel;
@@ -533,13 +554,14 @@ void tst_PsdExporterLvglInnerEffects::satin()
             attributes << u.attribute;
     }
     QCOMPARE(attributes, reported);
-    if (child.isNull()) {
+    if (mask.isEmpty()) {
+        QVERIFY2(!code.contains(u"_satin"_s), qPrintable(code));
         QVERIFY2(!code.contains(u"lv_obj_set_style_shadow_"_s), qPrintable(code));
         return;
     }
 
     const QRect rect = item->rect();
-    const QRegularExpression layerObject(u"lv_obj_t \\* (obj_\\d+) = lv_(?:obj|image)_create\\(\\w+\\);\\s*"
+    const QRegularExpression layerObject(u"lv_obj_t \\* (obj_\\d+) = lv_(?:obj|image)_create\\(root\\);\\s*"
                                          "lv_obj_set_pos\\(\\1, %1, %2\\);\\s*lv_obj_set_size\\(\\1, %3, %4\\);"_s
                                              .arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height()));
     // The last one: the Background below has the same rectangle
@@ -547,25 +569,23 @@ void tst_PsdExporterLvglInnerEffects::satin()
     for (auto it = layerObject.globalMatch(code); it.hasNext(); )
         lm = it.next();
     QVERIFY2(lm.hasMatch(), qPrintable(code));
-    // The core with the shadow, and the background that fills the shadow's
-    // 1 px cut-out as an object of its own: on one object the translucent two
-    // would paint that ring twice
     const QList<Child> children = childObjects(code, lm.captured(1));
-    QCOMPARE(children.size(), 2);
+    QCOMPARE(children.size(), 1);
     const Child &c = children.first();
-    const Child &fill = children.last();
-    QCOMPARE(c.rect, child);
-    QCOMPARE(fill.rect, child.adjusted(1, 1, -1, -1));
-    const QString color = change.contains(u"Clr "_s) ? u"lv_color_hex(0xff0000)"_s : u"lv_color_hex(0x000000)"_s;
-    QCOMPARE(c.style.value(u"bg_color"_s), color);
-    QCOMPARE(c.style.value(u"shadow_color"_s), color);
-    QCOMPARE(c.style.value(u"bg_opa"_s), u"0"_s);
-    QCOMPARE(fill.style.value(u"bg_color"_s), color);
-    QCOMPARE(fill.style.value(u"bg_opa"_s), u"128"_s);
-    QVERIFY(!fill.style.contains(u"shadow_width"_s));
-    QCOMPARE(c.style.value(u"shadow_opa"_s), u"128"_s);
-    QCOMPARE(c.style.value(u"shadow_width"_s), QString::number(width));
-    QCOMPARE(c.style.value(u"shadow_spread"_s), QString::number(width / 2));
+    QCOMPARE(c.rect, QRect(QPoint(0, 0), rect.size()));
+    QCOMPARE(c.style.value(u"bg_color"_s),
+             change.contains(u"Clr "_s) ? u"lv_color_hex(0xff0000)"_s : u"lv_color_hex(0x000000)"_s);
+    QCOMPARE(c.style.value(u"bg_opa"_s), u"128"_s);
+    // The helper reads the color and opacity when it has no memory for the
+    // mask, and sets others: it is called after the last style
+    static const QRegularExpression call(uR"(\n\s*main_screen_satin\((obj_\d+), ([-\d, ]+)\);)"_s);
+    const auto cm = call.match(code);
+    QVERIFY2(cm.hasMatch(), qPrintable(code));
+    QCOMPARE(cm.captured(2), mask);
+    QVERIFY(code.indexOf(u"lv_obj_set_style_bg_opa(%1, "_s.arg(cm.captured(1))) < cm.capturedStart());
+    QCOMPARE(code.indexOf(u"_set_style_"_s, cm.capturedEnd()), -1);
+    // The mask's buffer goes with the object
+    QVERIFY(code.contains(u"lv_obj_add_event_cb(obj, main_screen_satin_delete_cb, LV_EVENT_DELETE, mask);"_s));
     QVERIFY(!code.contains(u"lv_obj_set_style_opa("_s));
     QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(lm.captured(1))), layerOpacity > 0);
 }
