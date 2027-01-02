@@ -32,7 +32,8 @@ using namespace Qt::StringLiterals;
 //    scores at least the row's floor against the Photoshop-merged Image Data.
 // The score part skips without an lvgl_capture build (QTPSD_LVGL_CAPTURE,
 // LVGL_CAPTURE_ENV, $CONNECTED_DEPS_DIR/lvgl_capture_build).
-// Floors are the measured score minus 0.5 (Linux offscreen, LVGL v9.4.0).
+// Floors are the measured score minus 0.5 (Linux offscreen, LVGL v9.4.0), or
+// 99.9 where a form known to be wrong scored between the two.
 // QTPSD_LVGL_REPORT=1 prints every score instead of asserting.
 class tst_LvglGuardEffects : public QObject
 {
@@ -46,6 +47,7 @@ private slots:
     void patternOverlay();
     void shadowAndGlow_data();
     void shadowAndGlow();
+    void satinWithoutMemory();
 
 private:
     QString m_zoo;
@@ -61,7 +63,7 @@ struct FileNames : QPsdExporterPlugin
 namespace {
 struct Row {
     const char *file;
-    double floor;  // measured score minus 0.5; 0 = smoke-only
+    double floor;  // measured score minus 0.5 or 0.1; 0 = smoke-only
     bool objects;  // false: the layer tree of the file is not decoded (see the row)
 };
 
@@ -78,7 +80,7 @@ const Row rows[] = {
     { "bevel/texture.psd", 99.50, true }, // measured 100.00 (native bevel edge strips; was 97.82), 2 image files, 0 omissions reported
     { "effect/color_overlay.psd", 100, true }, // measured 100.00 (smoke-only, floor 0), 2 image files, 0 omissions reported
     { "effect/color_overlay_blendmode.psd", 99.50, true }, // measured 100.00 (native recolor in the blended color of the flat layer; was 55.44), 2 image files, 0 omissions reported
-    { "effect/combined_3.psd", 99.40, true }, // measured 99.99 (drop shadow and outer glow as two objects behind the layer; was 97.97), 2 image files, 0 omissions reported
+    { "effect/combined_3.psd", 99.50, true }, // measured 100.00 (drop shadow and outer glow as two objects behind the layer; was 97.97), 2 image files, 0 omissions reported
     { "effect/disabled.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/drop_shadow.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
     { "effect/drop_shadow_knockout.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 91.62), 2 image files, 0 omissions reported
@@ -95,17 +97,17 @@ const Row rows[] = {
     { "effect/gradient_overlay_stripes.psd", 99.50, true }, // measured 100.00 (native bg_grad, was 2.80), 1 image files, 0 omissions reported
     { "effect/inner_glow.psd", 99.50, true }, // measured 100.00 (native inner glow; was 93.40), 2 image files, 0 omissions reported
     { "effect/inner_glow_center.psd", 99.50, true }, // measured 100.00 (native center glow in the blended color of the flat layer; was 15.30), 2 image files, 0 omissions reported
-    { "effect/inner_shadow.psd", 99.20, true }, // measured 99.78 (native inner shadow; was 94.73), 2 image files, 0 omissions reported
+    { "effect/inner_shadow.psd", 99.90, true }, // measured 100.00 (strips standing back from the blur; was 99.78), 2 image files, 0 omissions reported
     { "effect/knockout_deep.psd", 99.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
     { "effect/knockout_shallow.psd", 99.50, false }, // measured 100.00; layer tree not decoded (names carry a descriptor prefix, groups are not folders): object check off, 3 image files, 0 omissions reported
-    { "effect/multiple_effects.psd", 99.30, true }, // measured 99.84 (native box shadow on the opaque pixel layer; was 97.00), 2 image files, 0 omissions reported
+    { "effect/multiple_effects.psd", 99.90, true }, // measured 100.00 (shadow cast by the layer without its stroke; was 99.84), 2 image files, 0 omissions reported
     { "effect/multiple_styled_layers.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 96.87), 4 image files, 0 omissions reported
     { "effect/outer_glow.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/outer_glow_spread.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/pattern_overlay_angle.psd", 99.50, true }, // measured 100.00 (native tiled child on the box shape; was 2.80), 2 image files (the background layer, the pattern tile), 0 omissions reported
-    { "effect/satin.psd", 99.00, true }, // measured 99.55 (native inverted satin; was 12.86), 2 image files, 0 omissions reported
+    { "effect/satin.psd", 99.90, true }, // measured 100.00 (inverted satin under a run-time mask; was 99.55), 2 image files, 0 omissions reported
     { "effect/scaled.psd", 99.50, true }, // measured 100.00 (native box shadow on the opaque pixel layer; was 94.76), 2 image files, 0 omissions reported
-    { "effect/stroke_center.psd", 98.90, true }, // measured 99.49, 2 image files, 0 omissions reported
+    { "effect/stroke_center.psd", 99.90, true }, // measured 100.00 (border over the unmoved image; was 99.49), 2 image files, 0 omissions reported
     { "effect/stroke_effect.psd", 99.50, true }, // measured 100.00, 2 image files, 0 omissions reported
     { "effect/stroke_gradient.psd", 99.50, true }, // measured 100.00, 2 image files, 1 omission reported (gradient stroke, no longer drawn as a solid black border; it falls off the canvas)
     { "effect/stroke_gradient_smooth.psd", 99.50, true }, // measured 100.00 (native bg_grad container; was 76.25), 1 image files, 0 omissions reported
@@ -302,9 +304,9 @@ void tst_LvglGuardEffects::patternOverlay_data()
     QTest::newRow("image, fill opacity 50") << pixels + QList<Edit> { fill50 } << QStringList() << 0 << QStringList();
     QTest::newRow("image, outside stroke") << pixels + strokeEdits("OutF") << QStringList { rotation } << left
                                            << QStringList { border };
-    QTest::newRow("image, inside stroke") << pixels + strokeEdits("InsF") << QStringList { rotation } << left + 20
+    QTest::newRow("image, inside stroke") << pixels + strokeEdits("InsF") << QStringList { rotation } << left
                                           << QStringList { border };
-    QTest::newRow("image, centred stroke") << pixels + strokeEdits("CtrF") << QStringList() << 0
+    QTest::newRow("image, centred stroke") << pixels + strokeEdits("CtrF") << QStringList { rotation } << left
                                            << QStringList { border };
 }
 
@@ -460,6 +462,38 @@ void tst_LvglGuardEffects::shadowAndGlow()
     QVERIFY(!code.mid(layer, code.indexOf(u'{', layer) - layer).contains(shadow));
     // The layer opacity fades all three as a whole
     QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered("_s), opacity < 1);
+}
+
+// When the satin's mask cannot be allocated, the helper in the generated code
+// draws it as a box with a soft edge, which leaves out the ridge in two corners
+void tst_LvglGuardEffects::satinWithoutMemory()
+{
+    const QString reason = LvglCapture::skipReason(m_root);
+    if (!reason.isEmpty())
+        QSKIP(qPrintable(u"score: "_s + reason));
+    const QString psd = m_zoo + u"/effect/satin.psd"_s;
+    for (const QString &failing : { u"lv_draw_buf_create((uint32_t)w, (uint32_t)h, LV_COLOR_FORMAT_A8, LV_STRIDE_AUTO)"_s,
+                                    u"lv_malloc(2 * (size_t)w)"_s }) {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dir = tmp.path() + u"/export"_s;
+        const auto e = LvglCapture::exportLvgl(psd, dir);
+        QVERIFY2(e.ok, qPrintable(e.error));
+        QFile c(dir + u"/main_screen.c"_s);
+        QVERIFY(c.open(QIODevice::ReadOnly));
+        QString code = QString::fromUtf8(c.readAll());
+        c.close();
+        QCOMPARE(code.count(failing), 1);
+        code.replace(failing, u"NULL"_s);
+        QVERIFY(c.open(QIODevice::WriteOnly));
+        c.write(code.toUtf8());
+        c.close();
+        const QString png = tmp.path() + u"/render.png"_s;
+        const auto r = LvglCapture::render(dir, png, m_root);
+        QVERIFY2(r.ok, qPrintable(r.log));
+        const double score = LvglCapture::compareImages(LvglCapture::decodeImageData(psd), QImage(png));
+        QVERIFY2(score >= 99.05, qPrintable(QString::number(score))); // measured 99.55
+    }
 }
 
 QTEST_MAIN(tst_LvglGuardEffects)

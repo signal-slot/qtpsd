@@ -266,7 +266,8 @@ void tst_PsdExporterLvglBoxShadow::pixelLayer_data()
     // The layer's alpha is not its box
     QTest::newRow("transparent pixel") << file << layer << QVariantMap { { u"hole"_s, true } } << false;
     QTest::newRow("mask") << file << layer << QVariantMap { { u"mask"_s, true } } << false;
-    // The stroke's container casts the shadow, as the stroked layer does
+    // The stroke's container casts the shadow, its spread less by the stroke:
+    // Photoshop's is cast by the layer without it
     QTest::newRow("stroke") << u"effect/multiple_effects.psd"_s << QString() << QVariantMap() << true;
     QTest::newRow("stroke and opacity") << u"effect/multiple_effects.psd"_s << QString()
                                         << QVariantMap { { u"opacity"_s, 0.5 } } << true;
@@ -353,6 +354,14 @@ void tst_PsdExporterLvglBoxShadow::pixelLayer()
     const QString block = objectBlock(code, var);
     QVERIFY2(block.contains(stroke ? u"lv_obj_create(root)"_s : u"lv_image_create(root)"_s), qPrintable(block));
     QCOMPARE(block.contains(u"lv_obj_set_style_border_width(%1, "_s.arg(var)), stroke);
+    if (stroke) {
+        // 2 px outside, no spread
+        QCOMPARE(item->border()->position(), QPsdBorder::Outer);
+        QCOMPARE(int(item->border()->size()), 2);
+        QVERIFY2(block.contains(u"lv_obj_set_style_shadow_spread(%1, -2, 0);"_s.arg(var)), qPrintable(block));
+    } else {
+        QVERIFY2(!block.contains(u"_shadow_spread("_s), qPrintable(block));
+    }
     // The layer opacity fades the layer and its shadow as a whole
     QCOMPARE(code.contains(u"lv_obj_set_style_opa_layered(%1, 128, 0);"_s.arg(var)), change.contains(u"opacity"_s));
     QVERIFY2(!code.contains(u"lv_obj_set_style_opa("_s), qPrintable(code));
