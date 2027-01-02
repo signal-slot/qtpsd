@@ -2569,6 +2569,40 @@ QPsdTextLayerItem::Run verticallyScaledRun(const QPsdTextLayerItem::Run &run, qr
     return ret;
 }
 
+// Photoshop's underline and strikeout, as fractions of the font size. Measured
+// on the Photoshop composites of text/underline.psd (Roboto 36 px: rows 105.4
+// to 107 under a baseline at 100) and text/strikethrough.psd (Roboto 30 px:
+// rows 84.4 to 85.6 over a baseline at 100). Neither is where the font's own
+// metrics put the line.
+// The thicknesses reproduce the ink of the composite, which Photoshop's text
+// gamma lightens at partly covered rows. In the text layers' own pixels the
+// lines are as thick as the font's (1.75 and 1.5 px, see appendDecorations() in
+// src/psdwidget/qpsdtextitem.cpp); drawn that way they match the composites
+// less well, but no larger size is there to compare.
+constexpr qreal underlineTop = 0.15;              // below the baseline
+constexpr qreal underlineThickness = 1.6 / 36;
+constexpr qreal strikeoutCentre = 0.5;            // above the baseline
+constexpr qreal strikeoutThickness = 0.04;
+
+// Width of a line of the text a Text element draws, in the element's pixels
+qreal elementTextWidth(const QVariantHash &properties, const QFont &runFont, const QString &line)
+{
+    QFont font = runFont;
+    font.setPixelSize(std::max(1, properties.value(u"font.pixelSize"_s).toInt()));
+    font.setLetterSpacing(QFont::AbsoluteSpacing, properties.value(u"font.letterSpacing"_s).toDouble());
+    const QString capitalization = properties.value(u"font.capitalization"_s).toString();
+    if (capitalization == "Font.AllUppercase"_L1)
+        font.setCapitalization(QFont::AllUppercase);
+    else if (capitalization == "Font.SmallCaps"_L1)
+        font.setCapitalization(QFont::SmallCaps);
+    const QString features = properties.value(u"font.features"_s).toString();
+    for (const char *tag : { "cpsp", "smcp" }) {
+        if (features.contains(QLatin1StringView(tag)))
+            font.setFeature(*QFont::Tag::fromString(QLatin1StringView(tag)), 1);
+    }
+    return QFontMetricsF(font).horizontalAdvance(line);
+}
+
 QString qmlString(const QString &text)
 {
     QString escaped = text;
@@ -2930,10 +2964,6 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             // Faux italic slants the upright glyphs (see the transform below)
             if (run.font.italic())
                 textElement->properties.insert("font.italic", true);
-            if (run.underline)
-                textElement->properties.insert("font.underline", true);
-            if (run.strikethrough)
-                textElement->properties.insert("font.strikeout", true);
             insertCaps(textElement->properties, run.font, run.fontCaps, span.text);
 
             qreal letterSpacing = 0;
@@ -2991,6 +3021,54 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                     transform.properties.insert("origin.y", oy);
                 }
                 textElement->children.append(transform);
+            }
+        };
+
+        // The underline and strikeout of a span, which the font would draw at
+        // its own place: Rectangles in the Text, so they follow its color,
+        // transform and effects. Point text does not wrap, so its lines are
+        // known here. `leading` is the distance of the lines of the Text.
+        // The glyphs of an upright Text at whole pixels sit on the pixel row
+        // nearest to their baseline (`wholePixels`).
+        auto addDecorationLines = [&](Element *textElement, const Span &span, qreal leading, bool wholePixels) {
+            const auto &run = span.run;
+            if (!run.underline && !run.strikethrough)
+                return;
+            const qreal fontSize = run.font.pointSizeF() * fontScaleFactor;
+            const auto number = [](qreal value) { return QString::number(std::round(value * 1000) / 1000); };
+            const Qt::Alignment align = run.alignment & Qt::AlignHorizontal_Mask;
+            const QStringList lines = span.text.split(u'\n');
+            for (qsizetype i = 0; i < lines.size(); ++i) {
+                if (lines.at(i).isEmpty())
+                    continue;
+                // The width of a single line is the one the Text has at runtime
+                const QString width = lines.size() == 1 ? u"parent.implicitWidth"_s
+                    : number(elementTextWidth(textElement->properties, run.font, lines.at(i)));
+                QString baseline = u"parent.baselineOffset"_s;
+                if (i > 0)
+                    baseline += " + "_L1 + number(i * leading * fontScaleFactor);
+                if (wholePixels)
+                    baseline = u"Math.round(%1)"_s.arg(baseline);
+                const auto addLine = [&](qreal top, qreal thickness) {
+                    Element line;
+                    line.type = "Rectangle";
+                    // The edges lie between pixels, as Photoshop's do
+                    line.properties.insert("antialiasing", true);
+                    line.properties.insert("color", "parent.color"_L1);
+                    if (align == Qt::AlignRight)
+                        line.properties.insert("x", u"parent.width - width"_s);
+                    else if (align == Qt::AlignHCenter)
+                        line.properties.insert("x", u"(parent.width - width) / 2"_s);
+                    line.properties.insert("y", u"%1 %2 %3"_s.arg(baseline, top < 0 ? u"-"_s : u"+"_s,
+                                                                  number(qAbs(top))));
+                    line.properties.insert("width", width);
+                    line.properties.insert("height", number(thickness));
+                    textElement->children.append(line);
+                };
+                if (run.underline)
+                    addLine(underlineTop * fontSize, underlineThickness * fontSize);
+                if (run.strikethrough)
+                    addLine(-(strikeoutCentre + strikeoutThickness / 2) * fontSize, strikeoutThickness * fontSize);
             }
         };
 
@@ -3065,6 +3143,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 element->properties.insert("transformOrigin", "Item.TopLeft"_L1);
                 element->properties.insert("rotation", qRadiansToDegrees(angle));
                 applySpan(element, rotatedSpan, originX, rfm.ascent());
+                addDecorationLines(element, rotatedSpan, rleading, false);
 
                 // outputBase() places the Text at whole pixels. Rotated
                 // glyphs are not pixel aligned anyway: move the Text by
@@ -3132,6 +3211,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
             else if (hAlign == Qt::AlignHCenter)
                 originX = rect.width() / 2;
             applySpan(element, span, originX, fm.ascent());
+            addDecorationLines(element, span, leading, true);
             // No clip on Text — the bbox is a layout hint, not a render
             // bound; clipping crops descenders when Qt's metrics differ
             // slightly from Photoshop's.
@@ -3265,6 +3345,10 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
                 if (hs != 1.0)
                     textElement.properties.insert("width", u"implicitWidth * %1"_s.arg(hs));
                 applySpan(&textElement, span, 0, runMetrics(span.run).ascent());
+                // In a Row, whose Texts are as wide as their text: aligned left
+                Span rowSpan = span;
+                rowSpan.run.alignment = Qt::AlignLeft;
+                addDecorationLines(&textElement, rowSpan, 0, false);
                 if (markerPending) {
                     markerPending = false;
                     appendListMarker(&textElement, listRun, markerOffset);
