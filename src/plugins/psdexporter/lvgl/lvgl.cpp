@@ -26,7 +26,9 @@
 #include <optional>
 #include <QtGui/QBrush>
 #include <QtGui/QConicalGradient>
+#include <QtGui/QFontInfo>
 #include <QtGui/QFontMetrics>
+#include <QtGui/QGlyphRun>
 #include <QtGui/QImageReader>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
@@ -34,6 +36,7 @@
 #include <QtGui/QPen>
 #include <QtGui/QRadialGradient>
 #include <QtGui/QRawFont>
+#include <QtGui/QTextLayout>
 
 #include <QtPsdCore/QPsdDescriptor>
 #include <QtPsdCore/QPsdPlacedLayerData>
@@ -923,7 +926,7 @@ QString lvglAdjustmentName(const QByteArray &key)
         { "blnc", u"Color Balance"_s }, { "blwh", u"Black & White"_s }, { "phfl", u"Photo Filter"_s },
         { "mixr", u"Channel Mixer"_s }, { "clrL", u"Color Lookup"_s }, { "nvrt", u"Invert"_s },
         { "post", u"Posterize"_s }, { "thrs", u"Threshold"_s }, { "grdm", u"Gradient Map"_s },
-        { "selc", u"Selective Color"_s },
+        { "selc", u"Selective Color"_s }, { "grnA", u"Grain"_s }, { "clrd", u"Clarity and Dehaze"_s },
     };
     const auto it = names.constFind(key);
     if (it != names.constEnd())
@@ -1337,6 +1340,9 @@ private:
     // native form (lvglBlendForm), None where the blend changes nothing
     struct BlendForm;
     BlendForm nativeBlendMode(const QModelIndex &index) const;
+    // Whether the layer or group at index lies in a Pass Through group that is
+    // composed in a layer of its own, which has not all of its backdrop
+    bool blendsInFadedGroup(const QModelIndex &index) const;
     // Appends element, the finished layer or group at index, to parent
     // drawn with the multi-pass form of its blend mode. False, leaving
     // parent untouched, when that form does not apply to the element.
@@ -1484,9 +1490,13 @@ private:
     const QGradient *gradientOverlay(const QPsdShapeLayerItem *shape, const QGradient *fillGradient,
                                      bool hasFill, bool hasPen) const;
     void reportOmissions(const QModelIndex &index) const;
+    // attribute of item when LVGL's 8 stops do not give the gradient of stops
+    void reportGradientStops(const QPsdAbstractLayerItem *item, const QList<GradientStop> &stops,
+                             const QString &attribute) const;
     // A Native Button that shows its image source instead of its own layer
     void reportButtonLayerOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text, const LvglListLayout &list) const;
+    bool hardEdgesDrawn(const QPsdTextLayerItem *text, const LvglListLayout &list) const;
     // Rotation and scale of a finished point text element (lvglTextTransform)
     void applyTextTransform(const QPsdTextLayerItem *text, Element *element) const;
     // Sets drawn.flatColor for a layer whose visible pixels have the one
@@ -2160,7 +2170,8 @@ void QPsdExporterLvglPlugin::outputGroup(const QModelIndex &folderIndex,
 // therefore drawn as Normal, while LVGL's blend modes, which ignore the
 // alpha of what is beneath, would blend it with whatever lies outside the
 // group instead (Multiply against a transparent group layer even gives
-// black).
+// black). The same goes for a Pass Through group below 100% opacity
+// (blendsInFadedGroup): the mode is left out and reported (reportOmissions).
 QPsdExporterLvglPlugin::BlendForm QPsdExporterLvglPlugin::nativeBlendMode(const QModelIndex &index) const
 {
     const auto *item = model()->layerItem(index);
@@ -2168,7 +2179,7 @@ QPsdExporterLvglPlugin::BlendForm QPsdExporterLvglPlugin::nativeBlendMode(const 
         return {};
     const bool group = item->type() == QPsdAbstractLayerItem::Folder;
     const BlendForm lvBlend = lvglBlendForm(group ? lvglGroupBlendMode(item) : item->record().blendMode(), group);
-    if (lvBlend.recipe == BlendForm::None)
+    if (lvBlend.recipe == BlendForm::None || blendsInFadedGroup(index))
         return {};
     QModelIndex current = index;
     while (true) {
@@ -2186,6 +2197,36 @@ QPsdExporterLvglPlugin::BlendForm QPsdExporterLvglPlugin::nativeBlendMode(const 
             return {}; // nothing beneath inside an isolated group
         current = parent;
     }
+}
+
+// Photoshop blends the children of a Pass Through group with what lies beneath
+// the group, then fades the result by the group's opacity. LVGL composes a
+// group with an opacity in a layer of its own (style_opa_layered), which starts
+// empty: a blend mode inside it would blend with that emptiness. Only where an
+// opaque layer of the group lies beneath the whole child is its backdrop the
+// same in both.
+bool QPsdExporterLvglPlugin::blendsInFadedGroup(const QModelIndex &index) const
+{
+    const QRect box = model()->layerItem(index)->rect();
+    for (QModelIndex current = index; current.parent().isValid(); current = current.parent()) {
+        const QModelIndex parent = current.parent();
+        for (int row = current.row() + 1; row < model()->rowCount(parent); ++row) {
+            const QModelIndex i = model()->index(row, 0, parent);
+            const auto *below = model()->layerItem(i);
+            if (below && below->isVisible() && model()->layerHint(i).visible && !box.isEmpty()
+                && (below->type() == QPsdAbstractLayerItem::Image || below->type() == QPsdAbstractLayerItem::Shape)
+                && below->rect().contains(box) && below->opacity() >= 1.0 && below->fillOpacity() >= 1.0
+                && below->layerMask().isNull() && below->record().clipping() == QPsdLayerRecord::Base
+                && below->image().size() == below->rect().size() && lvglOpaqueImage(below->image()))
+                return false;
+        }
+        const auto *group = model()->layerItem(parent);
+        if (!group || lvglGroupBlendMode(group) != QPsdBlend::PassThrough)
+            return false; // isolated in Photoshop as well
+        if (displayOpacity(group))
+            return !adjustmentCovered(index, false).isEmpty(); // no backdrop: nothing is lost
+    }
+    return false;
 }
 
 // The multi-pass blend forms, drawn over the layer's box B with plain LVGL
@@ -2569,7 +2610,7 @@ bool QPsdExporterLvglPlugin::appendBlendFit(const QModelIndex &index, const Elem
     if (!item || item->type() == QPsdAbstractLayerItem::Folder)
         return false;
     const QPsdBlend::Mode mode = item->record().blendMode();
-    if (lvglIsPlainBlend(mode) || mode == QPsdBlend::Dissolve)
+    if (lvglIsPlainBlend(mode) || mode == QPsdBlend::Dissolve || blendsInFadedGroup(index))
         return false;
     const auto &attrs = element.attributes;
     if (!element.id.isEmpty() || attrs.value("hidden") == "true"_L1 || !clipsToBox(index, element))
@@ -3101,8 +3142,9 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
     const auto type = item->type();
     if (type == QPsdAbstractLayerItem::Adjustment) {
         const auto *adjustment = static_cast<const QPsdAdjustmentLayerItem *>(item);
-        // Drawn exactly by outputAdjustment's blend-mode overlays
-        if (adjustmentExact)
+        // Drawn exactly by outputAdjustment's blend-mode overlays, or hidden:
+        // then it would have changed nothing
+        if (adjustmentExact || !item->isVisible() || !model()->layerHint(index).visible)
             return;
         reportUnsupported(item,u"adjustment layer %1"_s.arg(lvglAdjustmentName(adjustment->adjustmentKey())));
         return;
@@ -3110,10 +3152,15 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
 
     // A blend mode without a native form, or one drawn as the nearest native
     // form; the exact multi-pass forms are reported where they cannot be
-    // drawn (reportBlendRecipeOmission)
+    // drawn (reportBlendRecipeOmission). None is drawn in a faded group
     const auto blendMode = type == QPsdAbstractLayerItem::Folder ? lvglGroupBlendMode(item) : item->record().blendMode();
-    if (!lvglIsPlainBlend(blendMode) && !lvglBlendForm(blendMode, type == QPsdAbstractLayerItem::Folder).exact)
+    if (!lvglIsPlainBlend(blendMode)
+        && (!lvglBlendForm(blendMode, type == QPsdAbstractLayerItem::Folder).exact || blendsInFadedGroup(index)))
         reportBlendOmission(item, blendMode);
+
+    // Shallow (1) or deep (2): LVGL composes no layer without its backdrop
+    if (item->record().additionalLayerInformation().value("knko").value<quint8>() != 0)
+        reportUnsupported(item, u"knockout"_s);
 
     // A clipped layer needs a base layer below it in the same group; over a
     // box-shaped base it is clipped natively (traverseChildren)
@@ -3195,6 +3242,22 @@ void QPsdExporterLvglPlugin::reportOmissions(const QModelIndex &index) const
         && item->fillOpacity() < 1.0 && computeEffectiveOpacity(item).hasEffects) {
         reportUnsupported(item, u"fill opacity"_s);
     }
+}
+
+// LVGL interpolates between at most 8 stops (LV_GRADIENT_MAX_STOPS);
+// lvglCapGradientStops keeps the best ones of more. Photoshop's smooth ramps are
+// sampled at 64 positions, and 8 stops follow them closely (off by 10 levels at
+// most in psd-zoo): what counts is how far the drawn colours are off.
+void QPsdExporterLvglPlugin::reportGradientStops(const QPsdAbstractLayerItem *item, const QList<GradientStop> &stops,
+                                                 const QString &attribute) const
+{
+    constexpr double tolerance = 12; // levels of 255, in any channel, as radialAdjustment()
+    if (stops.size() <= lvglMaxGradientStops)
+        return;
+    const auto original = lvglCapGradientStops(stops, int(stops.size())); // the offsets in order
+    const double error = lvglGradientRampError(original, lvglCapGradientStops(stops), 0, 255);
+    if (error > tolerance)
+        reportUnsupported(item, attribute);
 }
 
 // The lv_button of a Native Button with an image source takes the layer's
@@ -4320,6 +4383,96 @@ static bool lvglRunsNeedSpans(const QList<QPsdTextLayerItem::Run> &runs, bool ow
     return false;
 }
 
+// LVGL puts one glyph per character. Photoshop's ligatures (on by default) and
+// discretionary ligatures are lost where the font has some for the text;
+// without the font, only the discretionary ones, which someone asked for, count
+static bool lvglLigaturesOmitted(const QPsdTextLayerItem::Run &run)
+{
+    if (QFontInfo(run.font).family().compare(run.font.family(), Qt::CaseInsensitive) != 0)
+        return run.discretionaryLigatures && !run.text.trimmed().isEmpty();
+    const auto glyphs = [&](const QFont &font) {
+        QTextLayout layout(run.fontCaps == 2 ? run.text.toUpper() : run.text, font);
+        layout.beginLayout();
+        layout.createLine();
+        layout.endLayout();
+        QList<quint32> indexes;
+        for (const QGlyphRun &glyphRun : layout.glyphRuns())
+            indexes += glyphRun.glyphIndexes();
+        return indexes;
+    };
+    QFont plain = run.font;
+    for (const char *tag : { "liga", "clig", "dlig" })
+        plain.setFeature(QFont::Tag::fromString(QLatin1StringView(tag)).value(), 0);
+    return glyphs(run.font) != glyphs(plain);
+}
+
+// Whether two paragraphs of the text have space between them (Space Before or
+// After Paragraph), which a label or span group does not add
+static bool lvglHasParagraphSpacing(const QPsdTextLayerItem *text)
+{
+    const auto runs = text->runs();
+    QString all;
+    QList<const QPsdTextLayerItem::Run *> runAt; // of each character
+    for (const auto &run : runs) {
+        all += run.text;
+        runAt.insert(runAt.size(), run.text.size(), &run);
+    }
+    qsizetype first = 0;
+    while (first < all.size() && all.at(first).isSpace())
+        ++first;
+    qsizetype last = all.size() - 1;
+    while (last > first && all.at(last).isSpace())
+        --last;
+    const QList<qsizetype> softBreaks = text->softLineBreaks();
+    for (qsizetype i = first; i < last; ++i) {
+        if (all.at(i) == u'\n' && !softBreaks.contains(i)
+            && (qAbs(runAt.at(i)->spaceAfter) > 0.001 || qAbs(runAt.at(i + 1)->spaceBefore) > 0.001))
+            return true;
+    }
+    return false;
+}
+
+// Auto leading follows the font size, so lines of several sizes are not
+// equally far apart. A label or span group has one line space, from its first
+// run (outputTextRuns); every line after the first has to have that leading.
+// Explicit leadings are compared as "mixed run styles".
+static bool lvglHasMixedAutoLeading(const QPsdTextLayerItem *text, const QList<QPsdTextLayerItem::Run> &runs)
+{
+    std::optional<qreal> first;
+    QList<qreal> lines { 0 };  // the largest leading on each line, 0 without text
+    QList<qreal> widths { 0 };
+    bool mixed = false;
+    for (const auto &run : runs) {
+        if (run.lineHeight > 0)
+            return false;
+        const qreal leading = run.autoLeading * run.font.pointSizeF();
+        QFont font = run.font;
+        font.setPixelSize(qMax(1, qRound(run.font.pointSizeF())));
+        const QStringList pieces = run.text.split(u'\n');
+        for (qsizetype i = 0; i < pieces.size(); ++i) {
+            if (i > 0 && first) {
+                lines.append(0);
+                widths.append(0);
+            }
+            if (pieces.at(i).trimmed().isEmpty())
+                continue;
+            if (!first)
+                first = leading;
+            mixed = mixed || qAbs(leading - *first) >= 0.5;
+            lines.last() = qMax(lines.last(), leading);
+            widths.last() += QFontMetricsF(font).horizontalAdvance(pieces.at(i));
+        }
+    }
+    if (!mixed)
+        return false;
+    // Lines that wrap in the box can start with any run
+    if (text->textType() == QPsdTextLayerItem::TextType::ParagraphText
+        && *std::max_element(widths.cbegin(), widths.cend()) > text->bounds().width())
+        return true;
+    return std::any_of(lines.cbegin() + 1, lines.cend(),
+                       [&](qreal leading) { return leading > 0 && qAbs(leading - *first) >= 0.5; });
+}
+
 // Whether a code point makes one glyph with its neighbors: the joiner, skin
 // tones, regional indicators (flags), the keycap and the tags of subdivision flags
 static bool lvglJoinsEmoji(char32_t c)
@@ -4335,6 +4488,31 @@ static bool lvglIsFontOfFamily(const QString &postScriptName, const QString &fam
     if (name.endsWith("-Regular"_L1, Qt::CaseInsensitive))
         name.chop(8);
     return !name.isEmpty() && name.compare(QString(family).remove(u' '), Qt::CaseInsensitive) == 0;
+}
+
+static QPsdTextLayerItem::Run lvglListMarkerRun(const QPsdTextLayerItem::Run &run);
+static QtPsdGui::BulletShape lvglBulletShape(const QPsdTextLayerItem::Run &run);
+
+// Anti-aliasing None: whether the threshold of glyphTable() gives every glyph
+// its hard edges. Only the glyphs of font files have it, not those of warped
+// text, and a transform of the label smooths them again; so are round bullets
+bool QPsdExporterLvglPlugin::hardEdgesDrawn(const QPsdTextLayerItem *text, const LvglListLayout &list) const
+{
+    if (text->isWarped() || lvglTextTransform(text).drawn)
+        return false;
+    const auto runs = text->runs();
+    for (const auto &run : runs) {
+        if (!run.text.trimmed().isEmpty() && (qRound(run.font.pointSizeF()) <= 0 || !ttfFace(run.font).isValid()))
+            return false;
+    }
+    return std::all_of(list.markers.cbegin(), list.markers.cend(), [&](const LvglListLayout::Marker &marker) {
+        if (!marker.drawn)
+            return true; // reported as "list marker"
+        const auto &run = runs.at(marker.run);
+        const auto kind = lvglBulletShape(run).kind;
+        return kind == QtPsdGui::BulletShapeKind::Square
+            || (kind == QtPsdGui::BulletShapeKind::None && ttfFace(lvglListMarkerRun(run).font).isValid());
+    });
 }
 
 // lv_label draws one font, one color, one letter space and one text
@@ -4365,7 +4543,7 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text, 
     if (transform.transformOmitted)
         omit(u"text transform"_s);
     const auto aa = text->antiAliasMethod();
-    if (aa == QPsdTextLayerItem::AntiAliasMethod::None)
+    if (aa == QPsdTextLayerItem::AntiAliasMethod::None && !hardEdgesDrawn(text, list))
         omit(u"anti-aliasing None"_s);
     else if (aa == QPsdTextLayerItem::AntiAliasMethod::Strong)
         omit(u"anti-aliasing Strong"_s);
@@ -4451,6 +4629,22 @@ void QPsdExporterLvglPlugin::reportTextOmissions(const QPsdTextLayerItem *text, 
             if (qAbs(ls) > 0.01 && qRound(ls) == 0)
                 omit(u"tracking"_s);
         }
+        // First Line, Left and Right Indent: every line starts at the box
+        if (!run.text.trimmed().isEmpty()
+            && (qAbs(run.firstLineIndent) > 0.001 || qAbs(run.startIndent) > 0.001 || qAbs(run.endIndent) > 0.001))
+            omit(u"paragraph indent"_s);
+        if (lvglLigaturesOmitted(run))
+            omit(u"ligatures"_s);
+    }
+    if (lvglHasParagraphSpacing(text))
+        omit(u"paragraph spacing"_s);
+    // The runs of one indent are one label or span group (outputTextParts)
+    for (qsizetype start = 0, end = 0; start < runs.size(); start = end) {
+        end = list.indents.isEmpty() ? runs.size() : start + 1;
+        while (end < runs.size() && list.indents.at(end) == list.indents.at(start))
+            ++end;
+        if (lvglHasMixedAutoLeading(text, runs.mid(start, end - start)))
+            omit(u"mixed leading"_s);
     }
     for (const QString &attribute : std::as_const(omitted))
         reportUnsupported(text, attribute);
@@ -5579,6 +5773,15 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             reportUnsupported(shape, u"pattern stroke"_s);
     };
 
+    // The stroke is drawn in Normal mode; a pattern stroke with another one is
+    // left out above, and an empty path ("path geometry") has none
+    if (hasPen && (path.type != QPsdAbstractLayerItem::PathInfo::Path
+                   || (!path.path.isEmpty() && !shape->rect().isEmpty()))) {
+        const auto vstk = shape->record().additionalLayerInformation().value("vstk").value<QPsdVectorStrokeData>();
+        if (!lvglIsPlainBlend(vstk.strokeStyleBlendMode()))
+            reportUnsupported(shape, u"stroke blend mode %1"_s.arg(lvglBlendName(vstk.strokeStyleBlendMode())));
+    }
+
     const QGradient *overlay = gradientOverlay(shape, gradient, hasFill, hasPen);
 
     bool fillChildren = false; // the fill is drawn by children of the element
@@ -5591,11 +5794,13 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
             exportedGradients.append(makeGradientDef(gradName, overlay));
+            reportGradientStops(shape, exportedGradients.last().stops, u"gradient overlay effect stops"_s);
             el->attributes.insert("style_bg_grad", gradName);
         } else if (reflectedFill) {
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
             exportedGradients.append(reflectedGradientDef(gradName, fill));
+            reportGradientStops(shape, exportedGradients.last().stops, u"gradient fill stops"_s);
             el->attributes.insert("style_bg_grad", gradName);
         } else if (stripeBands) {
             el->attributes.insert("style_bg_opa", "0");
@@ -5606,6 +5811,7 @@ bool QPsdExporterLvglPlugin::outputShape(const QModelIndex &shapeIndex, Element 
             el->attributes.insert("style_bg_opa", "255");
             QString gradName = generateGradientName(shape->name());
             exportedGradients.append(makeGradientDef(gradName, gradient));
+            reportGradientStops(shape, exportedGradients.last().stops, u"gradient fill stops"_s);
             el->attributes.insert("style_bg_grad", gradName);
         } else if (diamondFill) {
             el->attributes.insert("style_bg_opa", "0");
@@ -6009,6 +6215,7 @@ void QPsdExporterLvglPlugin::outputVectorPath(const QPsdShapeLayerItem *shape, c
             for (const auto &stop : g->stops())
                 list.append({ qRound(stop.first * 255), stop.second.rgb() & 0xFFFFFF, stop.second.alpha() });
             // lv_vector_gradient_t holds LV_GRADIENT_MAX_STOPS stops
+            reportGradientStops(shape, list, u"gradient %1 stops"_s.arg(target));
             return lvglCapGradientStops(list);
         }();
         QString line = u"static const lv_grad_stop_t %1[] = {"_s.arg(stopsName);
@@ -7083,6 +7290,7 @@ void QPsdExporterLvglPlugin::outputPixelGradientOverlay(const QPsdImageLayerItem
     outputRect(QRect(0, 0, w, h), &child);
     const QString gradName = generateGradientName(image->name());
     exportedGradients.append(makeGradientDef(gradName, overlay.gradient));
+    reportGradientStops(image, exportedGradients.last().stops, u"gradient overlay effect stops"_s);
     child.attributes.insert("style_bg_opa", QString::number(overlay.opa));
     child.attributes.insert("style_bg_grad", gradName);
     child.attributes.insert("style_border_width", "0");
@@ -7324,9 +7532,16 @@ bool QPsdExporterLvglPlugin::outputImage(const QModelIndex &imageIndex, Element 
 
     // An LVGL border is one solid colour in Normal mode: a gradient or
     // pattern stroke, or one in another blend mode, is not drawn as one (it
-    // would show in the stroke's fallback colour) and stays reported
+    // would show in the stroke's fallback colour) and stays reported, and so
+    // does a stroke that follows another outline than the box, or that rounds to
+    // no width at all
     const QPsdBorder *border = image->border();
-    if (border && border->isEnable() && border->fillType() == QPsdBorder::Solid
+    const bool boxOutline = (image->layerMask().isNull() || lvglLayerMaskBox(image).kind == LvglMaskBox::RevealsAll)
+        && image->vectorMask().type == QPsdAbstractLayerItem::PathInfo::None && lvglOpaqueImage(image->image());
+    if (const auto stroke = lvglStrokeDescriptor(image); stroke && lvglDescriptorNumber(stroke->data(), "Sz  ") <= 0)
+        drawn.stroke = true; // nothing to draw
+    if (border && border->isEnable() && boxOutline && qRound(border->size() * unitScale) > 0
+        && border->fillType() == QPsdBorder::Solid
         && (border->blendMode() == QPsdBlend::Normal || border->blendMode() == QPsdBlend::Invalid)) {
         drawn.stroke = true;
         wrapBorder(border, element);
@@ -7495,8 +7710,8 @@ void QPsdExporterLvglPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *ite
         return;
     const int size = qRound(border->size() * unitScale);
     if (size <= 0) {
-        // Nothing to draw
-        drawn.stroke = true;
+        // Nothing to draw, unless the width was rounded away
+        drawn.stroke = lvglDescriptorNumber(descriptor->data(), "Sz  ") <= 0;
         return;
     }
     auto &attrs = element->attributes;
@@ -7645,6 +7860,7 @@ void QPsdExporterLvglPlugin::outputStrokeEffect(const QPsdAbstractLayerItem *ite
     gradient.setStops(stops);
     const QString gradName = generateGradientName(item->name());
     exportedGradients.append(makeGradientDef(gradName, &gradient));
+    reportGradientStops(item, exportedGradients.last().stops, u"gradient stroke effect stops"_s);
 
     Element wrapper;
     wrapper.type = "lv_obj";
@@ -7816,6 +8032,7 @@ void QPsdExporterLvglPlugin::outputDiamondQuadrants(const QPsdShapeLayerItem *sh
     const int splitY = qBound(0, qCeil(c.y()), h);
     const qreal k = fill.extent / 2;
     const QList<GradientStop> stops = lvglGradientStopsFromLut(fill.lut, fill.stripes, fill.breaks);
+    reportGradientStops(shape, stops, u"gradient fill stops"_s);
     prepareFillChildren(el, inset);
 
     for (int sy : { -1, 1 }) {

@@ -54,6 +54,10 @@ private slots:
     void initTestCase();
     void omissionsAreReported_data();
     void omissionsAreReported();
+    void hiddenAdjustments_data();
+    void hiddenAdjustments();
+    void hardEdgesAreDrawn_data();
+    void hardEdgesAreDrawn();
 
 private:
     QString m_zoo;
@@ -86,6 +90,16 @@ void tst_PsdExporterLvglOmissionReport::omissionsAreReported_data()
     // feathered vector mask on a shape: the shape stays, no mask image
     QTest::newRow("mask/vector_mask_feather") << u"mask/vector_mask_feather.psd"_s << u"Feathered Vector"_s
                                               << u"vector mask feather"_s << int(T::Shape);
+    // layer knockout: the layer stays, blended with all that is beneath it
+    for (const char *file : { "effect/knockout_shallow", "effect/knockout_deep" })
+        QTest::newRow(file) << QString::fromLatin1(file) + u".psd"_s << u"Knockout"_s << u"knockout"_s << int(T::Image);
+    // adjustment layers by Photoshop's names, not by their keys; Clarity and
+    // Dehaze is partly drawn (outputRadialAdjustment)
+    for (const char *file : { "adjustment/clarity_dehaze_max", "adjustment/clarity_negative" })
+        QTest::newRow(file) << QString::fromLatin1(file) + u".psd"_s << u"Clarity and dehaze 1"_s
+                            << u"adjustment layer Clarity and Dehaze"_s << int(T::Adjustment);
+    QTest::newRow("adjustment/grain") << u"adjustment/grain.psd"_s << u"Grain 1"_s << u"adjustment layer Grain"_s
+                                      << int(T::Adjustment);
 }
 
 void tst_PsdExporterLvglOmissionReport::omissionsAreReported()
@@ -151,6 +165,59 @@ void tst_PsdExporterLvglOmissionReport::omissionsAreReported()
         if (layerType != int(QPsdAbstractLayerItem::Image))
             QVERIFY2(base != squash(layer), qPrintable(img));
     }
+}
+
+// A hidden adjustment layer changes nothing, so leaving it out is no omission
+void tst_PsdExporterLvglOmissionReport::hiddenAdjustments_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::newRow("disabled") << u"adjustment/disabled.psd"_s;
+    QTest::newRow("grain_hidden") << u"adjustment/grain_hidden.psd"_s;
+}
+
+void tst_PsdExporterLvglOmissionReport::hiddenAdjustments()
+{
+    QFETCH(QString, file);
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    const auto r = LvglCapture::exportLvgl(m_zoo + u'/' + file, out.path() + u"/export"_s);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    for (const auto &e : r.report)
+        QVERIFY2(!e.attribute.startsWith(u"adjustment layer"_s), qPrintable(e.layerName + u": "_s + e.attribute));
+}
+
+// Anti-aliasing None is drawn by a threshold on the glyphs of the text's font
+// file; the built-in Montserrat keeps its smooth edges
+void tst_PsdExporterLvglOmissionReport::hardEdgesAreDrawn_data()
+{
+    QTest::addColumn<bool>("fontFiles");
+    QTest::newRow("font file") << true;
+    QTest::newRow("Montserrat") << false;
+}
+
+void tst_PsdExporterLvglOmissionReport::hardEdgesAreDrawn()
+{
+    QFETCH(bool, fontFiles);
+    const QByteArray before = qgetenv("QTPSD_LVGL_TTF_FONTS");
+    if (fontFiles)
+        qunsetenv("QTPSD_LVGL_TTF_FONTS");
+    else
+        qputenv("QTPSD_LVGL_TTF_FONTS", "0");
+    QTemporaryDir out;
+    QVERIFY(out.isValid());
+    const auto r = LvglCapture::exportLvgl(m_zoo + u"/text/anti_alias_none.psd"_s, out.path() + u"/export"_s);
+    if (before.isNull())
+        qunsetenv("QTPSD_LVGL_TTF_FONTS");
+    else
+        qputenv("QTPSD_LVGL_TTF_FONTS", before);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    if (fontFiles && r.fonts.isEmpty())
+        QSKIP("the font of the text (Roboto) is not installed");
+    QCOMPARE(r.fonts.isEmpty(), !fontFiles);
+    bool reported = false;
+    for (const auto &e : r.report)
+        reported = reported || (clean(e.layerName) == "NoAA"_L1 && e.attribute == "anti-aliasing None"_L1);
+    QCOMPARE(reported, !fontFiles);
 }
 
 QTEST_MAIN(tst_PsdExporterLvglOmissionReport)

@@ -137,7 +137,7 @@ const QHash<QString, double> &floors()
 struct Visible {
     int leaves = 0;                // visible non-adjustment, non-folder layers
     QStringList images;            // names of visible image layers
-    QStringList adjustments;       // names of adjustment layers (any visibility)
+    QStringList adjustments;       // names of adjustment layers not hidden themselves
     QStringList adjustmentKinds;
 };
 
@@ -161,6 +161,8 @@ void walk(const QPsdExporterTreeItemModel &model, const QModelIndex &parent, boo
             walk(model, index, vis, v);
             break;
         case QPsdAbstractLayerItem::Adjustment:
+            if (!item->isVisible())
+                break; // nothing is lost without it, so nothing is reported
             v->adjustments.append(item->name());
             v->adjustmentKinds.append(adjustmentName(static_cast<const QPsdAdjustmentLayerItem *>(item)->adjustmentKey()));
             break;

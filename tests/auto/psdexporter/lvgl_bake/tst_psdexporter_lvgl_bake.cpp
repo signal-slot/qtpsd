@@ -608,7 +608,7 @@ void tst_PsdExporterLvglBake::radialClarity()
     }
     QVERIFY(radius(source, drawn.last()) > 0); // the disc's overlay is a disc
 
-    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected { { name, u"adjustment layer clrd"_s } };
+    const QList<QPsdExporterPlugin::UnsupportedAttribute> expected { { name, u"adjustment layer Clarity and Dehaze"_s } };
     QCOMPARE(plugin->unsupportedAttributes(), expected);
 }
 
@@ -672,7 +672,7 @@ void tst_PsdExporterLvglBake::radialClarityFallback()
         if (o.blendMode == "LV_BLEND_MODE_MULTIPLY"_L1)
             QVERIFY2(!source.code.contains(u"lv_obj_set_style_bg_grad(%1, "_s.arg(o.var)), qPrintable(o.var));
     }
-    const QPsdExporterPlugin::UnsupportedAttribute omission { name, u"adjustment layer clrd"_s };
+    const QPsdExporterPlugin::UnsupportedAttribute omission { name, u"adjustment layer Clarity and Dehaze"_s };
     QVERIFY(plugin->unsupportedAttributes().contains(omission));
 }
 
