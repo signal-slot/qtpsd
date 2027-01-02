@@ -2796,6 +2796,50 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     // Effects of the text that a Text item does not draw (stroke, glows,
     // satin, bevel, gradient overlay, ...) are left out and reported
     reportUnsupportedEffects(textLayer);
+    // So are paragraph indents and spacing, where they would move something
+    {
+        const auto softBreaks = text->softLineBreaks();
+        struct Line { qsizetype run; int paragraph; bool blank; };
+        QList<Line> lines;
+        qsizetype position = 0;
+        int paragraph = 0;
+        int lastParagraph = 0; // the last one with something to draw
+        const auto textRuns = text->runs();
+        for (qsizetype r = 0; r < textRuns.size(); ++r) {
+            const QStringList parts = textRuns.at(r).text.split(u'\n');
+            for (qsizetype i = 0; i < parts.size(); ++i) {
+                if (i > 0 && !softBreaks.contains(position++))
+                    ++paragraph;
+                position += parts.at(i).size();
+                // A run that ends with a line break has nothing on the next line
+                if (i > 0 && i + 1 == parts.size() && parts.at(i).isEmpty())
+                    continue;
+                const bool blank = parts.at(i).trimmed().isEmpty();
+                if (!blank)
+                    lastParagraph = paragraph;
+                lines.append({ r, paragraph, blank });
+            }
+        }
+        for (const Line &line : std::as_const(lines)) {
+            if (line.paragraph > lastParagraph)
+                continue;
+            const auto &run = textRuns.at(line.run);
+            const auto report = [&](qreal value, const QString &attribute) {
+                if (!qFuzzyIsNull(value))
+                    reportUnsupported(textLayer, attribute);
+            };
+            if (!line.blank) {
+                report(run.firstLineIndent, u"paragraph first line indent"_s);
+                report(run.startIndent, u"paragraph start indent"_s);
+                report(run.endIndent, u"paragraph end indent"_s);
+            }
+            // Space before the first and after the last paragraph moves nothing
+            if (line.paragraph > 0)
+                report(run.spaceBefore, u"paragraph space before"_s);
+            if (line.paragraph < lastParagraph)
+                report(run.spaceAfter, u"paragraph space after"_s);
+        }
+    }
     // Warped text stays a Text. Point text laid out as Photoshop does is
     // bent at runtime by a shader (applyTextWarp()); the other layouts
     // (rotated or vertical text, paragraph text, Qt for MCUs) leave the
