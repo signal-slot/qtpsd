@@ -32,9 +32,9 @@ const styles = StyleSheet.create({
   },
   style1: {
     position: 'absolute',
-    left: -35,
+    left: -36,
     top: 13,
-    width: 251,
+    width: 252,
     fontFamily: 'Source Han Sans',
     fontSize: 50,
     color: '#FFFFFF',
