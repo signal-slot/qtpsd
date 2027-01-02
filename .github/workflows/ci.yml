@@ -100,6 +100,8 @@ jobs:
       - name: Build LVGL capture harness (Linux)
         if: runner.os == 'Linux'
         run: |
+          # LVGL's FreeType driver draws the color emoji
+          sudo apt-get install -y libfreetype-dev
           cmake -S tools/lvgl_capture -B build/lvgl_capture -DCMAKE_BUILD_TYPE=Release
           cmake --build build/lvgl_capture --parallel
           test -f build/lvgl_capture/capture_env.sh

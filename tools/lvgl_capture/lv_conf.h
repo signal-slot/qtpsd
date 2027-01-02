@@ -105,6 +105,16 @@
     #define LV_TINY_TTF_CACHE_KERNING_CNT 256
 #endif
 
+/* FreeType: color emoji, whose bitmaps TinyTTF cannot draw. CMakeLists.txt
+ * defines it as 1 when it finds the library. */
+#ifndef LV_USE_FREETYPE
+    #define LV_USE_FREETYPE 0
+#endif
+#if LV_USE_FREETYPE
+    #define LV_FREETYPE_USE_LVGL_PORT 0
+    #define LV_FREETYPE_CACHE_FT_GLYPH_CNT 256
+#endif
+
 /*====================
    OTHERS
  *====================*/

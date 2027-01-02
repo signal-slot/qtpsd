@@ -4,3 +4,5 @@ LV_CONF="@CMAKE_CURRENT_SOURCE_DIR@/lv_conf.h"
 HARNESS_LIB="@CMAKE_CURRENT_BINARY_DIR@/libcapture_harness.a"
 LVGL_LIB="@CMAKE_CURRENT_BINARY_DIR@/_deps/lvgl-build/lib/liblvgl.a"
 LVGL_EXTRA_LIBS="@LVGL_EXTRA_LIBS@"
+# 1 when LVGL has its FreeType driver (color emoji), for the tests
+LVGL_FREETYPE="@LVGL_FREETYPE@"
