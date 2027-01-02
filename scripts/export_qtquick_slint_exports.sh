@@ -54,16 +54,37 @@ fail_file="$(mktemp)"
 echo 0 > "${fail_file}"
 trap 'rm -f "${fail_file}"' EXIT
 
-qt_plugin_path="${build_dir}/lib64/qt6/plugins"
+qt_plugin_candidates=(
+  "${build_dir}/lib64/qt6/plugins"
+  "${build_dir}"/lib/*-linux-*/qt6/plugins
+  "${build_dir}/lib/qt6/plugins"
+  "${build_dir}/plugins"
+)
+qt_plugin_path=""
+for candidate in "${qt_plugin_candidates[@]}"; do
+  if [[ -d "${candidate}" ]]; then
+    qt_plugin_path="${candidate}"
+    break
+  fi
+done
+
+# A QT_PLUGIN_PATH set by the caller is searched before the detected directory
+if [[ -n "${qt_plugin_path}" ]]; then
+  qt_plugin_path="${QT_PLUGIN_PATH:+${QT_PLUGIN_PATH}:}${qt_plugin_path}"
+elif [[ -n "${QT_PLUGIN_PATH:-}" ]]; then
+  qt_plugin_path="${QT_PLUGIN_PATH}"
+else
+  echo "Missing Qt plugin directory. Tried:" >&2
+  printf '  %s\n' "${qt_plugin_candidates[@]}" >&2
+  exit 1
+fi
 
 run_export() {
   local exporter_type="$1"
   local psd_path="$2"
   local out_dir="$3"
   local -a env_args=("QT_QPA_PLATFORM=offscreen")
-  if [[ -d "${qt_plugin_path}" ]]; then
-    env_args+=("QT_PLUGIN_PATH=${qt_plugin_path}${QT_PLUGIN_PATH:+:${QT_PLUGIN_PATH}}")
-  fi
+  env_args+=("QT_PLUGIN_PATH=${qt_plugin_path}")
   if ! env -u QT_IM_MODULE "${env_args[@]}" "${psdexporter_bin}" \
       --input "${psd_path}" \
       --type "${exporter_type}" \

@@ -24,6 +24,8 @@ Options:
 
 Environment:
   QTPSD_SIMILARITY_LIMIT         Optional PSD file limit
+  QT_PLUGIN_PATH                 Searched before the plugin directory detected
+                                 in the build tree
 EOF
 }
 
@@ -169,11 +171,31 @@ build_lvgl_capture_harness() {
   export LVGL_CAPTURE_ENV="${lvgl_build}/capture_env.sh"
 }
 
-qt_plugin_path="${build_dir}/lib64/qt6/plugins"
-qt_plugin_env=()
-if [[ -d "${qt_plugin_path}" ]]; then
-  qt_plugin_env=("QT_PLUGIN_PATH=${qt_plugin_path}${QT_PLUGIN_PATH:+:${QT_PLUGIN_PATH}}")
+qt_plugin_candidates=(
+  "${build_dir}/lib64/qt6/plugins"
+  "${build_dir}"/lib/*-linux-*/qt6/plugins
+  "${build_dir}/lib/qt6/plugins"
+  "${build_dir}/plugins"
+)
+qt_plugin_path=""
+for candidate in "${qt_plugin_candidates[@]}"; do
+  if [[ -d "${candidate}" ]]; then
+    qt_plugin_path="${candidate}"
+    break
+  fi
+done
+
+# A QT_PLUGIN_PATH set by the caller is searched before the detected directory
+if [[ -n "${qt_plugin_path}" ]]; then
+  qt_plugin_path="${QT_PLUGIN_PATH:+${QT_PLUGIN_PATH}:}${qt_plugin_path}"
+elif [[ -n "${QT_PLUGIN_PATH:-}" ]]; then
+  qt_plugin_path="${QT_PLUGIN_PATH}"
+else
+  echo "Missing Qt plugin directory. Tried:" >&2
+  printf '  %s\n' "${qt_plugin_candidates[@]}" >&2
+  exit 1
 fi
+qt_plugin_env=("QT_PLUGIN_PATH=${qt_plugin_path}")
 
 echo "== Similarity pipeline =="
 echo "Source id:      ${source_id}"
