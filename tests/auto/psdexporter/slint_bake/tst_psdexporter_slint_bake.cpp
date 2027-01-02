@@ -174,9 +174,11 @@ void tst_PsdExporterSlintBake::zoo_data()
         const QString path = u"adjustment/%1.psd"_s.arg(QLatin1StringView(file));
         QTest::newRow(qPrintable(path)) << path << u"adjustment layer %1"_s.arg(QLatin1StringView(name));
     }
-    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"clipping mask"_s;
-    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << u"clipping mask"_s;
-    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"clipping mask"_s;
+    // Clipped natively to their rectangular base; Layer 1 has no pixels
+    // (irregular bases: tst_psdexporter_slint_clipping)
+    QTest::newRow("mask/clipping_mask") << u"mask/clipping_mask.psd"_s << u"layer image"_s;
+    QTest::newRow("mask/clipping_chain") << u"mask/clipping_chain.psd"_s << QString();
+    QTest::newRow("mask/clipping_mask_chain") << u"mask/clipping_mask_chain.psd"_s << u"layer image"_s;
     QTest::newRow("group/blend_multiply") << u"group/blend_multiply.psd"_s << QString();
     // Satin and centre inner glow are drawn natively on these layers, the
     // satin's corners approximately; nothing is baked

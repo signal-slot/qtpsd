@@ -2904,6 +2904,10 @@ static void flattenFigmaTree(FigmaLayerTreeItemModel *figmaModel,
             QHash<QByteArray, QVariant> leafALI;
             leafALI["lyid"] = layerId;
             leafALI["luni"] = name;
+            // Tells the mask from a hidden Photoshop base, which hides the
+            // layers clipped to it. No key of a PSD file: those have 4 bytes.
+            if (isMask)
+                leafALI["isMask"] = true;
             if (item->type() == QPsdAbstractLayerItem::Text)
                 leafALI["TySh"] = QVariant();
             else if (item->type() == QPsdAbstractLayerItem::Shape)

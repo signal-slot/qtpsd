@@ -347,6 +347,12 @@ bool slintIsClipped(const QPsdExporterTreeItemModel *model, const QModelIndex &i
         && index.row() + 1 < model->rowCount(index.parent());
 }
 
+// The Figma importer makes a mask (isMask) a hidden clipping base and marks it
+bool slintIsFigmaMask(const QPsdAbstractLayerItem *item)
+{
+    return item->record().additionalLayerInformation().value("isMask").toBool();
+}
+
 // A layer whose place or look the exported component can change at run time
 static bool slintIsChangeable(const QPsdExporterTreeItemModel::ExportHint &hint)
 {
@@ -1037,7 +1043,7 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
 
     // A clipped layer needs a base layer below it in the same group
     if (item->record().clipping() == QPsdLayerRecord::NonBase
-        && index.row() + 1 < model()->rowCount(index.parent())) {
+        && index.row() + 1 < model()->rowCount(index.parent()) && !clippedNatively.contains(item)) {
         reportUnsupported(item, u"clipping mask"_s);
     }
 

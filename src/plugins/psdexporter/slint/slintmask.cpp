@@ -412,6 +412,76 @@ bool QPsdExporterSlintPlugin::exportsProperties(const QModelIndex &index) const
     return inlinedInstanceDepth == 0 && !hint.id.isEmpty() && !hint.properties.isEmpty();
 }
 
+// What the layers clipped to the base at baseIndex are cut to, relative to the
+// base's rect. Not set when that is no (rounded) rectangle: another shape, soft
+// or translucent pixels or fill, a mask. Neither when the picture of the group is
+// not just the base with the clipped layers on top (effects, a stroke, a fill
+// opacity, blending options), nor when the base can change at run time, which the
+// clip would not follow.
+std::optional<SlintClip> QPsdExporterSlintPlugin::clippingBaseClip(const QModelIndex &baseIndex) const
+{
+    const auto *item = model()->layerItem(baseIndex);
+    const auto hint = model()->layerHint(baseIndex);
+    const auto info = item->record().additionalLayerInformation();
+    if (hint.type != QPsdExporterTreeItemModel::ExportHint::Embed || exportsProperties(baseIndex)
+        || slintIsFigmaMask(item) || (hint.interactive && !hint.id.isEmpty()) || item->rect().isEmpty()
+        || item->record().clipping() == QPsdLayerRecord::NonBase || item->fillOpacity() < 1.0
+        || item->layerBlur() > 0 || !SlintExport::slintLayerEffects(item).isEmpty()
+        || slintHasSpecialBlending(item) || !item->transparencyShapesLayer()
+        || (info.contains("clbl") && info.value("clbl").value<quint8>() == 0) // Blend Clipped Layers as Group
+        || !layerMaskClip(baseIndex).hidesNothing)
+        return std::nullopt;
+
+    switch (item->type()) {
+    case QPsdAbstractLayerItem::Shape: {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        if (shape->pen().style() != Qt::NoPen || shape->vectorMaskDensity() < 255 || shape->vectorMaskFeather() > 0)
+            return std::nullopt;
+        if (const QGradient *gradient = effectiveGradient(shape)) {
+            const auto stops = gradient->stops();
+            if (!std::all_of(stops.cbegin(), stops.cend(), [](const auto &s) { return s.second.alpha() == 255; }))
+                return std::nullopt;
+        } else if (const auto fill = shape->fillGradient(); !fill.lut.isEmpty()) {
+            if (!std::all_of(fill.lut.cbegin(), fill.lut.cend(), [](QRgb c) { return qAlpha(c) == 255; }))
+                return std::nullopt;
+        } else if (shape->brush().style() != Qt::SolidPattern || shape->brush().color().alpha() < 255) {
+            return std::nullopt;
+        }
+        const auto path = shape->pathInfo();
+        SlintClip clip;
+        switch (path.type) {
+        case QPsdAbstractLayerItem::PathInfo::None:
+            clip.rect = QRectF(QPointF(0, 0), shape->rect().size());
+            return clip;
+        case QPsdAbstractLayerItem::PathInfo::Rectangle:
+        case QPsdAbstractLayerItem::PathInfo::RoundedRectangle:
+            clip.rect = path.rect;
+            for (qreal &radius : clip.radii)
+                radius = qMin(path.radius, qMin(path.rect.width(), path.rect.height()) / 2);
+            return clip;
+        case QPsdAbstractLayerItem::PathInfo::Path:
+            break;
+        }
+        return std::nullopt; }
+    case QPsdAbstractLayerItem::Image: {
+        const QImage image = item->image();
+        if (image.size() != item->rect().size() || item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None)
+            return std::nullopt;
+        if (!image.hasAlphaChannel()) {
+            SlintClip clip;
+            clip.rect = image.rect();
+            return clip;
+        }
+        QImage alpha = image.convertToFormat(QImage::Format_Alpha8);
+        if (!alpha.reinterpretAsFormat(QImage::Format_Grayscale8))
+            return std::nullopt;
+        const auto clip = slintClipFromMask(alpha);
+        return clip && !clip->rect.isEmpty() ? clip : std::nullopt; }
+    default:
+        return std::nullopt;
+    }
+}
+
 // The layer mask as traverseTree() draws it. Image layers have it in their
 // pixels, and a component is written without it
 std::optional<SlintClip> QPsdExporterSlintPlugin::drawnLayerClip(const QModelIndex &index) const

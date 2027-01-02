@@ -161,6 +161,16 @@ QVariant colorOverlay()
     }));
 }
 
+// The pixel layer with a hole: as a clipping base it has no native clip
+PD::Layer holedLayer()
+{
+    auto layer = PD::pixelLayer();
+    QByteArray plane(qsizetype(Canvas.width()) * Canvas.height(), char(255));
+    plane[0] = 0;
+    layer.channels.setChannelData(QPsdChannelInfo::TransparencyMask, plane);
+    return layer;
+}
+
 // The divider below and the record of a group
 QPair<PD::Layer, PD::Layer> group(const QByteArray &name = "Subject", const QByteArray &vectorMask = {},
                                   QPsdBlend::Mode mode = QPsdBlend::PassThrough)
@@ -598,7 +608,7 @@ void tst_PsdExporterSlintLayerMasks::softVectorMask()
         layer.record.setClipping(QPsdLayerRecord::NonBase);
     QTemporaryDir dir;
     Exported e;
-    QVERIFY(exportLayers({ PD::pixelLayer(), layer }, dir.path(), &e));
+    QVERIFY(exportLayers({ clipped ? holedLayer() : PD::pixelLayer(), layer }, dir.path(), &e));
     QCOMPARE(e.reports, reports);
     QCOMPARE(e.slint.count("Image {"_L1), 1);
     int shadows = 0;
@@ -682,7 +692,7 @@ void tst_PsdExporterSlintLayerMasks::limitedDensity()
         if (!onGroup)
             p.rect = Canvas;
         setMask(&shape, mask, p);
-        QList<PD::Layer> layers { PD::pixelLayer() };
+        QList<PD::Layer> layers { clipped ? holedLayer() : PD::pixelLayer() };
         if (onGroup) {
             auto [end, folder] = group("Group", vectorMask, mode);
             MaskParameters g;
