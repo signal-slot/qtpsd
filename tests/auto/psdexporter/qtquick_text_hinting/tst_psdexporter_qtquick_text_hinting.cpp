@@ -9,8 +9,10 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QProcess>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTemporaryDir>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QImage>
 #include <QtQuick/QQuickView>
 #include <QtTest/QtTest>
@@ -37,6 +39,8 @@ private slots:
     void antiAliasMethod();
     void ink_data();
     void ink();
+    void hintingOfTheMachine();
+    void hintingOfTheMachineChild();
 
 private:
     QString m_zoo;
@@ -219,6 +223,113 @@ void tst_QtQuickTextHinting::ink()
         return;
     }
     QVERIFY2(overlap >= minimum, qPrintable(u"%1: %2 < %3"_s.arg(file).arg(overlap).arg(minimum)));
+}
+
+// Files whose text the exporter places by measuring it: paragraph boxes, with
+// one run and with several, and the decoration lines of point text
+static const char *const measuredFiles[] = {
+    "text/align_justify.psd",
+    "text/hyphenation.psd",
+    "text/justify_all.psd",
+    "text/paragraph_box.psd",
+    "text/paragraph_indent.psd",
+    "text/paragraph_spacing.psd",
+    "text/underline.psd",
+    "text/strikethrough.psd",
+};
+
+// The export does not depend on how the machine's fontconfig hints: text is
+// measured as it is drawn, without hinting. The configuration is read once per
+// process, so this binary runs again (hintingOfTheMachineChild()) with full
+// and with no hinting, and the exported QML must be the same.
+void tst_QtQuickTextHinting::hintingOfTheMachine()
+{
+#if !defined(Q_OS_LINUX)
+    QSKIP("hinting is set through fontconfig");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString base = qEnvironmentVariable("FONTCONFIG_FILE", u"/etc/fonts/fonts.conf"_s);
+    QStringList ascents;
+    const QStringList styles { u"hintfull"_s, u"hintnone"_s };
+    for (const QString &style : styles) {
+        QVERIFY(QDir(dir.path()).mkpath(style));
+        QFile conf(dir.filePath(style + ".conf"_L1));
+        QVERIFY(conf.open(QIODevice::WriteOnly));
+        conf.write(u"<?xml version=\"1.0\"?>\n<fontconfig>\n"
+                   "<include ignore_missing=\"yes\">%1</include>\n"
+                   "<match target=\"font\">\n"
+                   "<edit name=\"hinting\" mode=\"assign\"><bool>true</bool></edit>\n"
+                   "<edit name=\"hintstyle\" mode=\"assign\"><const>%2</const></edit>\n"
+                   "</match>\n</fontconfig>\n"_s.arg(base.toHtmlEscaped(), style).toUtf8());
+        conf.close();
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("FONTCONFIG_FILE", conf.fileName());
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        env.insert("QTPSD_TEXT_HINTING_CHILD", dir.filePath(style));
+        QProcess child;
+        child.setProcessEnvironment(env);
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(), { u"hintingOfTheMachineChild"_s });
+        QVERIFY(child.waitForFinished(120000));
+        const QString log = QString::fromUtf8(child.readAll());
+        QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, qPrintable(log.right(4000)));
+        QFile ascent(dir.filePath(style + "/ascent"_L1));
+        QVERIFY2(ascent.open(QIODevice::ReadOnly), qPrintable(log.right(4000)));
+        ascents.append(QString::fromUtf8(ascent.readAll()));
+    }
+    if (ascents.first() == ascents.last())
+        QSKIP("the fontconfig override does not change the metrics of the text's font here");
+
+    for (const char *file : measuredFiles) {
+        const QString name = QFileInfo(QLatin1StringView(file)).completeBaseName();
+        QStringList qml;
+        for (const QString &style : styles) {
+            QFile exported(dir.filePath(style + u'/' + name + ".qml"_L1));
+            QVERIFY(exported.open(QIODevice::ReadOnly));
+            qml.append(QString::fromUtf8(exported.readAll()));
+        }
+        QVERIFY(!qml.first().isEmpty());
+        const QStringList full = qml.first().split(u'\n');
+        const QStringList none = qml.last().split(u'\n');
+        for (qsizetype i = 0; i < std::min(full.size(), none.size()); ++i) {
+            QVERIFY2(full.at(i) == none.at(i), qPrintable(u"%1: \"%2\" with full hinting, \"%3\" with none"_s
+                .arg(name, full.at(i).trimmed(), none.at(i).trimmed())));
+        }
+        QCOMPARE(full.size(), none.size());
+    }
+#endif
+}
+
+// Writes the QML of measuredFiles and the ascent of their font, with the
+// hinting the fontconfig asks for, into $QTPSD_TEXT_HINTING_CHILD
+void tst_QtQuickTextHinting::hintingOfTheMachineChild()
+{
+    const QDir out(qEnvironmentVariable("QTPSD_TEXT_HINTING_CHILD"));
+    if (!qEnvironmentVariableIsSet("QTPSD_TEXT_HINTING_CHILD"))
+        QSKIP("runs from hintingOfTheMachine");
+    QString ascents;
+    for (const char *file : measuredFiles) {
+        Export e;
+        QVERIFY(e.run(m_zoo + u'/' + QLatin1StringView(file)));
+        QFile qml(out.filePath(QFileInfo(QLatin1StringView(file)).completeBaseName() + ".qml"_L1));
+        QVERIFY(qml.open(QIODevice::WriteOnly));
+        qml.write(e.qml.toUtf8());
+        for (int row = 0; row < e.guiModel.rowCount(); ++row) {
+            const auto *item = e.guiModel.layerItem(e.guiModel.index(row, 0));
+            if (!item || item->type() != QPsdAbstractLayerItem::Text)
+                continue;
+            for (const auto &run : static_cast<const QPsdTextLayerItem *>(item)->runs()) {
+                QFont font = run.font;
+                font.setPixelSize(std::max(1, qRound(run.font.pointSizeF())));
+                ascents += QString::number(QFontMetricsF(font).ascent()) + u'\n';
+            }
+        }
+    }
+    QVERIFY(!ascents.isEmpty());
+    QFile ascent(out.filePath("ascent"));
+    QVERIFY(ascent.open(QIODevice::WriteOnly));
+    ascent.write(ascents.toUtf8());
 }
 
 QTEST_MAIN(tst_QtQuickTextHinting)
