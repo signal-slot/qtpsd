@@ -265,7 +265,7 @@ static QStringList slintStrokeOmissions(const QPsdShapeLayerItem *shape, bool is
 }
 
 // One closed ellipse that fills its bounds, made of four quarter arcs
-static bool slintIsEllipse(const QPainterPath &path)
+bool slintIsEllipse(const QPainterPath &path)
 {
     const QRectF box = path.boundingRect();
     if (box.isEmpty() || path.elementCount() < 13 || path.elementCount() > 14)

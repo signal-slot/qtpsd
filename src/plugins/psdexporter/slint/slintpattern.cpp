@@ -18,13 +18,21 @@ using namespace SlintExport;
 // ---- Patterns ---------------------------------------------------------------
 // Only the tile of a pattern is an image file, in its own size and once per
 // pattern id. An Image repeats it natively (horizontal-tiling, vertical-tiling)
-// inside a Rectangle that clips, also to its border-radius. No other outline can
-// be clipped in Slint: the pattern of a path stays left out and reported.
+// inside a Rectangle that clips, also to its border-radius. A pattern overlay is
+// clipped to an ellipse by a circle that is scaled in one direction. No other
+// outline can be clipped in Slint: the pattern of a path stays left out and
+// reported.
 //
 // Photoshop scales the tile and turns it counterclockwise about the origin of
 // the document, where a corner of a tile lies. In the Image Data of psd-zoo
 // fill/pattern.psd and pattern_angle_0.psd every pixel is that of the tile;
 // the turned ones follow the same geometry, with harder edges than Slint's.
+//
+// An overlay with "Link with Layer" (Algn) starts at the layer's reference point
+// (fxrp) instead. In effect/pattern_overlay_angle.psd that is (0, 0), and the
+// tiling starts there, not at the corner of the shape; Photoshop moves the point
+// with the layer (layer/moved.psd has the distance). No psd-zoo file has both a
+// pattern and a moved layer.
 
 // The layer below shows through the holes of a tile
 static bool slintTileIsOpaque(const QImage &tile)
@@ -51,6 +59,7 @@ std::optional<QPsdExporterSlintPlugin::Element> QPsdExporterSlintPlugin::pattern
     // The part of the endless tiling that area shows, in whole tiles. The space
     // of the tiling has its origin where Photoshop puts a corner of a tile
     QTransform toDocument;
+    toDocument.translate(pattern.origin.x(), pattern.origin.y());
     toDocument.rotate(-pattern.angle);
     toDocument.translate(pattern.phase.x(), pattern.phase.y());
     toDocument.scale(pattern.scale, pattern.scale);
@@ -145,14 +154,16 @@ void QPsdExporterSlintPlugin::outputPatternFill(const QPsdShapeLayerItem *shape,
     });
 }
 
-// The pattern overlay of a rectangle shape as a Rectangle of the size of the
-// shape's own, which has the outline bounds (relative to the layer). hides: no
-// pixel of the fill shows through
+// The pattern overlay of a layer, clipped to bounds (relative to the layer): a
+// Rectangle as large as its parent, which has these bounds, or the ellipse in
+// them, placed in a parent with the layer's rect. hides: no pixel of the fill
+// shows through
 std::optional<QPsdExporterSlintPlugin::Element> QPsdExporterSlintPlugin::patternOverlayElement(
-    const QPsdShapeLayerItem *shape, const QRectF &bounds, bool *hides) const
+    const QPsdAbstractLayerItem *item, const QRectF &bounds, bool ellipse, bool *hides) const
 {
-    const QPsdPatternFill *overlay = shape->patternFill();
-    if (!overlay || overlay->blendMode() != QPsdBlend::Normal)
+    const QPsdPatternFill *overlay = item->patternFill();
+    // Without "Transparency Shapes Layer" overlays do not follow the alpha
+    if (!overlay || overlay->blendMode() != QPsdBlend::Normal || !item->transparencyShapesLayer())
         return std::nullopt;
     Pattern pattern;
     pattern.id = overlay->patternID();
@@ -160,17 +171,49 @@ std::optional<QPsdExporterSlintPlugin::Element> QPsdExporterSlintPlugin::pattern
     pattern.angle = overlay->angle();
     pattern.phase = overlay->phase();
     pattern.opacity = qBound<qreal>(0, overlay->opacity(), 1);
-    const auto image = patternElement(pattern, bounds.translated(shape->rect().topLeft()));
+    if (overlay->aligned())
+        pattern.origin = item->record().additionalLayerInformation().value("fxrp").toPointF();
+    const auto image = patternElement(pattern, bounds.translated(item->rect().topLeft()));
     if (!image)
         return std::nullopt;
-    *hides = pattern.opacity >= 1
-        && slintTileIsOpaque(model()->guiLayerTreeItemModel()->patternImage(pattern.id));
+    if (hides) {
+        *hides = pattern.opacity >= 1
+            && slintTileIsOpaque(model()->guiLayerTreeItemModel()->patternImage(pattern.id));
+    }
     Element top;
     top.type = "Rectangle";
-    top.properties.insert("width", u"parent.width"_s);
-    top.properties.insert("height", u"parent.height"_s);
     top.properties.insert("clip", true);
-    top.children.append(*image);
+    if (!ellipse) {
+        top.properties.insert("width", u"parent.width"_s);
+        top.properties.insert("height", u"parent.height"_s);
+        top.children.append(*image);
+        return top;
+    }
+
+    // border-radius has circular corners only: a circle that is scaled down in
+    // one direction, and a Rectangle in it that takes the scale back
+    const QSizeF size(bounds.width() * horizontalScale, bounds.height() * verticalScale);
+    const qreal diameter = qMax(size.width(), size.height());
+    const auto scale = [](Element *element, qreal x, qreal y) {
+        element->properties.insert("transform-origin", "{ x: 0px, y: 0px }");
+        element->properties.insert("transform-scale-x", QString::number(x, 'g', 10));
+        element->properties.insert("transform-scale-y", QString::number(y, 'g', 10));
+    };
+    top.properties.insert("x", slintLength(bounds.x() * horizontalScale));
+    top.properties.insert("y", slintLength(bounds.y() * verticalScale));
+    top.properties.insert("width", slintLength(diameter));
+    top.properties.insert("height", slintLength(diameter));
+    top.properties.insert("border-radius", slintLength(diameter / 2));
+    scale(&top, size.width() / diameter, size.height() / diameter);
+    Element content;
+    content.type = "Rectangle";
+    content.properties.insert("x", "0px");
+    content.properties.insert("y", "0px");
+    content.properties.insert("width", slintLength(size.width()));
+    content.properties.insert("height", slintLength(size.height()));
+    scale(&content, diameter / size.width(), diameter / size.height());
+    content.children.append(*image);
+    top.children.append(content);
     return top;
 }
 

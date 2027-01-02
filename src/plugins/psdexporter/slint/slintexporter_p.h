@@ -43,7 +43,8 @@ QT_BEGIN_NAMESPACE
 // effects only the drop shadow of texts, the stroke of an image layer, the
 // shadows, glows, satin, overlays and smooth inner bevel of an opaque
 // rectangular one, the shadows, edge glows and overlays of a rectangle shape,
-// and the colour and gradient overlays of a path shape. What Slint cannot draw
+// the colour and gradient overlays of a path shape and the pattern overlay of an
+// ellipse. What Slint cannot draw
 // stays unsupported: the layer keeps its native element, only the attribute is
 // left out and reported (reportUnsupported).
 // Nothing is baked from the Photoshop-merged composite.
@@ -83,6 +84,8 @@ struct SlintStroke;
 // The gradient stroke effect of a shape layer when outputStrokeEffect() draws
 // it, else null
 const QPsdBorder *slintShapeStrokeEffect(const QPsdShapeLayerItem *shape);
+// One closed ellipse that fills its bounds
+bool slintIsEllipse(const QPainterPath &path);
 
 // slintgradient.cpp
 enum class SlintGradientTarget { Background, PathFill };
@@ -291,7 +294,9 @@ private:
 
         explicit ImageOverlays(const QPsdAbstractLayerItem *item);
     };
-    void outputImageOverlays(const QPsdImageLayerItem *image, const ImageOverlays &overlays, const QString &name, Element *element) const;
+    // pattern, the pattern overlay, lies between the pixels and the overlays
+    void outputImageOverlays(const QPsdImageLayerItem *image, const ImageOverlays &overlays, const std::optional<Element> &pattern,
+                             const QString &name, Element *element) const;
     bool outputFolder(const QModelIndex &folderIndex, Element *element, ImportData *imports, ExportData *exports) const;
     bool outputText(const QModelIndex &textIndex, Element *element, ImportData *imports) const;
     bool outputShape(const QModelIndex &shapeIndex, Element *element, ImportData *imports, const QString &base = u"Rectangle"_s) const;
@@ -325,10 +330,11 @@ private:
         qreal angle = 0; // degrees, counterclockwise
         QPointF phase;
         qreal opacity = 1;
+        QPointF origin; // a corner of a tile, less the phase (document coordinates)
     };
     std::optional<Element> patternElement(const Pattern &pattern, const QRectF &area) const;
     void outputPatternFill(const QPsdShapeLayerItem *shape, Element *element) const;
-    std::optional<Element> patternOverlayElement(const QPsdShapeLayerItem *shape, const QRectF &bounds, bool *hides) const;
+    std::optional<Element> patternOverlayElement(const QPsdAbstractLayerItem *item, const QRectF &bounds, bool ellipse, bool *hides = nullptr) const;
     // The drop shadow of a rectangle shape without effect descriptors (Figma),
     // and the effects of a PSD shape on the output of outputShape()
     // (slinteffects.cpp)
