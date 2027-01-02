@@ -103,6 +103,14 @@ double angleDifference(double a, double b)
     return std::remainder(a - b, 2 * M_PI);
 }
 
+// -angle, normalised to [0, 2 pi)
+void verifyStart(const Sweep &s, double angle)
+{
+    QVERIFY2(s.start >= 0 && s.start < 2 * M_PI, qPrintable(QString::number(s.start)));
+    QVERIFY2(qAbs(angleDifference(s.start, -angle * M_PI / 180)) < 1e-4,
+             qPrintable(QString::number(s.start)));
+}
+
 // The emitted ramp is the decoded one of qtpsd, which runs counter-clockwise
 // (QConicalGradient), turned round
 void compareStops(const Sweep &s, const QGradientStops &qtStops)
@@ -220,11 +228,10 @@ void tst_FlutterSweepGradient::fill()
     QVERIFY2(s.found, qPrintable(dart));
     QVERIFY(s.repeated);
     QVERIFY(qAbs(s.end - s.start - 2 * M_PI) < 1e-4);
-    // The turning direction of a fill's start angle is not checked here: no
-    // Photoshop file has an angle gradient fill at another angle than 0
-    const double radians = angle * M_PI / 180;
-    QVERIFY(qAbs(angleDifference(s.start, radians)) < 1e-4
-            || qAbs(angleDifference(s.start, -radians)) < 1e-4);
+    // Counterclockwise from 3 o'clock, as Flutter's clockwise start angle.
+    // Inferred, not checked against Photoshop: no psd-zoo file has an angle
+    // gradient fill at another angle than 0
+    verifyStart(s, angle);
     compareStops(s, decoded);
 }
 
@@ -254,9 +261,7 @@ void tst_FlutterSweepGradient::vectorStroke()
     QVERIFY2(s.found, qPrintable(dart));
     QVERIFY(s.repeated);
     QVERIFY(qAbs(s.end - s.start - 2 * M_PI) < 1e-4);
-    const double radians = angle * M_PI / 180;
-    QVERIFY(qAbs(angleDifference(s.start, radians)) < 1e-4
-            || qAbs(angleDifference(s.start, -radians)) < 1e-4);
+    verifyStart(s, angle);
     compareStops(s, decoded);
 }
 
