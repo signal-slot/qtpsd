@@ -215,13 +215,6 @@ static bool isBevelEffect(const QPsdQmlExporterPlugin::Element &layer)
         && layer.properties.value("fragmentShader"_L1).toString() == "\"bevel.frag.qsb\""_L1;
 }
 
-// The layer.effect applyTextWarp() adds
-static bool isTextWarpEffect(const QPsdQmlExporterPlugin::Element &layer)
-{
-    return layer.type == "ShaderEffect"_L1
-        && layer.properties.value("vertexShader"_L1).toString() == "\"textwarp.vert.qsb\""_L1;
-}
-
 // The element appendWithOuterGlow() draws a glow with
 static const QString outerGlowPrefix = u"_outerglow_"_s;
 
@@ -242,26 +235,30 @@ static void enableLayer(QPsdQmlExporterPlugin::Element *element)
         element->properties.insert("layer.enabled"_L1, true);
 }
 
-void QPsdQmlExporterPlugin::stripLayerEffects(Element &element)
+// Whether the element has a layer only to composite its parts (a fill and a
+// stroke over it) before its opacity is applied, without a layer.effect
+static bool isCompositedOnly(const QPsdQmlExporterPlugin::Element &element)
 {
-    // Layer effects are stored in element.layers during tree construction,
-    // later converted to children in saveTo(). Clear the layers list and
-    // remove the layer.enabled property that was only there to support them.
-    // An inner shadow stays: it draws inside a blend source too.
-    // The bevel (applyBevel()) stays: it shades the layer's own pixels inside
-    // the blend wrapper as well, and reportUnsupportedEffects() has counted
-    // it as drawn.
-    if (!element.layers.isEmpty()) {
-        element.layers.removeIf([](const Element &layer) {
-            return !isInnerShadowEffect(layer) && !isBevelEffect(layer) && !isTextWarpEffect(layer);
-        });
-        if (element.layers.isEmpty())
-            element.properties.remove(u"layer.enabled"_s);
-        else
-            element.properties.insert(u"layer.enabled"_s, innerGlowLayerEnabled);
-    }
-    for (auto &child : element.children)
-        stripLayerEffects(child);
+    return element.layers.isEmpty() && !hasSoftwareGuard(element)
+        && element.properties.contains("layer.enabled"_L1);
+}
+
+// A blended leaf composited for its opacity, in an Item over the whole parent
+// that has the layer and the opacity instead: the element's own layer is as
+// large as its box and cuts off what is drawn outside (a feathered or partly
+// dense vector mask). An element with an id keeps both, as what refers to it
+// (a clipped layer's mask, an exported alias) reads its opacity.
+static QPsdQmlExporterPlugin::Element compositedInParent(QPsdQmlExporterPlugin::Element element)
+{
+    if (!element.id.isEmpty() || !isCompositedOnly(element) || !element.properties.contains("opacity"_L1))
+        return element;
+    QPsdQmlExporterPlugin::Element composited;
+    composited.type = "Item"_L1;
+    composited.properties.insert("anchors.fill"_L1, "parent"_L1);
+    for (const QString &key : { u"layer.enabled"_s, u"opacity"_s })
+        composited.properties.insert(key, element.properties.take(key));
+    composited.children.append(element);
+    return composited;
 }
 
 bool QPsdQmlExporterPlugin::exportTo(const QPsdExporterTreeItemModel *model,  const QString &to, const ExportConfig &config) const
@@ -667,7 +664,7 @@ bool QPsdQmlExporterPlugin::outputBase(const QModelIndex &index, Element *elemen
 
         // The inner shadow is the topmost of the effects on the layer's
         // pixels: above the inner glow, satin and overlays
-        applyInnerShadows(item, element);
+        applyInnerShadows(item, element, imports);
 
         // Shape layers: vmsk defines both pathInfo() and vectorMask() from the same data,
         // so the Shape element already clips to the path — skip the redundant mask.
@@ -1473,6 +1470,7 @@ void QPsdQmlExporterPlugin::applyBlendModes(Element *element, ImportData *import
                 imports->insert(u"Qt5Compat.GraphicalEffects as GE"_s);
 
                 // Wrap accumulated children as background source
+                // (layer effects stay on the elements in both sources)
                 Element bgItem;
                 bgItem.type = u"Item"_s;
                 bgItem.id = u"_blend_bg_%1"_s.arg(m_blendCounter);
@@ -1481,7 +1479,6 @@ void QPsdQmlExporterPlugin::applyBlendModes(Element *element, ImportData *import
                 bgItem.properties.insert(u"visible"_s, true);
                 bgItem.properties.insert(u"opacity"_s, 0);
                 bgItem.children = accumulated;
-                stripLayerEffects(bgItem);
 
                 // Wrap blend-mode child as foreground source
                 Element fgItem;
@@ -1491,8 +1488,7 @@ void QPsdQmlExporterPlugin::applyBlendModes(Element *element, ImportData *import
                 fgItem.properties.insert(u"layer.enabled"_s, true);
                 fgItem.properties.insert(u"visible"_s, true);
                 fgItem.properties.insert(u"opacity"_s, 0);
-                fgItem.children.append(child);
-                stripLayerEffects(fgItem);
+                fgItem.children.append(compositedInParent(child));
 
                 // Blend composites bg + fg using the specified mode
                 Element blend;
@@ -1518,7 +1514,6 @@ void QPsdQmlExporterPlugin::applyBlendModes(Element *element, ImportData *import
                 bgItem.properties.insert(u"visible"_s, true);
                 bgItem.properties.insert(u"opacity"_s, 0);
                 bgItem.children = accumulated;
-                stripLayerEffects(bgItem);
 
                 // Wrap blend-mode child as foreground source
                 Element fgItem;
@@ -1528,8 +1523,7 @@ void QPsdQmlExporterPlugin::applyBlendModes(Element *element, ImportData *import
                 fgItem.properties.insert(u"layer.enabled"_s, true);
                 fgItem.properties.insert(u"visible"_s, true);
                 fgItem.properties.insert(u"opacity"_s, 0);
-                fgItem.children.append(child);
-                stripLayerEffects(fgItem);
+                fgItem.children.append(compositedInParent(child));
 
                 // Map blend mode string to shader constant
                 int blendModeInt = -1; // fallback: normal
@@ -3837,8 +3831,8 @@ void sanitizeShadowGlow(ShadowGlowEffect &e)
 }
 
 // The enabled inner shadows and outer glows of `item`, from the lmfx / lfx2
-// descriptors, else from the legacy lrFX block. Effects using the global
-// light take `globalAngle`.
+// descriptors, else from the legacy lrFX block. An inner shadow in neither is
+// taken from innerShadow(). Effects using the global light take `globalAngle`.
 QList<ShadowGlowEffect> shadowGlowEffects(const QPsdAbstractLayerItem *item, qreal globalAngle)
 {
     QList<ShadowGlowEffect> effects;
@@ -3927,6 +3921,23 @@ QList<ShadowGlowEffect> shadowGlowEffects(const QPsdAbstractLayerItem *item, qre
                 effects.append(e);
             }
         }
+    }
+    // An inner shadow set with setInnerShadow() (the Figma importer does; a
+    // PSD has the descriptors above). Its angle is the direction the shadow
+    // moves in, clockwise from +x, not where the light comes from.
+    const QCborMap plain = item->innerShadow();
+    if (!plain.isEmpty() && std::none_of(effects.cbegin(), effects.cend(), [](const ShadowGlowEffect &e) {
+            return e.kind == ShadowGlowEffect::InnerShadow; })) {
+        ShadowGlowEffect e;
+        const QColor color(plain.value("color"_L1).toString());
+        if (color.isValid())
+            e.color = color;
+        e.blendMode = QPsdBlend::Normal;
+        e.opacity = plain.value("opacity"_L1).toDouble(1.0);
+        e.angle = 180.0 - plain.value("angle"_L1).toDouble();
+        e.distance = plain.value("distance"_L1).toDouble();
+        e.size = plain.value("size"_L1).toDouble();
+        effects.append(e);
     }
     for (auto &e : effects) {
         if (e.useGlobalLight)
@@ -4118,7 +4129,7 @@ void QPsdQmlExporterPlugin::applyInnerGlow(const QPsdAbstractLayerItem *item, El
 // ShaderEffectSource textures. Nothing is baked. Noise, a contour other than
 // linear and the Dissolve blend mode are not drawn and are reported. As for
 // the inner glow, the layer.effect is off on the software scene graph.
-void QPsdQmlExporterPlugin::applyInnerShadows(const QPsdAbstractLayerItem *item, Element *element) const
+void QPsdQmlExporterPlugin::applyInnerShadows(const QPsdAbstractLayerItem *item, Element *element, ImportData *imports) const
 {
     if (!item || effectMode() == NoGPU)
         return;
@@ -4149,6 +4160,11 @@ void QPsdQmlExporterPlugin::applyInnerShadows(const QPsdAbstractLayerItem *item,
         const qreal choke = e.size * e.spread * unitScale;
         const qreal blur = e.size * (1.0 - e.spread) * unitScale;
 
+        // (a Figma variable may be bound to the colour)
+        const QString color = item->variableBindings().value(u"innerShadow.color"_s).isEmpty()
+            ? u"\"%1\""_s.arg(e.color.name(QColor::HexRgb))
+            : colorOrBinding(item, u"innerShadow.color"_s, e.color, imports);
+
         const QString prefix = u"_is_%1"_s.arg(m_innerShadowCounter++);
         const auto addPass = [&](Element *effect, int pass, const QString &image) {
             effect->type = "ShaderEffect";
@@ -4161,7 +4177,7 @@ void QPsdQmlExporterPlugin::applyInnerShadows(const QPsdAbstractLayerItem *item,
             effect->properties.insert("property real texW", u"width"_s);
             effect->properties.insert("property real texH", u"height"_s);
             effect->properties.insert("property vector2d offset", u"Qt.vector2d(%1, %2)"_s.arg(dx).arg(dy));
-            effect->properties.insert("property color shadowColor", u"\"%1\""_s.arg(e.color.name(QColor::HexRgb)));
+            effect->properties.insert("property color shadowColor", color);
             effect->properties.insert("property real shadowOpacity", e.opacity);
             effect->properties.insert("property int blendMode", innerGlowBlendIndex(e.blendMode));
         };
@@ -4270,6 +4286,9 @@ void QPsdQmlExporterPlugin::appendWithOuterGlow(const QPsdAbstractLayerItem *ite
         if (element.properties.contains(key))
             layer.properties.insert(key, element.properties.take(key));
     }
+    // The layer that composites the element for its opacity goes with it
+    if (isCompositedOnly(element) && layer.properties.contains("opacity"_L1))
+        layer.properties.insert("layer.enabled"_L1, element.properties.take("layer.enabled"_L1));
     // A text in the Item of its raster mask has the opacity itself
     if (textInMaskItem && element.children.last().properties.contains(u"opacity"_s))
         layer.properties.insert(u"opacity"_s, element.children.last().properties.take(u"opacity"_s));
@@ -4450,9 +4469,8 @@ void QPsdQmlExporterPlugin::resolveOuterGlows(const QModelIndex &folder, Element
 }
 
 // Everything below the glow, and the glow, as the two sources of blend.frag.
-// What is below keeps its layer effects (applyBlendModes() strips them below
-// a blended layer). On the software scene graph, which runs no ShaderEffect,
-// it stays visible as it is.
+// On the software scene graph, which runs no ShaderEffect, what is below
+// stays visible as it is.
 void QPsdQmlExporterPlugin::blendOuterGlow(const Element &glow, QList<Element> *accumulated) const
 {
     const QString n = glow.id.mid(outerGlowPrefix.size());
@@ -7543,7 +7561,11 @@ bool QPsdQmlExporterPlugin::traverseTree(const QModelIndex &index, Element *pare
                 if (effectiveMode == leafMode)
                     reportUnsupported(item, u"blend mode %1"_s.arg(blendModeName(leafMode)));
             } else if (effectiveMode != QPsdBlend::Invalid) {
-                enableLayer(&element);
+                // applyBlendModes() puts the element in a layer. One of its
+                // own is only for an opacity, which applies to the composite
+                // of its parts; see compositedInParent()
+                if (element.properties.contains("opacity"_L1))
+                    enableLayer(&element);
                 const auto modeStr = blendModeString(effectiveMode);
                 if (!modeStr.isEmpty())
                     element.properties.insert("property string blendMode", u"\"%1\""_s.arg(modeStr));
