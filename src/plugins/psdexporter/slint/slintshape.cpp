@@ -141,8 +141,8 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
     // Slint has no texture brush (a diamond gradient is drawn as four linear
     // ones, outputDiamondFill, and a pattern as a tiled Image,
     // outputPatternFill), no gradient beyond linear/radial/conical and no
-    // gradient or pattern stroke: the shape stays native, those attributes are
-    // left out and reported (reportShapeOmissions)
+    // pattern stroke: the shape stays native, those attributes are left out and
+    // reported (reportShapeOmissions). Gradient strokes: slintstroke.cpp
 
     switch (path.type) {
     case QPsdAbstractLayerItem::PathInfo::Rectangle:

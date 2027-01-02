@@ -11,11 +11,11 @@
 
 using namespace Qt::StringLiterals;
 
-// Slint has no gradient stroke: a shape layer whose stroke is painted with a
-// gradient stays a native Rectangle/Path without that stroke (export policy,
-// owner 2026-12-23). The stroke is reported as "gradient stroke"; no colour
-// border stands in for it and no image is drawn for the shape
-// (psd-zoo shape/stroke_gradient*.psd).
+// A shape layer whose vector stroke is painted with a gradient is a native
+// Rectangle with a gradient border-color. The stroke is not reported, no plain
+// colour stands in for it and no image is drawn for the shape
+// (psd-zoo shape/stroke_gradient*.psd). The picture is checked by
+// tst_psdexporter_slint_gradient_stroke_score.
 
 namespace {
 
@@ -119,22 +119,23 @@ void tst_PsdExporterSlintStrokeGradient::strokeGradient()
     QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
     const QString slint = QString::fromUtf8(f.readAll()).replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
-    QVERIFY(plugin->unsupportedAttributes().contains(
+    QVERIFY(!plugin->unsupportedAttributes().contains(
         QPsdExporterPlugin::UnsupportedAttribute { layerName, u"gradient stroke"_s }));
-    // The shape is a native element at its place, without a colour border,
-    // and no Image stands for it
+    // The shape is a native element at its place, whose Rectangle has the
+    // gradient as its border, and no Image stands for it
     bool native = false;
     for (const Block &b : blocks(slint)) {
-        QVERIFY2(!b.body.contains(u"border-color"_s), "a colour border is left in the output");
         const bool atShape = slintProperty(b.body, u"x"_s) == u"%1px"_s.arg(rect.x())
             && slintProperty(b.body, u"y"_s) == u"%1px"_s.arg(rect.y());
         if (!atShape)
             continue;
         QVERIFY2(!b.head.contains(u"Image"_s), "an Image is drawn for the gradient stroke layer");
-        if (b.head.contains(u"Rectangle"_s) || b.head.contains(u"Path"_s))
+        if (b.head.contains(u"Rectangle"_s)
+            && slintProperty(b.body, u"border-color"_s).startsWith(u"@linear-gradient("_s)) {
             native = true;
+        }
     }
-    QVERIFY2(native, qPrintable(u"no native element for the gradient stroke layer\n"_s + slint));
+    QVERIFY2(native, qPrintable(u"no native gradient border for the gradient stroke layer\n"_s + slint));
 }
 
 QTEST_MAIN(tst_PsdExporterSlintStrokeGradient)
