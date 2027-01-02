@@ -15,8 +15,9 @@
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
-#include <QtQuick/QQuickWindow>
 #include <QtQuick/QQuickView>
+#include <QtQuick/QQuickWindow>
+#include <QtQuick/QSGRendererInterface>
 #include <QtTest/QtTest>
 
 #include <cmath>
@@ -29,77 +30,83 @@ using namespace Qt::Literals::StringLiterals;
 // files of fill/ and shape/. Each export is rendered offscreen in-process
 // and compared with the Photoshop-merged Image Data decoded by qtpsd, using
 // the metric of scripts/measure_exporter_similarity.sh (compareImages below
-// is the one of tst_psdexporter_similarity). The floor is the score measured
-// on Linux offscreen (software scene graph, MultiEffect stripped) minus 1.5
-// points, rounded down to 0.1. Set QTPSD_TEST_DUMP to a directory to keep
-// the renders.
+// is the one of tst_psdexporter_similarity). softwareMinimum is the score
+// measured on Linux offscreen (software scene graph, MultiEffect stripped)
+// minus 1.5 points, rounded down to 0.1. Set QTPSD_TEST_DUMP to a directory to
+// keep the renders.
 //
 // Diamond gradients (diamond.frag) and pattern fills and strokes on paths
 // (ShapePath.fillItem) need a real scene graph. The rows marked "software"
 // guard what the software backend shows without them (floor: that score
-// minus about 1 point, none where it is near 0); under Xvfb + Mesa GL they
-// measure 99.9 or more.
+// minus about 1 point, none where it is near 0); glMinimum guards the real
+// rendering.
+//
+// The glMinimum floors apply on an OpenGL scene graph, e.g.
+//   QT_QPA_PLATFORM=xcb xvfb-run -a tst_psdexporter_qtquick_fills_score
+// They are the lowest of three such runs with Mesa OpenGL minus 1 point,
+// rounded down to one decimal. Real GPUs may differ from Mesa slightly.
 struct Guard {
     const char *name;
-    double minimum; // percent
+    double softwareMinimum; // percent, software scene graph
+    double glMinimum;       // percent, OpenGL scene graph
 };
 
 static const Guard guards[] = {
 
-    {"fill/gradient_angle", 98.5},
-    {"fill/gradient_diamond", 0.0},  // software: 0.00
-    {"fill/gradient_dither", 98.5},
-    {"fill/gradient_interp_all_stacked", 98.5},
-    {"fill/gradient_interp_classic", 98.5},
-    {"fill/gradient_interp_classic_midpoint", 98.5},
-    {"fill/gradient_interp_linear", 98.5},
-    {"fill/gradient_interp_linear_reverse_dither", 98.5},
-    {"fill/gradient_interp_perceptual", 98.5},
-    {"fill/gradient_interp_perceptual_angle", 98.5},
-    {"fill/gradient_interp_perceptual_diamond", 0.0},  // software: 0.28
-    {"fill/gradient_interp_perceptual_radial", 98.5},
-    {"fill/gradient_interp_perceptual_reflected", 98.5},
-    {"fill/gradient_interp_perceptual_scale_offset", 98.5},
-    {"fill/gradient_interp_smooth", 98.5},
-    {"fill/gradient_interp_smooth_transparency", 98.5},
-    {"fill/gradient_interp_stripes", 98.5},
-    {"fill/gradient_interp_stripes_five", 98.5},
-    {"fill/gradient_interp_stripes_radial", 98.5},
-    {"fill/gradient_linear", 98.5},
-    {"fill/gradient_opacity_stops", 98.5},
-    {"fill/gradient_radial", 98.5},
-    {"fill/gradient_reflected", 98.5},
-    {"fill/gradient_three_stops", 98.5},
-    {"fill/multiple_solid_colors", 98.5},
-    {"fill/opacity", 98.5},
-    {"fill/opacity_1", 98.5},
-    {"fill/pattern", 98.5},
-    {"fill/pattern_angle_0", 98.5},
-    {"fill/pattern_angle_30", 98.5},
-    {"fill/pattern_angle_45_scale_50", 98.5},
-    {"fill/pattern_angle_negative_scale_200", 98.5},
-    {"fill/solid_color_fill", 98.5},
-    {"fill/vs_opacity", 98.5},
-    {"shape/circle", 98.5},
-    {"shape/ellipse", 98.5},
-    {"shape/ellipse_tall", 98.5},
-    {"shape/ellipse_wide", 98.5},
-    {"shape/gradient_fill", 98.5},
-    {"shape/gradient_fill_perceptual", 97.0},  // 98.51
-    {"shape/gradient_fill_stripes", 98.5},
-    {"shape/multiple_on_layer", 98.5},
-    {"shape/multiple_paths", 98.5},
-    {"shape/no_fill", 98.5},
-    {"shape/path_bezier", 98.5},
-    {"shape/pattern_fill_angle", 58.8},  // software: 59.87
-    {"shape/rect_full", 98.5},
-    {"shape/rect_small", 98.5},
-    {"shape/saved_path", 98.5},
-    {"shape/square", 98.5},
-    {"shape/stroke_gradient", 98.5},
-    {"shape/stroke_gradient_perceptual", 98.5},
-    {"shape/stroke_pattern_angle", 88.4},  // software: 89.45
-    {"shape/vector_stroke", 98.5},
+    {"fill/gradient_angle", 98.5, 99.0},
+    {"fill/gradient_diamond", 0.0, 99.0},  // software: 0.00
+    {"fill/gradient_dither", 98.5, 99.0},
+    {"fill/gradient_interp_all_stacked", 98.5, 99.0},
+    {"fill/gradient_interp_classic", 98.5, 99.0},
+    {"fill/gradient_interp_classic_midpoint", 98.5, 99.0},
+    {"fill/gradient_interp_linear", 98.5, 99.0},
+    {"fill/gradient_interp_linear_reverse_dither", 98.5, 99.0},
+    {"fill/gradient_interp_perceptual", 98.5, 99.0},
+    {"fill/gradient_interp_perceptual_angle", 98.5, 99.0},
+    {"fill/gradient_interp_perceptual_diamond", 0.0, 99.0},  // software: 0.28
+    {"fill/gradient_interp_perceptual_radial", 98.5, 99.0},
+    {"fill/gradient_interp_perceptual_reflected", 98.5, 99.0},
+    {"fill/gradient_interp_perceptual_scale_offset", 98.5, 99.0},
+    {"fill/gradient_interp_smooth", 98.5, 99.0},
+    {"fill/gradient_interp_smooth_transparency", 98.5, 99.0},
+    {"fill/gradient_interp_stripes", 98.5, 99.0},
+    {"fill/gradient_interp_stripes_five", 98.5, 99.0},
+    {"fill/gradient_interp_stripes_radial", 98.5, 99.0},
+    {"fill/gradient_linear", 98.5, 99.0},
+    {"fill/gradient_opacity_stops", 98.5, 99.0},
+    {"fill/gradient_radial", 98.5, 99.0},
+    {"fill/gradient_reflected", 98.5, 99.0},
+    {"fill/gradient_three_stops", 98.5, 99.0},
+    {"fill/multiple_solid_colors", 98.5, 99.0},
+    {"fill/opacity", 98.5, 99.0},
+    {"fill/opacity_1", 98.5, 99.0},
+    {"fill/pattern", 98.5, 99.0},
+    {"fill/pattern_angle_0", 98.5, 99.0},
+    {"fill/pattern_angle_30", 98.5, 99.0},
+    {"fill/pattern_angle_45_scale_50", 98.5, 99.0},
+    {"fill/pattern_angle_negative_scale_200", 98.5, 99.0},
+    {"fill/solid_color_fill", 98.5, 99.0},
+    {"fill/vs_opacity", 98.5, 99.0},
+    {"shape/circle", 98.5, 99.0},
+    {"shape/ellipse", 98.5, 99.0},
+    {"shape/ellipse_tall", 98.5, 99.0},
+    {"shape/ellipse_wide", 98.5, 99.0},
+    {"shape/gradient_fill", 98.5, 99.0},
+    {"shape/gradient_fill_perceptual", 97.0, 97.8},  // 98.51
+    {"shape/gradient_fill_stripes", 98.5, 99.0},
+    {"shape/multiple_on_layer", 98.5, 99.0},
+    {"shape/multiple_paths", 98.5, 99.0},
+    {"shape/no_fill", 98.5, 99.0},
+    {"shape/path_bezier", 98.5, 99.0},
+    {"shape/pattern_fill_angle", 58.8, 98.9},  // software: 59.87
+    {"shape/rect_full", 98.5, 99.0},
+    {"shape/rect_small", 98.5, 99.0},
+    {"shape/saved_path", 98.5, 99.0},
+    {"shape/square", 98.5, 99.0},
+    {"shape/stroke_gradient", 98.5, 99.0},
+    {"shape/stroke_gradient_perceptual", 98.5, 99.0},
+    {"shape/stroke_pattern_angle", 88.4, 98.9},  // software: 89.45
+    {"shape/vector_stroke", 98.5, 99.0},
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -281,15 +288,17 @@ void tst_QtQuickFillsScore::coverage()
 void tst_QtQuickFillsScore::similarity_data()
 {
     QTest::addColumn<QString>("name");
-    QTest::addColumn<double>("minimum");
+    QTest::addColumn<double>("softwareMinimum");
+    QTest::addColumn<double>("glMinimum");
     for (const Guard &g : guards)
-        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.minimum;
+        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.softwareMinimum << g.glMinimum;
 }
 
 void tst_QtQuickFillsScore::similarity()
 {
     QFETCH(QString, name);
-    QFETCH(double, minimum);
+    QFETCH(double, softwareMinimum);
+    QFETCH(double, glMinimum);
 
     // Photoshop's merged composite, decoded by qtpsd.
     const QString psd = m_zoo + "/" + name + ".psd";
@@ -340,6 +349,10 @@ void tst_QtQuickFillsScore::similarity()
     view.show();
     QTRY_VERIFY(view.isExposed());
     const QImage grabbed = view.grabWindow();
+    // Only OpenGL has its own floors; any other scene graph, such as Direct3D
+    // or Metal on CI, keeps the software ones.
+    const bool openGl = view.rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
+    const double minimum = openGl ? glMinimum : softwareMinimum;
     if (grabbed.isNull())
         QSKIP("Cannot grab the QML window in this environment");
     QImage rendered(truth.size(), QImage::Format_ARGB32);
@@ -352,7 +365,8 @@ void tst_QtQuickFillsScore::similarity()
         rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/" + name + ".png");
 
     const double score = compareImages(truth, rendered);
-    qInfo().noquote() << "SCORE" << name << QString::number(score, 'f', 2);
+    qInfo().noquote() << "SCORE" << name << QString::number(score, 'f', 2)
+                      << (openGl ? "GL floor" : "software floor") << QString::number(minimum, 'f', 1);
     QVERIFY2(score >= minimum,
              qPrintable(QStringLiteral("%1: %2%% is below the guard %3%%")
                             .arg(name).arg(score, 0, 'f', 2).arg(minimum, 0, 'f', 2)));

@@ -15,8 +15,9 @@
 #include <QtCore/QTemporaryDir>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
-#include <QtQuick/QQuickWindow>
 #include <QtQuick/QQuickView>
+#include <QtQuick/QQuickWindow>
+#include <QtQuick/QSGRendererInterface>
 #include <QtTest/QtTest>
 
 #include <cmath>
@@ -33,56 +34,62 @@ using namespace Qt::Literals::StringLiterals;
 // measured on Linux offscreen minus 1 to 1.5 points (CI also runs Windows and
 // macOS).
 //
-// The floors are those of the software scene graph backend (the one ctest
-// uses headless), with MultiEffect stripped. That backend cannot run
+// The softwareMinimum floors are those of the software scene graph backend (the
+// one ctest uses headless), with MultiEffect stripped. That backend cannot run
 // ShaderEffect or ShapePath.fillItem, which the exporter uses for colour
 // overlays, satin, inner glow and pattern overlays and strokes: the layer
 // shows there without the effect. The rows marked "software" guard that
-// lower score, not the fidelity of the effect; under Xvfb + Mesa GL they
-// measure 99.6 or more.
+// lower score, not the fidelity of the effect; the glMinimum floors guard that.
+//
+// The glMinimum floors apply on an OpenGL scene graph, e.g.
+//   QT_QPA_PLATFORM=xcb xvfb-run -a tst_psdexporter_qtquick_effects_guard
+// They are the lowest of three such runs with Mesa OpenGL minus 1 point,
+// rounded down to one decimal. Real GPUs may differ from Mesa slightly.
+// stroke_center measures 99.22 there, below its software 99.48.
 struct Guard {
     const char *name;
-    double minimum; // percent
+    double softwareMinimum; // percent, software scene graph
+    double glMinimum;       // percent, OpenGL scene graph
 };
 
 static const Guard guards[] = {
-    {"color_overlay", 0.0},             // software: 2.98 (coloroverlay.frag)
-    {"color_overlay_blendmode", 53.4}, // software: 55.44 (coloroverlay.frag)
-    {"combined_3", 92.6},
-    {"disabled", 98.5},
-    {"drop_shadow", 93.2},
-    {"drop_shadow_knockout", 90.1},
-    {"drop_shadow_noise", 98.5},
-    {"drop_shadow_spread", 98.5},
-    {"global_light", 98.5},
-    {"gradient_overlay", 99.0},
-    {"gradient_overlay2", 99.0},
-    {"inner_glow", 91.9}, // software: 93.40 (innerglow.frag)
-    {"inner_glow_center", 13.8}, // software: 15.30 (innerglow.frag)
-    {"inner_shadow", 93.2},
-    {"knockout_deep", 98.5},
-    {"knockout_shallow", 98.5},
-    {"multiple_effects", 19.6},        // software: 21.62
-    {"multiple_styled_layers", 95.3},
-    {"outer_glow", 98.5},
-    {"outer_glow_spread", 98.5},
-    {"satin", 11.3}, // software: 12.86 (satin.frag; see also qtquick_satin)
-    {"scaled", 93.2},
-    {"stroke_center", 97.9},
-    {"stroke_effect", 98.5},
-    {"stroke_gradient", 98.5},
-    {"stroke_inside", 98.5},
-    {"stroke_outside", 98.5},
-    {"gradient_overlay_classic", 98.5},
-    {"gradient_overlay_linear", 98.5},
-    {"gradient_overlay_perceptual", 98.5},
-    {"gradient_overlay_perceptual_radial", 97.0},
-    {"gradient_overlay_smooth", 98.5},
-    {"gradient_overlay_stripes", 98.5},
-    {"pattern_overlay_angle", 0.0},     // software: 1.36 (fillItem)
-    {"stroke_gradient_smooth", 99.0},
-    {"stroke_gradient_stripes", 99.0},
-    {"stroke_pattern_angle", 89.2},    // software: 91.27 (fillItem)
+    {"color_overlay", 0.0, 99.0},             // software: 2.98 (coloroverlay.frag)
+    {"color_overlay_blendmode", 53.4, 99.0}, // software: 55.44 (coloroverlay.frag)
+    {"combined_3", 92.6, 99.0},
+    {"disabled", 98.5, 99.0},
+    {"drop_shadow", 93.2, 99.0},
+    {"drop_shadow_knockout", 90.1, 99.0},
+    {"drop_shadow_noise", 98.5, 99.0},
+    {"drop_shadow_spread", 98.5, 99.0},
+    {"global_light", 98.5, 99.0},
+    {"gradient_overlay", 99.0, 99.0},
+    {"gradient_overlay2", 99.0, 99.0},
+    {"inner_glow", 91.9, 99.0}, // software: 93.40 (innerglow.frag)
+    {"inner_glow_center", 13.8, 99.0}, // software: 15.30 (innerglow.frag)
+    {"inner_shadow", 93.2, 99.0},
+    {"knockout_deep", 98.5, 99.0},
+    {"knockout_shallow", 98.5, 99.0},
+    {"multiple_effects", 19.6, 98.6},        // software: 21.62
+    {"multiple_styled_layers", 95.3, 99.0},
+    {"outer_glow", 98.5, 99.0},
+    {"outer_glow_spread", 98.5, 99.0},
+    {"satin", 11.3, 98.9}, // software: 12.86 (satin.frag; see also qtquick_satin)
+    {"scaled", 93.2, 99.0},
+    {"stroke_center", 97.9, 98.2},
+    {"stroke_effect", 98.5, 99.0},
+    {"stroke_gradient", 98.5, 99.0},
+    {"stroke_inside", 98.5, 99.0},
+    {"stroke_outside", 98.5, 99.0},
+    {"gradient_overlay_classic", 98.5, 99.0},
+    {"gradient_overlay_linear", 98.5, 99.0},
+    {"gradient_overlay_perceptual", 98.5, 99.0},
+    {"gradient_overlay_perceptual_radial", 97.0, 98.1},
+    {"gradient_overlay_smooth", 98.5, 99.0},
+    {"gradient_overlay_stripes", 98.5, 99.0},
+    {"pattern_overlay_angle", 0.0, 98.9},     // software: 1.36 (fillItem)
+    {"stroke_gradient_smooth", 99.0, 99.0},
+    {"stroke_gradient_stripes", 99.0, 99.0},
+    {"stroke_pattern_angle", 89.2, 98.9},    // software: 91.27 (fillItem)
 };
 
 static double compareImages(const QImage &img1, const QImage &img2)
@@ -246,15 +253,17 @@ void tst_QtQuickEffectsGuard::initTestCase()
 void tst_QtQuickEffectsGuard::similarity_data()
 {
     QTest::addColumn<QString>("name");
-    QTest::addColumn<double>("minimum");
+    QTest::addColumn<double>("softwareMinimum");
+    QTest::addColumn<double>("glMinimum");
     for (const Guard &g : guards)
-        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.minimum;
+        QTest::newRow(g.name) << QString::fromLatin1(g.name) << g.softwareMinimum << g.glMinimum;
 }
 
 void tst_QtQuickEffectsGuard::similarity()
 {
     QFETCH(QString, name);
-    QFETCH(double, minimum);
+    QFETCH(double, softwareMinimum);
+    QFETCH(double, glMinimum);
 
     // Photoshop's merged composite, decoded by qtpsd.
     const QString psd = m_zoo + "/" + name + ".psd";
@@ -305,6 +314,10 @@ void tst_QtQuickEffectsGuard::similarity()
     view.show();
     QTRY_VERIFY(view.isExposed());
     const QImage grabbed = view.grabWindow();
+    // Only OpenGL has its own floors; any other scene graph, such as Direct3D
+    // or Metal on CI, keeps the software ones.
+    const bool openGl = view.rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
+    const double minimum = openGl ? glMinimum : softwareMinimum;
     if (grabbed.isNull())
         QSKIP("Cannot grab the QML window in this environment");
     QImage rendered(truth.size(), QImage::Format_ARGB32);
@@ -317,7 +330,8 @@ void tst_QtQuickEffectsGuard::similarity()
         rendered.save(qEnvironmentVariable("QTPSD_TEST_DUMP") + "/" + name + ".png");
 
     const double score = compareImages(truth, rendered);
-    qInfo().noquote() << "SCORE" << name << QString::number(score, 'f', 2);
+    qInfo().noquote() << "SCORE" << name << QString::number(score, 'f', 2)
+                      << (openGl ? "GL floor" : "software floor") << QString::number(minimum, 'f', 1);
     QVERIFY2(score >= minimum,
              qPrintable(QStringLiteral("%1: %2%% is below the guard %3%%")
                             .arg(name).arg(score, 0, 'f', 2).arg(minimum, 0, 'f', 2)));
