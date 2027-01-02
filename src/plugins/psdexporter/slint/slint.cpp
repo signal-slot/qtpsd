@@ -589,6 +589,17 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
         element.type = hint.componentName;
         element.id = id;
         outputBase(index, &element, imports);
+        if (item->type() == QPsdAbstractLayerItem::Text) {
+            // outputText() places a text by its baseline or its frame, not by
+            // the layer's rect, and what is set here replaces the place the
+            // component's root has: both are the same
+            for (const QString &key : { u"x"_s, u"y"_s, u"width"_s, u"height"_s }) {
+                if (component.properties.contains(key))
+                    element.properties.insert(key, component.properties.value(key));
+                else
+                    element.properties.remove(key);
+            }
+        }
         if (!hint.visible || !item->isVisible())
             element.properties.insert("visible", "false");
         parent->children.append(element);

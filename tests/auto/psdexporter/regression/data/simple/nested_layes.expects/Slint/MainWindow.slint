@@ -56,14 +56,12 @@ export component MainWindow inherits Window {
         font-family: "Source Han Sans";
         font-size: 30px;
         font-weight: 500;
-        height: 49px;
         horizontal-alignment: center;
         letter-spacing: 3px;
         text: "Example1";
-        vertical-alignment: center;
         width: 160px;
         x: 50px;
-        y: 54px;
+        y: 89px - self.font-metrics.ascent;
     }
     Rectangle {
         height: 52px;
@@ -110,13 +108,11 @@ export component MainWindow inherits Window {
         font-family: "Source Han Sans";
         font-size: 30px;
         font-weight: 500;
-        height: 49px;
         horizontal-alignment: center;
         letter-spacing: 3px;
         text: "Example1";
-        vertical-alignment: center;
         width: 160px;
         x: 50px;
-        y: 134px;
+        y: 169px - self.font-metrics.ascent;
     }
 }

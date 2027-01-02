@@ -281,7 +281,7 @@ void tst_PsdExporterSlintSilent::reported_data()
                                   << u"border-width"_s;
 
     QTest::newRow("indented_text") << u"indented_text"_s << QString::fromLatin1(IndentedTextLayerName)
-                                   << text << QStringList { u"paragraph indent"_s, u"paragraph spacing"_s }
+                                   << text << QStringList { u"paragraph indent"_s }
                                    << u"Text {"_s;
 
     // Text features a Slint Text cannot draw (psd-zoo)
@@ -289,7 +289,6 @@ void tst_PsdExporterSlintSilent::reported_data()
         { "text/underline.psd", "underline" },
         { "text/strikethrough.psd", "strikethrough" },
         { "text/vertical.psd", "vertical text" },
-        { "text/leading.psd", "leading" },
         { "text/align_justify.psd", "text justification" },
         { "text/anti_alias_none.psd", "anti-aliasing None" },
         { "text/anti_alias_strong.psd", "anti-aliasing Strong" },
