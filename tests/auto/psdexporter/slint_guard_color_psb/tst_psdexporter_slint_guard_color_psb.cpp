@@ -35,17 +35,14 @@ private:
 struct Row {
     const char *file;
     double floor;
-    const char *exportOnly = nullptr;  // why the file is not rendered
 };
 
-// Beyond the X window limit, so SlintCapture::render() takes the software
-// renderer's --screenshot, which panics at this size (slint-viewer 1.19.1:
-// Option::unwrap() on None in euclid's size.rs)
-static const char TooLarge[] = "40000px: slint-viewer cannot render it";
-
 // Floors are the measured score minus 0.5, the lower of two runs (Linux,
-// slint-viewer 1.19.1 FemtoVG); 0 is a smoke-only row. A row with a reason
-// checks the export and its images only.
+// slint-viewer 1.19.1 FemtoVG); 0 is a smoke-only row.
+// The two 40000 px files are captured in tiles. Their background is one 40000 px
+// picture, beyond the GL texture limit (16384 with Mesa llvmpipe), which
+// slint-viewer draws black: "GL_INVALID_VALUE in glTexImage2D(invalid width=16
+// or height=40000 or depth=1)". Only the shape on the last 1000 px is right.
 static const Row rows[] = {
     {"color_mode/bitmap_1bit.psd", 99.50}, // measured 100.00, images 1, no reports
     {"color_mode/bitmap_mode.psd", 99.50}, // measured 100.00, images 1, no reports
@@ -78,10 +75,10 @@ static const Row rows[] = {
     {"psb/many_layers.psb", 99.50}, // measured 100.00, images 1, no reports
     {"psb/pattern_fill.psb", 57.99}, // measured 58.49, images 1, reported: Pattern Fill 1: pattern fill
     {"psb/smart_object.psb", 99.50}, // measured 100.00, images 2, no reports
-    {"psb/tall_40000.psb", 0, TooLarge}, // not scored, images 1, no reports
+    {"psb/tall_40000.psb", 2.00}, // measured 2.50, images 1, no reports
     {"psb/text_and_effects.psb", 95.62}, // measured 96.12, images 1, reported: Large Document: drop shadow blur
     {"psb/text_list.psb", 90.25}, // measured 90.75, images 1, reported: Apples Pears Plums: list marker
-    {"psb/wide_40000.psb", 0, TooLarge}, // not scored, images 1, no reports
+    {"psb/wide_40000.psb", 2.00}, // measured 2.50, images 1, no reports
 };
 
 void tst_SlintGuardColorPsb::initTestCase()
@@ -115,17 +112,14 @@ void tst_SlintGuardColorPsb::guard_data()
 {
     QTest::addColumn<QString>("file");
     QTest::addColumn<double>("floor");
-    QTest::addColumn<QString>("exportOnly");
     for (const Row &r : rows)
-        QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor
-                              << QString::fromLatin1(r.exportOnly);
+        QTest::newRow(r.file) << QString::fromLatin1(r.file) << r.floor;
 }
 
 void tst_SlintGuardColorPsb::guard()
 {
     QFETCH(QString, file);
     QFETCH(double, floor);
-    QFETCH(QString, exportOnly);
 
     const QString psd = m_zoo + "/" + file;
     QVERIFY2(QFileInfo::exists(psd), qPrintable(psd));
@@ -142,8 +136,8 @@ void tst_SlintGuardColorPsb::guard()
              qPrintable(u"images for no allowed layer (image layer, linked image, pattern, LUT/weight, merged, export hint): "_s
                         + unallowed.join(u", "_s)));
 
-    const QString skip = exportOnly.isEmpty() ? SlintCapture::skipReason(m_root) : QString();
-    if (exportOnly.isEmpty() && skip.isEmpty()) {
+    const QString skip = SlintCapture::skipReason(m_root);
+    if (skip.isEmpty()) {
         SlintCapture::renderScore(&s, SlintCapture::decodeImageData(psd), tmp.path(), m_root);
         QVERIFY2(s.rendered, qPrintable(s.log.right(2000)));
     }
@@ -157,7 +151,7 @@ void tst_SlintGuardColorPsb::guard()
     }
     if (!skip.isEmpty())
         QSKIP(qPrintable(skip));
-    if (m_report || !exportOnly.isEmpty() || floor <= 0)
+    if (m_report || floor <= 0)
         return;
     QVERIFY2(s.score >= floor, qPrintable(u"%1: %2 < %3"_s.arg(file).arg(s.score).arg(floor)));
 }

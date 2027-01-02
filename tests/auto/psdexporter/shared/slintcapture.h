@@ -18,6 +18,9 @@
 // xdotool and ImageMagick import. SLINT_CAPTURE_DELAY sets the first delay in
 // seconds between the window showing up and the capture. No DISPLAY is needed.
 // Build all Qt plugins first: without them shapes export with wrong colours.
+// Documents wider or taller than maxWindowExtent are captured in tiles with
+// the same renderer. An image file wider or taller than the GL texture limit
+// (16384 with Mesa llvmpipe) is drawn black by slint-viewer, tiled or not.
 //
 // Header-only; link Qt::Gui, Qt::PsdCore, Qt::PsdGui, Qt::PsdExporter.
 
@@ -26,7 +29,10 @@
 
 #include <QtCore/QLockFile>
 #include <QtCore/QRandomGenerator>
+#include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
+
+#include <cstring>
 
 #ifdef Q_OS_UNIX
 #include <signal.h>
@@ -44,9 +50,9 @@ using LvglCapture::unallowedImages;
 
 // Widest and tallest window that is captured from the X server: ImageMagick's
 // policy stops import at 32000 (an X window itself ends at 32767). Larger
-// documents are rendered with slint-viewer --screenshot (software renderer,
-// which does not draw inner shadows or gradient borders).
+// documents are captured in tiles of at most tileExtent, see renderTiled().
 constexpr int maxWindowExtent = 32000;
+constexpr int tileExtent = 8192;
 
 // slint-viewer to use; empty when there is none
 inline QString viewerPath()
@@ -127,7 +133,8 @@ struct Render
 {
     bool ok = false;
     bool timedOut = false;
-    bool software = false;  // --screenshot with the software renderer
+    bool software = false;  // always false: every document is drawn by FemtoVG
+    int tiles = 0;          // captured windows; 1 for a document in one piece
     QString log;
 };
 
@@ -209,17 +216,14 @@ inline QStringList xvfbArgs(const QSize &screen)
              u"-s"_s, u"-screen 0 %1x%2x24"_s.arg(screen.width()).arg(screen.height()) };
 }
 
-} // namespace Detail
-
-// Renders <exportDir>/MainWindow.slint to png; size is the document size.
+// Renders the window of the .slint file input to png; size is the window size.
 // X errors are retried (one at a time, behind a lock file), and so is a capture
 // of a single colour, which may have been taken before the first paint.
-inline Render render(const QString &exportDir, const QString &png, const QString &projectRoot,
-                     const QSize &size, int timeoutMs = 180000)
+inline Render captureWindow(const QString &input, const QString &png, const QString &projectRoot,
+                            const QSize &size, int timeoutMs)
 {
     Render r;
     QFile::remove(png);
-    const QString input = exportDir + u"/MainWindow.slint"_s;
     const QString viewer = viewerPath();
     if (!QFileInfo::exists(input) || viewer.isEmpty() || size.isEmpty()) {
         r.log = u"nothing to render: "_s + input;
@@ -239,8 +243,7 @@ inline Render render(const QString &exportDir, const QString &png, const QString
         return r;
     }
 
-    r.software = size.width() > maxWindowExtent || size.height() > maxWindowExtent;
-    const QSize screen = r.software ? QSize(640, 480) : size.expandedTo(QSize(640, 480));
+    const QSize screen = size.expandedTo(QSize(640, 480));
 
     bool hasDelay = false;
     double delay = qEnvironmentVariable("SLINT_CAPTURE_DELAY").toDouble(&hasDelay);
@@ -255,26 +258,19 @@ inline Render render(const QString &exportDir, const QString &png, const QString
     for (int attempt = 0; attempt < attempts; ++attempt) {
         QFile::remove(png);
         QStringList args = Detail::xvfbArgs(screen);
-        if (r.software) {
-            args << viewer << u"--backend"_s << u"winit-software"_s << u"--screenshot"_s << png << input;
-        } else {
-            env.insert(u"SLINT_CAPTURE_DELAY"_s, QString::number(delay));
-            args << u"bash"_s << projectRoot + u"/scripts/slint2png.sh"_s << input << png;
-        }
+        env.insert(u"SLINT_CAPTURE_DELAY"_s, QString::number(delay));
+        args << u"bash"_s << projectRoot + u"/scripts/slint2png.sh"_s << input << png;
         const Detail::Run run = Detail::run(u"xvfb-run"_s, args, env, timeoutMs);
         r.timedOut = run.timedOut;
         r.log += run.log;
         const QImage captured = run.ok ? QImage(png) : QImage();
         const bool last = attempt == attempts - 1;
         if (run.ok && captured.size() == size) {
-            if (r.software) {
-                r.ok = true;
-                break;
-            }
             const QRgb color = Detail::singleColor(captured);
             // A single colour is accepted once a slower capture repeats it
             if (color == 0 || color == previousColor || last) {
                 r.ok = true;
+                r.tiles = 1;
                 break;
             }
             previousColor = color;
@@ -294,11 +290,114 @@ inline Render render(const QString &exportDir, const QString &png, const QString
     return r;
 }
 
+// Copies the export to outDir with MainWindow as a Rectangle instead of a
+// Window, so that a tile's window can hold it. Returns an error, or nothing.
+inline QString copyForTiles(const QString &exportDir, const QString &outDir)
+{
+    const QDir from(exportDir);
+    const QDir to(outDir);
+    QDirIterator it(exportDir, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString rel = from.relativeFilePath(it.next());
+        if (!to.mkpath(QFileInfo(rel).path()) || !QFile::copy(it.filePath(), to.filePath(rel)))
+            return u"cannot copy "_s + rel;
+    }
+
+    QFile file(to.filePath(u"MainWindow.slint"_s));
+    if (!file.open(QIODevice::ReadOnly))
+        return u"cannot read the copied MainWindow.slint"_s;
+    QString source = QString::fromUtf8(file.readAll());
+    file.close();
+    const QString window = u"export component MainWindow inherits Window {\n"_s;
+    const qsizetype start = source.indexOf(window);
+    if (start < 0)
+        return u"MainWindow.slint has no MainWindow that inherits Window"_s;
+    // Of the properties the exporter gives the root, Rectangle lacks the title
+    static const QRegularExpression title(u"^    title: .*;\\n"_s, QRegularExpression::MultilineOption);
+    const auto match = title.match(source, start);
+    if (match.hasMatch())
+        source.remove(match.capturedStart(), match.capturedLength());
+    source.replace(start, window.size(), u"export component MainWindow inherits Rectangle {\n"_s);
+    const QByteArray bytes = source.toUtf8();
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) || file.write(bytes) != bytes.size())
+        return u"cannot write the copied MainWindow.slint"_s;
+    return {};
+}
+
+} // namespace Detail
+
+// Renders <exportDir>/MainWindow.slint in tiles of at most extent x extent and
+// joins them in png. Each tile is a window of its own, which shows the document
+// at a negative offset and clips it; exportDir is not changed.
+inline Render renderTiled(const QString &exportDir, const QString &png, const QString &projectRoot,
+                          const QSize &size, int extent = tileExtent, int timeoutMs = 180000)
+{
+    Render r;
+    QFile::remove(png);
+    QTemporaryDir tmp;
+    if (!tmp.isValid() || size.isEmpty() || extent <= 0) {
+        r.log = u"nothing to render in tiles: "_s + exportDir;
+        return r;
+    }
+    r.log = Detail::copyForTiles(exportDir, tmp.path());
+    if (!r.log.isEmpty())
+        return r;
+
+    QImage joined(size, QImage::Format_RGB32);
+    if (joined.isNull()) {
+        r.log = u"no memory for the joined tiles"_s;
+        return r;
+    }
+    const QString input = tmp.filePath(u"qtpsd_capture_tile.slint"_s);
+    const QString tilePng = tmp.filePath(u"qtpsd_capture_tile.png"_s);
+    for (int y = 0; y < size.height(); y += extent) {
+        for (int x = 0; x < size.width(); x += extent) {
+            const QSize tile(qMin(extent, size.width() - x), qMin(extent, size.height() - y));
+            QFile file(input);
+            const QByteArray source = u"import { MainWindow } from \"MainWindow.slint\";\n"
+                "export component QtPsdCaptureTile inherits Window {\n"
+                "    width: %1px;\n    height: %2px;\n"
+                "    MainWindow { x: %3px; y: %4px; }\n}\n"_s
+                .arg(tile.width()).arg(tile.height()).arg(-x).arg(-y).toUtf8();
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                || file.write(source) != source.size()) {
+                r.log += u"cannot write "_s + input;
+                return r;
+            }
+            file.close();
+            const Render part = Detail::captureWindow(input, tilePng, projectRoot, tile, timeoutMs);
+            r.log += u"tile %1,%2 %3x%4\n"_s.arg(x).arg(y).arg(tile.width()).arg(tile.height()) + part.log;
+            r.timedOut = part.timedOut;
+            if (!part.ok)
+                return r;
+            // Not QPainter: its coordinates end at 32767
+            const QImage image = QImage(tilePng).convertToFormat(QImage::Format_RGB32);
+            for (int row = 0; row < tile.height(); ++row)
+                std::memcpy(joined.scanLine(y + row) + x * 4, image.constScanLine(row), size_t(tile.width()) * 4);
+            ++r.tiles;
+        }
+    }
+    r.ok = joined.save(png);
+    if (!r.ok)
+        r.log += u"cannot write "_s + png;
+    return r;
+}
+
+// Renders <exportDir>/MainWindow.slint to png; size is the document size
+inline Render render(const QString &exportDir, const QString &png, const QString &projectRoot,
+                     const QSize &size, int timeoutMs = 180000)
+{
+    if (size.width() > maxWindowExtent || size.height() > maxWindowExtent)
+        return renderTiled(exportDir, png, projectRoot, size, tileExtent, timeoutMs);
+    return Detail::captureWindow(exportDir + u"/MainWindow.slint"_s, png, projectRoot, size, timeoutMs);
+}
+
 struct Score
 {
     bool exported = false;
     bool rendered = false;
-    bool software = false;  // beyond the X window limit: software renderer
+    bool software = false;  // always false: every document is drawn by FemtoVG
+    int tiles = 0;          // captured windows; more than 1 beyond the X window limit
     double score = -1;      // percent; -1 when not rendered
     QString log;            // export error or capture output
     Export exportInfo;
@@ -335,6 +434,7 @@ inline void renderScore(Score *s, const QImage &truth, const QString &workDir, c
     const QString png = workDir + u"/render.png"_s;
     const Render r = render(workDir + u"/export"_s, png, projectRoot, truth.size());
     s->software = r.software;
+    s->tiles = r.tiles;
     s->log = r.log;
     if (!r.ok)
         return;
