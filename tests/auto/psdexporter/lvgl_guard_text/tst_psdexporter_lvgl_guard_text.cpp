@@ -3,6 +3,7 @@
 
 #include <QtPsdExporter/QPsdExporterTreeItemModel>
 #include <QtPsdGui/QPsdAbstractLayerItem>
+#include <QtPsdGui/QPsdFontMapper>
 #include <QtPsdGui/QPsdGuiLayerTreeItemModel>
 #include <QtPsdGui/QPsdTextLayerItem>
 
@@ -10,6 +11,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -47,6 +49,12 @@ private slots:
     void justification_data();
     void justification();
     void baselineShiftSpans();
+    void colorEmoji();
+    void colorEmojiFallback_data();
+    void colorEmojiFallback();
+    void colorEmojiBaselineShift();
+    void colorFontNotDrawn_data();
+    void colorFontNotDrawn();
     void textGamma_data();
     void textGamma();
     void noGammaTable_data();
@@ -70,6 +78,9 @@ private:
                         int *textLayers, int *imageLayers);
     // main_screen.c of the export in dir
     static QString source(const QString &dir);
+    // Whether the harness has LVGL's FreeType driver (LVGL_FREETYPE of its
+    // capture_env.sh, set by tools/lvgl_capture/CMakeLists.txt)
+    bool hasFreeType() const;
     // The box of the glyph pixels darker than mid grey, of the whole image or
     // of the rows from top to bottom
     static QRect ink(const QString &png, int top = 0, int bottom = -1);
@@ -108,6 +119,10 @@ struct Row { const char *file; double floor; double builtinFloor; };
 // 0.29 and 0.36 points, while their mean pixel difference falls by a quarter
 // and a third. In the built-in Montserrat, whose digits are not Photoshop's,
 // they cost numbered lists up to 1.1 points.
+//
+// text/emoji.psd needs more than that for its emoji: the color font on the
+// exporting host and FreeType in the harness. Its floors here are for the
+// missing glyphs without them; with both it is emojiFloor.
 static const Row rows[] = {
     {"text/align_center.psd", 97.2, 90.2}, // 97.71, 90.73 (93.11 before the text gamma)
     {"text/align_justify.psd", 97.8, 96.9}, // 98.33, 97.46 (98.35 before the text gamma)
@@ -177,6 +192,18 @@ static const Row rows[] = {
     {"text/with_color.psd", 99.5, 98.9}, // 100.00, 99.42
     {"text/with_effect.psd", 99.4, 82.3}, // 99.89, 82.82 (79.52, 68.70 before the drop shadow was drawn; 99.92 before the text gamma)
 };
+
+// text/emoji.psd with its emoji drawn from Noto Color Emoji by FreeType: 99.20.
+// The rest is the space of Noto Sans, a pixel wider than that of the PSD's
+// Noto Sans JP.
+static constexpr double emojiFloor = 98.7;
+static constexpr char emojiFontFile[] = "fonts/NotoColorEmoji.ttf";
+
+bool tst_LvglGuardText::hasFreeType() const
+{
+    QFile env(LvglCapture::captureEnv(m_root));
+    return env.open(QIODevice::ReadOnly) && env.readAll().contains("LVGL_FREETYPE=\"1\"");
+}
 
 void tst_LvglGuardText::initTestCase()
 {
@@ -306,8 +333,13 @@ void tst_LvglGuardText::text()
         QFile h(outDir + u"/main_screen.h"_s);
         QVERIFY(h.open(QIODevice::ReadOnly));
         const QString header = QString::fromUtf8(h.readAll());
-        QCOMPARE(header.contains(u"LV_USE_TINY_TTF 1"_s), !e.fonts.isEmpty());
-        QCOMPARE(code.contains(u"#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT"_s), !e.fonts.isEmpty());
+        // The color emoji font is FreeType's, every other one TinyTTF's
+        const bool emojiFont = e.fonts.contains(QLatin1StringView(emojiFontFile));
+        const bool tinyTtf = e.fonts.size() > (emojiFont ? 1 : 0);
+        QCOMPARE(header.contains(u"LV_USE_TINY_TTF 1"_s), tinyTtf);
+        QCOMPARE(code.contains(u"#if LV_USE_TINY_TTF && LV_TINY_TTF_FILE_SUPPORT"_s), tinyTtf);
+        QCOMPARE(header.contains(u"LV_USE_FREETYPE 1"_s), emojiFont);
+        QCOMPARE(code.contains(u"#if LV_USE_FREETYPE"_s), emojiFont);
         // All text of these files is in one font family per file, except
         // the emoji runs of emoji.psd
         const bool familyReported = report.filter(u": font family "_s).size() > 0;
@@ -316,6 +348,8 @@ void tst_LvglGuardText::text()
                      qPrintable(u"%1: fonts %2, reported %3"_s.arg(file, e.fonts.join(u", "_s), report.join(u"; "_s))));
         if (e.fonts.isEmpty())
             floor = builtinFloor;
+        else if (emojiFont && tinyTtf && hasFreeType())
+            floor = emojiFloor;
     }
     if (m_report)
         qInfo().noquote() << "SCORE" << file << (s.rendered ? QString::number(s.score, 'f', 2) : u"-"_s)
@@ -378,6 +412,228 @@ void tst_LvglGuardText::justification()
         QCOMPARE(reported, textLayers);
     else
         QVERIFY2(reported.isEmpty(), qPrintable(reported.join(u", "_s)));
+}
+
+// The emoji of text/emoji.psd: with the color font on the host they are spans
+// drawn by lv_freetype, and only the other font file is reported; without it,
+// or with the fonts switched off, the missing glyphs are
+void tst_LvglGuardText::colorEmoji()
+{
+    const QString psd = m_zoo + u"/text/emoji.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+    const auto check = [](const LvglCapture::Export &e, const QString &code, bool drawn) {
+        QStringList report;
+        for (const auto &u : e.report)
+            report.append(u.attribute);
+        QCOMPARE(report.contains(u"color emoji glyphs"_s), !drawn);
+        // Drawn from Noto Color Emoji in place of the PSD's font
+        QVERIFY2(report.contains(u"font family NotoColorEmoji-SVG"_s), qPrintable(report.join(u"; "_s)));
+        QCOMPARE(code.contains(u"lv_freetype_font_create("_s), drawn);
+        QCOMPARE(code.count(QRegularExpression(u"lv_style_set_text_font\\(span_style, emoji_"_s)), drawn ? 4 : 0);
+    };
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, tmp.path() + u"/host"_s);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    check(e, source(tmp.path() + u"/host"_s), e.fonts.contains(QLatin1StringView(emojiFontFile)));
+    if (QTest::currentTestFailed())
+        return;
+
+    const bool set = qEnvironmentVariableIsSet("QTPSD_LVGL_TTF_FONTS");
+    const QByteArray value = qgetenv("QTPSD_LVGL_TTF_FONTS");
+    qputenv("QTPSD_LVGL_TTF_FONTS", "0");
+    const LvglCapture::Export off = LvglCapture::exportLvgl(psd, tmp.path() + u"/off"_s);
+    if (set)
+        qputenv("QTPSD_LVGL_TTF_FONTS", value);
+    else
+        qunsetenv("QTPSD_LVGL_TTF_FONTS");
+    QVERIFY2(off.ok, qPrintable(off.error));
+    QVERIFY(off.fonts.isEmpty());
+    check(off, source(tmp.path() + u"/off"_s), false);
+}
+
+// The generated code compiles and draws the text as before in a project
+// without FreeType, and when the color font's file is not there
+void tst_LvglGuardText::colorEmojiFallback_data()
+{
+    QTest::addColumn<bool>("freeType");
+    QTest::newRow("no FreeType") << false;
+    QTest::newRow("no font file") << true;
+}
+
+void tst_LvglGuardText::colorEmojiFallback()
+{
+    QFETCH(bool, freeType);
+    const QString psd = m_zoo + u"/text/emoji.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(skip));
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString dir = tmp.path() + u"/export"_s;
+    const LvglCapture::Export e = LvglCapture::exportLvgl(psd, dir);
+    QVERIFY2(e.ok, qPrintable(e.error));
+    if (!e.fonts.contains(QLatin1StringView(emojiFontFile)))
+        QSKIP("the host has no Noto Color Emoji with color bitmaps");
+    if (freeType) {
+        QVERIFY(QFile::remove(dir + u'/' + QLatin1StringView(emojiFontFile)));
+    } else {
+        QString code = source(dir);
+        code.replace(u"#if LV_USE_FREETYPE"_s, u"#if 0"_s);
+        QFile out(dir + u"/main_screen.c"_s);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QVERIFY(out.write(code.toUtf8()) > 0);
+    }
+    const QString png = tmp.path() + u"/render.png"_s;
+    const LvglCapture::Render r = LvglCapture::render(dir, png, m_root);
+    QVERIFY2(r.ok, qPrintable(r.log.right(2000)));
+    const double score = LvglCapture::compareImages(LvglCapture::decodeImageData(psd), QImage(png));
+    if (m_report)
+        qInfo() << "SCORE fallback" << score;
+    // The floor of the row in rows, and far from the drawn emoji
+    QVERIFY2(score >= 39.5 && score < 60, qPrintable(QString::number(score)));
+}
+
+// The emoji of a copy of text/emoji.psd with a baseline shift of 6 pt (see
+// baselineShiftSpans) stand 6 px higher, whole: the wrapper font of a shift
+// passes the color bitmaps on, and the group has room for them
+void tst_LvglGuardText::colorEmojiBaselineShift()
+{
+    const QString psd = m_zoo + u"/text/emoji.psd"_s;
+    if (!QFileInfo::exists(psd))
+        QSKIP("file is not in this psd-zoo checkout");
+    const QString skip = LvglCapture::skipReason(m_root);
+    if (!skip.isEmpty())
+        QSKIP(qPrintable(skip));
+    if (!hasFreeType())
+        QSKIP("the lvgl_capture build has no FreeType");
+    QFile in(psd);
+    QVERIFY(in.open(QIODevice::ReadOnly));
+    QByteArray data = in.readAll();
+    // The style sheets of the runs come first in the engine data, one font
+    // size of 36 each; all of them are shifted
+    const QByteArray key = "/BaselineShift 0.0";
+    int shifted = 0;
+    for (qsizetype at = data.indexOf("/FontSize 36.0"); at > 0; at = data.indexOf("/FontSize 36.0", at + 1)) {
+        const qsizetype shift = data.indexOf(key, at);
+        QVERIFY(shift > 0 && shift - at < 400);
+        data[shift + key.size() - 3] = '6';
+        ++shifted;
+    }
+    QVERIFY(shifted > 0);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString shiftedPsd = tmp.path() + u"/emoji_shift.psd"_s;
+    QFile out(shiftedPsd);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    QCOMPARE(out.write(data), data.size());
+    out.close();
+
+    const LvglCapture::Export plain = LvglCapture::exportLvgl(psd, tmp.path() + u"/plain"_s);
+    const LvglCapture::Export moved = LvglCapture::exportLvgl(shiftedPsd, tmp.path() + u"/moved"_s);
+    QVERIFY2(plain.ok, qPrintable(plain.error));
+    QVERIFY2(moved.ok, qPrintable(moved.error));
+    if (!plain.fonts.contains(QLatin1StringView(emojiFontFile)))
+        QSKIP("the host has no Noto Color Emoji with color bitmaps");
+    QVERIFY(source(tmp.path() + u"/moved"_s).contains(u"shifted_emoji_"_s));
+    const QString plainPng = tmp.path() + u"/plain.png"_s;
+    const QString movedPng = tmp.path() + u"/moved.png"_s;
+    const LvglCapture::Render a = LvglCapture::render(tmp.path() + u"/plain"_s, plainPng, m_root);
+    const LvglCapture::Render b = LvglCapture::render(tmp.path() + u"/moved"_s, movedPng, m_root);
+    QVERIFY2(a.ok, qPrintable(a.log.right(2000)));
+    QVERIFY2(b.ok, qPrintable(b.log.right(2000)));
+    const QImage plainImage = QImage(plainPng).convertToFormat(QImage::Format_ARGB32);
+    const QImage movedImage = QImage(movedPng).convertToFormat(QImage::Format_ARGB32);
+    QCOMPARE(movedImage.copy(0, 0, movedImage.width(), movedImage.height() - 6),
+             plainImage.copy(0, 6, plainImage.width(), plainImage.height() - 6));
+}
+
+// Text in a color font whose emoji are not drawn by FreeType (warped, vertical,
+// with a drop shadow, or when the font file cannot be copied) is exported as
+// without the font: the same widgets, warp and list markers in the built-in
+// font. psd-zoo has no such emoji, so Roboto is mapped to the color font.
+void tst_LvglGuardText::colorFontNotDrawn_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<bool>("copyFails");
+    QTest::addColumn<QString>("expected"); // in the generated code
+    QTest::newRow("warp arc") << u"text_warp/arc.psd"_s << false << u"main_screen_warp_text(obj_"_s;
+    QTest::newRow("warp flag") << u"text_warp/flag.psd"_s << false << u"main_screen_warp_text(obj_"_s;
+    QTest::newRow("drop shadow") << u"text/drop_shadow.psd"_s << false << u"lv_label_create("_s;
+    QTest::newRow("vertical") << u"text/vertical.psd"_s << false << u"lv_label_create("_s;
+    QTest::newRow("no copy") << u"text/align_left.psd"_s << true << u"lv_label_create("_s;
+    QTest::newRow("no copy, centered list") << u"text/list_bullet_centered.psd"_s << true << u"/* list marker */"_s;
+    QTest::newRow("no copy, list in a box") << u"text/list_bullet_paragraph_box.psd"_s << true << u"/* list marker */"_s;
+}
+
+void tst_LvglGuardText::colorFontNotDrawn()
+{
+    QFETCH(QString, file);
+    QFETCH(bool, copyFails);
+    QFETCH(QString, expected);
+    const QString psd = m_zoo + u'/' + file;
+    const QString emoji = m_zoo + u"/text/emoji.psd"_s;
+    if (!QFileInfo::exists(psd) || !QFileInfo::exists(emoji))
+        QSKIP("file is not in this psd-zoo checkout");
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const LvglCapture::Export drawn = LvglCapture::exportLvgl(emoji, tmp.path() + u"/emoji"_s);
+    QVERIFY2(drawn.ok, qPrintable(drawn.error));
+    if (!drawn.fonts.contains(QLatin1StringView(emojiFontFile)))
+        QSKIP("the host has no Noto Color Emoji with color bitmaps");
+
+    auto *mapper = QPsdFontMapper::instance();
+    const QStringList mapped { u"Roboto-Regular"_s, u"Roboto-Bold"_s };
+    const auto before = mapper->globalMappings();
+    const bool set = qEnvironmentVariableIsSet("QTPSD_LVGL_TTF_FONTS");
+    const QByteArray value = qgetenv("QTPSD_LVGL_TTF_FONTS");
+    const auto restore = qScopeGuard([&] {
+        for (const QString &name : mapped) {
+            if (before.contains(name))
+                mapper->setGlobalMapping(name, before.value(name));
+            else
+                mapper->removeGlobalMapping(name);
+        }
+        if (set)
+            qputenv("QTPSD_LVGL_TTF_FONTS", value);
+        else
+            qunsetenv("QTPSD_LVGL_TTF_FONTS");
+    });
+    for (const QString &name : mapped)
+        mapper->setGlobalMapping(name, u"Noto Color Emoji"_s);
+
+    const QString colorDir = tmp.path() + u"/color"_s;
+    if (copyFails) {
+        // A file in the place of the fonts directory
+        QVERIFY(QDir().mkpath(colorDir));
+        QFile blocker(colorDir + u"/fonts"_s);
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(u"cannot copy .*NotoColorEmoji"_s));
+    }
+    qunsetenv("QTPSD_LVGL_TTF_FONTS");
+    const LvglCapture::Export color = LvglCapture::exportLvgl(psd, colorDir);
+    QVERIFY2(color.ok, qPrintable(color.error));
+    qputenv("QTPSD_LVGL_TTF_FONTS", "0");
+    const LvglCapture::Export off = LvglCapture::exportLvgl(psd, tmp.path() + u"/off"_s);
+    QVERIFY2(off.ok, qPrintable(off.error));
+
+    const QString code = source(colorDir);
+    QVERIFY2(code.contains(expected), qPrintable(code));
+    QVERIFY(code.contains(u"lv_label_create("_s));
+    QVERIFY(!code.contains(u"lv_spangroup_create("_s));
+    QVERIFY(!code.contains(u"lv_freetype_font_create("_s));
+    QVERIFY(color.fonts.isEmpty());
+    QCOMPARE(code, source(tmp.path() + u"/off"_s));
+    const auto attributes = [](const LvglCapture::Export &e) {
+        QStringList list;
+        for (const auto &u : e.report)
+            list.append(u.layerName + u": "_s + u.attribute);
+        return list;
+    };
+    QCOMPARE(attributes(color), attributes(off));
 }
 
 // psd-zoo has no text whose runs differ in baseline shift, so the span path
