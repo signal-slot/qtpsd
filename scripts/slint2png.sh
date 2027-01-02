@@ -6,11 +6,6 @@ if [[ $# -lt 2 ]]; then
   exit 2
 fi
 
-if [[ -z "${DISPLAY:-}" ]]; then
-  echo "DISPLAY is not set. Run this script under Xvfb or a desktop session." >&2
-  exit 1
-fi
-
 input_slint="$1"
 output_png="$2"
 viewer_bin="${SLINT_VIEWER_BIN:-slint-viewer}"
@@ -18,6 +13,11 @@ capture_delay="${SLINT_CAPTURE_DELAY:-0.25}"
 
 # A capture from an earlier run must not survive a failed one
 rm -f "${output_png}"
+
+if [[ -z "${DISPLAY:-}" ]]; then
+  echo "DISPLAY is not set. Run this script under Xvfb or a desktop session." >&2
+  exit 1
+fi
 
 if ! command -v "${viewer_bin}" >/dev/null 2>&1; then
   echo "slint-viewer is not found: ${viewer_bin}" >&2
