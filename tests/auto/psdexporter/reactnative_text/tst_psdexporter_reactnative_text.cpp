@@ -68,7 +68,9 @@ void tst_ReactNativeText::addRows()
     };
     native("single_text_layer", 89.0);       // 91.20
     native("align_left", 91.5);              // 93.63
-    native("align_center", 95.0);            // 97.06
+    // Box centred on the text origin: strict 46.97 -> 71.73, the project score
+    // 97.06 -> 93.05 as its 3x3 search rewarded text half a pixel right
+    native("align_center", 91.0);            // 93.05
     native("align_right", 90.5);             // 92.88
     native("multiline", 91.5, { u"{'Line One\\nLine Two\\nLine Three'}"_s, u"lineHeight: 42,"_s });  // 93.84
     native("leading", 92.0, { u"lineHeight: 48,"_s });   // 94.26

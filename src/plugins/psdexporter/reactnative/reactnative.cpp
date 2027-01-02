@@ -1345,6 +1345,16 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
     left += offset.x();
     baseline += offset.y();
 
+    // Layout is on whole pixels: a centred point text gets an even box width,
+    // so that the box's centre is the text origin, not half a pixel right
+    int boxWidth = qRound(width * horizontalScale);
+    int boxLeft = qRound(left * horizontalScale);
+    if ((hAlign & Qt::AlignHCenter)
+        && !(text->textType() == QPsdTextLayerItem::TextType::ParagraphText && frame.isValid())) {
+        boxWidth += boxWidth % 2;
+        boxLeft = qRound((text->textOrigin().x() + offset.x()) * horizontalScale) - boxWidth / 2;
+    }
+
     // Box text whose paragraphs one <Text> cannot hold: its layout per
     // paragraph, which the decoration bars follow and the finished <Text> is
     // made into at the end (vertical text lays its line out as one <Text>)
@@ -1352,11 +1362,11 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
 
     element->type = "Text"_L1;
     element->styles.append({"position"_L1, "'absolute'"_L1});
-    element->styles.append({"left"_L1, qRound(left * horizontalScale)});
+    element->styles.append({"left"_L1, boxLeft});
     // The renderer puts the baseline on a whole pixel below the (whole
     // pixel) top
     element->styles.append({"top"_L1, qRound(baseline * verticalScale) - qFloor(baselineOffset)});
-    element->styles.append({"width"_L1, qRound(width * horizontalScale)});
+    element->styles.append({"width"_L1, boxWidth});
     if (auto opac = displayOpacity(text))
         element->styles.append({"opacity"_L1, *opac});
     // Text does not go through outputBase(): its blend mode is set here
@@ -1404,7 +1414,7 @@ bool QPsdExporterReactNativePlugin::outputText(const QModelIndex &textIndex, Ele
         // Photoshop's do (psd-zoo text/rotated, horizontal_scale,
         // vertical_scale, faux_italic)
         const QPointF origin = text->textOrigin() + offset;
-        const qreal pivotX = origin.x() * horizontalScale - qRound(left * horizontalScale);
+        const qreal pivotX = origin.x() * horizontalScale - boxLeft;
         const qreal pivotY = origin.y() * verticalScale
             - (qRound(baseline * verticalScale) - qFloor(baselineOffset));
         const auto num = [](qreal v) { return QString::number(qRound(v * 10000) / 10000.0); };

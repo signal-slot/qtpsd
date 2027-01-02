@@ -87,7 +87,9 @@ void tst_ReactNativeTextStyle::addRows()
     const QStringList bullets = { u"flexDirection: 'row',"_s, u"borderRadius:"_s };
     row("text/list_bullet.psd", 93.9, bullets);                                                         // 95.45 [93.07]
     row("text/list_bullet_bold_font.psd", 94.3, bullets);                                               // 95.85 [79.94]
-    row("text/list_bullet_centered.psd", 96.8, bullets + QStringList { u"justifyContent: 'center',"_s }); // 98.35 [91.17]
+    // Box centred on the text origin: strict 48.08 -> 71.43, the project score
+    // 96.98 -> 95.27 as its 3x3 search rewarded text half a pixel right
+    row("text/list_bullet_centered.psd", 93.7, bullets + QStringList { u"justifyContent: 'center',"_s }); // 95.27 [91.17]
     row("text/list_bullet_colored.psd", 97.5, bullets);                                                 // 99.09 [90.77]
     // Below the old score although closer to Photoshop: the old export left
     // out the bullets and indent (text 8 px left, other line breaks), which

@@ -91,7 +91,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: -16,
     top: 100,
-    width: 167,
+    width: 168,
     fontFamily: 'Koz Go Pr6N',
     fontSize: 30,
     color: '#EAC3C3',

@@ -44,7 +44,10 @@ struct Row { const char *file; double floor; };
 // scripts/reactnative2png.sh, headless); 0 is a smoke-only row. The comment
 // of a row: measured score, image files, omissions reported.
 static const Row rows[] = {
-    {"text/align_center.psd", 95.0}, // measured 97.06, images 1, omissions 0: none
+    // The box of centred point text is centred on the text origin
+    // (reactnative_text_position): strict 46.97 -> 71.73, but the project score
+    // fell 97.06 -> 93.05, as its 3x3 search rewarded text half a pixel right.
+    {"text/align_center.psd", 91.0}, // measured 93.05, images 1, omissions 0: none
     // align_justify and justify_all are set line by line with Photoshop's
     // justified spacing (reactnative_text_paragraph): their glyphs lie within
     // half a pixel of the Image Data (were up to 3.75 px off, the last line of
@@ -76,7 +79,9 @@ static const Row rows[] = {
     {"text/list_alpha_upper.psd", 93.0}, // measured 94.97, images 1, omissions 0: none
     {"text/list_bullet.psd", 93.5}, // measured 95.45, images 1, omissions 0: none
     {"text/list_bullet_bold_font.psd", 93.8}, // measured 95.85, images 1, omissions 0: none
-    {"text/list_bullet_centered.psd", 96.3}, // measured 98.35, images 1, omissions 0: none
+    // Centred on the text origin (see align_center): strict 48.08 -> 71.43,
+    // project score 96.98 -> 95.27.
+    {"text/list_bullet_centered.psd", 93.2}, // measured 95.27, images 1, omissions 0: none
     {"text/list_bullet_colored.psd", 97.0}, // measured 99.09, images 1, omissions 0: none
     {"text/list_bullet_paragraph_box.psd", 91.9}, // measured 93.99 with native list markers (97.39 when they were omitted; see reactnative_text_style), images 1, omissions 0: none
     {"text/list_bullet_three_tiers.psd", 92.8}, // measured 94.82, images 1, omissions 0: none
