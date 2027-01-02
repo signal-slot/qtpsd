@@ -2430,8 +2430,8 @@ bool isRigidRotation(const QTransform &m)
 }
 
 // The font as the exported Text draws it: without hinting
-// (useGrayscaleTextAntialiasing()), so advances measured with it are the
-// drawn ones
+// (useGrayscaleTextAntialiasing()), so what is measured with it is what is
+// drawn, however the font configuration of the exporting machine hints
 QFont unhinted(QFont font)
 {
     font.setHintingPreference(QFont::PreferNoHinting);
@@ -2463,7 +2463,7 @@ struct RunMetrics
 qreal bitmapFontEmScale(const QFont &font, const QString &text)
 {
     constexpr int probeSize = 128;
-    QFont probe = font;
+    QFont probe = unhinted(font);
     probe.setPixelSize(probeSize);
     const QRawFont raw = QRawFont::fromFont(probe);
     if (!raw.isValid() || (raw.fontTable("CBDT").isEmpty() && raw.fontTable("sbix").isEmpty()))
@@ -2524,7 +2524,7 @@ qreal runLeading(const QPsdTextLayerItem::Run &run)
 qreal firstBaselineOffset(const QPsdTextLayerItem::Run &run)
 {
     const qreal fontSize = run.font.pointSizeF();
-    QFont font = run.font;
+    QFont font = unhinted(run.font);
     font.setPixelSize(std::max(1, qRound(fontSize)));
     QRawFont raw = QRawFont::fromFont(font);
     if (raw.isValid() && raw.unitsPerEm() > 0) {
@@ -2596,7 +2596,7 @@ constexpr qreal strikeoutThickness = 0.04;
 // Width of a line of the text a Text element draws, in the element's pixels
 qreal elementTextWidth(const QVariantHash &properties, const QFont &runFont, const QString &line)
 {
-    QFont font = runFont;
+    QFont font = unhinted(runFont);
     font.setPixelSize(std::max(1, properties.value(u"font.pixelSize"_s).toInt()));
     font.setLetterSpacing(QFont::AbsoluteSpacing, properties.value(u"font.letterSpacing"_s).toDouble());
     const QString capitalization = properties.value(u"font.capitalization"_s).toString();
@@ -3434,7 +3434,7 @@ bool QPsdQmlExporterPlugin::outputText(const QModelIndex &textIndex, Element *el
     // document: a Text whose ascent and position add up to y draws the
     // baseline on the pixel row floor(y + 0.5), as Photoshop does
     auto boxTextAscent = [&](const QPsdTextLayerItem::Run &run) {
-        QFont font = run.font;
+        QFont font = unhinted(run.font);
         font.setPixelSize(std::max(1, qRound(run.font.pointSizeF() * fontScaleFactor)));
         return QFontMetricsF(font).ascent() / verticalScale;
     };
