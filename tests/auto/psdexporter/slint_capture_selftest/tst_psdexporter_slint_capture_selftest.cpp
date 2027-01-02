@@ -16,14 +16,15 @@ using namespace Qt::StringLiterals;
 
 // Self-test of shared/slintcapture.h: exports two simple psd-zoo files with the
 // Slint exporter, renders them with slint-viewer under xvfb-run and scores them
-// against the Photoshop-merged Image Data. Skips without the capture tools.
+// against the Photoshop-merged Image Data, and compares the tiled capture of
+// huge documents with the normal one. Skips without the capture tools.
 //
 // Survey mode: QTPSD_SLINT_SURVEY=<out.tsv> scores every .psd/.psb of psd-zoo
 // (QTPSD_SLINT_SURVEY_FILTER=<glob on the relative path> restricts it,
 // QTPSD_SLINT_SURVEY_JOBS=<n> renders n files at once) and writes
 //   relative/path <TAB> score|FAIL <TAB> unsupported reports <TAB> image files
 // ctest -V prints the reason of each FAIL, and the files beyond the X window
-// limit that were rendered with the software renderer.
+// limit that were captured in tiles.
 class tst_SlintCaptureSelftest : public QObject
 {
     Q_OBJECT
@@ -31,6 +32,8 @@ private slots:
     void initTestCase();
     void score_data();
     void score();
+    void tiled_data();
+    void tiled();
     void survey();
 
 private:
@@ -72,6 +75,67 @@ void tst_SlintCaptureSelftest::score()
                       << "reports" << s.report.size() << "images" << s.imageCount;
     QVERIFY2(s.score >= floor, qPrintable(u"%1: %2 < %3"_s.arg(file).arg(s.score).arg(floor)));
     QCOMPARE(SlintCapture::unallowedImages(m_zoo + "/" + file, s.exportInfo.images), QStringList());
+}
+
+// Tiles cut through the drawn content, in both directions. Pictures, shapes and
+// text are equal to the bit; the GPU rounds the colours of a gradient by the
+// place in the window, which moves a channel by 1 of 255 at most.
+void tst_SlintCaptureSelftest::tiled_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<int>("tolerance");
+    QTest::newRow("image") << u"layer/flipped_horizontal.psd"_s << 0;
+    QTest::newRow("gradient") << u"fill/gradient_linear.psd"_s << 1;
+    QTest::newRow("text and effects") << u"psb/text_and_effects.psb"_s << 0;
+}
+
+// The tiled capture has the same pixels as the one in a single window
+void tst_SlintCaptureSelftest::tiled()
+{
+    const QString reason = SlintCapture::skipReason(m_root);
+    if (!reason.isEmpty())
+        QSKIP(qPrintable(reason));
+    QFETCH(QString, file);
+    QFETCH(int, tolerance);
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString dir = tmp.filePath(u"export"_s);
+    const SlintCapture::Export e = SlintCapture::exportSlint(m_zoo + "/" + file, dir);
+    QVERIFY2(e.ok, qPrintable(e.error));
+
+    const QString wholePng = tmp.filePath(u"whole.png"_s);
+    const auto whole = SlintCapture::render(dir, wholePng, m_root, e.size);
+    QVERIFY2(whole.ok, qPrintable(whole.log.right(2000)));
+    QCOMPARE(whole.tiles, 1);
+
+    // Three columns, the last one narrower
+    const int extent = e.size.width() * 2 / 5;
+    const QString tiledPng = tmp.filePath(u"tiled.png"_s);
+    const auto parts = SlintCapture::renderTiled(dir, tiledPng, m_root, e.size, extent);
+    QVERIFY2(parts.ok, qPrintable(parts.log.right(2000)));
+    QCOMPARE(parts.tiles, 3 * ((e.size.height() + extent - 1) / extent));
+
+    const QImage a = QImage(wholePng).convertToFormat(QImage::Format_RGB32);
+    const QImage b = QImage(tiledPng).convertToFormat(QImage::Format_RGB32);
+    QCOMPARE(a.size(), e.size);
+    QCOMPARE(b.size(), e.size);
+    QVERIFY(SlintCapture::Detail::singleColor(a) == 0); // something is drawn
+    int differing = 0;
+    int maximum = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        for (int x = 0; x < a.width(); ++x) {
+            const QRgb p = a.pixel(x, y);
+            const QRgb q = b.pixel(x, y);
+            if (p == q)
+                continue;
+            ++differing;
+            maximum = qMax(maximum, qMax(qAbs(qRed(p) - qRed(q)),
+                                         qMax(qAbs(qGreen(p) - qGreen(q)), qAbs(qBlue(p) - qBlue(q)))));
+        }
+    }
+    qInfo().noquote() << "TILED" << file << e.size << "tiles" << parts.tiles
+                      << "differing pixels" << differing << "maximum" << maximum;
+    QVERIFY2(maximum <= tolerance, qPrintable(u"%1 differing pixels, by up to %2"_s.arg(differing).arg(maximum)));
 }
 
 void tst_SlintCaptureSelftest::survey()
@@ -141,8 +205,8 @@ void tst_SlintCaptureSelftest::survey()
                 // which the PSD parser's warnings alone exceed
                 if (!s.rendered)
                     fprintf(stderr, "FAIL %s\n%s\n", qPrintable(rel), qPrintable(s.log.right(1000)));
-                else if (s.software)
-                    fprintf(stderr, "SOFTWARE renderer %s\n", qPrintable(rel));
+                else if (s.tiles > 1)
+                    fprintf(stderr, "TILED %s in %d tiles\n", qPrintable(rel), s.tiles);
             }
             slots_.release();
         });
