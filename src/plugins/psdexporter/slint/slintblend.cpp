@@ -1037,7 +1037,7 @@ void QPsdExporterSlintPlugin::reportOmissions(const QModelIndex &index) const
 
     // A clipped layer needs a base layer below it in the same group
     if (item->record().clipping() == QPsdLayerRecord::NonBase
-        && index.row() + 1 < model()->rowCount(index.parent())) {
+        && index.row() + 1 < model()->rowCount(index.parent()) && !clippedNatively.contains(item)) {
         reportUnsupported(item, u"clipping mask"_s);
     }
 

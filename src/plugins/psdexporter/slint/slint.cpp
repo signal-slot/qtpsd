@@ -79,6 +79,7 @@ bool QPsdExporterSlintPlugin::exportTo(const QPsdExporterTreeItemModel *model, c
     }
 
     groupFolds.clear();
+    clippedNatively.clear();
 
     ImportData imports;
     ExportData exports;
@@ -91,11 +92,8 @@ bool QPsdExporterSlintPlugin::exportTo(const QPsdExporterTreeItemModel *model, c
     if (const QColor canvas = model->canvasColor(); canvas.isValid() && canvas.alpha() > 0)
         window.properties.insert("background"_L1, colorToSlint(canvas));
 
-    for (int i = model->rowCount(QModelIndex {}) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model->index(i, 0, QModelIndex {});
-        if (!traverseTree(childIndex, &window, &imports, &exports, std::nullopt))
-            return false;
-    }
+    if (!traverseChildren({}, &window, &imports, &exports))
+        return false;
 
     // Only a PSD without layers is drawn by its merged image: layers that
     // produce no element (skipped, reported) leave the window empty
@@ -162,11 +160,8 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
         element->children.append(artboard);
     }
 
-    for (int i = model()->rowCount(folderIndex) - 1; i >= 0; i--) {
-        QModelIndex childIndex = model()->index(i, 0, folderIndex);
-        if (!traverseTree(childIndex, element, imports, exports, std::nullopt))
-            return false;
-    }
+    if (!traverseChildren(folderIndex, element, imports, exports))
+        return false;
 
     // A Figma INSTANCE that draws exactly its master keeps no children, only
     // a reference to the master (referencedComponent). The MainWindow draws
@@ -192,12 +187,90 @@ bool QPsdExporterSlintPlugin::outputFolder(const QModelIndex &folderIndex, Eleme
         }
         ExportData copyExports;
         ++inlinedInstanceDepth;
-        bool ok = true;
-        for (int i = model()->rowCount(master) - 1; ok && i >= 0; i--)
-            ok = traverseTree(model()->index(i, 0, master), element, imports, &copyExports, std::nullopt);
+        const bool ok = traverseChildren(master, element, imports, &copyExports);
         --inlinedInstanceDepth;
         if (!ok)
             return false;
+    }
+    return true;
+}
+
+// The layers of a group, or of the document, bottom to top. Photoshop shows the
+// layers clipped to a base only where the base has pixels, and gives them the
+// opacity and the visibility of the base. Above a base that is a (rounded)
+// rectangle (clippingBaseClip) they go into a Rectangle with clip: true; with an
+// opacity below 1 the base goes in there too, so that the opacity applies to the
+// group as a whole. Above any other base they stay unclipped and reported. Where
+// the visibility of the base is a property of the component, the group follows it.
+bool QPsdExporterSlintPlugin::traverseChildren(const QModelIndex &parentIndex, Element *parent, ImportData *imports, ExportData *exports) const
+{
+    for (int i = model()->rowCount(parentIndex) - 1; i >= 0; i--) {
+        const QModelIndex baseIndex = model()->index(i, 0, parentIndex);
+        QModelIndexList clipped;
+        while (i > 0 && slintIsClipped(model(), model()->index(i - 1, 0, parentIndex)))
+            clipped.append(model()->index(--i, 0, parentIndex));
+
+        Element base;
+        if (!traverseTree(baseIndex, &base, imports, exports, std::nullopt))
+            return false;
+        const auto *baseItem = model()->layerItem(baseIndex);
+        const auto clip = clipped.isEmpty() ? std::nullopt : clippingBaseClip(baseIndex);
+
+        // Children keep their coordinates, which export hints can turn into
+        // properties: content undoes the offset of the clip
+        Element content;
+        content.type = "Rectangle"_L1;
+        for (const QModelIndex &index : std::as_const(clipped)) {
+            if (clip)
+                clippedNatively.insert(model()->layerItem(index));
+            if (!traverseTree(index, &content, imports, exports, std::nullopt))
+                return false;
+        }
+        const auto baseHint = model()->layerHint(baseIndex);
+        const QString baseId = inlinedInstanceDepth > 0 ? QString() : toKebabCase(baseHint.id);
+        // Exported, and the element of the base is bound to it (saveTo)
+        const bool exportsVisible = !baseId.isEmpty()
+            && std::any_of(exports->cbegin(), exports->cend(), [&](const Export &e) {
+                   return e.type == "bool"_L1 && e.id == baseId && e.name == "visible"_L1;
+               })
+            && std::any_of(base.children.cbegin(), base.children.cend(), [&](const Element &e) {
+                   return e.id == baseId && e.properties.contains("visible");
+               });
+        QString visible;
+        if (exportsVisible)
+            visible = u"root.%1-visible"_s.arg(baseId);
+        else if (!baseItem->isVisible() || !baseHint.visible)
+            visible = u"false"_s;
+        // A clipped adjustment layer has no element
+        if (content.children.isEmpty() || (!clip && visible.isEmpty())) {
+            parent->children.append(base.children + content.children);
+            continue;
+        }
+
+        Element group;
+        group.type = "Rectangle"_L1;
+        if (!visible.isEmpty())
+            group.properties.insert("visible", visible);
+        if (clip && baseItem->opacity() < 1.0) {
+            group.properties.insert("opacity", baseItem->opacity());
+            for (Element &element : base.children) {
+                if (element.properties.contains("opacity"))
+                    group.properties.insert("opacity", element.properties.take("opacity"));
+            }
+            content.children = std::exchange(base.children, {}) + content.children;
+        }
+        const QRectF rect = clip ? clip->rect.translated(computeBaseRect(baseIndex).topLeft()) : QRectF();
+        outputRect(rect, &group, true);
+        if (clip)
+            outputClip(*clip, &group);
+        if (rect.topLeft().isNull()) {
+            group.children = content.children;
+        } else {
+            outputRect(QRectF(-rect.topLeft(), QSizeF()), &content, true);
+            group.children.append(content);
+        }
+        parent->children.append(base.children);
+        parent->children.append(group);
     }
     return true;
 }
@@ -271,12 +344,7 @@ bool QPsdExporterSlintPlugin::traverseTree(const QModelIndex &index, Element *pa
                             artboard.properties.insert("background"_L1, colorToSlint(f->artboardBackground()));
                             parent->children.append(artboard);
                         }
-                        for (int i = model()->rowCount(index) - 1; i >= 0; i--) {
-                            QModelIndex childIndex = model()->index(i, 0, index);
-                            if (!traverseTree(childIndex, parent, imports, exports, std::nullopt))
-                                return false;
-                        }
-                        return true;
+                        return traverseChildren(index, parent, imports, exports);
                     }
                 }
             }

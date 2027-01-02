@@ -81,7 +81,7 @@ Placeholders:
 | `adjustment layer <Kind>`, `adjustment layer` | the bare form: a key without a name in JSON, Figma (both include Camera Raw) and React Native |
 | `adjustment layer <Kind> on iOS`, `adjustment layer <Kind> dither`, `adjustment layer <Kind> tint` | React Native, adjustment drawn as an SVG filter |
 | `Camera Raw negative clarity`, `Camera Raw <setting>` | QML, Flutter |
-| `clipping mask` | |
+| `clipping mask` | Slint: only above a base that is no opaque (rounded) rectangle, or that has effects, a stroke, a fill opacity, a mask, or position, size or other properties exported by a hint |
 | `layer mask`, `vector mask`, `vector mask feather`, `vector mask density` | |
 | `stroke vector mask feather`, `stroke vector mask density` | React Native |
 | `path geometry`, `ellipse geometry` | LVGL |
@@ -251,7 +251,7 @@ Bake capabilities `slintBakeCapabilities()` (:46):
 - layer masks and vector masks: yes
 - effects: all except satin and inner glow
 - blend modes: Normal only
-- adjustments and clipping: no
+- adjustments and clipping: no (the exporter now clips to an opaque (rounded) rectangular base natively, `clippingBaseClip`)
 
 | ID | Location | What is rasterized | Condition | Tests | Status | Attribute | Item |
 |---|---|---|---|---|---|---|---|

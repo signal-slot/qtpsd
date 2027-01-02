@@ -34,8 +34,9 @@ QT_BEGIN_NAMESPACE
 #define ARGF(x) arg(qRound(x))
 
 // What Slint draws natively: Normal blending, and another blend mode only where
-// the colours beneath are known (planBlend), no adjustment layers, no
-// clipping masks, layer masks on vector elements, texts and groups and vector
+// the colours beneath are known (planBlend), no adjustment layers,
+// clipping masks above a (rounded) rectangular base only (clippingBaseClip),
+// layer masks on vector elements, texts and groups and vector
 // masks only as a (rounded) rectangular clip (layerMaskClip, slintMaskClip),
 // the density and feather of a vector mask on solid shapes only
 // (outputSoftVectorMask), and of the layer
@@ -271,6 +272,7 @@ private:
     };
     using ExportData = QList<Export>;
     bool traverseTree(const QModelIndex &index, Element *, ImportData *, ExportData *, std::optional<QPsdExporterTreeItemModel::ExportHint::Type> = std::nullopt) const;
+    bool traverseChildren(const QModelIndex &parentIndex, Element *parent, ImportData *imports, ExportData *exports) const;
     bool converTo(Element *element, ImportData *imports, const QPsdExporterTreeItemModel::ExportHint &hint) const;
     bool outputPath(const QPainterPath &path, Element *element) const;
 
@@ -340,6 +342,8 @@ private:
     QRect maskArea(const QModelIndex &index) const;
     SlintExport::SlintLayerMask layerMaskClip(const QModelIndex &index) const;
     bool exportsProperties(const QModelIndex &index) const;
+    // The coverage of a clipping base as a clip, if it is a (rounded) rectangle
+    std::optional<SlintExport::SlintClip> clippingBaseClip(const QModelIndex &baseIndex) const;
     std::optional<SlintExport::SlintClip> drawnLayerClip(const QModelIndex &index) const;
     bool drawsAllLimits(const QModelIndex &index) const;
     void outputSoftVectorMask(const QModelIndex &index, Element *element) const;
@@ -362,6 +366,8 @@ private:
         bool nativeElement = false; // a Native hint element draws no shape
     };
     mutable Drawn drawn;
+    // Layers that traverseChildren() clips to their base
+    mutable QSet<const QPsdAbstractLayerItem *> clippedNatively;
     // SlintExport::slintLayerEffects() without the effects in
     // drawn.imageEffects. It hides the free function in the members of this
     // class on purpose: reportOmissions() reports only what is left to report
