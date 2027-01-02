@@ -19,113 +19,161 @@ export component MainWindow inherits Window {
         horizontal-alignment: center;
         letter-spacing: 5px;
         text: "";
-        vertical-alignment: center;
         x: 0px;
-        y: 0px;
+        y: 45px - self.font-metrics.ascent;
     }
-    Text {
-        color: #eac3c3;
-        font-family: "Source Han Sans";
-        font-size: 30px;
-        font-weight: 500;
-        height: 98px;
-        horizontal-alignment: center;
-        letter-spacing: 3px;
-        text: "文字列中に\n改行";
-        vertical-alignment: center;
+    Rectangle {
+        height: 110px;
         width: 160px;
         x: 2px;
-        y: 1px;
+        y: 10px;
+        Text {
+            color: #eac3c3;
+            font-family: "Source Han Sans";
+            font-size: 30px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            letter-spacing: 3px;
+            text: "文字列中に";
+            width: 160px;
+            x: 0px;
+            y: 26px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Source Han Sans";
+            font-size: 30px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            letter-spacing: 3px;
+            text: "改行";
+            width: 160px;
+            x: 0px;
+            y: 79px - self.font-metrics.ascent;
+        }
     }
     Rectangle {
         height: 98px;
         width: 144px;
         x: 169px;
-        y: 1px;
-        VerticalLayout {
-            padding: 0;
-            HorizontalLayout {
-                padding: 0;
-                spacing: 0;
-                Text {
-                    color: #eac3c3;
-                    font-family: "Koz Go Pr6N";
-                    font-size: 30px;
-                    horizontal-alignment: center;
-                    letter-spacing: 3px;
-                    text: "文字列";
-                    vertical-alignment: center;
-                }
-                Text {
-                    color: #eac3c3;
-                    font-family: "Koz Go Pr6N";
-                    font-size: 16px;
-                    horizontal-alignment: center;
-                    letter-spacing: 2px;
-                    text: "中";
-                    vertical-alignment: center;
-                }
-                Text {
-                    color: #eac3c3;
-                    font-family: "Koz Go Pr6N";
-                    font-size: 30px;
-                    horizontal-alignment: center;
-                    letter-spacing: 3px;
-                    text: "に";
-                    vertical-alignment: center;
-                }
-            }
-            HorizontalLayout {
-                padding: 0;
-                spacing: 0;
-                Text {
-                    color: #eac3c3;
-                    font-family: "Koz Go Pr6N";
-                    font-size: 30px;
-                    horizontal-alignment: center;
-                    letter-spacing: 3px;
-                    text: "別";
-                    vertical-alignment: center;
-                }
-                Text {
-                    color: #eac3c3;
-                    font-family: "Source Han Sans";
-                    font-size: 18px;
-                    font-weight: 500;
-                    horizontal-alignment: center;
-                    letter-spacing: 2px;
-                    text: "フォント";
-                    vertical-alignment: center;
-                }
-            }
+        y: 10px;
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 30px;
+            horizontal-alignment: left;
+            letter-spacing: 3px;
+            text: "文字列";
+            x: -2.8px;
+            y: 26px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 16px;
+            horizontal-alignment: left;
+            letter-spacing: 1.594px;
+            text: "中";
+            x: 96.2px;
+            y: 26px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 30px;
+            horizontal-alignment: left;
+            letter-spacing: 3px;
+            text: "に";
+            x: 113.8px;
+            y: 26px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 30px;
+            horizontal-alignment: left;
+            letter-spacing: 3px;
+            text: "別";
+            x: 16.5px;
+            y: 79px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Source Han Sans";
+            font-size: 18px;
+            font-weight: 500;
+            horizontal-alignment: left;
+            letter-spacing: 1.797px;
+            text: "フォント";
+            x: 49.5px;
+            y: 79px - self.font-metrics.ascent;
         }
     }
-    Text {
-        color: #eac3c3;
-        font-family: "Koz Go Pr6N";
-        font-size: 30px;
-        height: 98px;
-        horizontal-alignment: center;
-        letter-spacing: 3px;
-        text: "Shift\n+改行";
-        vertical-alignment: center;
+    Rectangle {
+        height: 89px;
         width: 86px;
         x: 25px;
-        y: 101px;
-    }
-    Text {
-        color: #eac3c3;
-        font-family: "Koz Go Pr6N";
-        font-size: 24px;
-        height: 116px;
-        horizontal-alignment: center;
-        letter-spacing: 2px;
-        overflow: clip;
-        text: "段落テキストは折り返される";
-        vertical-alignment: center;
-        width: 158px;
-        wrap: word-wrap;
-        x: 160px;
         y: 110px;
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 30px;
+            horizontal-alignment: center;
+            letter-spacing: 3px;
+            text: "Shift";
+            width: 86px;
+            x: 0px;
+            y: 26px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 30px;
+            horizontal-alignment: center;
+            letter-spacing: 3px;
+            text: "+改行";
+            width: 86px;
+            x: 0px;
+            y: 79px - self.font-metrics.ascent;
+        }
+    }
+    Rectangle {
+        height: 115px;
+        width: 159px;
+        x: 160px;
+        y: 111px;
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 24px;
+            horizontal-alignment: center;
+            letter-spacing: 2.391px;
+            text: "段落テキスト";
+            width: 158.11px;
+            x: 0px;
+            y: 19px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 24px;
+            horizontal-alignment: center;
+            letter-spacing: 2.391px;
+            text: "は折り返され";
+            width: 158.11px;
+            x: 0px;
+            y: 61px - self.font-metrics.ascent;
+        }
+        Text {
+            color: #eac3c3;
+            font-family: "Koz Go Pr6N";
+            font-size: 24px;
+            horizontal-alignment: center;
+            letter-spacing: 2.391px;
+            text: "る";
+            width: 158.11px;
+            x: 0px;
+            y: 103px - self.font-metrics.ascent;
+        }
     }
 }

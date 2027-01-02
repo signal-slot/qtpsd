@@ -30,8 +30,8 @@
 
 QT_BEGIN_NAMESPACE
 
-// Whole pixels; left for text metrics (font-size, letter-spacing) and
-// shadow offsets and blur. Geometry and stroke lengths use slintLength().
+// Whole pixels; left for shadow offsets and blur. Geometry, text metrics and
+// stroke lengths use slintLength().
 #define ARGF(x) arg(qRound(x))
 
 // What Slint draws natively: Normal blending, and another blend mode only where
