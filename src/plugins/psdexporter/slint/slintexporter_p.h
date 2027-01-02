@@ -17,6 +17,7 @@
 
 #include <QtPsdExporter/qpsdexporterplugin.h>
 #include <QtPsdExporter/qpsdimagestore.h>
+#include <QtPsdGui/QPsdBorder>
 #include <QtPsdGui/qpsdgradientsampler.h>
 
 #include <QtGui/QPainterPath>
@@ -78,6 +79,10 @@ std::optional<SlintTextRotation> slintTextRotation(const QPsdTextLayerItem *text
 // slintstroke.cpp
 qreal slintStrokeWidth(const QPen &pen, qreal unitScale, bool minimumOne);
 bool slintPlainPen(const QPen &pen);
+struct SlintStroke;
+// The gradient stroke effect of a shape layer when outputStrokeEffect() draws
+// it, else null
+const QPsdBorder *slintShapeStrokeEffect(const QPsdShapeLayerItem *shape);
 
 // slintgradient.cpp
 enum class SlintGradientTarget { Background, PathFill };
@@ -294,6 +299,19 @@ private:
     // stroke of a path shape on its Path (slintstroke.cpp)
     void outputShapeBorder(const QPsdShapeLayerItem *shape, Element *element) const;
     void outputPathStroke(const QPsdShapeLayerItem *shape, Element *element) const;
+    // The vector strokes those two leave out (dashes on a rectangle, a gradient
+    // on a path, any stroke of a gradient-filled shape) and the gradient stroke
+    // effect of a shape, as an element of their own on top of the fill
+    // (slintstroke.cpp). For the output of outputShape() and
+    // outputShapeEffects()
+    void outputVectorStroke(const QPsdShapeLayerItem *shape, Element *element) const;
+    void outputStrokeEffect(const QPsdShapeLayerItem *shape, Element *element) const;
+    Element strokeElement(const SlintExport::SlintStroke &stroke, const QPointF &origin) const;
+    Element *pathStrokeParent(const QPsdShapeLayerItem *shape, Element *element) const;
+    static void unclipContent(Element *element);
+    // Takes the fill opacity off the element when effects are drawn in it
+    // (slinteffects.cpp)
+    void outputFillOpacity(const QPsdShapeLayerItem *shape, Element *element) const;
     // The diamond gradient fill of a rectangle shape, as children of the
     // shape's Rectangle: one linear gradient per quadrant (slintshape.cpp)
     void outputDiamondFill(const QPsdShapeLayerItem *shape, Element *element) const;
@@ -353,6 +371,8 @@ private:
         bool patternFill = false; // outputPatternFill()
         bool dropShadow = false; // a drop shadow on a Rectangle or Text
         bool stroke = false;     // the stroke effect as a border
+        bool vectorStroke = false; // outputVectorStroke(), or a gradient border
+        bool strokeDash = false;   // the dashes of a stroke drawn by outputPathStroke()
         bool groupClip = false;  // the vector mask drawn as a native clip
         bool layerMask = false;  // the layer mask drawn as a native clip
         bool vectorMaskDensity = false; // outputSoftVectorMask()
@@ -385,6 +405,13 @@ private:
     QRect blendExtents(const QModelIndex &index) const;
     QRect blendBounds(const QModelIndex &index) const;
     bool blendLeaves(const QModelIndex &folder, qreal opacity, QList<SlintExport::SlintBlendLeaf> *leaves) const;
+
+    // Hides the function of the base class on purpose: reportShapeOmissions()
+    // names every stroke attribute that a Rectangle's border or a Path's plain
+    // stroke lacks, and those that are drawn (drawn.vectorStroke,
+    // drawn.strokeDash) are not reported (slintstroke.cpp)
+    using QPsdExporterPlugin::reportUnsupported;
+    void reportUnsupported(const QPsdAbstractLayerItem *item, const QString &attribute) const;
 
     void reportOmissions(const QModelIndex &index) const;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;

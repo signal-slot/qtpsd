@@ -276,10 +276,14 @@ void QPsdExporterSlintPlugin::outputShapeEffects(const QModelIndex &shapeIndex, 
     }
     if (path.type != QPsdAbstractLayerItem::PathInfo::Path)
         outputShapeShadows(shapeIndex, target);
+}
 
-    // The fill opacity does not fade the effects. outputBase() leaves it out
-    // for layers with effects(), and reportOmissions() reports it
-    if ((drawn.colorOverlay || drawn.gradientOverlay || !drawn.imageEffects.isEmpty())
+// The fill opacity does not fade the effects, the stroke effect included.
+// outputBase() leaves it out for layers with effects(), and reportOmissions()
+// reports it
+void QPsdExporterSlintPlugin::outputFillOpacity(const QPsdShapeLayerItem *shape, Element *element) const
+{
+    if ((drawn.colorOverlay || drawn.gradientOverlay || drawn.stroke || !drawn.imageEffects.isEmpty())
         && shape->fillOpacity() < 1.0 && !computeEffectiveOpacity(shape).hasEffects) {
         element->properties.remove("opacity");
         if (shape->opacity() < 1.0)
@@ -455,7 +459,8 @@ void QPsdExporterSlintPlugin::outputShapeShadows(const QModelIndex &shapeIndex, 
     const auto outerColor = [&](const SlintShadow &s, bool covered) -> std::optional<QColor> {
         if (covered || !rgb || movable)
             return slintNormalColor(s, std::nullopt);
-        const qreal reach = s.size + (bordered ? shape->pen().widthF() : 0);
+        const qreal reach = s.size + (bordered ? shape->pen().widthF() : 0)
+            + (slintShapeStrokeEffect(shape) ? slintShapeStrokeEffect(shape)->size() : 0);
         const QRect area = outline.translated(s.offset).adjusted(-reach, -reach, reach, reach).toAlignedRect()
                                .intersected(QRect(QPoint(0, 0), gui->size()));
         const SlintBackdrop below = blendBackdrop(shapeIndex, area);
@@ -486,6 +491,12 @@ void QPsdExporterSlintPlugin::outputShapeShadows(const QModelIndex &shapeIndex, 
     if (target->properties.contains("border-radius"))
         same.properties.insert("border-radius", target->properties.value("border-radius"));
 
+    // The stroke effect is part of the outline that casts the outer shadows, as
+    // for image layers
+    const auto *border = slintShapeStrokeEffect(shape);
+    const qreal outset = !border || border->position() == QPsdBorder::Inner ? 0
+        : border->position() == QPsdBorder::Outer ? border->size() : border->size() / 2.0;
+
     QList<Element> behind; // bottom-most first
     for (qsizetype i = 0; i < shadows.size(); ++i) {
         const SlintShadow &s = shadows.at(i);
@@ -504,7 +515,7 @@ void QPsdExporterSlintPlugin::outputShapeShadows(const QModelIndex &shapeIndex, 
         rect.properties.insert(prefix + "offset-x"_L1, slintLength(s.offset.x() * horizontalScale));
         rect.properties.insert(prefix + "offset-y"_L1, slintLength(s.offset.y() * verticalScale));
         rect.properties.insert(prefix + "blur"_L1, slintLength(s.blur() * unitScale));
-        rect.properties.insert(prefix + "spread"_L1, slintLength(s.grow() * unitScale));
+        rect.properties.insert(prefix + "spread"_L1, slintLength((s.grow() + (s.inner() ? 0 : outset)) * unitScale));
         if (s.inner()) {
             rect.properties.insert("background", "transparent");
             target->children.append(rect);
