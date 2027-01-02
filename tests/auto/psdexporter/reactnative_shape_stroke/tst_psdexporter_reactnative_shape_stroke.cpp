@@ -369,9 +369,9 @@ static const QList<Variant> &variants()
           },
           { u"<Pattern id=\"stroke2\" patternUnits=\"userSpaceOnUse\""_s,
             u"stroke=\"url(#stroke2)\" strokeWidth={10} strokeMiterlimit={100} />"_s,
-            // the first wedge starts at the angle (straight up) in the colour
-            // of Qt's last stop
-            u"<Path d=\"M72 72 L72 -84.7457 L74.7356 -84.7219 Z\" fill=\"#FFFF00\" />"_s, u"fill=\"#0000FF\" />"_s },
+            // the first wedge (drawn last) starts at the angle (straight up)
+            // in the colour of Qt's last stop
+            u"<Path d=\"M72 72 L72 -108.3057 L75.1468 -108.2782 Z\" fill=\"#FFFF00\" /> </Pattern>"_s, u"fill=\"#0000FF\" />"_s },
           { u"borderWidth"_s, u"LinearGradient"_s, u"RadialGradient"_s }, {} },
         // Stripes: hard steps stay hard (two wedges of one colour each)
         { "angle gradient, stripes", [](Shape *s) {
@@ -387,8 +387,9 @@ static const QList<Variant> &variants()
           },
           { u"<Pattern id=\"stroke2\" patternUnits=\"userSpaceOnUse\""_s,
             // blue from the angle (to the right) a quarter turn counter-clockwise
-            u" Z\" fill=\"#FFFF00\" /> <Path d=\"M72 72 L70.6322 -84.7398 "_s,
-            u"L228.7457 72 Z\" fill=\"#0000FF\" /> </Pattern>"_s,
+            // (reaching 45 degrees back below the yellow wedge drawn over it)
+            u"<Path d=\"M72 72 L-55.4954 -55.4954 L72 -108.3057 L199.4954 -55.4954 L252.3057 72 Z\" fill=\"#0000FF\" />"_s,
+            u"L72 -108.3057 Z\" fill=\"#FFFF00\" /> </Pattern>"_s,
             u"stroke=\"url(#stroke2)\" strokeWidth={20} strokeMiterlimit={100} strokeDasharray=\"20 10\" clipPath=\"url(#strokeClip2)\" />"_s },
           { u"borderWidth"_s, u"fill=\"#FEFE01\""_s }, {} },
         // A diamond gradient stroke is pixels in QPsdShapeLayerItem: the
