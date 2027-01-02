@@ -172,7 +172,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         outputShapeBorder(shape, &element2);
         const auto *g = effectiveGradient(shape);
         if (g) {
-            const QString brush = slintGradientBrush(g, SlintGradientTarget::Background);
+            const QString brush = shapeGradientBrush(shape, g, element2, SlintGradientTarget::Background);
             if (!brush.isEmpty())
                 element2.properties.insert("background", brush);
         } else {
@@ -206,7 +206,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         const auto *pathGrad = effectiveGradient(shape);
         if (pathGrad) {
             element->properties.insert("stroke", "transparent");
-            const QString brush = slintGradientBrush(pathGrad, SlintGradientTarget::PathFill);
+            const QString brush = shapeGradientBrush(shape, pathGrad, *element, SlintGradientTarget::PathFill);
             if (!brush.isEmpty())
                 element->properties.insert("fill", brush);
         } else {
@@ -284,7 +284,7 @@ bool QPsdExporterSlintPlugin::outputShape(const QModelIndex &shapeIndex, Element
         outputRect(QRect(QPoint(0, 0), computeBaseRect(shapeIndex).size()), &element2, true);
         const auto *g = effectiveGradient(shape);
         if (g) {
-            const QString brush = slintGradientBrush(g, SlintGradientTarget::Background);
+            const QString brush = shapeGradientBrush(shape, g, element2, SlintGradientTarget::Background);
             if (!brush.isEmpty())
                 element2.properties.insert("background", brush);
         } else if (shape->brush().style() == Qt::SolidPattern) {
