@@ -323,7 +323,8 @@ void QPsdExporterSlintPlugin::outputShapeOverlays(const QPsdShapeLayerItem *shap
         // outputShape() wrote an approximation of the overlay as the fill
         QString fill;
         if (brush.gradient())
-            fill = slintGradientBrush(brush.gradient(), isPath ? SlintGradientTarget::PathFill : SlintGradientTarget::Background);
+            fill = shapeGradientBrush(shape, brush.gradient(), *target,
+                                      isPath ? SlintGradientTarget::PathFill : SlintGradientTarget::Background);
         else if (brush.style() == Qt::SolidPattern)
             fill = colorToSlint(brush.color());
         if (!fill.isEmpty())
