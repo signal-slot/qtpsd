@@ -395,7 +395,12 @@ private:
     // The gradient overlay of a shape layer that outputShapeFill() draws as
     // the fill, or nullptr
     static const QGradient *drawnGradientOverlay(const QPsdShapeLayerItem *shape);
-    void reportOmissions(const QModelIndex &index) const;
+    // drawn: false when the layer's own content is not emitted
+    void reportOmissions(const QModelIndex &index, bool drawn = true) const;
+    void reportUndrawnContent(const QModelIndex &index) const;
+    void reportUndrawnChildren(const QModelIndex &index) const;
+    // Button sources whose omissions are reported, once per export
+    mutable QSet<QPersistentModelIndex> reportedSources;
     void reportTextOmissions(const QPsdTextLayerItem *text) const;
     QString trackingModifier(const QPsdTextLayerItem::Run &run) const;
 
@@ -1083,7 +1088,9 @@ bool QPsdExporterSwiftUIPlugin::outputImage(const QModelIndex &imageIndex, Eleme
 // a shape or text with effects, and text attributes (reportTextOmissions()).
 // The fill and stroke attributes of shapes are reported where they are left
 // out (outputShapeFill(), outputShapeStroke(), outputGradient()).
-void QPsdExporterSwiftUIPlugin::reportOmissions(const QModelIndex &index) const
+// With drawn false (reportUndrawnContent()) no effect is drawn, and the text
+// and vector mask attributes of content that is not there are not reported.
+void QPsdExporterSwiftUIPlugin::reportOmissions(const QModelIndex &index, bool drawn) const
 {
     const auto *item = model()->layerItem(index);
     if (!item)
@@ -1115,10 +1122,14 @@ void QPsdExporterSwiftUIPlugin::reportOmissions(const QModelIndex &index) const
         reportUnsupported(item, u"layer mask"_s);
     // A shape's vector mask is its geometry
     if (type == QPsdAbstractLayerItem::Shape) {
-        if (item->vectorMaskFeather() > 0)
-            reportUnsupported(item, u"vector mask feather"_s);
-        if (item->vectorMaskDensity() < 255)
-            reportUnsupported(item, u"vector mask density"_s);
+        if (!drawn) {
+            // reportUndrawnContent()
+        } else {
+            if (item->vectorMaskFeather() > 0)
+                reportUnsupported(item, u"vector mask feather"_s);
+            if (item->vectorMaskDensity() < 255)
+                reportUnsupported(item, u"vector mask density"_s);
+        }
     } else if (item->vectorMask().type != QPsdAbstractLayerItem::PathInfo::None) {
         reportUnsupported(item, u"vector mask"_s);
     }
@@ -1128,16 +1139,16 @@ void QPsdExporterSwiftUIPlugin::reportOmissions(const QModelIndex &index) const
         switch (effect) {
         case SwiftUIEffect::GradientOverlay:
             // Image layers: outputImage() handles their gradient overlay
-            if (type == QPsdAbstractLayerItem::Image)
+            if (drawn && type == QPsdAbstractLayerItem::Image)
                 continue;
             // Shape layers: drawn as the fill (outputShapeFill())
-            if (shape && drawnGradientOverlay(shape))
+            if (drawn && shape && drawnGradientOverlay(shape))
                 continue;
             break;
         case SwiftUIEffect::Stroke: {
             // outputImage() draws the top-most solid stroke as a border
             const auto borders = item->borders();
-            bool skipFirst = swiftUIDrawsImageBorder(item);
+            bool skipFirst = drawn && swiftUIDrawsImageBorder(item);
             bool reported = false;
             for (const QPsdBorder *b : borders) {
                 if (!b || !b->isEnable())
@@ -1166,13 +1177,95 @@ void QPsdExporterSwiftUIPlugin::reportOmissions(const QModelIndex &index) const
 
     // With effects, outputBase() uses the layer opacity only; image layers
     // apply the fill opacity to their pixels (outputImage())
-    if ((type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Text)
+    if ((!drawn || type == QPsdAbstractLayerItem::Shape || type == QPsdAbstractLayerItem::Text)
         && computeEffectiveOpacity(item).hasEffects && item->fillOpacity() < 1.0) {
         reportUnsupported(item, u"fill opacity"_s);
     }
 
-    if (type == QPsdAbstractLayerItem::Text)
+    if (drawn && type == QPsdAbstractLayerItem::Text)
         reportTextOmissions(static_cast<const QPsdTextLayerItem *>(item));
+}
+
+// The content of a visible layer that gets no view: a Native hint emits only
+// an empty Group or Button, and the view file of a text, shape or image
+// Component is empty
+void QPsdExporterSwiftUIPlugin::reportUndrawnContent(const QModelIndex &index) const
+{
+    const auto *item = model()->layerItem(index);
+    if (!model()->layerHint(index).visible || !item->isVisible())
+        return;
+    switch (item->type()) {
+    case QPsdAbstractLayerItem::Text:
+        reportUnsupported(item, u"text"_s);
+        break;
+    case QPsdAbstractLayerItem::Image:
+        reportUnsupported(item, u"layer image"_s);
+        break;
+    case QPsdAbstractLayerItem::Shape: {
+        const auto *shape = static_cast<const QPsdShapeLayerItem *>(item);
+        const QByteArray gradientType = swiftUIFillGradientType(shape);
+        const QString kind = swiftUIGradientKindName(gradientType);
+        const QBrush brush = shape->brush();
+        if (!gradientType.isEmpty() || brush.gradient() || brush.style() == Qt::TexturePattern) {
+            reportUnsupported(item, kind.isEmpty() ? u"gradient fill"_s : u"%1 gradient fill"_s.arg(kind));
+        } else if (!shape->vscgPatternId().isEmpty()) {
+            reportUnsupported(item, u"pattern fill"_s);
+        } else if (brush.style() != Qt::NoBrush) {
+            reportUnsupported(item, u"fill"_s);
+        }
+        const QPen pen = shape->pen();
+        if (pen.style() != Qt::NoPen) {
+            reportUnsupported(item, !shape->strokePatternId().isEmpty() ? u"pattern stroke"_s
+                                  : pen.brush().gradient() ? u"gradient stroke"_s
+                                  : pen.brush().style() == Qt::TexturePattern ? u"diamond gradient stroke"_s
+                                                                              : u"stroke"_s);
+        }
+        // The outline of a rounded rectangle or a path
+        const auto path = shape->pathInfo().type;
+        if (path == QPsdAbstractLayerItem::PathInfo::RoundedRectangle
+            || path == QPsdAbstractLayerItem::PathInfo::Path) {
+            reportUnsupported(item, u"vector mask"_s);
+        }
+        break; }
+    case QPsdAbstractLayerItem::Folder: {
+        const auto *folder = static_cast<const QPsdFolderLayerItem *>(item);
+        if (folder->artboardRect().isValid() && folder->artboardBackground() != Qt::transparent)
+            reportUnsupported(item, u"fill"_s);
+        reportUndrawnChildren(index);
+        break; }
+    default:
+        break;
+    }
+}
+
+// The layers of a group with the Native hint are not emitted, except those a
+// button takes as its source. A group holding such a source is searched; any
+// other group stands for its layers
+void QPsdExporterSwiftUIPlugin::reportUndrawnChildren(const QModelIndex &index) const
+{
+    const std::function<bool(const QModelIndex &)> holdsSource = [&](const QModelIndex &parent) {
+        for (int i = 0; i < model()->rowCount(parent); ++i) {
+            const QModelIndex child = model()->index(i, 0, parent);
+            if (isMergedSource(child) || holdsSource(child))
+                return true;
+        }
+        return false;
+    };
+    for (int i = model()->rowCount(index) - 1; i >= 0; i--) {
+        const QModelIndex child = model()->index(i, 0, index);
+        const QPsdAbstractLayerItem *item = model()->layerItem(child);
+        const auto hint = model()->layerHint(child);
+        if (isMergedSource(child) || hint.type == QPsdExporterTreeItemModel::ExportHint::Skip
+            || !hint.visible || !item->isVisible()) {
+            continue;
+        }
+        if (holdsSource(child))
+            reportUndrawnChildren(child);
+        else if (hint.type == QPsdExporterTreeItemModel::ExportHint::Merged)
+            reportUnsupported(item, u"merged export hint"_s);
+        else
+            reportUnsupported(item, u"layer"_s);
+    }
 }
 
 // Text attributes outputText() does not emit
@@ -1240,7 +1333,12 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
     // reported, never rasterized
     if (item && type != QPsdExporterTreeItemModel::ExportHint::Merged
         && type != QPsdExporterTreeItemModel::ExportHint::Skip) {
-        reportOmissions(index);
+        const bool drawn = type != QPsdExporterTreeItemModel::ExportHint::Native
+            && (type != QPsdExporterTreeItemModel::ExportHint::Component
+                || item->type() == QPsdAbstractLayerItem::Folder);
+        reportOmissions(index, drawn);
+        if (!drawn)
+            reportUndrawnContent(index);
     }
 
     switch (type) {
@@ -1343,6 +1441,11 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
                 }
                 if (child.type.isEmpty())
                     continue;
+                // The source is drawn here, not by traverseTree()
+                if (!reportedSources.contains(mergedIndex)) {
+                    reportedSources.insert(mergedIndex);
+                    reportOmissions(mergedIndex);
+                }
                 // outputX positions in canvas coordinates; make it relative to the button
                 static const QRegularExpression positionRe(uR"(^\.position\(x: (-?[0-9.]+), y: (-?[0-9.]+)\)$)"_s);
                 for (auto &modifier : child.modifiers) {
@@ -1380,14 +1483,12 @@ bool QPsdExporterSwiftUIPlugin::traverseTree(const QModelIndex &index, Element *
         case QPsdAbstractLayerItem::Folder:
             outputFolder(index, &component, &i, &x);
             break;
-        case QPsdAbstractLayerItem::Text:
-            outputText(index, &component, &i);
-            break;
-        case QPsdAbstractLayerItem::Shape:
-            outputShape(index, &component, &i);
-            break;
         case QPsdAbstractLayerItem::Image:
             outputImage(index, &component, &i);
+            break;
+        // A text or shape layer has no children for saveTo() to write
+        // (reportUndrawnContent())
+        default:
             break;
         }
 
@@ -1610,6 +1711,8 @@ bool QPsdExporterSwiftUIPlugin::exportTo(const QPsdExporterTreeItemModel *model,
         imagesContents.write(QJsonDocument(contents).toJson());
         imagesContents.close();
     }
+
+    reportedSources.clear();
 
     ImportData imports;
     imports.insert("SwiftUI");
