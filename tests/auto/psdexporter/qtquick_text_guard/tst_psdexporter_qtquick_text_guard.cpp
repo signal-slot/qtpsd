@@ -45,6 +45,9 @@
 // (<exporter>_strict_scores.tsv of scripts/measure_exporter_similarity.sh).
 // The placement itself is guarded by tst_psdexporter_qtquick_text_placement
 // and tst_psdexporter_qtquick_paragraph_placement.
+// The strikeout of text/strikethrough was put on Photoshop's rows too
+// (tst_psdexporter_qtquick_text_lines). The software scene graph draws it in
+// whole rows, where Photoshop and OpenGL draw two rows of partial coverage.
 class tst_QtQuickTextGuard : public QObject
 {
     Q_OBJECT
@@ -133,7 +136,7 @@ static const Row rows[] = {
     {"text/single_text_layer.psd", 93},
     {"text/small_caps.psd", 94.5},
     {"text/small_font.psd", 97.4},
-    {"text/strikethrough.psd", 96.6},
+    {"text/strikethrough.psd", 91.8}, // was 96.6; strict 63.31 -> 80.34
     {"text/tracking.psd", 95.5},
     {"text/underline.psd", 94.2},
     {"text/vertical.psd", 94.7},
